@@ -231,6 +231,55 @@ class Live(Windows):
         with mock.patch("window.tmux", side_effect=["2 0", screen]):
             self.assertEqual(window.input_line(eng.team(), "%1"), "/clear")
 
+    def test_tmux_restart_stops_typing_until_confirmed(self):
+        self.settings(lambda c: c["members"]["ben"].update(pane=self.window("ben")))
+        self.add(only=["ada"]); self.live()
+        self.tmux("kill-server"); time.sleep(0.3)
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        nb, na = self.window("ben"), self.window("ada")
+        self.tmux("send-keys", "-t", nb, "bens work", "Enter")
+        self.until(lambda: os.path.exists(os.path.join(self.dir, "ben.got")) and loop.look({"pane": nb}, window.seats(eng.team()))["state"] == "idle")
+        self.round(200)
+        time.sleep(0.4)
+        with open(os.path.join(self.dir, "ben.got")) as f: self.assertEqual(f.read().splitlines(), ["bens work"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "ada.got")))
+        with eng.data() as db:
+            loop.value(db, "saved", {"ada": dict(at=time.time() - self.later, file=self.file)})
+            notices = eng.col(db, "SELECT text FROM notice WHERE text LIKE '%tmux restarted%'")
+        self.assertEqual(len(notices), 1)
+        self.round(200)
+        time.sleep(0.4)
+        with open(os.path.join(self.dir, "ben.got")) as f: self.assertEqual(f.read().splitlines(), ["bens work"])
+        self.no("tmux restarted", loop.mode, "lead", "live")
+        self.settings(lambda c: (c["members"]["ada"].update(pane=na), c["members"]["ben"].update(pane=nb)))
+        self.round(200)
+        self.assertEqual(self.got("ben"), ["bens work"])
+        self.assertEqual(self.got("ada"), [self.line("next")])
+
+    def test_tmux_restart_mid_round_stops_act(self):
+        self.add(only=["ada"]); self.live(); real = loop.judge
+        def judge(*a):
+            out = real(*a)
+            self.tmux("kill-server"); time.sleep(0.3)
+            self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+            self.window("ben")
+            return out
+        with mock.patch("loop.judge", judge):
+            got = self.round(200)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "ben.got")))
+        self.assertIn("tmux restarted", str(got))
+
+    def test_other_members_named_session_in_pane_is_refused(self):
+        self.add(only=["ada"]); self.live()
+        for f in os.listdir(os.path.join(self.dir, ".claude/sessions")):
+            p = os.path.join(self.dir, ".claude/sessions", f)
+            with open(p) as h: s = json.load(h)
+            s["name"] = "ben"
+            with open(p, "w") as h: json.dump(s, h)
+        got = self.round(200)
+        self.assertEqual(self.got(), [])
+        self.assertIn("ben's session", got[0])
+
 
 class Seats(Windows):
     def test_the_same_pane_number_on_another_server(self):

@@ -297,6 +297,7 @@ def config(who, text):
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
     write(cfg)
     with data() as db:
+        loop.remember_tmux(db, cfg)
         note(db, who or "lead", None, "new settings")
     return f"{cfg['meta']['project']}: {len(cfg['members'])} members, {len(cfg.get('machines', {}))} machines"
 

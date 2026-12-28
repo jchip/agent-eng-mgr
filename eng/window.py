@@ -17,6 +17,13 @@ def tmux(cfg, *words):
     return r.stdout if r.returncode == 0 else None
 
 
+def server(cfg):
+    """The team's tmux server as [pid, start_time], or None when it doesn't run."""
+    got = tmux(cfg, "list-panes", "-a", "-F", "#{pid} #{start_time}")
+    words = got.splitlines()[0].split() if got and got.splitlines() else []
+    return words if len(words) == 2 else None
+
+
 def seats(cfg):
     """Finds the window of a program: seat(pid) is (pane, steps up to the pane's first program) or (None, 0).
     Pane numbers of two servers can be the same, a program's parents can't."""

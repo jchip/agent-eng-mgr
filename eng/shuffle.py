@@ -74,6 +74,7 @@ def shuffle(who, text, do):
             loop.value(db, "shuffled", now)
             db.execute("UPDATE notice SET told = ? WHERE types = ? AND told IS NULL", (now, loop.RENAME))
             eng.note(db, who, None, "new team: " + "; ".join(out))
+            loop.remember_tmux(db, cfg)
             eng.write(old, BEFORE)
             eng.write(cfg)
     except Planned:

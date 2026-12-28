@@ -275,12 +275,22 @@ def keep(db, notices, now):
             log(now, line_of(n))
 
 
+def remember_tmux(db, cfg):
+    """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
+    srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
+    if srv:
+        value(db, "tmux", srv)
+    else:
+        db.execute("DELETE FROM loop WHERE name = 'tmux'")
+
+
 def one_round():
     cfg = eng.team()
     with eng.data() as db:
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
     seat = window.seats(cfg)
+    srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
     states = {who: s for who, m in cfg["members"].items() if (s := look(m, seat))}      # slow, so outside of the lock
     now = time.time()
     with eng.data() as db:
@@ -292,7 +302,12 @@ def one_round():
                 old = before.get(who, {})
                 s["since"] = old["since"] if old.get("state") == s["state"] else now
         value(db, "states", states)
+        want = value(db, "tmux")
+        restarted = bool(want and srv and srv != want)
         found = judge(db, cfg, states, now)
+        if restarted:
+            found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
+                                "tmux restarted, panes may have changed. Confirm them: eng config or eng team apply", "lead"))
         keep(db, found, now)
         value(db, "beat", now)
     acts = {}
@@ -300,6 +315,8 @@ def one_round():
         if n["types"]:
             acts.setdefault(n["member"], n)             # only the first one for each member: save, clear, then next
     for who, n in acts.items():
+        if restarted and not cfg["members"].get(who, {}).get("state"):
+            continue
         with eng.data() as db:                          # it holds the lock while it types: after a switch nothing comes
             if value(db, "mode") != "live":
                 return
@@ -329,10 +346,17 @@ def act(db, cfg, seat, s, key):
         return trouble(f"not typed again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
+    srv, want = window.server(cfg), value(db, "tmux")
+    if not srv or srv != want:
+        return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
     again = look(m, seat)
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")]
             or again["since"] != s["since"]):
         return []                                       # it does something now
+    others = {o["name"] for i, o in cfg["members"].items() if i != who} | {i for i in cfg["members"] if i != who}
+    mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
+    if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
+        return trouble(f"pane has {again['name']}'s session")
     if never_type(db, who, again["state"]):
         return []
     if what == NEXT and n["task"]:
@@ -421,6 +445,13 @@ def mode(who, new):
         more += f". Not found: {', '.join(lost)}" if lost else ""
         more += ". The way back: eng mode dry"
     with eng.data() as db:
+        if new == "live":
+            srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
+            want = value(db, "tmux")
+            if want and srv and srv != want:
+                raise eng.No("tmux restarted since the panes were set. Check them and run eng config or eng team apply")
+            if not want and srv:
+                value(db, "tmux", srv)
         value(db, "mode", new)
         db.execute("UPDATE notice SET told = ? WHERE types IS NOT NULL AND told IS NULL", (time.time(),))
         eng.note(db, who, None, f"loop: {new}")
