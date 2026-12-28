@@ -1,0 +1,203 @@
+"""Second round of repairs (902): no gap, bottleneck, one told report, look level, plain status, stats, next --task."""
+import json, re, time, unittest
+
+from test_eng import Case, eng
+from test_loop import Loop
+import loop
+
+MIN = 60
+
+
+class NoGap(Case):
+    def members(self, who, **k):
+        cfg = eng.team(); cfg["members"][who].update(k); eng.config("lead", json.dumps(cfg))
+
+    def states(self, who, used):
+        with eng.data() as db:
+            loop.value(db, "states", {who: dict(state="busy", since=time.time(), used=used)})
+
+    def test_done_prints_the_next_task_to_a_member_with_a_send_command(self):
+        self.members("ada", send=["/bin/echo"])
+        a, b = self.add(), self.add(); self.gets("ada", a)
+        self.assertIn(f"YOUR TASK\nTask {b} ", self.done("ada", a))
+        self.assertEqual(self.task(b)["state"], "RUNNING")
+
+    def test_done_prints_the_next_task_when_the_context_is_under_its_limit(self):
+        self.members("ada", context=100_000)
+        a, b = self.add(), self.add(); self.gets("ada", a); self.states("ada", 50_000)
+        self.assertIn(f"YOUR TASK\nTask {b} ", self.done("ada", a))
+
+    def test_done_prints_no_task_when_the_context_is_over_its_limit(self):
+        self.members("ada", context=100_000)
+        a, b = self.add(), self.add(); self.gets("ada", a); self.states("ada", 150_000)
+        out = self.done("ada", a)
+        self.assertNotIn("YOUR TASK", out); self.assertIn("context", out)
+        self.assertEqual(self.task(b)["state"], "READY")
+        self.assertIn(f"YOUR TASK\nTask {b} ", eng.next_task("ada"))            # after the clear it asks
+
+
+class Bottleneck(Loop):
+    def setup_team(self, priority=1):
+        """ada and dora (the only members of level high) are busy. ben and cleo are free."""
+        x, y = self.add(only=["ada"]), self.add(only=["dora"]); self.gets("ada", x); self.gets("dora", y)
+        self.t = self.add(priority=priority, level="high")
+        for who in ("ada", "dora"): self.set(who, "busy", 100, wrote=self.now)
+        for who in ("ben", "cleo"): self.set(who, "idle", 10)
+
+    def seen(self, found):
+        with eng.data() as db:
+            texts = [b["text"] for b in loop.value(db, "batch") or [] if b["key"].startswith("bottleneck")]
+            texts += [n["text"] for n in db.execute("SELECT * FROM notice WHERE types IS NULL")]
+        return [t for t in texts + [n[3] for n in found] if f"task {self.t} " in t and "bottleneck" in t]
+
+    def run_rounds(self, minutes):
+        found = []
+        for _ in range(minutes):
+            for who in ("ada", "dora"): self.set(who, "busy", 100, wrote=self.now)
+            for who in ("ben", "cleo"): self.set(who, "idle", 10)
+            found += self.round(60)
+        return found
+
+    def test_after_15_minutes_it_goes_into_the_batch_with_what_would_free_it(self):
+        self.setup_team()
+        self.assertEqual(self.seen(self.run_rounds(13)), [])
+        got = self.seen(self.run_rounds(4))
+        self.assertTrue(got, "no bottleneck")
+        self.assertIn("busy", got[0]); self.assertIn("level", got[0]); self.assertIn("ben", got[0])
+
+    def test_priority_3_is_no_bottleneck(self):
+        self.setup_team(priority=3)
+        self.assertEqual(self.seen(self.run_rounds(20)), [])
+
+    def test_a_free_member_that_fits_means_no_bottleneck(self):
+        self.setup_team()
+        self.set("ben", "idle", 10)
+        cfg = eng.team(); cfg["members"]["ben"]["levels"].append("high"); eng.config("lead", json.dumps(cfg))
+        self.assertEqual(self.seen(self.run_rounds(20)), [])
+
+
+class OneReport(Loop):
+    def told(self, text):
+        with eng.data() as db:
+            return [b for b in loop.value(db, "batch") or [] if b["text"] == text]
+
+    def test_the_same_report_twice_in_5_minutes_is_stored_and_told_once(self):
+        a = self.add(); self.gets("ada", a)
+        self.done("ada", a, "GREEN", "step one"); self.now += 60
+        self.done("ada", a, "GREEN", "step one")
+        with eng.data() as db: stored = eng.col(db, "SELECT count(*) FROM report WHERE task = ?", a)[0]
+        self.assertEqual(stored, 2)
+        self.round(); self.assertEqual(len(self.told("GREEN: step one")), 1)
+        self.now += 6 * MIN; self.done("ada", a, "GREEN", "step one")           # later, it is told again
+        self.round(); self.assertEqual(len(self.told("GREEN: step one")), 2)
+        self.now += 60; self.done("ada", a, "GREEN", "step two")                # another line is another report
+        self.round(); self.assertEqual(len(self.told("GREEN: step two")), 1)
+
+
+class LookLevel(Case):
+    def look_of(self, a):
+        with eng.data() as db:
+            no = eng.col(db, "SELECT task FROM task_looks_at WHERE other = ?", a)[0]
+        return self.task(no)
+
+    def test_the_look_has_the_level_of_the_work(self):
+        for level in ("low", "high"):
+            a = self.add(level=level, needs_look=True, only=["ada"]); self.gets("ada", a); self.done("ada", a)
+            self.assertEqual(self.look_of(a)["level"], level)
+
+    def test_look_level_overrides_it(self):
+        a = self.add(level="high", needs_look=True, look_level="low", only=["ada"]); self.gets("ada", a); self.done("ada", a)
+        self.assertEqual(self.look_of(a)["level"], "low")
+        self.assertIn("Look level: low", eng.show(a))
+        self.no("unknown level", self.add, look_level="nope")
+        b = self.add(level="high", needs_look=True, only=["ada"]); self.edit(b, look_level="medium")
+        self.gets("ada", b); self.done("ada", b); self.assertEqual(self.look_of(b)["level"], "medium")
+
+
+class PlainStatus(Loop):
+    def plain(self):
+        return eng.status()["plain"]
+
+    def test_works_waits_free(self):
+        a = self.add(only=["ada"]); self.gets("ada", a)
+        q = self.add(only=["ben"]); self.gets("ben", q); eng.report("ben", q, "QUESTION", "which one?")
+        self.add(level="high")
+        self.set("ada", "busy", 60, wrote=self.now); self.set("ben", "idle", 600)
+        self.set("cleo", "idle", 900); self.set("dora", "waiting", 300)
+        self.round()
+        p = self.plain()
+        self.assertRegex(p["ada"], r"^works")
+        self.assertRegex(p["ben"], rf"^waits for the lead's answer on task {q}, since \d\d:\d\d")
+        self.assertRegex(p["cleo"], r"^free since \d\d:\d\d, no task fits: .*level")
+        self.assertRegex(p["dora"], r"^waits for an open dialog, since \d\d:\d\d")
+        text = eng.screen(eng.status())
+        self.assertIn("free since", text); self.assertIn("works", text)
+
+    def test_free_with_nothing_ready(self):
+        self.set("cleo", "idle", 900); self.round()
+        self.assertRegex(self.plain()["cleo"], r"^free since \d\d:\d\d, no task is READY")
+
+    def test_waits_for_its_own_command_and_out(self):
+        a = self.add(only=["ada"]); self.gets("ada", a); self.set("ada", "shell", 120)
+        eng.out("lead", "ben", "away"); self.set("ben", "idle", 10); self.round()
+        self.assertRegex(self.plain()["ada"], rf"^waits for a command of its own, task {a}, since \d\d:\d\d")
+        self.assertRegex(self.plain()["ben"], r"^out: away")
+
+
+class Stats(Loop):
+    def test_time_worked_waited_free_and_done(self):
+        a = self.add(only=["ada"]); self.gets("ada", a)
+        self.now += 20 * MIN; eng.report("ada", a, "QUESTION", "which?")
+        self.round()                                                            # the lead is told
+        self.now += 10 * MIN; eng.answer("lead", a, "this one")
+        self.now += 10 * MIN; self.done("ada", a)
+        self.now += 10 * MIN
+        out = eng.stats(1)
+        row = {m.group(1): m.groups()[1:] for m in re.finditer(r"^(\w+)\s+(\d+) min\s+(\d+) min\s+(\d+) min\s+(\d+)\s*$", out, re.M)}
+        self.assertEqual(row["ada"], ("30", "10", "10", "1"), out)
+        self.assertEqual(row["ben"], ("0", "0", "50", "0"), out)
+        self.assertRegex(out, r"notices to the lead: \d+ in")
+
+    def test_the_hours_cut_the_window(self):
+        a = self.add(only=["ada"]); self.gets("ada", a)
+        self.now += 3 * 3600; self.done("ada", a)
+        out = eng.stats(1)
+        self.assertRegex(out, r"(?m)^ada\s+0 min\s+0 min\s+60 min\s+1\s*$")
+        self.assertRegex(eng.stats(4), r"(?m)^ada\s+180 min\s+0 min\s+0 min\s+1\s*$")
+
+
+class NextTask(Case):
+    def test_exactly_this_task(self):
+        s1, s2 = self.add(side=True), self.add(side=True)
+        out = eng.give_task("ada", s2)
+        self.assertIn(f"YOUR TASK\nTask {s2} ", out)
+        self.assertEqual((self.task(s1)["state"], self.task(s2)["state"]), ("READY", "RUNNING"))
+
+    def test_a_side_task_beside_a_main_task(self):
+        a = self.add(); self.gets("ada", a)
+        s1, s2 = self.add(side=True), self.add(side=True)
+        out = eng.give_task("ada", s2)
+        self.assertIn(f"ALSO YOURS, A SIDE TASK\nTask {s2} ", out)
+        self.assertEqual(self.task(s1)["state"], "READY")
+
+    def test_refused_when_it_may_not_have_it(self):
+        a = self.add(only=["ben"]); self.no("for somebody else", eng.give_task, "ada", a)
+        b = self.add(); self.gets("ada", b); c = self.add()
+        self.no(f"task {b} runs with you", eng.give_task, "ada", c)
+        self.assertEqual(self.task(c)["state"], "READY")
+        self.no("no task 99", eng.give_task, "ada", 99)
+        self.assertEqual(self.task(a)["state"], "READY")
+
+    def test_the_task_it_has_is_shown_again(self):
+        a = self.add(); self.gets("ada", a)
+        self.assertIn(f"Task {a} ", eng.give_task("ada", a))
+
+    def test_the_command_line(self):
+        s1, s2 = self.add(side=True), self.add(side=True)
+        a = eng.parser().parse_args(["next", "--task", str(s2), "--from", "ada"])
+        self.assertEqual(a.task, s2)
+        self.assertIn(f"Task {s2} ", eng.do("next", "ada", {"task": s2}))
+
+
+if __name__ == "__main__":
+    unittest.main()
