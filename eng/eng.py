@@ -11,6 +11,7 @@ Members:
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng free TASK "WHY"             hands a running task back: READY again, never for you
   eng status [--json] [--last N]    eng show TASK
+  eng stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
           [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--look-level L] [--machines M,M]
@@ -941,6 +942,86 @@ def status():
             "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
 
 
+def spans(db, cfg, now):
+    """{member: {"worked": [(from, to)], "waited": [(from, to)]}}, rebuilt from the log and the reports of every task."""
+    out = {w: {"worked": [], "waited": []} for w in cfg["members"]}
+    for t in db.execute("SELECT * FROM task").fetchall():
+        no = t["id"]
+        events = [(r["at"], r["id"], "start", r["who"]) for r in
+                  db.execute("SELECT * FROM log WHERE task = ? AND act = 'started'", (no,))]
+        events += [(r["at"], r["id"], "back", r["who"]) for r in
+                   db.execute("SELECT * FROM log WHERE task = ? AND act LIKE 'handed back:%'", (no,))]
+        is_look = bool(col(db, "SELECT 1 FROM task_looks_at WHERE task = ?", no))
+        events += [(r["at"], r["id"], r["state"], r["member"]) for r in
+                   db.execute("SELECT * FROM report WHERE task = ? AND state <> 'GREEN'", (no,))]
+        run = wait = None
+        for at, _, kind, who in sorted(events):
+            if kind == "start" and not run:
+                run = (who, at)
+            if kind in ("ANSWER", "start", "DONE") and wait:
+                out.get(wait[0], {"waited": []})["waited"].append((wait[1], at))
+                wait = None
+            if kind in ("DONE", "RED", "QUESTION", "back") and run:
+                out.get(run[0], {"worked": []})["worked"].append((run[1], at))
+                run = None
+            if kind == "QUESTION" or (kind == "RED" and not is_look):
+                wait = (who, at)
+        end = min(now, t["changed"]) if t["state"] not in ("RUNNING", "WAITS", "RED") else now
+        if run:
+            out.get(run[0], {"worked": []})["worked"].append((run[1], now if t["state"] == "RUNNING" else end))
+        if wait:
+            out.get(wait[0], {"waited": []})["waited"].append((wait[1], now if t["state"] in ("WAITS", "RED") else end))
+    return out
+
+
+def union(parts, lo, hi):
+    """The merged parts, cut to lo..hi."""
+    merged = []
+    for a, b in sorted((max(a, lo), min(b, hi)) for a, b in parts if min(b, hi) > max(a, lo)):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def cut(parts, others):
+    """The parts without the others, both merged."""
+    out = []
+    for a, b in parts:
+        for c, d in others:
+            if c < b and d > a:
+                if c > a:
+                    out.append((a, c))
+                a = max(a, d)
+        if b > a:
+            out.append((a, b))
+    return out
+
+
+def stats(hours=24):
+    """Per member: the time worked, waited and free, the tasks done, and the notices to the lead per hour. From the
+    database only, over the last HOURS hours or since the team began."""
+    cfg, now = team(), time.time()
+    with data() as db:
+        lo = max(now - hours * 3600, col(db, "SELECT coalesce(min(at), ?) FROM log", now)[0])
+        span, made = max(now - lo, 1), spans(db, cfg, now)
+        rows = []
+        for who in cfg["members"]:
+            worked = union(made[who]["worked"], lo, now)
+            waited = cut(union(made[who]["waited"], lo, now), worked)
+            w, q = sum(b - a for a, b in worked), sum(b - a for a, b in waited)
+            done = col(db, "SELECT count(DISTINCT task) FROM report WHERE state = 'DONE' AND member = ? AND at >= ?", who, lo)[0]
+            sent = col(db, "SELECT count(*) FROM notice WHERE types IS NULL AND member = ? AND at >= ?", who, lo)[0]
+            rows.append((called(cfg, who), w, q, span - w - q, done, sent * 3600 / span))
+        total = col(db, "SELECT count(*) FROM notice WHERE types IS NULL AND at >= ?", lo)[0]
+    out = [f"{cfg['meta']['project']}: the last {span / 3600:.1f} hours, since {hm(lo)}",
+           f"{'member':<14}{'worked':>9}{'waited':>9}{'free':>9}{'done':>6}{'notices/h':>11}"]
+    out += [f"{n:<14}{w / 60:>5.0f} min{q / 60:>5.0f} min{f / 60:>5.0f} min{d:>6}{r:>11.1f}" for n, w, q, f, d, r in rows]
+    out.append(f"notices to the lead: {total} in {span / 3600:.1f} hours, {total * 3600 / span:.1f} per hour")
+    return "\n".join(out)
+
+
 def screen(s):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
     out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}"]
@@ -999,6 +1080,7 @@ def parser():
         c.add_argument("--dir")
         return c
     add("next")
+    add("stats").add_argument("--hours", type=float, default=24)
     add("show", "task")
     add("init")
     add("take", "machine", "task", "until")
@@ -1045,6 +1127,8 @@ def do(cmd, who, a):
         return init()
     if cmd == "show":
         return show(a["task"])
+    if cmd == "stats":
+        return stats(a["hours"])
     if cmd == "run":
         return loop.run(a["rounds"])
     if cmd == "status":

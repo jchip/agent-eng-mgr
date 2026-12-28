@@ -159,44 +159,45 @@ class Stats(Loop):
         self.now += 10 * MIN; self.done("ada", a)
         self.now += 10 * MIN
         out = eng.stats(1)
-        row = {m.group(1): m.groups()[1:] for m in re.finditer(r"^(\w+)\s+(\d+) min\s+(\d+) min\s+(\d+) min\s+(\d+)\s*$", out, re.M)}
-        self.assertEqual(row["ada"], ("30", "10", "10", "1"), out)
-        self.assertEqual(row["ben"], ("0", "0", "50", "0"), out)
-        self.assertRegex(out, r"notices to the lead: \d+ in")
+        row = {m.group(1): m.groups()[1:] for m in re.finditer(r"^(\w+)\s+(\d+) min\s+(\d+) min\s+(\d+) min\s+(\d+)\s+([\d.]+)\s*$", out, re.M)}
+        self.assertEqual(row["ada"][:4], ("30", "10", "10", "1"), out)
+        self.assertEqual(row["ben"][:4], ("0", "0", "50", "0"), out)
+        self.assertRegex(out, r"notices to the lead: 1 in 0.8 hours, 1.2 per hour")
 
     def test_the_hours_cut_the_window(self):
         a = self.add(only=["ada"]); self.gets("ada", a)
         self.now += 3 * 3600; self.done("ada", a)
         out = eng.stats(1)
-        self.assertRegex(out, r"(?m)^ada\s+0 min\s+0 min\s+60 min\s+1\s*$")
-        self.assertRegex(eng.stats(4), r"(?m)^ada\s+180 min\s+0 min\s+0 min\s+1\s*$")
+        self.assertRegex(out, r"(?m)^ada\s+60 min\s+0 min\s+0 min\s+1\s")
+        self.assertRegex(out, r"(?m)^ben\s+0 min\s+0 min\s+60 min\s+0\s")
+        self.assertRegex(eng.stats(4), r"(?m)^ada\s+180 min\s+0 min\s+0 min\s+1\s")
 
 
 class NextTask(Case):
     def test_exactly_this_task(self):
         s1, s2 = self.add(side=True), self.add(side=True)
-        out = eng.give_task("ada", s2)
+        out = eng.next_task("ada", s2)
         self.assertIn(f"YOUR TASK\nTask {s2} ", out)
         self.assertEqual((self.task(s1)["state"], self.task(s2)["state"]), ("READY", "RUNNING"))
 
     def test_a_side_task_beside_a_main_task(self):
         a = self.add(); self.gets("ada", a)
         s1, s2 = self.add(side=True), self.add(side=True)
-        out = eng.give_task("ada", s2)
+        out = eng.next_task("ada", s2)
         self.assertIn(f"ALSO YOURS, A SIDE TASK\nTask {s2} ", out)
         self.assertEqual(self.task(s1)["state"], "READY")
 
     def test_refused_when_it_may_not_have_it(self):
-        a = self.add(only=["ben"]); self.no("for somebody else", eng.give_task, "ada", a)
+        a = self.add(only=["ben"]); self.no("for somebody else", eng.next_task, "ada", a)
         b = self.add(); self.gets("ada", b); c = self.add()
-        self.no(f"task {b} runs with you", eng.give_task, "ada", c)
+        self.no(f"task {b} runs with you", eng.next_task, "ada", c)
         self.assertEqual(self.task(c)["state"], "READY")
-        self.no("no task 99", eng.give_task, "ada", 99)
+        self.no("no task 99", eng.next_task, "ada", 99)
         self.assertEqual(self.task(a)["state"], "READY")
 
     def test_the_task_it_has_is_shown_again(self):
         a = self.add(); self.gets("ada", a)
-        self.assertIn(f"Task {a} ", eng.give_task("ada", a))
+        self.assertIn(f"Task {a} ", eng.next_task("ada", a))
 
     def test_the_command_line(self):
         s1, s2 = self.add(side=True), self.add(side=True)
