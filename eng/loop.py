@@ -242,14 +242,16 @@ def of_bottleneck(db, cfg, states, now, tell):
     value(db, "bottle", seen)
 
 
-def never_type(db, who, state, allow_shell=False):
-    """Why nothing may be typed to this member now, or None."""
+def never_type(db, who, state, allow_shell=False, what=None):
+    """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
+    does not keep the next line from a member: eng next then gives a second task."""
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
     waits = db.execute(
         "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
-        "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY hold = '', id",
-        (who,)).fetchone()
+        "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) "
+        "AND NOT (? AND state = 'WAITS' AND hold = '') ORDER BY hold = '', id",
+        (who, what == NEXT)).fetchone()
     if waits:
         return f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"
     mine = eng.running(db, who)
@@ -287,7 +289,7 @@ def of_member(db, cfg, who, s, now, tell):
 
     def types(what, key, task, text, allow_shell=False):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
-        why_no = never_type(db, who, state, allow_shell=allow_shell) if allow_shell else never
+        why_no = never_type(db, who, state, allow_shell=allow_shell, what=what)
         if not why_no:
             if m.get("state") and (what != NEXT or not m.get("send")):
                 tell("NOW", f"not typed {key}", who, task,
@@ -427,7 +429,7 @@ def of_jams(db, cfg, states, seat, now):
             side = eng.pick(db, cfg, who, side_only=True)[0]
             if side and s["state"] in ("idle", "shell"):
                 allow_shell = s["state"] == "shell"
-                if not never_type(db, who, s["state"], allow_shell=allow_shell):
+                if not never_type(db, who, s["state"], allow_shell=allow_shell, what=NEXT):
                     if not m.get("state") or m.get("send"):
                         out.append(notice("ACT", f"side {who} {side['id']} {int(now // 3600)}",
                                           who, side["id"],
@@ -505,7 +507,7 @@ def free_members_info(db, cfg, states, now):
             continue
         t, why = eng.pick(db, cfg, who)
         allow_shell = s["state"] == "shell" and not m.get("state") and now - s["since"] >= TELL
-        if t and not never_type(db, who, s["state"], allow_shell=allow_shell):
+        if t and not never_type(db, who, s["state"], allow_shell=allow_shell, what=NEXT):
             continue
         soon = coming_free_soon(db, cfg, who, now)
         if soon:
@@ -968,7 +970,7 @@ def prepare_send(db, cfg, s, key):
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and n["key"].startswith("side ")
-    if never_type(db, who, s["state"], allow_shell=allow_shell):
+    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what):
         return None, []
     if n["key"].startswith("remind ") or (not n["key"].startswith("side ") and eng.running(db, who)):
         return None, []
@@ -1070,7 +1072,7 @@ def act(db, cfg, seat, s, key):
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if never_type(db, who, again["state"], allow_shell=free_shell):
+    if never_type(db, who, again["state"], allow_shell=free_shell, what=what):
         return []
     if what == CLEAR and not may_clear((value(db, "saved") or {}).get(who), again, now):
         return []

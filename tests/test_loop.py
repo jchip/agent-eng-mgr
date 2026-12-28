@@ -69,20 +69,19 @@ class Rules(Loop):
         self.set("ada", "shell", 400, used=900000, cache_ends=self.now + 60)
         got = self.round()
         self.assertTrue(any("eng types no save: a command of its own still runs" in n[3] for n in got), got)
-        # a WAITS task still blocks typing next in shell
+        # a task in WAITS from its own QUESTION no longer blocks the next line, also in shell
         self.gets("ben", a); eng.report("ben", a, "QUESTION", "?"); b = self.add()
         self.set("ben", "shell", 400)
         got = self.round()
-        self.assertTrue(any(f"task {a} waits for the lead's answer" in n[3] for n in got), got)
-        self.assertFalse(any(n[0] == "ACT" and n[1] == "ben" for n in got), got)
+        self.assertIn(("ACT", "ben", b), [n[:3] for n in got], got)
 
     def test_nothing_is_typed_to_a_member_that_waits(self):
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000, cache_ends=self.now + 60)
         got = self.round()
-        self.assertEqual(len(got), 1, got)
-        self.assertIn(f"eng types no save: task {a} waits for the lead's answer", got[0][3])
-        self.assertIn(f"eng types nothing: task {a} waits for the lead's answer", got[0][3])
-        self.assertNotIn("WOULD", self.log())
+        self.assertEqual(sorted(n[0] for n in got), ["ACT", "NOW"], got)         # the next line yes, the save never
+        self.assertTrue(any(f"eng types no save: task {a} waits for the lead's answer" in n[3] for n in got), got)
+        self.assertFalse(any("Run: eng save" in n[3] and n[0] == "ACT" for n in got), got)
+        self.assertIn("WOULD type to ada", self.log()); self.assertNotIn("eng.py save", self.log().replace("eng types no save", ""))
 
     def test_red_look_does_not_block_loop_typing_to_reviewer(self):
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])

@@ -36,6 +36,27 @@ class NoGap(Case):
         self.assertIn(f"YOUR TASK\nTask {b} ", eng.next_task("ada"))            # after the clear it asks
 
 
+class WaitsForAnswer(Loop):
+    def test_the_next_line_is_typed_to_a_member_with_an_open_question_only(self):
+        a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
+        b = self.add(); self.set("ada", "idle", 130)
+        got = self.round()
+        self.assertIn(("ACT", "ada", b), [n[:3] for n in got], got)
+        self.assertIn(f"WOULD type to ada task {b}", self.log())
+        self.assertEqual(self.task(a)["state"], "WAITS")
+        # a stop (hold) still keeps every line away
+        self.edit(a, hold="wait for the lead"); self.set("ada", "idle", 300)
+        got = self.round(300)
+        self.assertNotIn("ACT", [n[0] for n in got if n[1] == "ada"], got)
+
+    def test_save_and_clear_are_still_never_typed_to_it(self):
+        a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
+        self.set("ada", "idle", 130, used=900000, cache_ends=self.now + 60)
+        got = self.round()
+        self.assertTrue(any("eng types no save" in n[3] for n in got), got)
+        self.assertFalse(any(n[0] == "ACT" and "eng save" in n[3] for n in got), got)
+
+
 class Bottleneck(Loop):
     def setup_team(self, priority=1):
         """ada and dora (the only members of level high) are busy. ben and cleo are free."""
