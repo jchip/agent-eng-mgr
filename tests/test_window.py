@@ -272,6 +272,23 @@ class Live(Windows):
         with mock.patch("window.tmux", side_effect=["2 0", screen]):
             self.assertEqual(window.input_line(eng.team(), "%1"), "/clear")
 
+    def test_coloured_draft_is_not_empty(self):
+        rule = "─" * 20
+        for body in ("\x1b[38;2;87;105;247m/compact\x1b[39m ", "\x1b[38;5;2m/compact\x1b[39m ",
+                     "\x1b[38;5;153m/compact\x1b[39m ", "\x1b[48;2;1;2;3m/compact\x1b[49m",
+                     "\x1b[48;5;2m/compact\x1b[49m", "\x1b[2mhint\x1b[0;34m/compact\x1b[0m"):
+            screen = f"hi\n{rule}\n❯ {body}\n{rule}\n"
+            with mock.patch("window.tmux", side_effect=["2 0", screen]):
+                self.assertEqual(window.input_line(eng.team(), "%1"), "/compact", body)
+        screen = f"hi\n{rule}\n❯ \x1b[38;2;87;105;247;2mhint\x1b[0m\n{rule}\n"
+        with mock.patch("window.tmux", side_effect=["2 0", screen]):
+            self.assertEqual(window.input_line(eng.team(), "%1"), "")
+        for draft in ("\x1b[38;2;87;105;247m/compact\x1b[39m ", "\x1b[38;5;2m/compact\x1b[39m "):
+            pane = self.window("ada", "-e", "DRAFT=" + draft)
+            self.assertEqual(window.input_line(eng.team(), pane), "/compact")
+            self.assertEqual(window.type_line(eng.team(), pane, "Run: x"), "a text stands in its input line")
+            self.assertNotIn("Run: x", self.tmux("capture-pane", "-p", "-t", pane))
+
     def test_tmux_restart_stops_typing_until_confirmed(self):
         self.settings(lambda c: c["members"]["ben"].update(pane=self.window("ben")))
         self.add(only=["ada"]); self.live()

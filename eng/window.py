@@ -86,6 +86,30 @@ def move(cfg, todo):
         tmux(cfg, "select-window", "-t", f"{s}:{looked_at[s]}")
 
 
+def strip_dim(row):
+    """Drops dim text (the hint) and SGR colour codes from one screen row, without mistaking 38/48/58 colour parameters for dim."""
+    out, dim, pos = [], False, 0
+    for m in re.finditer(r"\x1b\[([0-9;]*)m", row):
+        if not dim:
+            out.append(row[pos:m.start()])
+        pos = m.end()
+        codes = [int(x) if x else 0 for x in m.group(1).split(";")]
+        i = 0
+        while i < len(codes):
+            c = codes[i]
+            if c in (38, 48, 58) and i + 1 < len(codes):
+                i += 5 if codes[i + 1] == 2 else 3 if codes[i + 1] == 5 else 2
+                continue
+            if c == 2:
+                dim = True
+            elif c in (0, 22):
+                dim = False
+            i += 1
+    if not dim:
+        out.append(row[pos:])
+    return "".join(out)
+
+
 def input_line(cfg, pane):
     """The text in the input line, without any white space. '' is empty. None: no input line is to be seen, for example
     in a dialog, or while somebody scrolls. What isn't understood counts as text."""
@@ -93,8 +117,7 @@ def input_line(cfg, pane):
     screen = tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
     if not where or screen is None or where.split()[1] != "0":
         return None
-    rows = [re.sub(r"\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m.*?(\x1b\[(?:0|22)?m|$)", "", row) for row in screen.split("\n")]        # dim: only a hint
-    rows = [re.sub(r"\x1b\[[0-9;]*m", "", row) for row in rows]
+    rows = [strip_dim(row) for row in screen.split("\n")]
     y = int(where.split()[0])
     top = next((n for n in range(min(y, len(rows)) - 1, -1, -1) if rows[n].startswith(RULE)), None)
     end = next((n for n in range(y + 1, len(rows)) if rows[n].startswith(RULE)), None)
