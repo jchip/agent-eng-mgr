@@ -58,8 +58,9 @@ class WaitsForAnswer(Loop):
         self.assertNotIn("ACT", [n[0] for n in got if n[1] == "ada"], got)
 
     def test_save_and_clear_are_still_never_typed_to_it(self):
+        cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg))
         a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
-        self.set("ada", "idle", 130, used=900000, cache_ends=self.now + 60)
+        self.set("ada", "idle", 130, used=900000)
         got = self.round()
         self.assertTrue(any("eng types no save" in n[3] for n in got), got)
         self.assertFalse(any(n[0] == "ACT" and "eng save" in n[3] for n in got), got)

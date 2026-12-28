@@ -17,7 +17,7 @@ Members:
   eng stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
-          [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--look-level L] [--machines M,M]
+          [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO] [--look-level L] [--machines M,M]
           [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
@@ -34,6 +34,7 @@ The lead:
                                   dry: it only says what it would type
 
 WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
+--continues N: this task goes on from task N; eng does not clear the context if this member did N last.
 --side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.
 --hold: stops the task or keeps it back, until --state READY. Its member gets it back first.
 To give it to another: --only.
@@ -45,7 +46,7 @@ from contextlib import contextmanager
 
 import loop, shuffle
 
-VERSION = 5             # of the tables. Change it with them, and add a step to UPGRADE
+VERSION = 6             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
 CREATE TABLE task (
@@ -53,7 +54,7 @@ CREATE TABLE task (
   state TEXT NOT NULL CHECK (state IN ('READY','RUNNING','WAITS','RED','DONE','DROPPED')),
   member TEXT, job TEXT NOT NULL DEFAULT '', done_when TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
   hold TEXT NOT NULL DEFAULT '', needs_look INTEGER NOT NULL DEFAULT 0, side INTEGER NOT NULL DEFAULT 0,
-  minutes INTEGER, not_before REAL, due REAL, changed REAL NOT NULL, look_level TEXT NOT NULL DEFAULT '',
+  minutes INTEGER, not_before REAL, due REAL, changed REAL NOT NULL, look_level TEXT NOT NULL DEFAULT '', continues INTEGER,
   CHECK (state <> 'RUNNING' OR member IS NOT NULL), CHECK (hold = '' OR state = 'WAITS'));
 CREATE TABLE task_after (task INTEGER NOT NULL REFERENCES task, after INTEGER NOT NULL REFERENCES task,
   PRIMARY KEY (task, after));
@@ -80,6 +81,7 @@ UPGRADE = {             # from this version to the next one
         "UPDATE notice SET told = at WHERE mark = 'ACT' AND told IS NULL"],
     3: ["CREATE TABLE old_name (name TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (name, member))"],
     4: ["ALTER TABLE task ADD COLUMN look_level TEXT NOT NULL DEFAULT ''"],
+    5: ["ALTER TABLE task ADD COLUMN continues INTEGER"],
 }
 MACHINE_USE = """(
   machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
@@ -546,6 +548,29 @@ def side_running(db, who):
     return db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND member = ? AND side", (who,)).fetchone()
 
 
+def last_task(db, who):
+    """The id of the last non-side task this member worked on, or None."""
+    row = db.execute(
+        "SELECT log.task FROM log JOIN task ON task.id = log.task "
+        "WHERE log.who = ? AND NOT task.side "
+        "AND (log.act IN ('started', 'answer started') "
+        "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GREEN:%' "
+        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'QUESTION:%') "
+        "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
+    return row[0] if row else None
+
+
+def continues_work(db, t, who):
+    """True when READY task t continues who's earlier work (comes back to its builder, or --continues its last task)."""
+    if t["member"] == who:
+        return True
+    prev = t["continues"]
+    if not prev:
+        return False
+    row = db.execute("SELECT member FROM task WHERE id = ?", (prev,)).fetchone()
+    return bool(row and row["member"] == who and last_task(db, who) == prev)
+
+
 def start(db, cfg, t, who):
     due = time.time() + t["minutes"] * 60 if t["minutes"] else None
     put(db, t["id"], state="RUNNING", member=who, due=due)
@@ -669,7 +694,8 @@ def describe(db, t):
     cfg = team()
     who = {k: ", ".join(called(cfg, w) for w in names(db, no, k)) for k in NAMES}
     rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]),
-            ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Only", who["only"]), ("Never", who["never"]),
+            ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Continues", t["continues"]),
+            ("Only", who["only"]), ("Never", who["never"]),
             ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
             ("Look level", t["look_level"]),
             ("Side task", t["side"] and "it leaves its member free for others"), ("Minutes", t["minutes"]),
@@ -741,12 +767,19 @@ def report(who, no, state, line, file=""):
 
 
 def over_limit(db, cfg, who):
-    """A line when this member's context is over its limit, so eng clears it before the next task. Else None.
+    """A line when this member's context must be cleared before the next task. Else None.
     A member that waits for an answer is never cleared, so it goes on at once."""
-    limit = cfg["members"][who].get("context")
+    m = cfg["members"][who]
+    limit = m.get("context")
     used = (loop.value(db, "states") or {}).get(who, {}).get("used", 0)
-    if limit and used >= limit and not loop.never_type(db, who, "idle"):
+    if loop.never_type(db, who, "idle"):
+        return None
+    if limit and used >= limit:
         return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. eng clears it first, then eng next gives the next task"
+    if not m.get("state") and not m.get("send") and used >= loop.WORTH and not running(db, who):
+        t, _ = pick(db, cfg, who)
+        if t and not continues_work(db, t, who):
+            return f"Your context is {used // 1000}k and task {t['id']} is new work. eng clears it first, then eng next gives the next task"
     return None
 
 
@@ -922,6 +955,10 @@ def change(who, no, opts):
     if opts.get("hold"):
         opts["state"] = "WAITS"
     with data() as db:
+        if opts.get("continues") is not None:
+            get(db, opts["continues"])
+            if no is not None and opts["continues"] == no:
+                raise No(f"task {no} cannot continue itself")
         if no is None:
             t, act = None, "added"
             no = insert(db, **opts)
@@ -1212,6 +1249,7 @@ def parser():
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
         opt("--minutes", type=whole)
+        opt("--continues", type=whole)
         for n in ("--level", "--look-level", "--job", "--done-when", "--hold", "--not-before"):
             opt(n)
         for n in ("--after", "--look-at"):

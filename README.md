@@ -17,13 +17,14 @@ eng run                                       # the loop, in a window of its own
 eng mode live --from lead                     # now it types into the members' windows. The way back: eng mode dry
 
 eng add "Repair the parser" --kind code --needs-look --from lead
+eng add "Part two" --kind code --continues 1 --from lead         # keeps the member's context if task 1 was its last task
 eng next --from ada                           # starts the task
 eng next --task 7 --from ada                  # exactly task 7, if ada may have it now, else an error that says why not
 eng report 1 QUESTION "Keep the old format?" --from ada
 eng answer 1 "Yes, for one release" --from lead
 eng until 1 --file run.log --match "DONE" --by 14:00 --from ada  # wait for plain text in a local log, eng types next when it happens
 eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
-eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context is over its limit
+eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
 eng status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
 eng status --last 5                           # prints the last 5 minutes from rounds.log
@@ -44,6 +45,8 @@ The program eng hands out the tasks of this team's lead.
 A second look has the level of the work it looks at. `eng add ... --needs-look --look-level L` sets another one.
 
 The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
+
+For Claude Code members, `eng` keeps contexts fresh in two ways. When a member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once so the task stays alive without paying for a cold context. Between two unrelated tasks at 100k or more context, `eng` has the member save and clears it before giving the next task. Returning work (after a RED look or an answer) and `--continues N` on `add` or `edit` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
 
 ## More
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
