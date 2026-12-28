@@ -85,13 +85,14 @@ class SendLoop(Case):
         snd = self.script("snd.sh", f"cat >> {hit}; echo started")
         self.set_member("ada", state=self.state_cmd("idle 300000 90.0"), send=[snd], context=100_000)
         with eng.data() as db:
-            loop.value(db, "saved", {"ada": dict(at=self.now, file=self.file)})
+            loop.value(db, "saved", {"ada": dict(at=self.now + 10, file=self.file)})
             loop.value(db, "shuffled", self.now)
         loop.mode("lead", "live")
-        self.round()
-        got = self.round(200)
+        got = self.round() + self.round(200)
         self.assertFalse(os.path.exists(hit))
-        self.assertEqual([n for n in got if n["types"] in (loop.SAVE, loop.CLEAR, loop.RENAME)], [])
+        bad = [n for n in got if n["types"] in (loop.SAVE, loop.CLEAR, loop.RENAME)
+               or any(w in n["text"] for w in (" save ", "/clear", "/rename", "handoff is saved", "its limit is"))]
+        self.assertEqual(bad, [])
 
     def test_dry_mode_logs_would_send_vs_now_for_state_alone(self):
         hit = os.path.join(self.dir, "hit")
