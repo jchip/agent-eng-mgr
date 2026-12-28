@@ -135,8 +135,9 @@ class Checkin(Loop):
         self.assertIn("dora", got[0][3])
 
     def test_p1_waiting_result_flushes_at_10_min(self):
-        a = self.add(priority=2); b = self.add(priority=1, after=[a])
+        a = self.add(priority=2); b = self.add(priority=1, after=[a], only=["ben"])
         self.gets("ada", a); self.done("ada", a, "DONE", "ready for p1")
+        self.assertEqual(self.task(b)["state"], "READY")
         self.advance_past_lead_quiet()
         self.assertEqual(self.round(), [])                                      # < 10 min old
         got = self.round(loop.P1_WAIT)
@@ -193,6 +194,91 @@ class Checkin(Loop):
         self.assertLessEqual(len(lines), 15, lines)
         self.assertIn("self:", got[0][3])
         self.assertIn("1", got[0][3])
+
+    def test_bug1_wait_does_not_steal_reports_from_running_loop_batch(self):
+        # Running loop (beat fresh, mode != off): wait() must not insert raw reports into notice.
+        a = self.add(priority=2); self.gets("ada", a)
+        self.round()                                                            # sets fresh beat
+        self.done("ada", a, "DONE", "finished a")
+        # Simulate one poll of wait(): must not steal report 1 into notice
+        b = self.add(priority=2); self.gets("ben", b)
+        with mock.patch("time.sleep", side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                loop.wait("lead")
+        with eng.data() as db:
+            raw = eng.col(db, "SELECT key FROM notice WHERE key LIKE 'report %'")
+        self.assertEqual(raw, [], f"wait() stole reports from batch: {raw}")
+        # Next round collects DONE into batch (does not flush immediately)
+        self.assertEqual(self.round(60), [])
+        with eng.data() as db:
+            batch = loop.value(db, "batch") or []
+        self.assertTrue(any("finished a" in item["text"] for item in batch), batch)
+        # QUESTION arrives; wait() does not steal it either; one_round() flushes both together
+        eng.report("ben", b, "QUESTION", "need decision?")
+        with mock.patch("time.sleep", side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                loop.wait("lead")
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("decide:", got[0][3])
+        self.assertIn("need decision?", got[0][3])
+        self.assertIn("know:", got[0][3])
+        self.assertIn("finished a", got[0][3])
+
+    def test_bug2_collected_item_does_not_flush_already_reported_free_member(self):
+        # Once free cleo was reported, a single LATER item 60s later must not flush a new check-in.
+        a = self.add(level="high"); self.gets("ada", a)
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT)
+        got1 = self.round()
+        self.assertEqual(len(got1), 1, got1)
+        self.done("ada", a, "GREEN", "checkpoint 1")
+        got2 = self.round(60)
+        self.assertEqual(got2, [], f"collected item broke batching: {got2}")
+
+    def test_bug3_truncated_checkin_items_are_in_loop_log(self):
+        for i in range(18):
+            t = self.add(f"task {i}", level="medium")
+            self.gets("ben", t); self.done("ben", t, "DONE", f"finished item {i}")
+            self.round()
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("in loop.log", got[0][3])
+        lg = self.log()
+        for i in range(18):
+            self.assertIn(f"finished item {i}", lg)
+
+    def test_small1_p1_waits_ignores_already_running_p1_task(self):
+        a = self.add(priority=2); b = self.add(priority=1, after=[a])
+        self.gets("ada", a); self.done("ada", a, "DONE", "ready for p1")
+        self.assertEqual(self.task(b)["state"], "RUNNING")                      # P1 task b is already RUNNING
+        self.advance_past_lead_quiet()
+        self.assertEqual(self.round(), [])
+        # At P1_WAIT (10 min), must NOT flush early because b is already RUNNING
+        self.assertEqual(self.round(loop.P1_WAIT + 10), [])
+
+    def test_small2_coming_free_soon_checks_open_deps_before_not_before(self):
+        a = self.add(level="high", minutes=60); self.gets("ada", a)             # due in 60 min (not soon)
+        b = self.add(level="low", after=[a])
+        with eng.data() as db:
+            eng.put(db, b, not_before=self.now + 600)                           # opens in 10 min, but dep a is 60 min away
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cleo", got[0][3])
+
+    def test_small3_free_claude_member_past_tell_in_shell_reports_real_reason(self):
+        self.add(level="high")                                                  # cleo is low only
+        self.advance_past_lead_quiet()
+        self.set("cleo", "shell", loop.FREE_WAIT + 60)                          # >= TELL (5 min) and >= FREE_WAIT (10 min)
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cleo", got[0][3])
+        self.assertIn("level", got[0][3])
+        self.assertNotIn("(shell,", got[0][3])
 
 
 if __name__ == "__main__":

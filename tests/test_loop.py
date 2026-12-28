@@ -230,6 +230,7 @@ class Wait(Loop):
         return new
 
     def test_only_what_was_shown_is_told(self):
+        loop.mode("lead", "off")
         for n in range(20):
             a = self.add(); self.gets("ada", a); self.done("ada", a, "RED", f"fault number {n}")
         seen = []
@@ -240,7 +241,7 @@ class Wait(Loop):
         self.assertEqual(seen, [str(n) for n in range(20)])
 
     def test_what_nobody_saw_comes_again(self):
-        a = self.add(); self.gets("ada", a); self.done("ada", a, "RED")
+        a = self.add(priority=1); self.gets("ada", a); self.done("ada", a, "RED"); self.round()
         self.assertEqual(len(loop.wait("lead")), 1); self.assertEqual(len(self.waits("lead")), 1); self.assertEqual(self.slept, 0)
 
     def test_now_brings_the_rest_along_and_each_once(self):
@@ -250,7 +251,9 @@ class Wait(Loop):
         self.assertIn("nothing in 1 hours", self.waits("lead", hours=1)[0]["text"])
 
     def test_a_question_from_before_needs_no_loop(self):
-        self.beats = False; a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
+        self.beats = False
+        with eng.data() as db: db.execute("DELETE FROM loop WHERE name = 'beat'")
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
         new = self.waits("lead"); self.assertEqual((self.slept, len(new), new[0]["mark"], new[0]["task"]), (0, 1, "NOW", a))
         self.assertIn("A or B?", new[0]["text"])
         with open(os.path.join(self.team, "loop.log")) as f: self.assertIn("A or B?", f.read())
@@ -258,6 +261,7 @@ class Wait(Loop):
         self.assertIn("nothing in", self.waits("lead", hours=1)[0]["text"])
 
     def test_what_came_before_comes_at_once_the_rest_after_half_an_hour(self):
+        loop.mode("lead", "off")
         a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN", "part one")
         self.assertIn("part one", self.waits("lead")[0]["text"]); self.assertEqual(self.slept, 0)
         beat, sent = self.beat, []

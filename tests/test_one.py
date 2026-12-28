@@ -22,7 +22,9 @@ class One(Case):
         with eng.data() as db: return float(loop.value(db, "beat") or 0)
 
     def test_a_new_wait_takes_over_and_the_old_one_takes_nothing(self):
-        with eng.data() as db: loop.value(db, "beat", time.time())
+        with eng.data() as db:
+            loop.value(db, "beat", time.time())
+            loop.value(db, "mode", "off")
         def waiter():
             with eng.data() as db: return loop.value(db, "waiter")
         old = self.start("wait", "--from", "lead"); self.until(waiter); first = waiter()

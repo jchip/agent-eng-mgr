@@ -97,10 +97,13 @@ def last_step(file):
         f.seek(max(0, f.seek(0, 2) - (4 << 20)))
         lines = f.read().split(b"\n")
     out, asked_found, events = {}, False, []
+    cutoff = time.time() - SPIN_WINDOW
     for text in reversed(lines):
         try:
             r = json.loads(text)
             at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
+            if "used" in out and asked_found and at < cutoff - SPIN_TURN:
+                break
             if r.get("isSidechain") or r.get("isMeta"):
                 continue
             if (r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)
@@ -131,15 +134,16 @@ def last_step(file):
         out["used"] = sum(u.get(k) or 0 for k in kinds)
         out["cache_ends"] = at + (300 if short else 3600)
     if events:
-        cutoff = time.time() - SPIN_WINDOW
-        turns, last_ask = [], None
+        turns, last_ask, last_ans = [], None, None
         for at, kind in reversed(events):
             if kind == "ask":
-                last_ask = at
+                if last_ask is not None and last_ans is not None and last_ans >= cutoff:
+                    turns.append(last_ans - last_ask)
+                last_ask, last_ans = at, None
             elif kind == "ans" and last_ask is not None:
-                if at >= cutoff:
-                    turns.append(at - last_ask)
-                last_ask = None
+                last_ans = at
+        if last_ask is not None and last_ans is not None and last_ans >= cutoff:
+            turns.append(last_ans - last_ask)
         short_turns = sum(1 for d in turns if 0 <= d < SPIN_TURN)
         out["short_turns"] = short_turns
         out["all_short"] = bool(turns) and all(0 <= d < SPIN_TURN for d in turns)
@@ -368,19 +372,23 @@ def of_jams(db, cfg, states, seat, now):
             msg = f"mostly waits ({sum(h)}/{WAIT_ROUNDS} rounds) on task {mine['id']}"
             if lock:
                 msg += f", in queue at {os.path.basename(lock)}"
-                combined_locks.add(lock)
             if m.get("waits_ok"):
                 key = f"waits_ok {who} {mine['id']} {int(now // 3600)}"
-                if key != value(db, "jam_log_waits"):
-                    value(db, "jam_log_waits", key)
+                prev_waits = value(db, "jam_log_waits")
+                waits_logged = dict(prev_waits) if isinstance(prev_waits, dict) else {}
+                if waits_logged.get(who) != key:
+                    waits_logged[who] = key
+                    value(db, "jam_log_waits", waits_logged)
                     log(now, f"WAITS ok: {eng.called(cfg, who)} {msg}")
             else:
+                if lock:
+                    combined_locks.add(lock)
                 out.append(notice("LATER", f"mostly_waits {who} {mine['id']} {int(now // 3600)}",
                                   who, mine["id"], msg, "lead"))
             # Offer a fitting READY side task (without machine conflict) to a mostly-waiting member
             side = eng.pick(db, cfg, who, side_only=True)[0]
             if side and s["state"] in ("idle", "shell"):
-                allow_shell = s["state"] == "shell" and not m.get("state")
+                allow_shell = s["state"] == "shell"
                 if not never_type(db, who, s["state"], allow_shell=allow_shell):
                     if not m.get("state") or m.get("send"):
                         out.append(notice("ACT", f"side {who} {side['id']} {int(now // 3600)}",
@@ -409,8 +417,11 @@ def of_jams(db, cfg, states, seat, now):
             summary = f"queue at {os.path.basename(q['lock'])}: {len(q['pids'])} waiting, longest {mins(q['longest'])}, load {load:.1f} of {cores} cores"
             if load >= cores / 2:
                 key = f"queue_ok {q['lock']} {int(now // 3600)}"
-                if key != value(db, "jam_log_queue"):
-                    value(db, "jam_log_queue", key)
+                prev_q = value(db, "jam_log_queue")
+                q_logged = dict(prev_q) if isinstance(prev_q, dict) else {}
+                if q_logged.get(q["lock"]) != key:
+                    q_logged[q["lock"]] = key
+                    value(db, "jam_log_queue", q_logged)
                     log(now, f"QUEUE ok: {summary}")
             else:
                 out.append(notice("LATER", f"queue {q['lock']} {int(now // 3600)}", None, None,
@@ -426,11 +437,15 @@ def coming_free_soon(db, cfg, who, now):
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
         if eng.misfit(db, cfg, t, who) is not None:
             continue
-        if t["not_before"] and now < t["not_before"] <= now + UNBLOCK_SOON:
-            return f"task {t['id']} opens at {eng.hm(t['not_before'])}"
+        if t["not_before"] and t["not_before"] > now + UNBLOCK_SOON:
+            continue
         deps = [eng.get(db, n) for n in eng.col(db, "SELECT after FROM needs WHERE task = ?", t["id"])]
         open_deps = [d for d in deps if d["state"] != "DONE"]
-        if open_deps and all(d["state"] == "RUNNING" and d["due"] and now < d["due"] <= now + UNBLOCK_SOON for d in open_deps):
+        if open_deps and not all(d["state"] == "RUNNING" and d["due"] and now < d["due"] <= now + UNBLOCK_SOON for d in open_deps):
+            continue
+        if t["not_before"] and now < t["not_before"] <= now + UNBLOCK_SOON:
+            return f"task {t['id']} opens at {eng.hm(t['not_before'])}"
+        if open_deps:
             first = min(open_deps, key=lambda d: d["due"])
             return f"task {first['id']} due in {mins(first['due'] - now)}"
     look_level = cfg["kinds"]["look"]["level"]
@@ -467,7 +482,7 @@ def free_members_info(db, cfg, states, now):
             if waits["hold"]:
                 continue
             reason = f"waits for task {waits['id']}"
-        elif s["state"] == "shell":
+        elif s["state"] == "shell" and not allow_shell:
             reason = "shell"
         elif not why:
             reason = "no READY tasks"
@@ -528,6 +543,7 @@ def collect_batch(db, notices, now):
         seen.add(n["key"])
         batch.append(dict(at=now, mark=n["mark"], key=n["key"], member=n["member"],
                           task=n["task"], text=n["text"], helper=n["helper"]))
+        log(now, line_of(n))
         changed = True
     if changed:
         value(db, "batch", batch)
@@ -545,7 +561,7 @@ def decide_notify(db, cfg, states, now):
     p1_waits = []
     for b in collected:
         if b["task"] and b["text"].startswith(("DONE:", "RED:")):
-            p1 = eng.col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND priority = 1 AND {eng.OPEN}",
+            p1 = eng.col(db, "SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND priority = 1 AND state IN ('READY','WAITS','RED')",
                          b["task"])
             if p1:
                 p1_waits.append((b, p1, now - b["at"]))
@@ -556,7 +572,7 @@ def decide_notify(db, cfg, states, now):
     snapshot = dict(at=now, free=cur_free, ready=cur_ready, done=cur_done)
     prev_free = last.get("free", {})
     changed = (not last or set(cur_free) != set(prev_free) or cur_ready != last.get("ready")
-               or cur_done != last.get("done") or bool(collected)
+               or cur_done != last.get("done")
                or any(idle >= 2 * max(prev_free.get(w, 0), FREE_WAIT) for w, idle in cur_free.items()))
     ages = [now - b["at"] for b in batch] + [f["idle"] for f in free_list]
     oldest = max(ages) if ages else 0
@@ -788,21 +804,22 @@ def one_round():
         acts_found = collect_batch(db, found, now)
         out, decision = checkin(db, cfg, states, now)
         keep(db, acts_found + ([out] if out else []), now)
-        log_round(db, cfg, states, acts_found, decision, out, now)
         value(db, "beat", now)
-    acts = {}
+    acts_by_member = {}
     for n in acts_found:
         if n["types"]:
-            acts.setdefault(n["member"], n)             # only the first one for each member: save, clear, then next
-    send_jobs, claimed = [], set()
-    for who, n in acts.items():
+            acts_by_member.setdefault(n["member"], []).append(n)
+    typed_acts, send_jobs, claimed = [], [], set()
+    for who, cands in acts_by_member.items():
         m = cfg["members"].get(who, {})
-        if m.get("send") and n["types"] == NEXT:
+        for n in cands:
+            if not (m.get("send") and n["types"] == NEXT):
+                break
             if n["task"] and n["task"] in claimed:
                 continue
             with eng.data() as db:
                 if value(db, "mode") != "live":
-                    return
+                    break
                 cur = eng.team()
                 if who in cur["members"] and not cur["members"][who].get("out"):
                     job, notices = prepare_send(db, cur, states[who], n["key"])
@@ -811,27 +828,41 @@ def one_round():
                         if n["task"]:
                             claimed.add(n["task"])
                         send_jobs.append(job)
+                        break
+            if not n["key"].startswith("remind "):
+                break
     threads = []
     for job in send_jobs:
-        t = threading.Thread(target=run_send, args=(job, now))
+        t = threading.Thread(target=run_send, args=(job, now, typed_acts))
         t.start()
         threads.append(t)
     try:
-        for who, n in acts.items():
+        for who, cands in acts_by_member.items():
             m = cfg["members"].get(who, {})
-            if m.get("send") and n["types"] == NEXT:
-                continue
             if restarted and not m.get("state"):
                 continue
-            with eng.data() as db:                      # it holds the lock while it types: after a switch nothing comes
-                if value(db, "mode") != "live":
-                    return
-                cur = eng.team()                        # as it is now: eng out waits for the same lock
-                if who in cur["members"] and not cur["members"][who].get("out"):
+            for n in cands:
+                if m.get("send") and n["types"] == NEXT:
+                    continue
+                with eng.data() as db:                      # it holds the lock while it types: after a switch nothing comes
+                    if value(db, "mode") != "live":
+                        break
+                    cur = eng.team()                        # as it is now: eng out waits for the same lock
+                    if who not in cur["members"] or cur["members"][who].get("out"):
+                        break
+                    was_typed = eng.col(db, "SELECT typed FROM notice WHERE key = ?", n["key"])[0]
                     keep(db, act(db, cur, seat, states[who], n["key"]), now)
+                    now_typed = eng.col(db, "SELECT typed FROM notice WHERE key = ?", n["key"])[0]
+                if not was_typed and now_typed:
+                    typed_acts.append(n)
+                    break
+                if not n["key"].startswith("remind "):
+                    break
     finally:
         for t in threads:
             t.join()
+    with eng.data() as db:
+        log_round(db, cfg, states, typed_acts, decision, out, now)
 
 
 # --- sending via a member's send command
@@ -852,13 +883,16 @@ def prepare_send(db, cfg, s, key):
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
     answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
                        n["task"])[0] if n["task"] else 0
+    returned = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
+                       n["task"])[0] if n["task"] else 0
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
-                     who, what, n["task"], max(cleared, answered))[0]
+                     who, what, n["task"], max(cleared, answered, returned))[0]
     if before:
         return trouble(f"not sent again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
-    if never_type(db, who, s["state"]):
+    allow_shell = s["state"] == "shell" and n["key"].startswith("side ")
+    if never_type(db, who, s["state"], allow_shell=allow_shell):
         return None, []
     if n["key"].startswith("remind ") or (not n["key"].startswith("side ") and eng.running(db, who)):
         return None, []
@@ -899,7 +933,7 @@ def invoke_send(cmd, text, timeout=None):
     return False, msg or f"send exited {p.returncode}"
 
 
-def run_send(job, now):
+def run_send(job, now, typed_acts=None):
     """Runs one prepared send outside the DB lock, then records its outcome."""
     ok, detail = invoke_send(job["cmd"], job["text"])
     n = dict(job["notice"])
@@ -908,6 +942,8 @@ def run_send(job, now):
             n["typed"] = time.time()
             db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
             db.execute("COMMIT")
+            if typed_acts is not None:
+                typed_acts.append(n)
             try:
                 log(n["typed"], line_of(n))
             except OSError:
@@ -934,8 +970,10 @@ def act(db, cfg, seat, s, key):
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
     answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
                        n["task"])[0] if n["task"] else 0
+    returned = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
+                       n["task"])[0] if n["task"] else 0
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
-                     who, what, n["task"], max(cleared, answered))[0]
+                     who, what, n["task"], max(cleared, answered, returned))[0]
     if before and what != RENAME:                       # each apply renames once
         return trouble(f"not typed again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
@@ -1093,13 +1131,14 @@ def wait(who, hours=10, every=5):
         with eng.data() as db:
             if value(db, "waiter") != ME:
                 raise eng.No("another eng wait of this team has taken over")
-            keep(db, of_reports(db, cfg), now)
+            beat = value(db, "beat") or 0
+            if not (beat and abs(now - beat) <= DEAD and value(db, "mode") != "off"):
+                keep(db, of_reports(db, cfg), now)
             mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
             new = [dict(r) for r in db.execute(
                 f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', mark = 'ACT', id")]
             if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
                 return new
-            beat = value(db, "beat") or 0
         tick = time.monotonic()
         if first and now - beat > DEAD:                 # a loop that starts now gets a moment
             moved = tick - DEAD + EVERY + 10
