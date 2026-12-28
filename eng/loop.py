@@ -1,9 +1,9 @@
-"""The loop of eng: looks at every member once a minute, and says what it would do and what the lead must know.
-Dry: it types into no window. It only writes to the database and to loop.log in the team's folder."""
-import fcntl, glob, json, os, subprocess, time
+"""The loop of eng: looks at every member once a minute, reminds it, has it cleared, and tells the lead what it must know.
+Dry, as it starts: it types into no window and only says what it would type. Live: it types, and only what line() makes."""
+import fcntl, glob, json, os, re, subprocess, time
 from datetime import datetime
 
-import eng
+import eng, window
 
 EVERY = 60                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
@@ -12,14 +12,22 @@ LATER = 1800                    # what can wait is told after so long
 DEAD = 180                      # no good round for so long: the loop doesn't run
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
 QUOTA = 5                       # percent
-NEXT, CLEAR = '"Run: eng next"', "/clear after a handoff"        # all that it would ever type
+TRIES = 3                       # the same line to a member that does nothing with eng in between
+NEXT, SAVE, CLEAR = "next", "save", "clear"
+
+
+def line(what, who):
+    """All that is ever typed. A member may know nothing any more, so the command is whole."""
+    if what == CLEAR:
+        return "/clear"
+    return "Run: " + eng.command(what, who)
 
 
 # --- the state of a member: {state, since, used, left, wrote, quota}. since is None when the source doesn't know it
-def look(m):
+def look(m, seat):
     if m.get("state"):
         return asked(m["state"])
-    return claude(m["pane"]) if m.get("pane") else None
+    return claude(m["pane"], seat) if m.get("pane") else None
 
 
 def asked(command):
@@ -32,48 +40,54 @@ def asked(command):
         return dict(state="unreadable", since=None, used=0)
 
 
-def claude(pane):
-    """A Claude Code session, found by its tmux pane."""
+def claude(pane, seat):
+    """The Claude Code session whose program runs in this pane. One that it started itself is further from the pane."""
     found = []
     for file in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
         try:
             with open(file, encoding="utf-8") as f:
                 s = json.load(f)
-            if (s["tmux"] or "").endswith("." + pane):
-                os.kill(s["pid"], 0)            # only asks if it lives
-                found.append(s)
+            at, steps = seat(s["pid"])
+            if at == pane:
+                found.append((-steps, s.get("statusUpdatedAt", 0), s["sessionId"], s))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     if not found:
         return dict(state="gone", since=None, used=0)
-    s = max(found, key=lambda s: s.get("statusUpdatedAt", 0))
+    s = max(found, key=lambda f: f[:3])[3]
     since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
-    out = dict(state=s.get("status", "unknown"), since=since, used=0)
+    out = dict(state=s.get("status", "unknown"), since=since, used=0, session=s["sessionId"])
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         out.update(last_step(file), wrote=os.path.getmtime(file))
     return out
 
 
 def last_step(file):
-    """The context and the end of the cache after the last answer of the model."""
+    """The context and the end of the cache after the last answer of the model, and when somebody last asked it something.
+    Only the end of the file is read. If nobody asked in it, its first time counts: it was before that."""
     with open(file, "rb") as f:
         f.seek(max(0, f.seek(0, 2) - (4 << 20)))
         lines = f.read().split(b"\n")
-    for line in reversed(lines):
-        if b'"usage"' not in line:
-            continue
+    out = {}
+    for text in reversed(lines):
         try:
-            r = json.loads(line)
-            u = r["message"]["usage"]
-            if r["type"] != "assistant" or r.get("isSidechain") or r["message"].get("model") == "<synthetic>":
-                continue
+            r = json.loads(text)
             at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
-        except (ValueError, KeyError, TypeError):
+            if r.get("isSidechain") or r.get("isMeta"):
+                continue
+            said = r["message"]
+            if r["type"] == "user" and not any(p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
+                return {**out, "asked": at}
+            out["asked"] = at
+            if r["type"] != "assistant" or "used" in out or said.get("model") == "<synthetic>":
+                continue
+            u = said["usage"]
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
         short = (u.get("cache_creation") or {}).get("ephemeral_5m_input_tokens")
-        used = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        return dict(used=used, cache_ends=at + (300 if short else 3600))
-    return {}
+        out["used"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        out["cache_ends"] = at + (300 if short else 3600)
+    return out
 
 
 # --- the rules
@@ -84,8 +98,8 @@ def judge(db, cfg, states, now):
     """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
     out = of_reports(db, cfg)
 
-    def tell(mark, key, member, task, text):
-        out.append(notice(mark, key, member, task, text, "" if mark == "ACT" else "lead"))
+    def tell(mark, key, member, task, text, types=None):
+        out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
     for who, s in states.items():
         if not cfg["members"][who].get("out"):
@@ -93,8 +107,8 @@ def judge(db, cfg, states, now):
     return out
 
 
-def notice(mark, key, member, task, text, helper):
-    return dict(mark=mark, key=key, member=member, task=task, text=text, helper=helper)
+def notice(mark, key, member, task, text, helper, types=None):
+    return dict(mark=mark, key=key, member=member, task=task, text=text, helper=helper, types=types)
 
 
 def of_reports(db, cfg):
@@ -129,38 +143,40 @@ def of_time(db, now, tell):
 
 def of_member(db, cfg, who, s, now, tell):
     idle, state, used = now - s["since"], s["state"], s["used"]
-    episode = f"{who} {int(s['since'])}"
+    episode = f"{who} {int(s['since'])} {s.get('session', '')}"         # a clear changes only the session
     if state not in ("idle", "shell", "busy"):          # shell: idle, but a command of its own runs in the background
         if idle >= REMIND:
             tell("NOW", f"{state} {episode}", who, None,
                  f"{state} for {mins(idle)}. Look at its window, a question may be open")
         return
-    if state == "busy" and now - s.get("wrote", now) >= STUCK:
-        tell("NOW", f"stuck {who} {int(s['wrote'])}", who, None,
-             f"busy, but nothing written for {mins(now - s['wrote'])}")
+    quiet = now - max(s.get("wrote", now), value(db, "awake") or 0)
+    if state == "busy" and quiet >= STUCK:
+        tell("NOW", f"stuck {who} {int(s['wrote'])}", who, None, f"busy, but nothing written for {mins(quiet)}")
     if s.get("quota") is not None and s["quota"] < QUOTA:
         tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
     if state != "idle":
         return
     limit, ends = cfg["members"][who].get("context"), s.get("cache_ends", 0) - now
-    if used >= WORTH and 0 < ends <= CACHE_ENDS:
-        why = f"its cache ends in {mins(ends)} with {used // 1000}k context"
-        tell("ACT", f"clear {episode}", who, None, f"{CLEAR}: {why}")
+    saved = (value(db, "saved") or {}).get(who)
+    if saved and saved["at"] > s.get("asked", now):         # it saved, and nobody asked it anything since
+        tell("ACT", f"clear {episode}", who, None, f"its handoff is saved: {saved['file']}", CLEAR)
+    elif used >= WORTH and 0 < ends <= CACHE_ENDS:
+        tell("ACT", f"save {episode}", who, None, f"its cache ends in {mins(ends)} with {used // 1000}k context", SAVE)
     elif limit and used >= limit and idle >= REMIND:
-        tell("ACT", f"clear {episode}", who, None,
-             f"{CLEAR}: idle with {used // 1000}k context, its limit is {limit // 1000}k")
+        tell("ACT", f"save {episode}", who, None,
+             f"idle with {used // 1000}k context, its limit is {limit // 1000}k", SAVE)
     mine = eng.running(db, who)
     if mine:
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
         if idle >= REMIND:
-            tell("ACT", f"remind {episode} {mine['id']}", who, mine["id"], f"{NEXT}: idle for {mins(idle)} with a task")
+            tell("ACT", f"remind {episode} {mine['id']}", who, mine["id"], f"idle for {mins(idle)} with a task", NEXT)
         if idle >= TELL:
             tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
     elif idle >= REMIND:
         t, why = eng.pick(db, cfg, who)
         if t:
-            tell("ACT", f"next {episode} {t['id']}", who, t["id"], f"{NEXT}: idle for {mins(idle)}, this task fits")
+            tell("ACT", f"next {episode} {t['id']}", who, t["id"], f"idle for {mins(idle)}, this task fits", NEXT)
         else:
             can = ", ".join(cfg["members"][who]["levels"])
             tell("NOW", f"no work {episode}", who, None,
@@ -169,8 +185,10 @@ def of_member(db, cfg, who, s, now, tell):
 
 def line_of(n):
     task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
-    mark = n["mark"].replace("ACT", "WOULD type to")
-    return " ".join(x for x in (mark, n["member"], task, n["text"], helper) if x)
+    if n["types"]:
+        text = f"\"{line(n['types'], n['member'])}\": {n['text']}"
+        return " ".join(x for x in ("TYPED to" if n.get("typed") else "WOULD type to", n["member"], task, text) if x)
+    return " ".join(x for x in (n["mark"], n["member"], task, n["text"], helper) if x)
 
 
 def log(at, text):
@@ -188,11 +206,12 @@ def value(db, name, new=None):
 
 
 def keep(db, notices, now):
-    """Keeps and logs those that are new."""
-    add = """INSERT OR IGNORE INTO notice (at, mark, key, member, task, text, helper)
-             VALUES (:at, :mark, :key, :member, :task, :text, :helper)"""
+    """Keeps and logs those that are new. What a live loop types is logged when it is typed."""
+    add = """INSERT OR IGNORE INTO notice (at, mark, key, member, task, text, helper, types)
+             VALUES (:at, :mark, :key, :member, :task, :text, :helper, :types)"""
+    live = value(db, "mode") == "live"
     for n in notices:
-        if db.execute(add, {"at": now, **n}).rowcount:
+        if db.execute(add, {"at": now, **n}).rowcount and not (live and n["types"]):
             log(now, line_of(n))
 
 
@@ -201,17 +220,81 @@ def one_round():
     with eng.data() as db:
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
-    states = {who: s for who, m in cfg["members"].items() if (s := look(m))}       # slow, so outside of the lock
+    seat = window.seats(cfg)
+    states = {who: s for who, m in cfg["members"].items() if (s := look(m, seat))}      # slow, so outside of the lock
     now = time.time()
     with eng.data() as db:
+        if not 0 <= now - (value(db, "beat") or now) <= DEAD:       # the computer slept, or the clock was set
+            value(db, "awake", now)
         before = value(db, "states") or {}
         for who, s in states.items():
             if s["since"] is None:
                 old = before.get(who, {})
                 s["since"] = old["since"] if old.get("state") == s["state"] else now
         value(db, "states", states)
-        keep(db, judge(db, cfg, states, now), now)
+        found = judge(db, cfg, states, now)
+        keep(db, found, now)
         value(db, "beat", now)
+    acts = {}
+    for n in found:
+        if n["types"]:
+            acts.setdefault(n["member"], n)             # only the first one for each member: save, clear, then next
+    for who, n in acts.items():
+        with eng.data() as db:                          # it holds the lock while it types: after a switch nothing comes
+            if value(db, "mode") != "live":
+                return
+            keep(db, act(db, cfg, seat, states[who], n["key"]), now)
+
+
+# --- typing
+def act(db, cfg, seat, s, key):
+    """Types what this notice says, once. Returns what the lead must know about it: a list of notices."""
+    n, now = dict(db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()), time.time()
+    who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
+
+    def trouble(why, key=key):
+        text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
+        return [notice("NOW", f"not typed {key}", who, n["task"], text, "lead")]
+    if n["typed"]:
+        return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else []
+    if m.get("state"):
+        return trouble("eng types only to Claude Code")
+    last = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE who = ?", who)[0]
+    if eng.col(db, "SELECT count(*) FROM notice WHERE member = ? AND types = ? AND typed > ?", who, what, last)[0] >= TRIES:
+        return trouble(f"typed {TRIES} times, and it did nothing with eng since", f"{who} {what} {last}")
+    again = look(m, seat)
+    if [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")] or again["since"] != s["since"]:
+        return []                                       # it does something now
+    why = window.type_line(cfg, m["pane"], line(what, who))
+    if why:
+        return trouble(f"can't type: {why}") if now - n["at"] >= TELL else []
+    n["typed"] = time.time()
+    db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
+    if what == CLEAR:
+        file = value(db, "saved")[who]["file"]
+        eng.message(db, who, f"Your context was cleared. Read your handoff first: {file}")
+    log(n["typed"], line_of(n))
+    return []
+
+
+def save(who, file):
+    """A member's handoff. When its turn ends, the loop clears it."""
+    cfg = eng.team()
+    if who not in cfg["members"]:
+        raise eng.No(f"{who} is not a member in team.json")
+    if not file:
+        return ("Write a handoff for yourself, for example " + os.path.join(eng.folder(), f"handoff-{who}.md") + "\n"
+                "Your task, what is done, what comes next, what runs, and all that you must not forget.\n"
+                f"Then, as the last act of your turn: {eng.command('save', who)} --file FILE\n"
+                "Your context is cleared after that. eng next then names the file")
+    _, file = eng.checked("-", file)
+    if time.time() - os.path.getmtime(file) > LATER:
+        raise eng.No(f"this file is older than {mins(LATER)}. Write down where you are now")
+    with eng.data() as db:
+        mine = eng.running(db, who)
+        value(db, "saved", {**(value(db, "saved") or {}), who: dict(at=time.time(), file=file)})
+        eng.note(db, who, mine and mine["id"], f"saved: {file}")
+    return "saved. End your turn now. If anybody asks you something before the clear, save again"
 
 
 def run(rounds=None, every=EVERY):
@@ -238,11 +321,23 @@ def run(rounds=None, every=EVERY):
 
 
 def mode(who, new):
-    eng.lead_only(eng.team(), who, "switch the loop")
+    cfg, more = eng.team(), ""
+    eng.lead_only(cfg, who, "switch the loop")
+    if new == "live":
+        if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
+            raise eng.No("eng types the paths of itself and of the team's folder: they can have only letters, digits and ._-/")
+        seat = window.seats(cfg)
+        sits = {w: look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
+                if m.get("pane") and not m.get("state") and not m.get("out")}
+        more = f". It types to {', '.join(w for w in sits if sits[w]) or 'nobody'}"
+        lost = [w for w in sits if not sits[w]]
+        more += f". Not found: {', '.join(lost)}" if lost else ""
+        more += ". The way back: eng mode dry"
     with eng.data() as db:
         value(db, "mode", new)
+        db.execute("UPDATE notice SET told = ? WHERE types IS NOT NULL AND told IS NULL", (time.time(),))
         eng.note(db, who, None, f"loop: {new}")
-    return f"the loop is {new}"
+    return f"the loop is {new}{more}"
 
 
 # --- the lead waits
@@ -252,21 +347,29 @@ def wait(who, hours=10, every=5):
     A dry loop types nothing, so the lead gets that too."""
     cfg = eng.team()
     eng.lead_only(cfg, who, "wait")                     # what is told once isn't told again
-    began = now = time.time()
-    first = True
-    problem = dict(mark="NOW", member=None, task=None, helper="lead",
+    now, first = time.time(), True
+    began = moved = time.monotonic()                    # this clock stands still in sleep, and nobody sets it
+    seen = None
+    problem = dict(mark="NOW", member=None, task=None, helper="lead", types=None,
                    text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
     while True:
         with eng.data() as db:
             keep(db, of_reports(db, cfg), now)
-            new = [dict(r) for r in db.execute("SELECT * FROM notice WHERE told IS NULL ORDER BY mark = 'LATER', id")]
+            mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
+            new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', id")]
             if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
                 return new
             beat = value(db, "beat") or 0
-        if now - max(beat, began - DEAD + 10 * every) > DEAD:       # a loop that starts now gets a moment
+        tick = time.monotonic()
+        if first and now - beat > DEAD:                 # a loop that starts now gets a moment
+            moved = tick - DEAD + EVERY + 10
+        elif beat != seen:
+            moved = tick
+        seen = beat
+        if tick - moved > DEAD:
             return [problem]
-        if now >= began + hours * 3600:
-            return [dict(mark="LATER", member=None, task=None, text=f"nothing in {hours} hours", helper="")]
+        if tick >= began + hours * 3600:
+            return [dict(mark="LATER", member=None, task=None, text=f"nothing in {hours} hours", helper="", types=None)]
         time.sleep(every)
         now, first = time.time(), False
 
@@ -290,6 +393,6 @@ def short(notices):
 def dead(db):
     """A line for all when the loop had rounds and has none now."""
     beat = value(db, "beat")
-    if not beat or value(db, "mode") == "off" or time.time() - beat <= DEAD:
+    if not beat or value(db, "mode") == "off" or abs(time.time() - beat) <= DEAD:
         return []
-    return [f"WARNING: no round of the loop for {mins(time.time() - beat)}. The lead starts it: eng run"]
+    return [f"WARNING: no round of the loop for {mins(abs(time.time() - beat))}. The lead starts it: eng run"]

@@ -11,8 +11,8 @@ MIN = 60
 class Loop(Case):
     def setUp(self):
         super().setUp()
-        self.now, self.states = time.time(), {}
-        for what, new in ((("loop.look",), lambda m: self.states.get(m["pane"])), (("time.time",), lambda: self.now)):
+        self.now, self.states, self.jumped = time.time(), {}, 0
+        for what, new in ((("loop.look",), lambda m, seat: self.states.get(m["pane"])), (("time.time",), lambda: self.now), (("time.monotonic",), lambda: self.now - self.jumped)):
             p = mock.patch(*what, new); p.start(); self.addCleanup(p.stop)
 
     def set(self, who, state="idle", ago=0, **more):
@@ -26,7 +26,7 @@ class Loop(Case):
             last = eng.col(db, "SELECT coalesce(max(id), 0) FROM notice")[0]
         loop.one_round()
         with eng.data() as db:
-            return [(n["mark"], n["member"], n["task"], n["text"]) for n in db.execute("SELECT * FROM notice WHERE id > ? ORDER BY id", (last,))]
+            return [(n["mark"], n["member"], n["task"], (f"Run: eng {n['types']}: " if n["types"] else "") + n["text"]) for n in db.execute("SELECT * FROM notice WHERE id > ? ORDER BY id", (last,))]
 
     def one(self, got, mark, who, task, text):
         self.assertEqual(len(got), 1, got)
@@ -46,7 +46,7 @@ class Rules(Loop):
         self.one(self.round(120), "NOW", "ada", a, "idle for 5 min with a task")
         self.assertEqual(self.round(3600), [])
         self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", a, "Run: eng next")      # idle again, so again
-        self.assertIn(f"WOULD type to ada task {a}: \"Run: eng next\"", self.log())
+        self.assertIn(f"WOULD type to ada task {a}: \"{loop.line('next', 'ada')}\": idle for", self.log())
 
     def test_busy_or_with_a_running_command_is_left_alone(self):
         a = self.add(); self.gets("ada", a)
@@ -80,6 +80,12 @@ class Rules(Loop):
         self.set("ada", "busy", 9999, wrote=self.now - 1490); self.assertEqual(self.round(), [])
         self.one(self.round(20), "NOW", "ada", None, "nothing written for 25 min"); self.assertEqual(self.round(60), [])
 
+    def test_no_alarm_after_a_sleep(self):
+        self.set("ada", "busy", 60, wrote=self.now); self.assertEqual(self.round(), [])
+        self.assertEqual(self.round(7200), []); self.assertEqual(self.round(60), [])        # it slept for two hours too
+        for _ in range(24): self.assertEqual(self.round(59), [])
+        self.one(self.round(59), "NOW", "ada", None, "nothing written for 25 min")
+
     def test_reports(self):
         a = self.add(kind="code"); self.gets("ada", a)
         for state, mark, helper in (("GREEN", "LATER", "Opus"), ("QUESTION", "NOW", "lead"), ("RED", "NOW", "Opus"), ("DONE", "LATER", "Opus")):
@@ -109,7 +115,7 @@ class Rules(Loop):
     def test_clear(self):
         hold = lambda **k: self.set("ada", "idle", 60, **k)
         hold(used=100_000, cache_ends=self.now + 610); self.assertEqual(self.round(), [])
-        self.one(self.round(20), "ACT", "ada", None, "/clear after a handoff: its cache ends in 10 min with 100k"); self.assertEqual(self.round(5), [])
+        self.one(self.round(20), "ACT", "ada", None, "Run: eng save: its cache ends in 10 min with 100k"); self.assertEqual(self.round(5), [])
         hold(used=99_000, cache_ends=self.now + 100); self.assertEqual(self.round(), [])            # not worth it
         hold(used=200_000, cache_ends=self.now - 1); self.assertEqual(self.round(), [])             # too late
         cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); self.add()
@@ -195,7 +201,7 @@ class Wait(Loop):
 
     def test_a_dry_loop_tells_the_lead_what_it_would_type(self):
         self.add(); self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", 1, "fits")
-        text = loop.short(self.waits("lead"))[0]; self.assertEqual(self.slept, 0); self.assertRegex(text, '^WOULD type to ada task 1: "Run: eng next"')
+        text = loop.short(self.waits("lead"))[0]; self.assertEqual(self.slept, 0); self.assertRegex(text, '^WOULD type to ada task 1: "Run: python3 .* next --dir .* --from ada"')
         self.assertIn("nothing in", self.waits("lead", hours=1)[0]["text"])
 
     def test_a_dead_loop(self):
@@ -203,11 +209,23 @@ class Wait(Loop):
         self.assertIn("the loop doesn't run", self.waits("lead")[0]["text"]); self.assertTrue(30 <= self.slept <= 190)
         self.now += 9999; self.slept = 0; self.waits("lead"); self.assertGreaterEqual(self.slept, 30)     # it may just be starting
 
+    def test_the_computer_slept_or_the_clock_was_set(self):
+        for jump in (7200, -3600):
+            n, beat = [], self.beat
+            def beats():
+                n.append(1)
+                if len(n) == 3: self.now += jump; self.jumped += jump           # the loop's next round comes a minute later
+                if len(n) % 12 == 0: beat()
+            self.beat = beats; self.assertIn("nothing in 1 hours", self.waits("lead", hours=1)[0]["text"]); self.beat = beat; beat()
+        self.beats = False; self.slept = 0; self.now -= 3600; self.jumped -= 3600
+        self.assertIn("the loop doesn't run", self.waits("lead")[0]["text"]); self.assertLessEqual(self.slept, 200)
+        self.assertIn("no round of the loop for 57 min", eng.screen(eng.status()))
+
     def test_only_the_lead(self): self.no("only lead", loop.wait, "ada")
 
     def test_ten_lines(self):
         for n in (1, 9, 10, 40):
-            text = loop.short([dict(mark="NOW", member="ada", task=i, text="x" * 700 + "?", helper="lead") for i in range(n)])[0].split("\n")
+            text = loop.short([loop.notice("NOW", "", "ada", i, "x" * 700 + "?", "lead") for i in range(n)])[0].split("\n")
             self.assertLessEqual(len(text), 10); self.assertIn("loop.log", text[-1]); self.assertIn("x" * 700 + "?", text[0])
         self.assertIn("and 32 more", text[-2])
 
@@ -220,37 +238,39 @@ class Wait(Loop):
 
 
 class Sources(Case):
+    def seat(self, pid): return self.at.get(pid, (None, 0))
+
     def session(self, pid, pane="%7", **more):
         for d in ("sessions", "projects/x"): os.makedirs(os.path.join(self.dir, ".claude", d), exist_ok=True)
         with open(os.path.join(self.dir, ".claude/sessions", f"{pid}.json"), "w") as f:
-            json.dump({"pid": pid, "sessionId": f"s{pid}", "tmux": f"0:@3.{pane}", "status": "idle", "statusUpdatedAt": 5000, **more}, f)
+            self.at[pid] = (pane, 1); json.dump({"pid": pid, "sessionId": f"s{pid}", "status": "idle", "statusUpdatedAt": 5000, **more}, f)
 
     def setUp(self):
         super().setUp()
-        p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop); self.at = {}
 
     def test_claude(self):
         gone = subprocess.Popen(["true"]); gone.wait()
-        self.session(gone.pid, statusUpdatedAt=9000); self.assertEqual(loop.claude("%7")["state"], "gone")
+        self.session(gone.pid, statusUpdatedAt=9000); del self.at[gone.pid]; self.assertEqual(loop.claude("%7", self.seat)["state"], "gone")
         self.session(os.getpid()); self.session(os.getppid(), pane="%17", status="busy", statusUpdatedAt=9000)
-        self.assertEqual({k: loop.claude("%7")[k] for k in ("state", "since", "used")}, dict(state="idle", since=5, used=0))
+        self.assertEqual({k: loop.claude("%7", self.seat)[k] for k in ("state", "since", "used")}, dict(state="idle", since=5, used=0))
         step = lambda used, **k: json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00.000Z", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": used, "cache_creation": {}}}, **k})
         with open(os.path.join(self.dir, f".claude/projects/x/s{os.getpid()}.jsonl"), "w") as f:
             f.write("\n".join([step(5), step(1000), step(7, isSidechain=True), '{"usage": 3}', '{"usage"', ""]))
-        got = loop.claude("%7"); self.assertEqual((got["used"], got["cache_ends"]), (1001, 1767225600 + 3600)); self.assertAlmostEqual(got["wrote"], time.time(), delta=60)
+        got = loop.claude("%7", self.seat); self.assertEqual((got["used"], got["cache_ends"]), (1001, 1767225600 + 3600)); self.assertAlmostEqual(got["wrote"], time.time(), delta=60)
 
     def test_an_odd_session_file_hides_nobody(self):
-        self.session(os.getpid()); self.session(os.getppid(), pane="%8", tmux=None); self.session(1, pane="%9")
+        self.session(os.getpid()); self.session(os.getppid(), pane="%8", statusUpdatedAt="x"); self.session(1, pane="%9")
         with open(os.path.join(self.dir, ".claude/sessions/2.json"), "w") as f: f.write("[1]")
-        self.assertEqual(loop.claude("%7")["state"], "idle")
+        self.assertEqual(loop.claude("%7", self.seat)["state"], "idle")
 
     def test_a_status_command(self):
-        say = lambda s: loop.look({"state": [sys.executable, "-c", f"print({s!r})"], "pane": "%7"})
+        say = lambda s: loop.look({"state": [sys.executable, "-c", f"print({s!r})"], "pane": "%7"}, None)
         self.assertEqual(say("busy 1200 45.5"), dict(state="busy", since=None, used=1200, quota=45.5))
         self.assertEqual(say("idle ? ?"), dict(state="idle", since=None, used=0, quota=None))
         for bad in ("", "idle", "idle x y"): self.assertEqual(say(bad)["state"], "unreadable")
-        self.assertEqual(loop.look({"state": ["/no/such/program"]})["state"], "unreadable")
-        self.assertIsNone(loop.look({"group": "red"}))              # nothing to look at
+        self.assertEqual(loop.look({"state": ["/no/such/program"]}, None)["state"], "unreadable")
+        self.assertIsNone(loop.look({"group": "red"}, None))              # nothing to look at
 
 
 class Program(Case):

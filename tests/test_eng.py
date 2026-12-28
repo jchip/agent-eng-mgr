@@ -10,6 +10,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
+        os.environ["TMUX_TMPDIR"] = self.dir            # never the tmux server that people use
         self.team = self.new_team("one")
         self.file = os.path.join(self.dir, "r.md")
         with open(self.file, "w") as f:

@@ -6,6 +6,7 @@ Members:
   eng report TASK GREEN|DONE|RED|QUESTION "LINE" [--file F]
         GREEN: a part is good, the task goes on. DONE and RED need the file.
         DONE and QUESTION answer with your next task.
+  eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng status [--json]    eng show TASK
@@ -19,7 +20,8 @@ The lead:
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
   eng run                         the loop, once per team, in a window of its own. One round a minute
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
-  eng mode off|dry                switches the loop. dry: it only writes to loop.log what it would do
+  eng mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
+                                  dry: it only says what it would type
 
 WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
 --side: a long watch that leaves its member free for other tasks.
@@ -28,12 +30,12 @@ To give it to another: --only.
 
 --from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
 .temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
-import argparse, json, os, sqlite3, subprocess, sys, time
+import argparse, json, os, re, shlex, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
 import loop
 
-VERSION = 2             # of the tables. Change it with them, and add a step to UPGRADE
+VERSION = 3             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
 CREATE TABLE task (
@@ -59,10 +61,12 @@ CREATE TABLE message (id INTEGER PRIMARY KEY, member TEXT NOT NULL, text TEXT NO
 CREATE TABLE loop (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL NOT NULL,
   mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
-  member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL);
+  member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL, types TEXT, typed REAL);
 """
 UPGRADE = {             # from this version to the next one
     1: ["CREATE TABLE message (id INTEGER PRIMARY KEY, member TEXT NOT NULL, text TEXT NOT NULL)"],
+    2: ["ALTER TABLE notice ADD COLUMN types TEXT", "ALTER TABLE notice ADD COLUMN typed REAL",
+        "UPDATE notice SET told = at WHERE mark = 'ACT' AND told IS NULL"],
 }
 MACHINE_USE = """(
   machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
@@ -150,7 +154,7 @@ def faults(cfg):
                {"machines": dict, "limits": dict, "machines_db": str})
     meta = {}
     if "meta" in c:
-        meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict})
+        meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "tmux": str})
     for place, value in (("meta.lead", meta.get("lead", ["-"])), ("levels", c.get("levels", ["-"]))):
         words(place, value)
         if not value:
@@ -169,6 +173,8 @@ def faults(cfg):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
     may = {"pane": str, "first": bool, "out": str, "state": list, "context": int}
     for name, m in each("members", c.get("members", {}), {"group": str, "levels": list}, may).items():
+        if not re.fullmatch(r"[\w.-]+", name):              # it is typed into windows
+            out.append(f"members.{name}: a name can have only letters, digits and ._-")
         words(f"members.{name}.levels", m.get("levels", []), levels)
         words(f"members.{name}.state", m.get("state", []))
         if m.get("group") in c["members"]:
@@ -494,9 +500,13 @@ def give(db, cfg, who):
             return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
         start(db, cfg, t, who)
     out += ["YOUR TASK", describe(db, get(db, t["id"]))]
-    out.append(f"Report: python3 {os.path.abspath(__file__)} report {t['id']} DONE \"<one line>\" --file <report file>"
-               f" --dir {folder()} --from {who}")
+    out.append(f"Report: {command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>")
     return "\n".join(out)
+
+
+def command(name, who):
+    """A command that works in any folder and window."""
+    return f"python3 {shlex.quote(os.path.abspath(__file__))} {name} --dir {shlex.quote(folder())} --from {who}"
 
 
 def describe(db, t):
@@ -849,27 +859,28 @@ def parser():
     p = argparse.ArgumentParser(prog="eng", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def command(name, *places):
+    def add(name, *places):
         c = sub.add_parser(name)
         for place in places:
             c.add_argument(place, **({"type": whole} if place == "task" else {}))
         c.add_argument("--from", dest="who")
         c.add_argument("--dir")
         return c
-    command("next")
-    command("show", "task")
-    command("init")
-    command("take", "machine", "task", "until")
-    command("report", "task", "state", "line").add_argument("--file", default="")
-    command("answer", "task", "line").add_argument("--file", default="")
-    command("free", "machine").add_argument("--force", action="store_true")
-    command("config").add_argument("file", nargs="?")
-    command("run").add_argument("--rounds", type=int)
-    command("mode").add_argument("mode", choices=("off", "dry"))
+    add("next")
+    add("show", "task")
+    add("init")
+    add("take", "machine", "task", "until")
+    add("report", "task", "state", "line").add_argument("--file", default="")
+    add("answer", "task", "line").add_argument("--file", default="")
+    add("save").add_argument("--file", default="")
+    add("free", "machine").add_argument("--force", action="store_true")
+    add("config").add_argument("file", nargs="?")
+    add("run").add_argument("--rounds", type=int)
+    add("mode").add_argument("mode", choices=("live", "dry", "off"))
     for c in ("status", "wait"):
-        command(c).add_argument("--json", action="store_true")
-    edit = command("edit", "task")
-    for c, new in ((command("add", "title"), True), (edit, False)):
+        add(c).add_argument("--json", action="store_true")
+    edit = add("edit", "task")
+    for c, new in ((add("add", "title"), True), (edit, False)):
         def opt(name, **k): c.add_argument(name, default=argparse.SUPPRESS, **k)
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
@@ -915,6 +926,8 @@ def do(cmd, who, a):
         return take(who, a["machine"], a["task"], a["until"])
     if cmd == "free":
         return free(who, a["machine"], a["force"])
+    if cmd == "save":
+        return loop.save(who, a["file"])
     if cmd == "mode":
         return loop.mode(who, a["mode"])
     if cmd == "wait":
