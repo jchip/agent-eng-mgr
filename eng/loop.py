@@ -1,6 +1,6 @@
 """The loop of eng: looks at every member once a minute, reminds it, has it cleared, tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
-import fcntl, glob, json, os, re, signal, subprocess, threading, time, uuid
+import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
 from datetime import datetime
 
 import eng, window
@@ -20,6 +20,9 @@ CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so 
 QUOTA = 5                       # percent
 SEND_TIMEOUT = 30               # seconds to wait for a member's send command
 CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
+QUEUE_WAIT = 300                # a lockf process without a child waits for so long
+WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
+SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in 15 min with large context
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
@@ -92,7 +95,7 @@ def last_step(file):
     with open(file, "rb") as f:
         f.seek(max(0, f.seek(0, 2) - (4 << 20)))
         lines = f.read().split(b"\n")
-    out, asked_found = {}, False
+    out, asked_found, events = {}, False, []
     for text in reversed(lines):
         try:
             r = json.loads(text)
@@ -101,22 +104,23 @@ def last_step(file):
                 continue
             if (r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)
                     and r["attachment"].get("type") == "queued_command"):
+                events.append((at, "ask"))
                 if not asked_found:
                     out["asked"], asked_found = at, True
-                if "used" in out:
-                    return out
                 continue
             said = r["message"]
             if r["type"] == "user" and not any(
                     p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
+                events.append((at, "ask"))
                 if not asked_found:
                     out["asked"], asked_found = at, True
-                if "used" in out:
-                    return out
                 continue
             if not asked_found:
                 out["asked"] = at
-            if r["type"] != "assistant" or "used" in out or said.get("model") == "<synthetic>":
+            if r["type"] != "assistant" or said.get("model") == "<synthetic>":
+                continue
+            events.append((at, "ans"))
+            if "used" in out:
                 continue
             u = said["usage"]
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -125,8 +129,19 @@ def last_step(file):
         kinds = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
         out["used"] = sum(u.get(k) or 0 for k in kinds)
         out["cache_ends"] = at + (300 if short else 3600)
-        if asked_found:
-            return out
+    if events:
+        cutoff = time.time() - SPIN_WINDOW
+        turns, last_ask = [], None
+        for at, kind in reversed(events):
+            if kind == "ask":
+                last_ask = at
+            elif kind == "ans" and last_ask is not None:
+                if at >= cutoff:
+                    turns.append(at - last_ask)
+                last_ask = None
+        short_turns = sum(1 for d in turns if 0 <= d < SPIN_TURN)
+        out["short_turns"] = short_turns
+        out["all_short"] = bool(turns) and all(0 <= d < SPIN_TURN for d in turns)
     return out
 
 
@@ -273,6 +288,122 @@ def of_member(db, cfg, who, s, now, tell):
         t, _ = eng.pick(db, cfg, who)
         if t:
             types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
+
+
+# --- jam detection: lockf queues, mostly-waiting members, short-turn spinning
+def ps_secs(text):
+    d, _, rest = text.rpartition("-")
+    parts = [int(x) for x in rest.split(":")]
+    return int(d or 0) * 86400 + sum(x * 60 ** i for i, x in enumerate(reversed(parts)))
+
+
+def find_queues(cfg, min_age=QUEUE_WAIT):
+    """lockf processes without a child of their own that match cfg['queues'] and waited >= min_age seconds."""
+    patterns = [os.path.expanduser(p) for p in cfg.get("queues", [])]
+    if not patterns:
+        return []
+    try:
+        raw = subprocess.run(["ps", "-axo", "pid=,ppid=,etime=,command="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    rows = [line.split(None, 3) for line in raw.splitlines() if len(line.split(None, 3)) == 4]
+    parents = {r[1] for r in rows}
+    by_lock = {}
+    for pid, _, age, cmd in rows:
+        if pid in parents:
+            continue
+        tokens = cmd.split()
+        if not tokens or os.path.basename(tokens[0]) != "lockf":
+            continue
+        lock = next((tok for tok in tokens[1:] if not tok.startswith("-")
+                     and any(fnmatch.fnmatch(tok, pat) for pat in patterns)), None)
+        if not lock:
+            continue
+        try:
+            secs = ps_secs(age)
+        except ValueError:
+            continue
+        if secs < min_age:
+            continue
+        entry = by_lock.setdefault(lock, dict(lock=lock, pids=[], longest=0))
+        entry["pids"].append(int(pid))
+        entry["longest"] = max(entry["longest"], secs)
+    return list(by_lock.values())
+
+
+def of_jams(db, cfg, states, seat, now):
+    """Detects lockf queues, mostly-waiting members, and short-turn spinning. Returns LATER notices for the batch."""
+    out = []
+    queues = find_queues(cfg)
+    active_locks = {q["lock"] for q in queues}
+    # Drop stale queue items from pending batch if their queue is gone
+    batch = list(value(db, "batch") or [])
+    trimmed = [b for b in batch if not b["key"].startswith("queue ") or b["key"].split(" ", 2)[1] in active_locks]
+    if len(trimmed) != len(batch):
+        value(db, "batch", trimmed)
+    pane_lock = {}
+    if queues and seat:
+        for q in queues:
+            for pid in q["pids"]:
+                at, _ = seat(pid)
+                if at:
+                    pane_lock[at] = q["lock"]
+    # b. Member that mostly waits (16 of last 20 rounds not busy while having a running task)
+    hist = dict(value(db, "wait_hist") or {})
+    combined_locks = set()
+    for who, s in states.items():
+        m = cfg["members"][who]
+        if m.get("out"):
+            continue
+        mine = eng.running(db, who)
+        h = (hist.get(who) or []) + [1 if (mine and s["state"] != "busy") else 0]
+        h = h[-WAIT_ROUNDS:]
+        hist[who] = h
+        if mine and len(h) == WAIT_ROUNDS and sum(h) >= WAIT_MOSTLY:
+            lock = pane_lock.get(m.get("pane"))
+            msg = f"mostly waits ({sum(h)}/{WAIT_ROUNDS} rounds) on task {mine['id']}"
+            if lock:
+                msg += f", in queue at {os.path.basename(lock)}"
+                combined_locks.add(lock)
+            if m.get("waits_ok"):
+                key = f"waits_ok {who} {mine['id']} {int(now // 3600)}"
+                if key != value(db, "jam_log_waits"):
+                    value(db, "jam_log_waits", key)
+                    log(now, f"WAITS ok: {eng.called(cfg, who)} {msg}")
+            else:
+                out.append(notice("LATER", f"mostly_waits {who} {mine['id']} {int(now // 3600)}",
+                                  who, mine["id"], msg, "lead"))
+        # d. Short-turn spinning with large context
+        if s.get("used", 0) >= WORTH and s.get("short_turns", 0) > SPIN_TURNS and s.get("all_short"):
+            out.append(notice("LATER", f"spin {who} {int(now // 3600)}", who, mine and mine["id"],
+                              f"{s['short_turns']} short turns (<{SPIN_TURN}s) in {mins(SPIN_WINDOW)} with {s['used'] // 1000}k context",
+                              "lead"))
+    value(db, "wait_hist", hist)
+    if combined_locks:
+        batch = [b for b in (value(db, "batch") or [])
+                 if not (b["key"].startswith("queue ") and b["key"].split(" ", 2)[1] in combined_locks)]
+        value(db, "batch", batch)
+    # a. Lockf queues
+    if queues:
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            load = 0.0
+        cores = os.cpu_count() or 1
+        for q in queues:
+            if q["lock"] in combined_locks:
+                continue
+            summary = f"queue at {os.path.basename(q['lock'])}: {len(q['pids'])} waiting, longest {mins(q['longest'])}, load {load:.1f} of {cores} cores"
+            if load >= cores / 2:
+                key = f"queue_ok {q['lock']} {int(now // 3600)}"
+                if key != value(db, "jam_log_queue"):
+                    value(db, "jam_log_queue", key)
+                    log(now, f"QUEUE ok: {summary}")
+            else:
+                out.append(notice("LATER", f"queue {q['lock']} {int(now // 3600)}", None, None,
+                                  f"{summary}; low load, can open a second lane", "lead"))
+    return out
 
 
 # --- consolidated check-in for the lead
@@ -582,7 +713,7 @@ def one_round():
         value(db, "states", states)
         want = value(db, "tmux")
         restarted = bool(want and srv and srv != want)
-        found = judge(db, cfg, states, now)
+        found = judge(db, cfg, states, now) + of_jams(db, cfg, states, seat, now)
         if restarted:
             found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
                                 "tmux restarted, panes may have changed. Confirm them: eng config or eng team apply", "lead"))

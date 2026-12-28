@@ -158,7 +158,8 @@ def faults(cfg):
             check(f"{place}[{n}]", w, str, known)
 
     c = fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
-               {"machines": dict, "limits": dict, "machines_db": str})
+               {"machines": dict, "limits": dict, "machines_db": str, "queues": list})
+    words("queues", c.get("queues", []))
     meta = {}
     if "meta" in c:
         meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "tmux": str})
@@ -179,7 +180,7 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "context": int, "window": int}
+    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "context": int, "window": int, "waits_ok": bool}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
             if not plain.fullmatch(text):
