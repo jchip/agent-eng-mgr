@@ -246,6 +246,12 @@ def of_member(db, cfg, who, s, now, tell):
         if mine and min(idle, now - mine["changed"]) >= STUCK:
             tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
                  f"a command of its own runs for {mins(idle)}, and it does nothing else")
+        if not mine and idle >= TELL:                   # a shell that was left over hides a free member
+            t = eng.pick(db, cfg, who)[0]
+            if t:
+                tell("NOW", f"shell free {episode}", who, t["id"],
+                     f"no task for {mins(idle)}, a command of its own still runs, and this task fits. "
+                     "eng types nothing: look at its window")
         return
     if mine:
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
