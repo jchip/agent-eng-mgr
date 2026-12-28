@@ -62,9 +62,19 @@ class Rules(Loop):
     def test_a_leftover_shell_hides_no_ready_task(self):
         self.set("ada", "shell", 290); self.assertEqual(self.round(200), [])            # nothing is READY, under FREE_WAIT
         a = self.add(); self.set("ada", "shell", 290); self.assertEqual(self.round(), [])
-        self.one(self.round(20), "NOW", None, None, "no task for 5 min")
+        self.one(self.round(20), "ACT", "ada", a, "Run: eng next")
+        self.assertIn(f"WOULD type to ada task {a}: \"{loop.line('next', 'ada')}\"", self.log())
         self.assertEqual(self.round(300), [])                                           # once
-        self.assertNotIn("WOULD", self.log())
+        # /clear and save are still never typed while a shell runs
+        self.set("ada", "shell", 400, used=900000, cache_ends=self.now + 60)
+        got = self.round()
+        self.assertTrue(any("eng types no save: a command of its own still runs" in n[3] for n in got), got)
+        # a WAITS task still blocks typing next in shell
+        self.gets("ben", a); eng.report("ben", a, "QUESTION", "?"); b = self.add()
+        self.set("ben", "shell", 400)
+        got = self.round()
+        self.assertTrue(any(f"task {a} waits for the lead's answer" in n[3] for n in got), got)
+        self.assertFalse(any(n[0] == "ACT" and n[1] == "ben" for n in got), got)
 
     def test_nothing_is_typed_to_a_member_that_waits(self):
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000, cache_ends=self.now + 60)

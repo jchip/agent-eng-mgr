@@ -480,6 +480,19 @@ class Rules(Windows):
         self.assertEqual(self.got(), [self.line("next")])
         self.assertNotIn("yes", self.got()[0]); self.assertNotIn("/clear", self.got()[0])
 
+    def test_free_shell_member_gets_next_line_in_live_mode(self):
+        a = self.add(); self.live()
+        real = loop.claude
+        def as_shell(pane, seat):
+            s = real(pane, seat)
+            return {**s, "state": "shell"} if s.get("state") == "idle" else s
+        with mock.patch("loop.claude", as_shell):
+            self.round(290)
+        self.assertEqual(self.got(), [])
+        with mock.patch("loop.claude", as_shell):
+            self.round(20)
+        self.assertEqual(self.got(), [self.line("next")])
+
 
 if __name__ == "__main__":
     unittest.main()

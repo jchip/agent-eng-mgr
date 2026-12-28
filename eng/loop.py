@@ -199,9 +199,9 @@ def of_time(db, now, tell):
         tell(mark, f"machine {u['machine']} {t['id']} {t['state']} {until} {mark}", t["member"], t["id"], text)
 
 
-def never_type(db, who, state):
+def never_type(db, who, state, allow_shell=False):
     """Why nothing may be typed to this member now, or None."""
-    if state == "shell":
+    if state == "shell" and not allow_shell:
         return "a command of its own still runs"
     waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
                        (who,)).fetchone()
@@ -240,18 +240,19 @@ def of_member(db, cfg, who, s, now, tell):
     m = cfg["members"][who]
     never = never_type(db, who, state)
 
-    def types(what, key, task, text):
+    def types(what, key, task, text, allow_shell=False):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
-        if not never:
+        why_no = never_type(db, who, state, allow_shell=allow_shell) if allow_shell else never
+        if not why_no:
             if m.get("state") and (what != NEXT or not m.get("send")):
                 tell("NOW", f"not typed {key}", who, task,
                      f"eng types only to Claude Code. It should get \"{line(what, who)}\": {text}")
             else:
                 tell("ACT", key, who, task, text, what)
         elif what in (NEXT, RENAME):
-            tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {never}")
+            tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {why_no}")
         else:
-            tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {never}")
+            tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {why_no}")
     if not m.get("state"):
         limit, ends = m.get("context"), s.get("cache_ends", 0) - now
         saved = (value(db, "saved") or {}).get(who)
@@ -270,12 +271,11 @@ def of_member(db, cfg, who, s, now, tell):
         if mine and min(idle, now - mine["changed"]) >= STUCK:
             tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
                  f"a command of its own runs for {mins(idle)}, and it does nothing else")
-        if not mine and idle >= TELL:                   # a shell that was left over hides a free member
+        if not mine and idle >= TELL and not m.get("state"):    # a Claude Code member with only a leftover shell counts as free
             t = eng.pick(db, cfg, who)[0]
             if t:
-                tell("NOW", f"shell free {episode}", who, t["id"],
-                     f"no task for {mins(idle)}, a command of its own still runs, and this task fits. "
-                     "eng types nothing: look at its window")
+                types(NEXT, f"next {episode} {t['id']}", t["id"],
+                      f"no task for {mins(idle)}, a command of its own runs, this task fits", allow_shell=True)
         return
     if mine:
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
@@ -440,7 +440,8 @@ def free_members_info(db, cfg, states, now):
         if m.get("out") or s["state"] not in ("idle", "shell") or eng.running(db, who):
             continue
         t, why = eng.pick(db, cfg, who)
-        if t and not never_type(db, who, s["state"]):
+        allow_shell = s["state"] == "shell" and not m.get("state") and now - s["since"] >= TELL
+        if t and not never_type(db, who, s["state"], allow_shell=allow_shell):
             continue
         soon = coming_free_soon(db, cfg, who, now)
         if soon:
@@ -872,8 +873,11 @@ def act(db, cfg, seat, s, key):
     srv, want = window.server(cfg), value(db, "tmux")
     if not srv or srv != want:
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
+    free_shell = (what == NEXT and n["key"].startswith("next ") and s.get("state") == "shell"
+                  and not eng.running(db, who) and now - s["since"] >= TELL)
     again = look(m, window.seats(cfg))
-    if (not again.get("session") or [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")]
+    want_state = "shell" if free_shell else "idle"
+    if (not again.get("session") or [again.get(k) for k in ("state", "session")] != [want_state, s.get("session")]
             or again["since"] != s["since"]):
         return []                                       # it does something now
     others = ({o["name"] for i, o in cfg["members"].items() if i != who}
@@ -881,7 +885,7 @@ def act(db, cfg, seat, s, key):
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if never_type(db, who, again["state"]):
+    if never_type(db, who, again["state"], allow_shell=free_shell):
         return []
     if what == CLEAR and not may_clear((value(db, "saved") or {}).get(who), again, now):
         return []
