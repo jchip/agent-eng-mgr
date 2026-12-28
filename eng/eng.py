@@ -31,7 +31,7 @@ To give it to another: --only.
 import argparse, json, os, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
-VERSION = 1             # of the tables. Change it with them
+VERSION = 2             # of the tables. Change it with them
 PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
 CREATE TABLE task (
@@ -53,6 +53,7 @@ CREATE TABLE worked_on (task INTEGER NOT NULL REFERENCES task, member TEXT NOT N
 CREATE TABLE report (id INTEGER PRIMARY KEY, at REAL NOT NULL, task INTEGER NOT NULL REFERENCES task,
   state TEXT NOT NULL, member TEXT NOT NULL, line TEXT NOT NULL, file TEXT NOT NULL);
 CREATE TABLE log (id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, task INTEGER, act TEXT NOT NULL);
+CREATE TABLE message (id INTEGER PRIMARY KEY, member TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE loop (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL NOT NULL,
   mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
@@ -193,8 +194,9 @@ def missed(db, old, cfg):
     for t in db.execute(f"SELECT * FROM task WHERE {OPEN}").fetchall():
         need("kinds", t["kind"], cfg["kinds"], f"task {t['id']} is of this kind")
         need("levels", t["level"], cfg["levels"], f"task {t['id']} has it")
-        if t["state"] == "RUNNING":
-            need("members", t["member"], cfg["members"], f"task {t['id']} runs with it")
+        if t["member"]:
+            need("members", t["member"], cfg["members"],
+                 f"task {t['id']} is its task. To give it away: eng edit --only")
         for m in col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]):
             need("machines", m, cfg.get("machines", {}), f"task {t['id']} uses it")
         for who in col(db, "SELECT DISTINCT who FROM task_who WHERE task = ?", t["id"]):
@@ -308,7 +310,10 @@ def note(db, who, task, act):
     db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)", (time.time(), who, task, act))
 
 
-def hm(at): return time.strftime("%H:%M", time.localtime(at)) if at else ""
+def hm(at):
+    """HH:MM, with the day when it isn't today."""
+    today = at and time.localtime(at)[:3] == time.localtime()[:3]
+    return time.strftime("%H:%M" if today else "%m-%d %H:%M", time.localtime(at)) if at else ""
 
 
 def get(db, no):
@@ -459,10 +464,26 @@ def start(db, cfg, t, who):
     note(db, who, t["id"], "started")
 
 
+def messages(db, who):
+    """What this member has to hear, once."""
+    new = col(db, "SELECT text FROM message WHERE member = ? ORDER BY id", who)
+    db.execute("DELETE FROM message WHERE member = ?", (who,))
+    return new
+
+
+def message(db, who, text):
+    db.execute("INSERT INTO message (member, text) VALUES (?,?)", (who, text))
+
+
+def stopped(t): return f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with it"
+
+
 def give(db, cfg, who):
     """The task this member has, or the best one that fits, which starts. The answer to print."""
-    stopped = db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,)).fetchall()
-    out = [f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with it" for t in stopped]
+    out = messages(db, who)
+    out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
+    out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
+            db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND side AND member = ? ORDER BY id", (who,))]
     t = running(db, who)
     if not t:
         t, why = pick(db, cfg, who)
@@ -534,12 +555,16 @@ def report(who, no, state, line, file=""):
         store(db, no, state, who, line, file)
         out = [f"stored: task {no} {state}"]
         ended = t["state"] in ("DONE", "DROPPED")
+        more = who in cfg["members"] and (state == "DONE" or (state == "QUESTION" and not ended))
         if ended:                                   # an addition, or the same report again
             out[0] += f". It stays {t['state']}"
+        elif t["hold"]:                             # only the lead ends a stop
+            if state != "GREEN":
+                put(db, no, note=line)
+            out += [] if more else [stopped(t)]
         elif state != "GREEN":
             out += settle(db, cfg, t, state, line, file)
-        if who in cfg["members"] and (state == "DONE" or (state == "QUESTION" and not ended)):
-            out.append(give(db, cfg, who))
+        out += [give(db, cfg, who)] if more else messages(db, who)
     return "\n".join(out)
 
 
@@ -547,15 +572,16 @@ def settle(db, cfg, t, state, line, file):
     """What DONE, RED and QUESTION change. Lines for the member."""
     no, out = t["id"], []
     new = "RED" if t["state"] == "RED" and state == "QUESTION" else REPORTS[state]
-    put(db, no, state=new, note=line, due=None, hold=t["hold"] if new == "WAITS" else "")
+    put(db, no, state=new, note=line, due=None)
     if state == "DONE":
         db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
         looks = db.execute("SELECT * FROM task JOIN task_looks_at ON task = id WHERE other = ? AND state <> 'DROPPED'",
                            (no,)).fetchall()
         for look in looks:
             if look["state"] in ("RED", "DONE"):    # it judged an older state of the work
-                put(db, look["id"], state="READY", note=f"task {no} is done again: {line} ({file})")
-                out.append(f"Task {look['id']}, the second look, goes to {look['member']} again")
+                again = still(cfg, look["member"])
+                put(db, look["id"], state="READY", member=again, note=f"task {no} is done again: {line} ({file})")
+                out.append(f"Task {look['id']}, the second look, goes to {again or 'anybody'} again")
         if t["needs_look"] and not looks:
             kind = cfg["kinds"]["look"]
             new = insert(db, title=f"Second look at task {no}: {t['title']}", kind="look", priority=t["priority"],
@@ -571,10 +597,14 @@ def settle(db, cfg, t, state, line, file):
         for n in col(db, "SELECT other FROM task_looks_at WHERE task = ?", no):
             work = get(db, n)
             if work["state"] == "DONE":
-                put(db, n, state="READY", note=f"look {no} is RED: {line} ({file})")
-                note(db, "eng", n, f"back to {work['member']}: look {no} is RED")
-                out.append(f"Task {n} goes back to {work['member']}")
+                back = still(cfg, work["member"])
+                put(db, n, state="READY", member=back, note=f"look {no} is RED: {line} ({file})")
+                note(db, "eng", n, f"back to {back or 'anybody'}: look {no} is RED")
+                out.append(f"Task {n} goes back to {back or 'anybody'}")
     return out
+
+
+def still(cfg, who): return who if who in cfg["members"] else None
 
 
 def take(who, machine, no, until):
@@ -602,6 +632,9 @@ def free(who, machine, force=False):
         if not mine and not force:
             raise No(f"{machine} belongs to task {no}")
         db.execute("DELETE FROM machine_use WHERE machine = ?", (machine,))
+        owner = isinstance(no, int) and get(db, no)["member"]
+        if owner and owner != who:
+            message(db, owner, f"{machine} was taken from you by {who}, task {no}. Don't use it")
         note(db, who, no if isinstance(no, int) else None, f"freed {machine} of task {no}")
     return f"{machine} is free"
 
@@ -618,7 +651,8 @@ def answer(who, no, text, file=""):
             raise No(f"nobody waits for an answer to task {no}: it is {t['state']}")
         store(db, no, "ANSWER", who, text, file)
         put(db, no, state="READY", note="")
-        if (t["side"] or not running(db, t["member"])) and not blocked(db, cfg, get(db, no)):
+        away = cfg["members"][t["member"]].get("out")
+        if not away and (t["side"] or not running(db, t["member"])) and not blocked(db, cfg, get(db, no)):
             start(db, cfg, t, t["member"])
             return f"stored. Task {no} runs again with {t['member']}"
         return f"stored. Task {no} comes first at {t['member']}'s next: eng next"
@@ -654,18 +688,29 @@ def change(who, no, opts):
             t, act = get(db, no), "edited: " + ", ".join([*opts, *links, *people])
             if "state" in opts:
                 new_state(db, who, t, opts)
+            if people.get("look_by"):
+                for n in col(db, "SELECT task FROM task_looks_at WHERE other = ?", no):
+                    raise No(f"task {n} is its look: eng edit {n} --only")
             put(db, no, **opts)
         set_lists(db, no, links, people)
         if t and t["state"] == "RUNNING" and "machines" in links:
             for m in set(held(db, no)) - set(links["machines"]):
                 db.execute("DELETE FROM machine_use WHERE machine = ?", (m,))
             hold(db, cfg, no, set(links["machines"]) - set(held(db, no)), t["due"])
+        only = names(db, no, "only")
+        if len(only) == 1 and only[0] in cfg["members"] and names(db, no, "look_by") == only:
+            raise No(f"nobody can look: {only[0]} does the work")
         now = get(db, no)
         if now["state"] == "READY" and now["member"]:           # it goes back to its member, if that may still have it
             if now["member"] not in cfg["members"] or not_for(db, cfg, now, now["member"]):
                 if held(db, no):
                     raise No(f"it still holds {', '.join(held(db, no))}: eng free")
                 put(db, no, member=None)
+        if t and t["member"] and t["state"] not in ("DONE", "DROPPED"):
+            if opts.get("state") == "DROPPED":
+                message(db, t["member"], f"STOPPED: task {no} was dropped. Don't go on with it")
+            elif not get(db, no)["member"]:
+                message(db, t["member"], f"STOPPED: task {no} is for somebody else now. Don't go on with it")
         note(db, who, no, act)
         return f"{act.split(':')[0]}\n" + describe(db, get(db, no))
 
@@ -783,6 +828,13 @@ def words(text): return [w for w in text.split(",") if w]
 def numbers(text): return [int(w) for w in words(text)]
 
 
+def whole(text):
+    """A number that the database and a clock can hold."""
+    if not 0 <= int(text) < 10**7:
+        raise ValueError(text)
+    return int(text)
+
+
 def parser():
     p = argparse.ArgumentParser(prog="eng", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -790,7 +842,7 @@ def parser():
     def command(name, *places):
         c = sub.add_parser(name)
         for place in places:
-            c.add_argument(place, **({"type": int} if place == "task" else {}))
+            c.add_argument(place, **({"type": whole} if place == "task" else {}))
         c.add_argument("--from", dest="who")
         c.add_argument("--dir")
         return c
@@ -811,7 +863,7 @@ def parser():
         def opt(name, **k): c.add_argument(name, default=argparse.SUPPRESS, **k)
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
-        opt("--minutes", type=int)
+        opt("--minutes", type=whole)
         for n in ("--level", "--job", "--done-when", "--hold", "--not-before"):
             opt(n)
         for n in ("--after", "--look-at"):
@@ -874,7 +926,7 @@ def main(argv):
         text = do(cmd, who, a)
     except sqlite3.Error as e:
         sys.exit(f"NOT DONE: the database: {e}")
-    except (No, OSError) as e:
+    except (No, OSError, UnicodeDecodeError) as e:
         sys.exit(f"NOT DONE: {e}")
     if text:
         print(text)

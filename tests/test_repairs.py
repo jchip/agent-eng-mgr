@@ -92,6 +92,74 @@ class Repairs(Case):
         self.no("nobody waits", eng.answer, "lead", a, "so"); self.edit(a, state="READY")
         self.no("was not started", self.done, "ada", a)
 
+    def test_a_report_does_not_end_a_stop(self):
+        a = self.add(machines=["bench"], needs_look=True); b = self.add(after=[a]); self.gets("ada", a)
+        self.edit(a, hold="the lead says stop")
+        for state in ("GREEN", "RED", "DONE"):
+            out = self.done("ada", a, state, f"it is {state}")
+            self.assertIn(f"stored: task {a} {state}", out); self.assertEqual(out.count("STOPPED: task"), 1)
+            self.assertEqual((self.task(a)["state"], self.task(a)["hold"]), ("WAITS", "the lead says stop"))
+        self.refused("ben", b, f"waits for task {a}"); self.assertEqual(self.used(), {"bench": a})
+        self.assertNotIn("Second look", eng.screen(eng.status()))
+        self.edit(a, state="READY"); self.assertIn("it is DONE", eng.next_task("ada"))
+        self.done("ada", a); self.assertEqual(self.task(a)["state"], "DONE")
+
+    def test_the_member_hears_that_its_task_is_dropped(self):
+        a, b = self.add(), self.add(); self.gets("ada", a); self.edit(a, state="DROPPED")
+        self.assertRegex(eng.next_task("ada"), rf"STOPPED: task {a} was dropped(.*\n)+Task {b} ")
+        self.assertNotIn("STOPPED", eng.next_task("ada"))                       # once is enough
+
+    def test_the_member_hears_that_somebody_else_has_its_task(self):
+        a, b = self.add(priority=1), self.add(only=["ada"]); self.gets("ada", a); self.edit(a, hold="wrong plan")
+        self.edit(a, only=["ben"], state="READY"); self.gets("ben", a)
+        self.assertRegex(eng.next_task("ada"), rf"STOPPED: task {a} is for somebody else now(.*\n)+Task {b} ")
+
+    def test_the_member_hears_that_its_machine_is_taken(self):
+        a = self.add(machines=["bench"]); self.gets("ada", a); eng.free("lead", "bench", True)
+        self.assertIn("bench was taken from you", self.done("ada", a, "GREEN"))
+        self.assertNotIn("bench was taken", eng.next_task("ada"))
+        b = self.add(machines=["bench"]); self.gets("ben", b); eng.free("ben", "bench")
+        self.assertNotIn("bench was taken", eng.next_task("ben"))               # its own act
+
+    def test_next_names_the_side_tasks(self):
+        a = self.add("a long watch", side=True); self.gets("ada", a); b = self.add(); self.gets("ada", b)
+        self.assertIn(f"Side task {a} runs with you too: a long watch", eng.next_task("ada"))
+        self.assertIn(f"Side task {a} ", self.done("ada", b)); self.assertNotIn("Side task", eng.next_task("ben"))
+
+    def test_an_answer_starts_nothing_for_a_member_that_is_out(self):
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "?")
+        self.settings(lambda c: c["members"]["ada"].update(out="no quota"))
+        self.assertIn("comes first", eng.answer("lead", a, "B")); self.assertEqual(self.task(a)["state"], "READY")
+
+    def test_no_member_of_an_open_task_goes(self):
+        gone = lambda c: c["members"].pop("ada")
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "?"); self.no("members.ada", self.settings, gone)
+        eng.answer("lead", a, "B"); self.red("ada", a); self.no("members.ada", self.settings, gone)
+        self.edit(a, state="READY"); self.no("members.ada", self.settings, gone)
+        self.edit(a, only=["ben"]); self.settings(gone); self.gets("ben", a)
+
+    def test_work_of_a_member_that_is_gone_comes_back_for_anybody(self):
+        a = self.add(needs_look=True); self.gets("ada", a); self.done("ada", a); self.gets("ben", a + 1)
+        self.settings(lambda c: c["members"].pop("ada")); self.red("ben", a + 1); self.gets("cleo", a)
+        self.done("cleo", a); self.gets("ben", a + 1); self.done("ben", a + 1); self.edit(a, state="READY")
+        self.settings(lambda c: c["members"].pop("ben")); self.gets("cleo", a); self.done("cleo", a); self.assertIsNone(self.task(a + 1)["member"])
+
+    def test_a_look_that_nobody_can_take(self):
+        self.no("nobody can look", self.add, only=["ada"], look_by=["ada"])
+        a = self.add(needs_look=True); self.gets("ada", a); self.done("ada", a)
+        self.no(f"task {a + 1} is its look", self.edit, a, look_by=["dora"])
+
+    def test_a_time_of_another_day_shows_its_day(self):
+        now = time.time(); self.assertRegex(eng.hm(now), r"^\d\d:\d\d$"); self.assertRegex(eng.hm(now + 86400), r"^\d\d-\d\d \d\d:\d\d$")
+
+    def test_odd_input_is_an_ordinary_error(self):
+        bad = os.path.join(self.dir, "bad.json")
+        with open(bad, "wb") as f:
+            f.write(b"\xff\xfe{")
+        for args in (["config", bad, "--from", "lead"], ["show", "9" * 20], ["add", "x", "--kind", "read", "--minutes", "9" * 12, "--from", "lead"]):
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *args], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(r.returncode, 0); self.assertNotIn("Traceback", r.stderr)
+
     def test_no_hold_on_an_ended_task(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a)
         self.no("DONE", self.edit, a, hold="x")

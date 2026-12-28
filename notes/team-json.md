@@ -27,7 +27,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |
 | `machines_db` | no | A database that several teams share for `take` and `free`, seen from the team's folder. All of them must use the same machine names. Each team's own limits count the machines of all |
 
-New settings can't drop anything that open work needs: a member with a running task, a name in `--only` or `--never`, a machine, a kind, a level. `machines_db` can't change while a machine is in use.
+New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `machines_db` can't change while a machine is in use.
 The loop takes new settings at its next round.
 
 A Claude Code member needs only its `pane`. The loop reads the session's own files: its state, the size of its context, the end of its cache. A member without `pane` and `state` is not watched.
