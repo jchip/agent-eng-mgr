@@ -187,8 +187,8 @@ class Live(Windows):
         self.assertEqual(self.got(), [], "taken")
 
     def test_act_refuses_without_session_or_with_bad_path(self):
-        self.add(); self.live()
-        with mock.patch("loop.look", lambda m, seat: dict(state="idle", since=time.time() - 200, used=0)):
+        self.add(); self.live(); fixed = time.time() - 200
+        with mock.patch("loop.look", lambda m, seat: dict(state="idle", since=fixed, used=0)):
             self.round(200)
         self.assertEqual(self.got(), [])
         self.new_team("has space")
