@@ -190,8 +190,8 @@ class Live(Windows):
     def test_an_answered_question_wakes_the_member_once(self):
         a = self.add(); self.live(); self.round(200); self.assertEqual(len(self.got()), 1)
         eng.next_task("ada"); eng.report("ada", a, "QUESTION", "A or B?"); eng.answer("lead", a, "A")
-        self.round(130); self.assertEqual(len(self.got()), 2)
-        self.assertIn("not typed again", str(self.round(130)))
+        time.sleep(1.1); self.round(130); self.assertEqual(len(self.got()), 2)
+        time.sleep(1.1); self.assertIn("not typed again", str(self.round(130)))
         self.round(400); self.assertEqual(len(self.got()), 2)
 
     def test_log_failure_after_typing_does_not_repeat_line(self):

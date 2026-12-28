@@ -216,10 +216,10 @@ class Moves(Windows):
     def test_no_name_is_typed_before_the_first_apply(self): loop.one_round(); self.assertEqual(self.got("ada"), [])
 
     def test_windows_change_places(self):
-        self.assertEqual(self.at(), {"m1": 1, "m2": 2, "m3": 3}); cfg = eng.team(); self.tmux("select-window", "-t", "t:2"); looked = self.tmux("display-message", "-p", "-t", "t", "#{window_id}")
+        self.assertEqual(self.at(), {"m1": 1, "m2": 2, "m3": 3}); cfg = eng.team(); self.tmux("select-window", "-t", "t:2"); looked = self.tmux("display-message", "-p", "-t", "t:", "#{window_id}")
         for i, n in (("m1", 2), ("m2", 1), ("m3", 7)): cfg["members"][i]["window"] = n
         self.assertIn("PLAN", shuffle.plan("lead", json.dumps(cfg))); self.assertEqual(self.at(), {"m1": 1, "m2": 2, "m3": 3})
-        self.assertNotIn("NOT MOVED", self.apply(cfg)); self.assertEqual(self.at(), {"m1": 2, "m2": 1, "m3": 7}); self.assertEqual(self.tmux("display-message", "-p", "-t", "t", "#{window_id}"), looked)
+        self.assertNotIn("NOT MOVED", self.apply(cfg)); self.assertEqual(self.at(), {"m1": 2, "m2": 1, "m3": 7}); self.assertEqual(self.tmux("display-message", "-p", "-t", "t:", "#{window_id}"), looked)
         self.assertEqual(self.got("ada") + self.got("ben"), [])
 
     def test_a_number_that_is_taken(self):
