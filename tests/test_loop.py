@@ -291,6 +291,16 @@ class Sources(Case):
             f.write("\n".join([step(5), step(1000), step(7, isSidechain=True), '{"usage": 3}', '{"usage"', ""]))
         got = loop.claude("%7", self.seat); self.assertEqual((got["used"], got["cache_ends"]), (1001, 1767225600 + 3600)); self.assertAlmostEqual(got["wrote"], time.time(), delta=60)
 
+    def test_queued_command_counts_as_asked(self):
+        tr = os.path.join(self.dir, "tr.jsonl")
+        with open(tr, "w") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "2026-01-01T00:00:00.000Z", "message": {"content": "hi"}}) + "\n")
+            f.write(json.dumps({"type": "attachment", "timestamp": "2026-01-01T00:05:00.000Z", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "do X"}}) + "\n")
+            f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:06:00.000Z", "message": {"content": [], "usage": {"input_tokens": 42}}}) + "\n")
+        got = loop.last_step(tr)
+        self.assertEqual(got["used"], 42)
+        self.assertEqual(got["asked"], 1767225600 + 300)
+
     def test_an_odd_session_file_hides_nobody(self):
         self.session(os.getpid()); self.session(os.getppid(), pane="%8", statusUpdatedAt="x"); self.session(1, pane="%9")
         with open(os.path.join(self.dir, ".claude/sessions/2.json"), "w") as f: f.write("[1]")

@@ -104,6 +104,32 @@ class Live(Windows):
         self.assertEqual(self.got(), ["one more thing"])
         loop.save("ada", self.file); self.round(); self.assertEqual(self.got(), ["one more thing", "/clear"])
 
+    def sess(self, who="ada"):
+        for f in os.listdir(os.path.join(self.dir, ".claude/sessions")):
+            p = os.path.join(self.dir, ".claude/sessions", f)
+            with open(p) as h: s = json.load(h)
+            if window.seats(eng.team())(s["pid"])[0] == self.pane(who): return p, s
+
+    def test_no_clear_after_queued_command_during_turn(self):
+        self.live(); self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got(); loop.save("ada", self.file)
+        time.sleep(0.2); _, s = self.sess(); iso = time.strftime("%Y-%m-%dT%H:%M:%S.999Z", time.gmtime(time.time()))
+        with open(os.path.join(self.dir, f".claude/projects/x/{s['sessionId']}.jsonl"), "a") as f:
+            f.write(json.dumps(dict(type="attachment", timestamp=iso, attachment=dict(type="queued_command", commandMode="prompt", prompt="wait, do X"))) + "\n")
+            f.write(json.dumps(dict(type="assistant", timestamp=iso, message=dict(content=[], usage=dict(input_tokens=5)))) + "\n")
+        self.round(3000)
+        self.assertEqual(self.got(), ["work"])
+
+    def test_no_clear_when_member_keeps_working_long_after_save(self):
+        self.live(); self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got(); loop.save("ada", self.file)
+        p, s = self.sess(); later = time.time() + 600
+        iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(later))
+        with open(os.path.join(self.dir, f".claude/projects/x/{s['sessionId']}.jsonl"), "a") as f:
+            f.write(json.dumps(dict(type="assistant", timestamp=iso, message=dict(content=[], usage=dict(input_tokens=5)))) + "\n")
+        s["statusUpdatedAt"] = int(later * 1000)
+        with open(p, "w") as h: json.dump(s, h)
+        self.round(605)
+        self.assertEqual(self.got(), ["work"])
+
     def test_after_a_clear_the_same_task_is_typed_again(self):
         a = self.add(); self.gets("ada", a); self.live(); self.later = 5000; self.round(); self.assertEqual(self.got(), [self.line("next")]); time.sleep(0.1)
         with eng.data() as db: loop.value(db, "saved", {"ada": dict(at=time.time() - self.later, file=self.file)})

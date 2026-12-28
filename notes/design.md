@@ -53,7 +53,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
    - A member's window waits, or it has no session, or it is busy and writes nothing for 25 minutes: tell the lead.
    - A task is done and needs a look: the look task is made. The writer never gets it.
    - A task's time is over, or a machine is held too long: tell the lead. NOW when another task waits for the machine.
-   - A cache is about to end on an idle member, or its context is over its limit: ask for the handoff. When it has saved one and nobody asked it anything since: clear. Its next `eng next` names the handoff.
+   - A cache is about to end on an idle member, or its context is over its limit: ask for the handoff. When it has saved one, went idle within a few minutes of the save, and nobody asked it anything since (including prompts queued during the turn): clear. Its next `eng next` names the handoff.
    - The computer slept or its clock was set: the time before doesn't count as silence. `eng wait` measures with a clock that nobody sets.
 3. What needs the lead goes on a list with one of two marks: NOW (red, question, dialog, member stuck, no work left) or LATER (done, status). NOW ends `eng wait` at once. LATER is collected and told every 30 minutes, or together with the next NOW.
 4. Each item for the lead names the helper it needs: a decision (the lead), a judgement (Opus), reading (Sonnet), small steps (Haiku). The kind of task sets this, by a table in team.json.

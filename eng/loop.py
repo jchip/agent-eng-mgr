@@ -7,6 +7,7 @@ import eng, window
 
 EVERY = 60                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
+SETTLE = 300                    # after eng save, the turn must end within so long to clear
 STUCK = 1500                    # busy, but nothing written for so long
 LATER = 1800                    # what can wait is told after so long
 DEAD = 180                      # no good round for so long: the loop doesn't run
@@ -91,6 +92,9 @@ def last_step(file):
             at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
             if r.get("isSidechain") or r.get("isMeta"):
                 continue
+            if (r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)
+                    and r["attachment"].get("type") == "queued_command"):
+                return {**out, "asked": at}
             said = r["message"]
             if r["type"] == "user" and not any(
                     p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
@@ -203,7 +207,7 @@ def of_member(db, cfg, who, s, now, tell):
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {never}")
     limit, ends = cfg["members"][who].get("context"), s.get("cache_ends", 0) - now
     saved = (value(db, "saved") or {}).get(who)
-    if saved and saved["at"] > s.get("asked", now):         # it saved, and nobody asked it anything since
+    if saved and saved["at"] > s.get("asked", now) and s["since"] <= saved["at"] + SETTLE:
         types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
     elif used >= WORTH and 0 < ends <= CACHE_ENDS:
         types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
