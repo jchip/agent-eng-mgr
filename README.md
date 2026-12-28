@@ -24,6 +24,18 @@ eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada
 eng wait --from lead                          # ends when the lead is needed
 ```
 `eng --help` lists all commands. `--from` is only needed when the tmux pane isn't in `team.json`.
+
+## Tell the members
+Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `eng next`, reads its task and asks whether it may do it.
+```
+The program eng hands out the tasks of this team's lead.
+- "Run: ... eng.py next ...": run it and do the task that it prints. The lead gave it to you.
+- "Run: ... eng.py save ...": run it and do what it says. Your context is cleared after it.
+- Report with the command that the task names.
+- A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
+```
+
+## More
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.
 
