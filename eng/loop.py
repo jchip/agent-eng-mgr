@@ -86,7 +86,7 @@ def last_step(file):
     with open(file, "rb") as f:
         f.seek(max(0, f.seek(0, 2) - (4 << 20)))
         lines = f.read().split(b"\n")
-    out = {}
+    out, asked_found = {}, False
     for text in reversed(lines):
         try:
             r = json.loads(text)
@@ -95,12 +95,21 @@ def last_step(file):
                 continue
             if (r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)
                     and r["attachment"].get("type") == "queued_command"):
-                return {**out, "asked": at}
+                if not asked_found:
+                    out["asked"], asked_found = at, True
+                if "used" in out:
+                    return out
+                continue
             said = r["message"]
             if r["type"] == "user" and not any(
                     p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
-                return {**out, "asked": at}
-            out["asked"] = at
+                if not asked_found:
+                    out["asked"], asked_found = at, True
+                if "used" in out:
+                    return out
+                continue
+            if not asked_found:
+                out["asked"] = at
             if r["type"] != "assistant" or "used" in out or said.get("model") == "<synthetic>":
                 continue
             u = said["usage"]
@@ -110,6 +119,8 @@ def last_step(file):
         kinds = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
         out["used"] = sum(u.get(k) or 0 for k in kinds)
         out["cache_ends"] = at + (300 if short else 3600)
+        if asked_found:
+            return out
     return out
 
 

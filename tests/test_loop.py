@@ -301,6 +301,23 @@ class Sources(Case):
         self.assertEqual(got["used"], 42)
         self.assertEqual(got["asked"], 1767225600 + 300)
 
+    def test_last_step_keeps_usage_when_new_ask_is_at_tail(self):
+        tr = os.path.join(self.dir, "tr.jsonl")
+        with open(tr, "w") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:01:00.000Z", "message": {"content": [], "usage": {"input_tokens": 125000}}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "2026-01-01T00:02:00.000Z", "message": {"content": "first"}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "2026-01-01T00:03:00.000Z", "message": {"content": "second"}}) + "\n")
+        got = loop.last_step(tr)
+        self.assertEqual(got["used"], 125000)
+        self.assertEqual(got["cache_ends"], 1767225600 + 60 + 3600)
+        self.assertEqual(got["asked"], 1767225600 + 180)
+        with open(tr, "w") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:01:00.000Z", "message": {"content": [], "usage": {"input_tokens": 90000}}}) + "\n")
+            f.write(json.dumps({"type": "attachment", "timestamp": "2026-01-01T00:04:00.000Z", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "queued"}}) + "\n")
+        got2 = loop.last_step(tr)
+        self.assertEqual(got2["used"], 90000)
+        self.assertEqual(got2["asked"], 1767225600 + 240)
+
     def test_an_odd_session_file_hides_nobody(self):
         self.session(os.getpid()); self.session(os.getppid(), pane="%8", statusUpdatedAt="x"); self.session(1, pane="%9")
         with open(os.path.join(self.dir, ".claude/sessions/2.json"), "w") as f: f.write("[1]")
