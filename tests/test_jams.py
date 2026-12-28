@@ -130,6 +130,44 @@ class Jams(Loop):
         self.assertGreater(got["short_turns"], 10)
         self.assertTrue(got["all_short"])
 
+    def test_rounds_log_and_status_last(self):
+        self.add(level="high")
+        self.set("cleo", "idle", 120)
+        self.round()
+        self.round(400)                                                         # > 5 min later
+        self.round(60)
+        rlog = os.path.join(self.team, "rounds.log")
+        self.assertTrue(os.path.exists(rlog))
+        with open(rlog) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("free=1(cleo)", lines[-1])
+        out = loop.last_rounds(5)
+        self.assertEqual(len(out.splitlines()), 2, out)                         # only last 5 min (rounds 2 and 3)
+        # CLI eng status --last 5
+        r = subprocess.run([sys.executable, os.path.join(eng.os.path.dirname(eng.__file__), "eng.py"),
+                            "status", "--last", "5", "--dir", self.team], capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Keep cap at ROUNDS_KEEP
+        with mock.patch("loop.ROUNDS_KEEP", 2):
+            self.round(60)
+        with open(rlog) as f:
+            self.assertEqual(len(f.read().splitlines()), 2)
+
+    def test_mostly_waiting_member_gets_fitting_side_task_without_machine_conflict(self):
+        a = self.add(only=["ada"], machines=["bench"]); self.gets("ada", a)
+        # Side task needing the same machine is blocked; side task without conflict fits
+        s_conflict = self.add("needs bench", side=True, machines=["bench"])
+        s_ok = self.add("watch logs", side=True)
+        for _ in range(19):
+            self.set("ada", "idle", 10)
+            self.round(60)
+        self.set("ada", "idle", 10)
+        got = self.round(60)
+        acts = [n for n in got if n[0] == "ACT" and n[1] == "ada"]
+        self.assertTrue(any(n[2] == s_ok and "Run: eng next" in n[3] for n in acts), acts)
+        self.assertFalse(any(n[2] == s_conflict for n in acts), acts)
+
 
 if __name__ == "__main__":
     unittest.main()

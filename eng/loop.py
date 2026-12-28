@@ -23,6 +23,7 @@ CHECKIN_LINES = 15              # at most so many lines in one consolidated chec
 QUEUE_WAIT = 300                # a lockf process without a child waits for so long
 WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
 SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in 15 min with large context
+ROUNDS_KEEP = 2000              # lines kept in rounds.log
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
@@ -376,6 +377,15 @@ def of_jams(db, cfg, states, seat, now):
             else:
                 out.append(notice("LATER", f"mostly_waits {who} {mine['id']} {int(now // 3600)}",
                                   who, mine["id"], msg, "lead"))
+            # Offer a fitting READY side task (without machine conflict) to a mostly-waiting member
+            side = eng.pick(db, cfg, who, side_only=True)[0]
+            if side and s["state"] in ("idle", "shell"):
+                allow_shell = s["state"] == "shell" and not m.get("state")
+                if not never_type(db, who, s["state"], allow_shell=allow_shell):
+                    if not m.get("state") or m.get("send"):
+                        out.append(notice("ACT", f"side {who} {side['id']} {int(now // 3600)}",
+                                          who, side["id"],
+                                          f"mostly waits on task {mine['id']}, side task {side['id']} fits", "", NEXT))
         # d. Short-turn spinning with large context
         if s.get("used", 0) >= WORTH and s.get("short_turns", 0) > SPIN_TURNS and s.get("all_short"):
             out.append(notice("LATER", f"spin {who} {int(now // 3600)}", who, mine and mine["id"],
@@ -636,7 +646,7 @@ def checkin(db, cfg, states, now):
         if d["skip_reason"] and value(db, "checkin_skip") != d["skip_reason"]:
             value(db, "checkin_skip", d["skip_reason"])
             log(now, f"SKIP checkin: {d['skip_reason']}")
-        return None
+        return None, d
     text = format_checkin(db, cfg, d, now)
     seq = (value(db, "checkin_seq") or 0) + 1
     value(db, "checkin_seq", seq)
@@ -644,7 +654,60 @@ def checkin(db, cfg, states, now):
     value(db, "checkin_skip", "")
     value(db, "checkin_last", d["snapshot"])
     log(now, f"BATCH {d['count']} items, oldest {mins(d['oldest'])}, reason: {d['reason']}")
-    return notice("NOW", f"checkin {seq}", None, None, text, "lead")
+    return notice("NOW", f"checkin {seq}", None, None, text, "lead"), d
+
+
+def log_round(db, cfg, states, acts_found, d, out, now):
+    """Writes one short line per round to rounds.log and keeps the last ROUNDS_KEEP lines."""
+    free_who, work, wait = [], 0, 0
+    for who, s in states.items():
+        if cfg["members"][who].get("out"):
+            continue
+        mine = eng.running(db, who)
+        if s["state"] == "busy":
+            work += 1
+        elif mine or s["state"] == "waiting":
+            wait += 1
+        elif s["state"] in ("idle", "shell"):
+            free_who.append(who)
+    unfit = 0
+    for t in db.execute("SELECT * FROM task WHERE state = 'READY'").fetchall():
+        if not any(eng.blocked(db, cfg, t) is None and eng.misfit(db, cfg, t, w) is None for w in free_who):
+            unfit += 1
+    free_s = f"{len(free_who)}({','.join(eng.called(cfg, w) for w in free_who)})" if free_who else "0"
+    typed_s = ",".join(f"{eng.called(cfg, n['member'])}:{n['types']}" for n in acts_found) or "none"
+    note_s = f"sent: {d['reason']}" if out else (f"skip: {d['skip_reason']}" if d["skip_reason"] else "quiet")
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    line_s = f"{stamp} free={free_s} work={work} wait={wait} unfit_ready={unfit} typed={typed_s} {note_s}\n"
+    path = os.path.join(eng.folder(), "rounds.log")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line_s)
+    with open(path, encoding="utf-8") as f:
+        lines = f.readlines()
+    if len(lines) > ROUNDS_KEEP:
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            f.writelines(lines[-ROUNDS_KEEP:])
+        os.replace(path + ".new", path)
+
+
+def last_rounds(minutes):
+    """Lines from rounds.log in the last N minutes."""
+    path = os.path.join(eng.folder(), "rounds.log")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return f"no rounds in the last {minutes} min"
+    cutoff = time.time() - minutes * 60
+    kept = []
+    for ln in lines:
+        try:
+            ts = datetime.strptime(ln[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            continue
+        if ts >= cutoff:
+            kept.append(ln)
+    return "\n".join(kept) if kept else f"no rounds in the last {minutes} min"
 
 
 def shown(m, s, shuffled):
@@ -723,8 +786,9 @@ def one_round():
             found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
                                 "tmux restarted, panes may have changed. Confirm them: eng config or eng team apply", "lead"))
         acts_found = collect_batch(db, found, now)
-        out = checkin(db, cfg, states, now)
+        out, decision = checkin(db, cfg, states, now)
         keep(db, acts_found + ([out] if out else []), now)
+        log_round(db, cfg, states, acts_found, decision, out, now)
         value(db, "beat", now)
     acts = {}
     for n in acts_found:
@@ -796,11 +860,13 @@ def prepare_send(db, cfg, s, key):
         return trouble("path has unsupported characters")
     if never_type(db, who, s["state"]):
         return None, []
-    if n["key"].startswith("remind ") or eng.running(db, who):
+    if n["key"].startswith("remind ") or (not n["key"].startswith("side ") and eng.running(db, who)):
         return None, []
     if n["task"]:
-        t = db.execute("SELECT state, member FROM task WHERE id = ?", (n["task"],)).fetchone()
+        t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
         if not t or t["state"] != "READY":
+            return None, []
+        if n["key"].startswith("side ") and (not t["side"] or eng.side_running(db, who)):
             return None, []
     return dict(cmd=list(m["send"]), text=line(what, who), notice=n, who=who, key=key), []
 
@@ -877,8 +943,9 @@ def act(db, cfg, seat, s, key):
     srv, want = window.server(cfg), value(db, "tmux")
     if not srv or srv != want:
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
-    free_shell = (what == NEXT and n["key"].startswith("next ") and s.get("state") == "shell"
-                  and not eng.running(db, who) and now - s["since"] >= TELL)
+    free_shell = (what == NEXT and s.get("state") == "shell"
+                  and ((n["key"].startswith("next ") and not eng.running(db, who) and now - s["since"] >= TELL)
+                       or n["key"].startswith("side ")))
     again = look(m, window.seats(cfg))
     want_state = "shell" if free_shell else "idle"
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != [want_state, s.get("session")]
@@ -894,10 +961,12 @@ def act(db, cfg, seat, s, key):
     if what == CLEAR and not may_clear((value(db, "saved") or {}).get(who), again, now):
         return []
     if what == NEXT and n["task"]:
-        t = db.execute("SELECT state, member FROM task WHERE id = ?", (n["task"],)).fetchone()
+        t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
         if n["key"].startswith("remind ") and (not t or t["state"] != "RUNNING" or t["member"] != who):
             return []
         if n["key"].startswith("next ") and (not t or t["state"] != "READY" or eng.running(db, who)):
+            return []
+        if n["key"].startswith("side ") and (not t or t["state"] != "READY" or not t["side"] or eng.side_running(db, who)):
             return []
     recorded = []
 

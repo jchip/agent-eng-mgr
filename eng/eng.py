@@ -10,7 +10,7 @@ Members:
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng free TASK "WHY"             hands a running task back: READY again, never for you
-  eng status [--json]    eng show TASK
+  eng status [--json] [--last N]    eng show TASK
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
           [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--machines M,M]
@@ -999,7 +999,10 @@ def parser():
     c.add_argument("file", nargs="?")
     add("mode").add_argument("mode", choices=("live", "dry", "off"))
     for c in ("status", "wait"):
-        add(c).add_argument("--json", action="store_true")
+        p_c = add(c)
+        p_c.add_argument("--json", action="store_true")
+        if c == "status":
+            p_c.add_argument("--last", type=whole, default=None)
     edit = add("edit", "task")
     for c, new in ((add("add", "title"), True), (edit, False)):
         def opt(name, **k): c.add_argument(name, default=argparse.SUPPRESS, **k)
@@ -1028,6 +1031,8 @@ def do(cmd, who, a):
     if cmd == "run":
         return loop.run(a["rounds"])
     if cmd == "status":
+        if a["last"] is not None:
+            return loop.last_rounds(a["last"])
         return as_json(status()) if a["json"] else screen(status())
     if cmd == "config":
         if not a["file"]:
