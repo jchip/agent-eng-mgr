@@ -317,6 +317,35 @@ class Jams(Loop):
         self.assertIn("typed=ada:next", lines[-2])
         self.assertIn("typed=none", lines[-1])
 
+    def test_look_that_goes_back_to_its_reviewer_is_typed_again_once(self):
+        a = self.add(needs_look=True, only=["ada"], look_by=["ben"])
+        look, typed = a + 1, []
+
+        def fake_type(cfg, pane, text, before_enter=None):
+            before_enter()
+            typed.append(pane)
+        for w in eng.team()["members"]:
+            self.set(w, "busy", 0, wrote=self.now)
+        with mock.patch("window.server", return_value=[1234, 1]), \
+             mock.patch("window.type_line", side_effect=fake_type):
+            loop.mode("lead", "live")
+            self.gets("ada", a)
+            self.done("ada", a)
+            self.set("ben", "idle", loop.REMIND + 10, session="b")
+            self.round(60)
+            self.assertEqual(len(typed), 1, typed)
+            self.gets("ben", look)
+            self.set("ben", "busy", 0, wrote=self.now, session="b")
+            self.round(60)
+            self.done("ben", look, "RED", "fix bug")
+            self.gets("ada", a)
+            self.done("ada", a)                         # the same look goes to ben again, in the same session
+            self.set("ben", "idle", loop.REMIND + 10, session="b")
+            for _ in range(4):
+                self.round(60)
+        self.assertEqual(len(typed), 2, self.log())
+        self.assertNotIn("not typed again", self.log())
+
     def test_returned_task_after_red_look_is_typed_and_sent_again(self):
         # 1. Claude Code (live mode): task typed to ada -> ada DONE -> ben RED look -> returned to ada -> typed again
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])

@@ -685,6 +685,7 @@ def settle(db, cfg, t, state, line, file):
             if look["state"] in ("RED", "DONE"):    # it judged an older state of the work
                 again = still(cfg, look["member"])
                 put(db, look["id"], state="READY", member=again, note=f"task {no} is done again: {line} ({file})")
+                note(db, "eng", look["id"], f"back to {called(cfg, again) or 'anybody'}: task {no} is done again")
                 out.append(f"Task {look['id']}, the second look, goes to {called(cfg, again) or 'anybody'} again")
         if t["needs_look"] and not looks:
             kind = cfg["kinds"]["look"]
