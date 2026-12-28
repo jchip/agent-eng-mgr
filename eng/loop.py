@@ -203,8 +203,10 @@ def never_type(db, who, state, allow_shell=False):
     """Why nothing may be typed to this member now, or None."""
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
-    waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
-                       (who,)).fetchone()
+    waits = db.execute(
+        "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
+        "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY hold = '', id",
+        (who,)).fetchone()
     if waits:
         return f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"
     mine = eng.running(db, who)
@@ -447,8 +449,10 @@ def free_members_info(db, cfg, states, now):
         if soon:
             skipped.append((who, soon))
             continue
-        waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
-                           (who,)).fetchone()
+        waits = db.execute(
+            "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
+            "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY hold = '', id",
+            (who,)).fetchone()
         if waits:
             if waits["hold"]:
                 continue

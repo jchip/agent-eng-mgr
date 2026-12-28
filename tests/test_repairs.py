@@ -39,6 +39,18 @@ class Repairs(Case):
         self.assertIn("belongs to ada", eng.next_task("cleo"))
         self.assertIn(f"Task {a} ", self.done("ada", b))
 
+    def test_a_red_look_frees_the_reviewer_at_once(self):
+        a = self.add(needs_look=True, only=["ada"], look_by=["ben"]); c = self.add(only=["ben"])
+        self.gets("ada", a); self.done("ada", a); look = c + 1
+        self.gets("ben", look)
+        out = self.red("ben", look)
+        self.assertIn(f"YOUR TASK\nTask {c} ", out)                             # ben gets next task at once
+        self.assertNotIn("waiting for the lead's answer", out)
+        self.assertEqual(self.task(c)["state"], "RUNNING")
+        # When ada reports DONE again, the look goes back to ben as READY
+        self.gets("ada", a); self.done("ada", a)
+        self.assertEqual((self.task(look)["state"], self.task(look)["member"]), ("READY", "ben"))
+
     # 2
     def test_answer(self):
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")

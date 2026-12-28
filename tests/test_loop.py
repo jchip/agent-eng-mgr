@@ -84,6 +84,14 @@ class Rules(Loop):
         self.assertIn(f"eng types nothing: task {a} waits for the lead's answer", got[0][3])
         self.assertNotIn("WOULD", self.log())
 
+    def test_red_look_does_not_block_loop_typing_to_reviewer(self):
+        a = self.add(needs_look=True, only=["ada"], look_by=["ben"])
+        self.gets("ada", a); self.done("ada", a); look = a + 1
+        self.gets("ben", look); self.done("ben", look, "RED", "needs fix")
+        c = self.add(only=["ben"]); self.set("ben", "idle", 130)
+        got = self.round()
+        self.assertIn(("ACT", "ben", c), [n[:3] for n in got], got)
+
     def test_nothing_is_typed_to_a_member_with_a_stop_or_done_report(self):
         a = self.add(); self.gets("ada", a); self.edit(a, hold="wait for lead"); self.add(); self.set("ada", ago=400)
         self.assertEqual(self.round(), [])                                              # LATER is collected

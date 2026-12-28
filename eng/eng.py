@@ -563,7 +563,8 @@ def give(db, cfg, who):
     """The task this member has, or the best one that fits, which starts. The answer to print."""
     out = loop.dead(db) + messages(db, who)
     out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
-    waits = "SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? ORDER BY id"
+    waits = ("SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? "
+             "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY id")
     out += [f"waiting for the lead's answer on task {n}" for n in col(db, waits, who)]
     out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
             db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND side AND member = ? ORDER BY id", (who,))]
@@ -654,8 +655,10 @@ def report(who, no, state, line, file=""):
         store(db, no, state, who, line, file)
         out = [f"stored: task {no} {state}"]
         ended = t["state"] in ("DONE", "DROPPED")
+        is_look = bool(col(db, "SELECT 1 FROM task_looks_at WHERE task = ?", no))
         more = (who in cfg["members"] and not cfg["members"][who].get("send")
-                and (state == "DONE" or (state == "QUESTION" and not ended)))
+                and (state == "DONE" or (state == "QUESTION" and not ended)
+                     or (state == "RED" and is_look and not ended and not t["hold"])))
         if ended:                                   # an addition, or the same report again
             out[0] += f". It stays {t['state']}"
         elif t["hold"]:                             # only the lead ends a stop
