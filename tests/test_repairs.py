@@ -316,6 +316,27 @@ class Repairs(Case):
         a = self.add(); self.gets("ada", a); self.red("ada", a); eng.report("ada", a, "QUESTION", "and now?")
         self.assertEqual(self.task(a)["state"], "RED"); eng.answer("lead", a, "try C"); self.assertEqual(self.task(a)["state"], "RUNNING")
 
+    def test_free_task_hands_running_task_back_never_for_same_member(self):
+        a = self.add(); self.gets("ada", a)
+        self.no("does not run with you", eng.free_task, "ben", a, "not mine")
+        self.no("empty", eng.free_task, "ada", a, "  ")
+        # CLI invocation: eng free TASK "WHY"
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), "free", str(a), "need another box", "--from", "ada"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.task(a)["state"], self.task(a)["member"]), ("READY", None))
+        self.refused("ada", a, "somebody else")                                 # never for ada again
+        self.gets("ben", a)                                                     # another member can take it
+        with eng.data() as db:
+            notices = eng.col(db, "SELECT text FROM notice WHERE task = ? AND mark = 'NOW'", a)
+        self.assertTrue(any("need another box" in t for t in notices), notices)
+        # Task holding a machine must free the machine first
+        b = self.add(machines=["bench"]); self.gets("cleo", b)
+        self.no("still holds bench", eng.free_task, "cleo", b, "cannot run")
+        eng.free("cleo", "bench")
+        eng.free_task("cleo", b, "cannot run")
+        self.assertEqual(self.task(b)["state"], "READY")
+
 
 if __name__ == "__main__":
     unittest.main()

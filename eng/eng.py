@@ -9,6 +9,7 @@ Members:
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng free MACHINE [--force]      --force: the lead, for any holder
+  eng free TASK "WHY"             hands a running task back: READY again, never for you
   eng status [--json]    eng show TASK
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
@@ -743,6 +744,25 @@ def free(who, machine, force=False):
     return f"{machine} is free"
 
 
+def free_task(who, no, why):
+    """Hands a running task back: READY again, never for the same member, and the lead gets a notice."""
+    cfg = team()
+    why, _ = checked(why, "")
+    with data() as db:
+        t = get(db, no)
+        if t["member"] != who or t["state"] != "RUNNING":
+            raise No(f"task {no} does not run with you")
+        if held(db, no):
+            raise No(f"it still holds {', '.join(held(db, no))}: eng free")
+        put(db, no, state="READY", member=None, due=None, note=f"{called(cfg, who)} handed it back: {why}")
+        db.execute("INSERT OR IGNORE INTO task_who VALUES (?,?,?)", (no, who, "never"))
+        at = time.time()
+        lid = db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)",
+                         (at, who, no, f"handed back: {why}")).lastrowid
+        loop.keep(db, [loop.notice("NOW", f"freed {lid}", who, no, f"handed back: {why}", "lead")], at)
+    return f"task {no} is READY again, never for {called(cfg, who)}"
+
+
 # --- the commands of the lead
 def answer(who, no, text, file=""):
     """The member goes on with the task: at once, or first of all when they have another one or its machine is taken."""
@@ -969,7 +989,9 @@ def parser():
     add("answer", "task", "line").add_argument("--file", default="")
     add("out", "member").add_argument("why", nargs="?", default="")
     add("save").add_argument("--file", default="")
-    add("free", "machine").add_argument("--force", action="store_true")
+    c = add("free", "what")
+    c.add_argument("why", nargs="?")
+    c.add_argument("--force", action="store_true")
     add("config").add_argument("file", nargs="?")
     add("run").add_argument("--rounds", type=int)
     c = add("team")
@@ -1031,7 +1053,17 @@ def do(cmd, who, a):
     if cmd == "take":
         return take(who, a["machine"], a["task"], a["until"])
     if cmd == "free":
-        return free(who, a["machine"], a["force"])
+        if a["why"] is not None:
+            if a["force"]:
+                raise No("--force is only for freeing a machine")
+            try:
+                no = whole(a["what"])
+            except ValueError:
+                raise No(f"not a task number: {a['what']}") from None
+            return free_task(who, no, a["why"])
+        if a["what"].isdigit() and a["what"] not in team().get("machines", {}):
+            raise No('eng free TASK "WHY" needs a reason')
+        return free(who, a["what"], a["force"])
     if cmd == "out":
         return out(who, a["member"], a["why"].strip())
     if cmd == "save":
