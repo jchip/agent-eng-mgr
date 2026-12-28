@@ -121,6 +121,18 @@ class Repairs(Case):
         b = self.add(machines=["bench"]); self.gets("ben", b); eng.free("ben", "bench")
         self.assertNotIn("bench was taken", eng.next_task("ben"))               # its own act
 
+    def test_next_names_an_open_question(self):
+        a = self.add(); self.gets("ada", a); out = eng.report("ada", a, "QUESTION", "A or B?")
+        for text in (out, eng.next_task("ada")):
+            self.assertRegex(text, f"waiting for the lead's answer on task {a}\nNO TASK FITS")
+        b = self.add(); self.assertRegex(eng.next_task("ada"), f"answer on task {a}\nYOUR TASK\nTask {b} ")
+        self.assertNotIn("waiting for", eng.next_task("ben")); eng.answer("lead", a, "B"); self.assertNotIn("waiting for", eng.next_task("ada"))
+
+    def test_take_shows_the_day_when_it_is_tomorrow(self):
+        a = self.add(); self.gets("ada", a); soon, past = (time.strftime("%H:%M", time.localtime(time.time() + s)) for s in (120, -120))
+        self.assertRegex(eng.take("ada", "bench", a, past), rf"until \d\d-\d\d {past}$")
+        self.assertIn(f"bench is yours until {eng.hm(eng.clock(soon))}", eng.take("ada", "bench", a, soon))
+
     def test_next_names_the_side_tasks(self):
         a = self.add("a long watch", side=True); self.gets("ada", a); b = self.add(); self.gets("ada", b)
         self.assertIn(f"Side task {a} runs with you too: a long watch", eng.next_task("ada"))
@@ -171,18 +183,13 @@ class Repairs(Case):
         self.no("belongs to", eng.free, "lead", "bench"); self.no("only lead", eng.free, "ada", "bench", True)
         eng.free("lead", "bench", True); self.gets("ada", self.add(machines=["bench"]))
 
-    def test_a_team_that_is_gone_holds_nothing(self):
+    def test_only_force_frees_the_machine_of_a_team_that_is_gone(self):
         a = self.new_team("a", machines_db="../s.db"); self.gets("ada", self.add(machines=["bench"]))
         self.new_team("b", machines_db="../s.db"); n = self.add(machines=["bench"]); self.refused("ada", n, "belongs to")
-        shutil.rmtree(a); self.gets("ada", n)
-        with eng.data() as db: self.assertIn("freed bench: the folder of a is gone", eng.col(db, "SELECT act FROM log"))
-
-    def test_a_team_whose_disk_is_away_keeps_its_machines(self):
-        a = self.new_team("disk/a", machines_db="../../s.db"); self.gets("ada", self.add(machines=["bench"]))
-        self.new_team("b", machines_db="../s.db"); n = self.add(machines=["bench"])
-        shutil.rmtree(os.path.dirname(a)); self.refused("ada", n, "its disk is away")
-        self.assertRegex(eng.screen(eng.status()), "bench .*its disk is away")
-        eng.free("lead", "bench", True); self.gets("ada", n)
+        os.rename(a, a + "2"); self.refused("ada", n, "its folder isn't there")
+        self.assertRegex(eng.screen(eng.status()), "bench .*its folder isn't there")
+        os.environ["ENG_DIR"] = a + "2"; self.assertEqual(self.used(), {"bench": 1}); self.assertNotIn("isn't there", eng.screen(eng.status()))
+        os.environ["ENG_DIR"] = os.path.join(self.dir, "b"); eng.free("lead", "bench", True); self.gets("ada", n)
 
     def test_a_moved_folder_keeps_its_machines(self):
         a = self.new_team("a"); n = self.add(machines=["bench"]); self.gets("ada", n)

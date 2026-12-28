@@ -35,7 +35,8 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - **A task that is dropped or given to somebody else, and a machine that is taken by force:** its member hears it once, at the next `eng next` or `eng report`.
 - **Side tasks** are named in every `eng next`, so that a cleared member knows them.
 - **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long.
-- **A team whose folder is gone** holds no machine. When the folder above is missing too, its disk is away, and the machine stays taken. `eng free --force` is the lead's way out.
+- **A team whose folder isn't there** keeps its machines: it may be moved, or its disk is away. `eng status` shows it, and `eng free --force` is the lead's way out.
+- **A question is never lost.** `eng wait` reads the reports itself, also when no loop runs, and returns at once for all that the lead hasn't seen.
 
 ## One round of the loop
 1. State of each member: busy, idle, waiting for an answer, dialog open, not found. Context size and cache time. Quota, where the tool shows one.

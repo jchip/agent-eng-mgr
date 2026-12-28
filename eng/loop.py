@@ -82,12 +82,10 @@ def mins(seconds): return f"{seconds / 60:.0f} min"
 
 def judge(db, cfg, states, now):
     """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
-    out = []
+    out = of_reports(db, cfg)
 
-    def tell(mark, key, member, task, text, helper="lead"):
-        helper = "" if mark == "ACT" else helper
-        out.append(dict(mark=mark, key=key, member=member, task=task, text=text, helper=helper))
-    of_reports(db, cfg, tell)
+    def tell(mark, key, member, task, text):
+        out.append(notice(mark, key, member, task, text, "" if mark == "ACT" else "lead"))
     of_time(db, now, tell)
     for who, s in states.items():
         if not cfg["members"][who].get("out"):
@@ -95,7 +93,12 @@ def judge(db, cfg, states, now):
     return out
 
 
-def of_reports(db, cfg, tell):
+def notice(mark, key, member, task, text, helper):
+    return dict(mark=mark, key=key, member=member, task=task, text=text, helper=helper)
+
+
+def of_reports(db, cfg):
+    out = []
     new = """SELECT report.*, kind FROM report JOIN task ON task.id = task
              WHERE report.state <> 'ANSWER' AND 'report ' || report.id NOT IN (SELECT key FROM notice)
              ORDER BY report.id"""
@@ -103,7 +106,8 @@ def of_reports(db, cfg, tell):
         helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
         text = f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
         mark = "NOW" if r["state"] in ("RED", "QUESTION") else "LATER"
-        tell(mark, f"report {r['id']}", r["member"], r["task"], text, helper)
+        out.append(notice(mark, f"report {r['id']}", r["member"], r["task"], text, helper))
+    return out
 
 
 def of_time(db, now, tell):
@@ -182,13 +186,22 @@ def value(db, name, new=None):
     return json.loads(got[0]) if got else None
 
 
+def keep(db, notices, now):
+    """Keeps and logs those that are new."""
+    add = """INSERT OR IGNORE INTO notice (at, mark, key, member, task, text, helper)
+             VALUES (:at, :mark, :key, :member, :task, :text, :helper)"""
+    for n in notices:
+        if db.execute(add, {"at": now, **n}).rowcount:
+            log(now, line_of(n).replace("ACT", "WOULD type to", 1))
+
+
 def one_round():
     cfg = eng.team()
     with eng.data() as db:
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
     states = {who: s for who, m in cfg["members"].items() if (s := look(m))}       # slow, so outside of the lock
-    now, new = time.time(), []
+    now = time.time()
     with eng.data() as db:
         before = value(db, "states") or {}
         for who, s in states.items():
@@ -196,14 +209,8 @@ def one_round():
                 old = before.get(who, {})
                 s["since"] = old["since"] if old.get("state") == s["state"] else now
         value(db, "states", states)
-        for n in judge(db, cfg, states, now):
-            add = """INSERT OR IGNORE INTO notice (at, mark, key, member, task, text, helper)
-                     VALUES (:at, :mark, :key, :member, :task, :text, :helper)"""
-            if db.execute(add, {"at": now, **n}).rowcount:
-                new.append(n)
+        keep(db, judge(db, cfg, states, now), now)
         value(db, "beat", now)
-    for n in new:
-        log(now, line_of(n).replace("ACT", "WOULD type to", 1))
 
 
 def run(rounds=None, every=EVERY):
@@ -236,17 +243,20 @@ def mode(who, new):
 
 # --- the lead waits
 def wait(who, hours=10, every=5):
-    """What the lead must know, as soon as there is something. [notices], each is told once."""
-    eng.lead_only(eng.team(), who, "wait")              # what is told once isn't told again
-    began = time.time()
+    """What the lead must know: [notices], each is told once. What came before comes at once, then what is NOW.
+    The rest is collected for half an hour. Reports come also when no loop runs."""
+    cfg = eng.team()
+    eng.lead_only(cfg, who, "wait")                     # what is told once isn't told again
+    began = now = time.time()
+    first = True
     problem = dict(mark="NOW", member=None, task=None, helper="lead",
                    text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
     untold = "told IS NULL AND mark <> 'ACT'"
     while True:
-        now = time.time()
         with eng.data() as db:
+            keep(db, of_reports(db, cfg), now)
             new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {untold} ORDER BY mark = 'LATER', id")]
-            if new and (new[0]["mark"] == "NOW" or min(n["at"] for n in new) <= now - LATER):
+            if new and (first or new[0]["mark"] == "NOW" or min(n["at"] for n in new) <= now - LATER):
                 db.execute(f"UPDATE notice SET told = ? WHERE {untold}", (now,))
                 return new
             beat = value(db, "beat") or 0
@@ -255,6 +265,7 @@ def wait(who, hours=10, every=5):
         if now >= began + hours * 3600:
             return [dict(mark="LATER", member=None, task=None, text=f"nothing in {hours} hours", helper="")]
         time.sleep(every)
+        now, first = time.time(), False
 
 
 def short(notices):

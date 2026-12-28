@@ -155,9 +155,21 @@ class Wait(Loop):
         self.assertEqual([n["mark"] for n in loop.wait("lead")], ["NOW", "LATER"]); self.assertEqual(self.slept, 0)
         self.assertIn("nothing in 1 hours", loop.wait("lead", hours=1)[0]["text"])
 
-    def test_later_after_half_an_hour(self):
-        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN"); self.round()
-        self.assertEqual(len(loop.wait("lead")), 1); self.assertAlmostEqual(self.slept, 1800, delta=5)
+    def test_a_question_from_before_needs_no_loop(self):
+        self.beats = False; a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
+        new = loop.wait("lead"); self.assertEqual((self.slept, len(new), new[0]["mark"], new[0]["task"]), (0, 1, "NOW", a))
+        self.assertIn("A or B?", new[0]["text"])
+        with open(os.path.join(self.team, "loop.log")) as f: self.assertIn("A or B?", f.read())
+        self.assertEqual(self.round(), []); self.beats = True; self.beat()                    # and only once, also with the loop
+        self.assertIn("nothing in", loop.wait("lead", hours=1)[0]["text"])
+
+    def test_what_came_before_comes_at_once_the_rest_after_half_an_hour(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN", "part one"); self.round()
+        self.assertIn("part one", loop.wait("lead")[0]["text"]); self.assertEqual(self.slept, 0)
+        beat, sent = self.beat, []
+        def later(): beat(); sent or (sent.append(1), self.done("ada", a, "GREEN", "part two"))
+        self.beat = later; new = loop.wait("lead")
+        self.assertEqual([n["text"] for n in new], [f"GREEN: part two ({self.file})"]); self.assertAlmostEqual(self.slept, 1800, delta=10)
 
     def test_an_act_wakes_nobody(self):
         self.add(); self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", 1, "fits")

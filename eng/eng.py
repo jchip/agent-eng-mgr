@@ -285,22 +285,12 @@ def data():
 
 
 def tidy(db, d):
-    """This team's folder was moved: its machines come along.
-    Another team's folder is gone: it holds nothing any more."""
+    """This team's folder was moved: its machines come along."""
     before = col(db, "SELECT value FROM loop WHERE name = 'folder'")
     if before != [json.dumps(d)]:
         if before and not os.path.exists(json.loads(before[0])):
             db.execute("UPDATE machine_use SET team = ? WHERE team = ?", (d, json.loads(before[0])))
         db.execute("INSERT OR REPLACE INTO loop VALUES ('folder', ?)", (json.dumps(d),))
-    for u in db.execute("SELECT * FROM machine_use WHERE team <> ?", (d,)).fetchall():
-        if not os.path.exists(u["team"]) and not away(u["team"]):
-            db.execute("DELETE FROM machine_use WHERE machine = ?", (u["machine"],))
-            note(db, "eng", None, f"freed {u['machine']}: the folder of {u['project']} is gone")
-
-
-def away(folder):
-    """The folder above it is missing too: that is a disk which isn't there now, not a team that is gone."""
-    return not os.path.exists(os.path.dirname(folder))
 
 
 def col(db, sql, *a): return [r[0] for r in db.execute(sql, a)]
@@ -352,8 +342,8 @@ def in_use(db):
     use = {}
     for r in db.execute("SELECT * FROM machine_use"):
         use[r["machine"]] = r["task"] if r["team"] == folder() else f"{r['task']} of {r['project']}"
-        if away(r["team"]):
-            use[r["machine"]] += ", its disk is away"
+        if not os.path.exists(r["team"]):       # gone, moved, or its disk is away: only the lead can know. free --force
+            use[r["machine"]] += ", its folder isn't there"
     return use
 
 
@@ -482,6 +472,8 @@ def give(db, cfg, who):
     """The task this member has, or the best one that fits, which starts. The answer to print."""
     out = messages(db, who)
     out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
+    waits = "SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? ORDER BY id"
+    out += [f"waiting for the lead's answer on task {n}" for n in col(db, waits, who)]
     out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
             db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND side AND member = ? ORDER BY id", (who,))]
     t = running(db, who)
@@ -615,9 +607,10 @@ def take(who, machine, no, until):
         t = get(db, no)
         if t["member"] != who or t["state"] != "RUNNING":
             raise No(f"task {no} does not run with you")
-        hold(db, cfg, no, [machine], clock(until))
-        note(db, who, no, f"took {machine} until {until}")
-    return f"{machine} is yours until {until}"
+        until = clock(until)
+        hold(db, cfg, no, [machine], until)
+        note(db, who, no, f"took {machine} until {hm(until)}")
+    return f"{machine} is yours until {hm(until)}"
 
 
 def free(who, machine, force=False):
