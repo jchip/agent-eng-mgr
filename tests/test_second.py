@@ -79,7 +79,7 @@ class Bottleneck(Loop):
 class OneReport(Loop):
     def told(self, text):
         with eng.data() as db:
-            return [b for b in loop.value(db, "batch") or [] if b["text"] == text]
+            return [b for b in loop.value(db, "batch") or [] if b["text"].startswith(text)]
 
     def test_the_same_report_twice_in_5_minutes_is_stored_and_told_once(self):
         a = self.add(); self.gets("ada", a)

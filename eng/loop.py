@@ -456,13 +456,12 @@ def coming_free_soon(db, cfg, who, now):
         if open_deps:
             first = min(open_deps, key=lambda d: d["due"])
             return f"task {first['id']} due in {mins(first['due'] - now)}"
-    look_level = cfg["kinds"]["look"]["level"]
     for w in db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND needs_look = 1 AND due > ? AND due <= ? ORDER BY due",
                         (now, now + UNBLOCK_SOON)).fetchall():
         if w["member"] == who or eng.col(db, "SELECT 1 FROM worked_on WHERE task = ? AND member = ?", w["id"], who):
             continue
         look_by = eng.names(db, w["id"], "look_by")
-        if (not look_by or mine & set(look_by)) and (look_level in me["levels"] or who in look_by):
+        if (not look_by or mine & set(look_by)) and ((w["look_level"] or w["level"]) in me["levels"] or who in look_by):
             return f"look on task {w['id']} due in {mins(w['due'] - now)}"
     return None
 

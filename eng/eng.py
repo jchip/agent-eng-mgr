@@ -13,7 +13,7 @@ Members:
   eng status [--json] [--last N]    eng show TASK
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
-          [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--machines M,M]
+          [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--look-level L] [--machines M,M]
           [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
@@ -41,7 +41,7 @@ from contextlib import contextmanager
 
 import loop, shuffle
 
-VERSION = 4             # of the tables. Change it with them, and add a step to UPGRADE
+VERSION = 5             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
 CREATE TABLE task (
@@ -49,7 +49,7 @@ CREATE TABLE task (
   state TEXT NOT NULL CHECK (state IN ('READY','RUNNING','WAITS','RED','DONE','DROPPED')),
   member TEXT, job TEXT NOT NULL DEFAULT '', done_when TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
   hold TEXT NOT NULL DEFAULT '', needs_look INTEGER NOT NULL DEFAULT 0, side INTEGER NOT NULL DEFAULT 0,
-  minutes INTEGER, not_before REAL, due REAL, changed REAL NOT NULL,
+  minutes INTEGER, not_before REAL, due REAL, changed REAL NOT NULL, look_level TEXT NOT NULL DEFAULT '',
   CHECK (state <> 'RUNNING' OR member IS NOT NULL), CHECK (hold = '' OR state = 'WAITS'));
 CREATE TABLE task_after (task INTEGER NOT NULL REFERENCES task, after INTEGER NOT NULL REFERENCES task,
   PRIMARY KEY (task, after));
@@ -75,6 +75,7 @@ UPGRADE = {             # from this version to the next one
     2: ["ALTER TABLE notice ADD COLUMN types TEXT", "ALTER TABLE notice ADD COLUMN typed REAL",
         "UPDATE notice SET told = at WHERE mark = 'ACT' AND told IS NULL"],
     3: ["CREATE TABLE old_name (name TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (name, member))"],
+    4: ["ALTER TABLE task ADD COLUMN look_level TEXT NOT NULL DEFAULT ''"],
 }
 MACHINE_USE = """(
   machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
@@ -606,6 +607,7 @@ def describe(db, t):
     rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]),
             ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Only", who["only"]), ("Never", who["never"]),
             ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
+            ("Look level", t["look_level"]),
             ("Side task", t["side"] and "it leaves its member free for others"), ("Minutes", t["minutes"]),
             ("Not before", hm(t["not_before"])), ("Until", hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
     for r in db.execute("SELECT * FROM report WHERE task = ? AND state IN ('QUESTION','ANSWER') ORDER BY id", (no,)):
@@ -700,9 +702,8 @@ def settle(db, cfg, t, state, line, file):
                 note(db, "eng", look["id"], f"back to {called(cfg, again) or 'anybody'}: task {no} is done again")
                 out.append(f"Task {look['id']}, the second look, goes to {called(cfg, again) or 'anybody'} again")
         if t["needs_look"] and not looks:
-            kind = cfg["kinds"]["look"]
             new = insert(db, title=f"Second look at task {no}: {t['title']}", kind="look", priority=t["priority"],
-                         level=kind["level"], job=file)
+                         level=t["look_level"] or t["level"], job=file)
             db.execute("INSERT INTO task_looks_at VALUES (?,?)", (new, no))
             for who in names(db, no, "look_by"):
                 db.execute("INSERT INTO task_who VALUES (?,?,'only')", (new, who))
@@ -806,7 +807,7 @@ def change(who, no, opts):
     if no is None:
         opts.setdefault("priority", 2)
         opts.setdefault("level", cfg["kinds"].get(opts["kind"], {}).get("level"))
-    known(("kind", [opts.get("kind")], cfg["kinds"]), ("level", [opts.get("level")], cfg["levels"]),
+    known(("kind", [opts.get("kind")], cfg["kinds"]), ("level", [opts.get("level"), opts.get("look_level")], cfg["levels"]),
           ("machine", links.get("machines", []), cfg.get("machines", {})),
           ("member", [w for given in people.values() for w in given], names_in(cfg)))
     if not opts.get("title", "-").strip():
@@ -1022,7 +1023,7 @@ def parser():
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
         opt("--minutes", type=whole)
-        for n in ("--level", "--job", "--done-when", "--hold", "--not-before"):
+        for n in ("--level", "--look-level", "--job", "--done-when", "--hold", "--not-before"):
             opt(n)
         for n in ("--after", "--look-at"):
             opt(n, type=numbers)

@@ -40,7 +40,7 @@ class Repairs(Case):
         self.assertIn(f"Task {a} ", self.done("ada", b))
 
     def test_a_red_look_frees_the_reviewer_at_once(self):
-        a = self.add(needs_look=True, only=["ada"], look_by=["ben"]); c = self.add(only=["ben"])
+        a = self.add(needs_look=True, only=["ada"], look_by=["ben"], level="medium"); c = self.add(only=["ben"])      # the look is of its level: before c
         self.gets("ada", a); self.done("ada", a); look = c + 1
         self.gets("ben", look)
         out = self.red("ben", look)
@@ -272,7 +272,7 @@ class Repairs(Case):
     def test_an_older_database_is_brought_up_and_keeps_its_tasks(self):
         a = self.add("old work"); self.gets("ada", a)
         db = sqlite3.connect(os.path.join(self.team, "eng.db")); tables = "SELECT name, sql FROM sqlite_master ORDER BY name"
-        new = db.execute(tables).fetchall(); db.execute("DROP TABLE message"); db.execute("DROP TABLE old_name"); [db.execute(f"ALTER TABLE notice DROP COLUMN {c}") for c in ("typed", "types")]; db.execute("PRAGMA user_version = 1"); db.commit(); db.close()
+        new = db.execute(tables).fetchall(); db.execute("DROP TABLE message"); db.execute("DROP TABLE old_name"); [db.execute(f"ALTER TABLE notice DROP COLUMN {c}") for c in ("typed", "types")]; db.execute("ALTER TABLE task DROP COLUMN look_level"); db.execute("PRAGMA user_version = 1"); db.commit(); db.close()
         self.assertIn("old work", eng.next_task("ada")); self.edit(a, state="DROPPED"); self.assertIn("was dropped", eng.next_task("ada"))
         db = sqlite3.connect(os.path.join(self.team, "eng.db")); self.addCleanup(db.close)
         self.assertEqual((db.execute(tables).fetchall(), db.execute("PRAGMA user_version").fetchone()[0]), (new, eng.VERSION))
