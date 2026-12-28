@@ -927,11 +927,13 @@ def status():
         use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
         of_loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
         dead = loop.dead(db)
+        seen = of_loop.get("states", {})
+        plain = {w: loop.plain(db, cfg, w, seen.get(w)) for w in cfg["members"]}
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     return {"project": cfg["meta"]["project"], "dead": dead,
             "loop": {"mode": of_loop.get("mode", "dry"), "beat": of_loop.get("beat")},
-            "states": of_loop.get("states", {}),
+            "states": of_loop.get("states", {}), "plain": plain,
             "names": {i: loop.shown(m, of_loop.get("states", {}).get(i), of_loop.get("shuffled"))
                       for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
@@ -948,6 +950,7 @@ def screen(s):
         look = f"{seen['state']:<8}{seen['used'] // 1000:>4}k  " if seen else ""
         work = "; ".join(title[n] for n in has) or "-"
         out.append(f"  {s['names'][who]:<18}{look}{work}" + (f" (out: {s['out'][who]})" if who in s["out"] else ""))
+        out.append(f"      {s['plain'][who]}")
     out.append("TASKS")
     for t in s["tasks"]:
         if t["state"] != "RUNNING":

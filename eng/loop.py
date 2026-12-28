@@ -524,17 +524,56 @@ def free_members_info(db, cfg, states, now):
         elif not why:
             reason = "no READY tasks"
         else:
-            joined = " ".join(why)
-            if "its level is" in joined:
-                reason = "level"
-            elif "somebody else" in joined or "belongs to" in joined:
-                reason = "--only"
-            elif "waits for task" in joined:
-                reason = next((w.strip().split(": ", 1)[1] for w in why if "waits for task" in w), "waits")
-            else:
-                reason = f"{len(why)} READY don't fit"
+            reason = no_fit(why)
         free.append(dict(who=who, idle=now - s["since"], state=s["state"], levels=m["levels"], why=reason))
     return free, skipped
+
+
+def no_fit(why):
+    """The short reason from the long ones that eng.pick gives, why no READY task fits a member."""
+    joined = " ".join(why)
+    if "its level is" in joined:
+        return "level"
+    if "somebody else" in joined or "belongs to" in joined:
+        return "--only"
+    if "waits for task" in joined:
+        return next((w.strip().split(": ", 1)[1] for w in why if "waits for task" in w), "waits")
+    return f"{len(why)} READY don't fit"
+
+
+def plain(db, cfg, who, s):
+    """What a member does, in plain words: works / waits (for what, since when) / free (since when, why no task)."""
+    m = cfg["members"][who]
+    if m.get("out"):
+        return f"out: {m['out']}"
+    mine = eng.running(db, who)
+    task = f" on task {mine['id']}" if mine else ""
+    state = s["state"] if s else None
+    since = eng.hm(s["since"]) if s and s.get("since") else "?"
+    if state == "busy":
+        return "works" + task
+    if state == "waiting":
+        return f"waits for an open dialog, since {since}"
+    if state not in (None, "idle", "shell"):
+        return f"waits, its window shows {state}, since {since}"
+    asks = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') AND hold = '' "
+                      "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY id", (who,)).fetchone()
+    if asks:
+        return f"waits for the lead's answer on task {asks['id']}, since {eng.hm(asks['changed'])}"
+    stopped = db.execute("SELECT * FROM task WHERE member = ? AND hold <> '' ORDER BY id", (who,)).fetchone()
+    if stopped:
+        return f"waits, task {stopped['id']} is stopped: {stopped['hold']}, since {eng.hm(stopped['changed'])}"
+    if mine and state == "shell":
+        return f"waits for a command of its own, task {mine['id']}, since {since}"
+    if mine and state:
+        return f"waits, idle with task {mine['id']}, since {since}"
+    if mine:
+        return "works" + task
+    t, why = eng.pick(db, cfg, who)
+    head = f"free since {since}, "
+    if t:
+        return head + f"task {t['id']} fits and is not handed out yet"
+    return head + (f"no task fits: {no_fit(why)}" if why else "no task is READY")
 
 
 def unblock_hint(db, cfg, free_list):
