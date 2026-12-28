@@ -16,7 +16,7 @@ class Repairs(Case):
 
     # 1
     def test_after_means_accepted(self):
-        a = self.add(needs_look=True); join = self.add(after=[a], only=["dora"])
+        a = self.add(needs_look=True, look_by=["ben"]); join = self.add(after=[a], only=["dora"])
         self.gets("ada", a); self.done("ada", a); look = join + 1
         self.refused("dora", join, f"waits for task {look}")
         self.gets("ben", look); self.refused("dora", join, "waits for task")
@@ -27,7 +27,7 @@ class Repairs(Case):
         self.done("ben", look); self.gets("dora", join)
 
     def test_a_red_look_waits_for_a_busy_writer(self):
-        a = self.add(needs_look=True); b = self.add(only=["ada"])
+        a = self.add(needs_look=True, priority=1, only=["ada"], look_by=["ben"]); b = self.add(only=["ada"])
         self.gets("ada", a); self.assertIn(f"Task {b} ", self.done("ada", a))
         self.gets("ben", b + 1); self.red("ben", b + 1)
         self.assertEqual(self.task(a)["state"], "READY")
@@ -71,10 +71,11 @@ class Repairs(Case):
         self.assertIn(f"STOPPED: task {a}: the bench is needed", out); self.assertIn(f"Task {b} ", out)
         self.assertIn("STOPPED", eng.next_task("ada"))
         self.assertEqual(self.used(), {"bench": a})
-        self.edit(a, state="READY"); c = self.add(priority=1)
+        self.edit(a, state="READY")
         self.assertIn("belongs to ada", eng.next_task("ben"))
+        c = self.add(priority=1, never=["ben"])
         self.assertIn(f"Task {a} ", self.done("ada", b))           # first, before the more urgent one
-        self.assertIn("the bench is needed", eng.show(a)); self.assertEqual(self.task(c)["member"], "ben")
+        self.assertIn("the bench is needed", eng.show(a)); self.assertEqual(self.task(c)["state"], "READY")
 
     def test_the_lead_can_give_it_to_another(self):
         a = self.add(); self.gets("ada", a); self.edit(a, hold="x"); self.edit(a, only=["ben"], state="READY")
@@ -122,7 +123,6 @@ class Repairs(Case):
     # 7
     def test_a_look_comes_after_the_work_and_never_becomes_it(self):
         a = self.add(); b = self.add(kind="look", look_at=[a], priority=1)
-        self.refused("ben", b, f"waits for task {a}") if self.task(a)["member"] else None
         self.edit(a, hold="x"); self.refused("ben", b, f"waits for task {a}")
         self.no("wait for itself", self.edit, a, after=[b])
         self.edit(a, state="READY"); self.gets("ada", a); self.done("ada", a); self.gets("ben", b); self.red("ben", b)

@@ -1,50 +1,66 @@
 #!/usr/bin/env python3
 """eng: hands out a team's tasks and machines. Members fetch their work, nobody types it to them.
 
-  eng next                                        your next task, or why there is none
+Members:
+  eng next                        starts your next task, or shows the one you have again
   eng report TASK GREEN|DONE|RED|QUESTION "LINE" [--file F]
         GREEN: a part is good, the task goes on. DONE and RED need the file. DONE and QUESTION answer with your next task.
-  eng take MACHINE TASK HH:MM    eng free MACHINE
-  eng status [--json]            eng show TASK
-  eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--after N,N] [--machines M,M]
-          [--only WHO,WHO] [--never WHO,WHO] [--look-at N,N] [--needs-look] [--lead-decides] [--side] [--minutes N] [--hold WHY]
+  eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
+  eng free MACHINE [--force]      --force: the lead, for any holder
+  eng status [--json]    eng show TASK
+The lead:
+  eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
+          [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO]
+          [--side] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
-  eng init                       makes the team's folder
-  eng config [FILE]              the lead gives the settings as JSON (- is stdin). Without FILE: prints them
-  eng run                        the loop, once per team, in a window of its own. It looks at every member once a minute
-  eng wait [--json]              the lead's: ends when the lead is needed, and says why in ten lines at most
-  eng mode off|dry               the lead's switch for the loop. dry: it only writes to loop.log what it would do
+  eng answer TASK "TEXT" [--file F]        the member goes on with the task
+  eng init                        makes the team's folder
+  eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
+  eng run                         the loop, once per team, in a window of its own. It looks at every member once a minute
+  eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
+  eng mode off|dry                switches the loop. dry: it only writes to loop.log what it would do
 
-WHO is a member or a group. --side: a long watch that leaves its member free for other tasks. --hold: not handed out until --state READY.
+WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
+--side: a long watch that leaves its member free for other tasks.
+--hold: stops the task or keeps it back, until --state READY. Its member gets it back first. To give it to another: --only.
 
---from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else .temp/eng-mgr
-in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
+--from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
+.temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
 import argparse, json, os, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
+VERSION = 1             # of the tables. Change it with them
+PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS task (
+CREATE TABLE task (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, priority INTEGER NOT NULL, level TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('READY','RUNNING','WAITS','RED','DONE','DROPPED')),
   member TEXT, job TEXT NOT NULL DEFAULT '', done_when TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
-  needs_look INTEGER NOT NULL DEFAULT 0, lead_decides INTEGER NOT NULL DEFAULT 0, side INTEGER NOT NULL DEFAULT 0,
-  minutes INTEGER, due REAL, changed REAL NOT NULL,
-  CHECK (state <> 'RUNNING' OR member IS NOT NULL));
-CREATE TABLE IF NOT EXISTS task_after (task INTEGER NOT NULL REFERENCES task, after INTEGER NOT NULL REFERENCES task, PRIMARY KEY (task, after));
-CREATE TABLE IF NOT EXISTS task_looks_at (task INTEGER NOT NULL REFERENCES task, other INTEGER NOT NULL REFERENCES task, PRIMARY KEY (task, other));
-CREATE TABLE IF NOT EXISTS task_machine (task INTEGER NOT NULL REFERENCES task, machine TEXT NOT NULL, PRIMARY KEY (task, machine));
-CREATE TABLE IF NOT EXISTS task_who (task INTEGER NOT NULL REFERENCES task, who TEXT NOT NULL, may INTEGER NOT NULL, PRIMARY KEY (task, who));
-CREATE TABLE IF NOT EXISTS worked_on (task INTEGER NOT NULL REFERENCES task, member TEXT NOT NULL, PRIMARY KEY (task, member));
-CREATE TABLE IF NOT EXISTS report (id INTEGER PRIMARY KEY, at REAL NOT NULL, task INTEGER NOT NULL REFERENCES task, state TEXT NOT NULL,
-  member TEXT NOT NULL, line TEXT NOT NULL, file TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, task INTEGER, act TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS loop (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL NOT NULL, mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
+  hold TEXT NOT NULL DEFAULT '', needs_look INTEGER NOT NULL DEFAULT 0, side INTEGER NOT NULL DEFAULT 0,
+  minutes INTEGER, not_before REAL, due REAL, changed REAL NOT NULL,
+  CHECK (state <> 'RUNNING' OR member IS NOT NULL), CHECK (hold = '' OR state = 'WAITS'));
+CREATE TABLE task_after (task INTEGER NOT NULL REFERENCES task, after INTEGER NOT NULL REFERENCES task,
+  PRIMARY KEY (task, after));
+CREATE TABLE task_looks_at (task INTEGER NOT NULL REFERENCES task, other INTEGER NOT NULL REFERENCES task,
+  PRIMARY KEY (task, other));
+CREATE VIEW needs AS SELECT task, after FROM task_after UNION SELECT task, other FROM task_looks_at;
+CREATE TABLE task_machine (task INTEGER NOT NULL REFERENCES task, machine TEXT NOT NULL, PRIMARY KEY (task, machine));
+CREATE TABLE task_who (task INTEGER NOT NULL REFERENCES task, who TEXT NOT NULL,
+  what TEXT NOT NULL CHECK (what IN ('only','never','look_by')), PRIMARY KEY (task, who, what));
+CREATE TABLE worked_on (task INTEGER NOT NULL REFERENCES task, member TEXT NOT NULL, PRIMARY KEY (task, member));
+CREATE TABLE report (id INTEGER PRIMARY KEY, at REAL NOT NULL, task INTEGER NOT NULL REFERENCES task,
+  state TEXT NOT NULL, member TEXT NOT NULL, line TEXT NOT NULL, file TEXT NOT NULL);
+CREATE TABLE log (id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, task INTEGER, act TEXT NOT NULL);
+CREATE TABLE loop (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL NOT NULL,
+  mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
   member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL);
 """
-MACHINE_USE = "(machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"
-LISTS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"), "machines": ("task_machine", "machine")}
+MACHINE_USE = """(machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
+LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"), "machines": ("task_machine", "machine")}
+NAMES = ("only", "never", "look_by")
 REPORTS = {"GREEN": None, "DONE": "DONE", "RED": "RED", "QUESTION": "WAITS"}      # report: the task's new state
+OPEN = "state NOT IN ('DONE','DROPPED')"
 
 
 class No(Exception):
@@ -69,20 +85,31 @@ def team():
     file = os.path.join(folder(), "team.json")
     try:
         with open(file, encoding="utf-8") as f:
-            return json.load(f)
+            cfg = json.load(f)
+    except ValueError as e:
+        raise No(f"{file} is broken, repair it by hand: {e}") from None
     except FileNotFoundError:
         raise No(f"no team: {file} is missing. The lead makes it: eng init, then eng config FILE") from None
+    wrong = faults(cfg)
+    if wrong:
+        raise No("\n  ".join([f"{file} is broken, repair it by hand", *wrong]))
+    return cfg
 
 
 def faults(cfg):
     """Every fault of a team.json, each with its place."""
     out = []
+    names = {dict: "an object", list: "a list", str: "a text, not empty", int: "a whole number, 0 or more", bool: "true or false"}
 
     def check(place, value, kind, words=None):
         """True when value is of this kind (and one of the words)."""
-        names = {dict: "an object", list: "a list", str: "a text", int: "a whole number", bool: "true or false"}
-        if not isinstance(value, kind) or (kind is int and (isinstance(value, bool) or value < 0)) or (kind is str and not value.strip()):
-            out.append(f"{place}: must be {names[kind]}" + (", 0 or more" if kind is int else ", not empty" if kind is str else ""))
+        good = isinstance(value, kind)
+        if kind is int:
+            good = good and not isinstance(value, bool) and value >= 0
+        if kind is str:
+            good = good and value.strip()
+        if not good:
+            out.append(f"{place}: must be {names[kind]}")
         elif words is not None and value not in words:
             out.append(f"{place}: unknown: {value}. Known: {', '.join(words)}")
         else:
@@ -94,19 +121,25 @@ def faults(cfg):
         if not check(place or "team.json", value, dict):
             return {}
         dot = place + "." if place else ""
+        known = {**must, **may}
         out.extend(f"{dot}{k}: is missing" for k in must if k not in value)
-        out.extend(f"{dot}{k}: unknown field" for k in value if k not in must and k not in may)
-        return {k: v for k, v in value.items() if (k in must or k in may) and check(dot + k, v, {**must, **may}[k])}
+        out.extend(f"{dot}{k}: unknown field" for k in value if k not in known)
+        return {k: v for k, v in value.items() if k in known and check(dot + k, v, known[k])}
 
     def each(place, value, must, may):
         return {k: fields(f"{place}.{k}", v, must, may) for k, v in value.items()}
 
-    c = fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict}, {"machines": dict, "limits": dict, "machines_db": str})
-    meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str}) if "meta" in c else {}
-    for place, words in (("meta.lead", meta.get("lead", ["-"])), ("levels", c.get("levels", ["-"]))):
-        out.extend([] if words else [f"{place}: must not be empty"])
-        for n, w in enumerate(words):
-            check(f"{place}[{n}]", w, str)
+    def words(place, value, known=None):
+        for n, w in enumerate(value):
+            check(f"{place}[{n}]", w, str, known)
+
+    c = fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
+               {"machines": dict, "limits": dict, "machines_db": str})
+    meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict}) if "meta" in c else {}
+    for place, value in (("meta.lead", meta.get("lead", ["-"])), ("levels", c.get("levels", ["-"]))):
+        words(place, value)
+        if not value:
+            out.append(f"{place}: must not be empty")
     levels = [x for x in c.get("levels", []) if isinstance(x, str)]
     for name, kind in each("kinds", c.get("kinds", {}), {"level": str, "helper": str}, {}).items():
         if "level" in kind:
@@ -114,20 +147,24 @@ def faults(cfg):
     if "kinds" in c and "look" not in c["kinds"]:
         out.append("kinds.look: is missing. eng makes tasks of this kind")
     panes = {}
-    for name, m in each("members", c.get("members", {}), {"group": str, "levels": list}, {"pane": str, "first": bool, "state": list, "context": int}).items():
-        for n, x in enumerate(m.get("levels", [])):
-            check(f"members.{name}.levels[{n}]", x, str, levels)
-        for n, x in enumerate(m.get("state", [])):
-            check(f"members.{name}.state[{n}]", x, str)
+    for name, pane in meta.get("lead_panes", {}).items():
+        if check(f"meta.lead_panes.{name}", pane, str):
+            panes[pane] = name
+        if name not in meta.get("lead", []):
+            out.append(f"meta.lead_panes.{name}: is not in meta.lead")
+    may = {"pane": str, "first": bool, "out": str, "state": list, "context": int}
+    for name, m in each("members", c.get("members", {}), {"group": str, "levels": list}, may).items():
+        words(f"members.{name}.levels", m.get("levels", []), levels)
+        words(f"members.{name}.state", m.get("state", []))
         if m.get("group") in c["members"]:
             out.append(f"members.{name}.group: {m['group']} is also the name of a member")
         if m.get("pane") and panes.setdefault(m["pane"], name) != name:
             out.append(f"members.{name}.pane: {panes[m['pane']]} has it too")
     limits = fields("limits", c.get("limits", {}), {}, {"running_at_most": dict, "machine_groups": dict})
-    for part, known in (("running_at_most", ["1", "2", "3"]), ("machine_groups", None)):
-        for k, v in limits.get(part, {}).items():
+    for part in limits:
+        for k, v in limits[part].items():
             check(f"limits.{part}.{k}", v, int)
-            if known and k not in known:
+            if part == "running_at_most" and k not in ("1", "2", "3"):
                 out.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
     for name, m in each("machines", c.get("machines", {}), {}, {"group": str}).items():
         if "group" in m:
@@ -135,22 +172,48 @@ def faults(cfg):
     return out
 
 
-def missed(db, cfg):
-    """What the running work needs and new settings don't have."""
-    lost = [("members", w, f"task {n} runs with it") for n, w in db.execute("SELECT id, member FROM task WHERE state = 'RUNNING'")]
-    lost += [("machines", m, f"task {n} uses it") for n, m in db.execute("SELECT id, machine FROM task JOIN task_machine ON task = id WHERE state NOT IN ('DONE','DROPPED')")]
-    lost += [("machines", m, f"task {n} has it") for m, n in in_use(db).items() if isinstance(n, int)]
-    for n, kind, level in db.execute("SELECT id, kind, level FROM task WHERE state NOT IN ('DONE','DROPPED')"):
-        lost += [("kinds", kind, f"task {n} is of this kind"), ("levels", level, f"task {n} has it")]
-    return [f"{part}.{x}: can't go, {why}" for part, x, why in dict.fromkeys(lost) if x not in cfg.get(part, {})]
+def missed(db, old, cfg):
+    """What open work needs and new settings don't have."""
+    lost = []
+
+    def need(part, name, known, why):
+        text = f"{part}.{name}: can't go, {why}"
+        if name not in known and text not in lost:
+            lost.append(text)
+
+    for t in db.execute(f"SELECT * FROM task WHERE {OPEN}").fetchall():
+        need("kinds", t["kind"], cfg["kinds"], f"task {t['id']} is of this kind")
+        need("levels", t["level"], cfg["levels"], f"task {t['id']} has it")
+        if t["state"] == "RUNNING":
+            need("members", t["member"], cfg["members"], f"task {t['id']} runs with it")
+        for m in col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]):
+            need("machines", m, cfg.get("machines", {}), f"task {t['id']} uses it")
+        for who in col(db, "SELECT DISTINCT who FROM task_who WHERE task = ?", t["id"]):
+            need("members", who, names_in(cfg), f"task {t['id']} names it")
+    mine = col(db, "SELECT machine FROM machine_use WHERE team = ?", folder())
+    for m in mine:
+        need("machines", m, cfg.get("machines", {}), "it is in use")
+    if mine and cfg.get("machines_db") != old.get("machines_db"):
+        lost.append(f"machines_db: can't change, {', '.join(mine)} is in use")
+    return lost
+
+
+def names_in(cfg):
+    return set(cfg["members"]) | {m["group"] for m in cfg["members"].values()}
+
+
+def lead_only(cfg, who, what):
+    if who not in cfg["meta"]["lead"]:
+        raise No(f"only {', '.join(cfg['meta']['lead'])} can {what}")
 
 
 def init():
     d = folder()
+    new = not os.path.isdir(d)
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, ".gitignore"), "w") as f:
         f.write("*\n")
-    return f"{d} is there. Next: eng config FILE"
+    return f"{'made' if new else 'it was there already:'} {d}\nNext: write a team.json (start from team.example.json) and give it: eng config FILE"
 
 
 def config(who, text):
@@ -165,10 +228,9 @@ def config(who, text):
     wrong = faults(cfg)
     file = os.path.join(d, "team.json")
     if not wrong and os.path.exists(file):
-        if who not in team()["meta"]["lead"]:
-            raise No(f"only {', '.join(team()['meta']['lead'])} can change the settings")
+        lead_only(team(), who, "change the settings")
         with data() as db:
-            wrong = missed(db, cfg)
+            wrong = missed(db, team(), cfg)
     if wrong:
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
     with open(file + ".new", "w", encoding="utf-8") as f:
@@ -185,16 +247,21 @@ def data():
     """One transaction that takes the write lock at its start: whoever comes second sees all that the first did.
     `machine_use` lies in the team's own database, or in machines_db, which several teams share."""
     d, shared = folder(), team().get("machines_db")
-    db = sqlite3.connect(os.path.join(d, "eng.db"), timeout=30, isolation_level=None)
+    db = sqlite3.connect(os.path.join(d, "eng.db"), timeout=PATIENCE, isolation_level=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("ATTACH ? AS use", (os.path.join(d, os.path.expanduser(shared or "machines.db")),))
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")       # locks both files
         db.execute("CREATE TABLE IF NOT EXISTS use.machine_use " + MACHINE_USE)
-        if not db.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'notice'").fetchone():
+        version = col(db, "PRAGMA main.user_version")[0]
+        if not col(db, "SELECT 1 FROM main.sqlite_master"):
             for one in SCHEMA.split(";")[:-1]:
                 db.execute(one)
+            db.execute(f"PRAGMA main.user_version = {VERSION}")
+        elif version != VERSION:
+            raise No(f"{d}/eng.db has version {version}, this eng needs {VERSION}")
+        tidy(db, d)
         yield db
         db.execute("COMMIT")
     except BaseException:
@@ -205,20 +272,26 @@ def data():
         db.close()
 
 
-def in_use(db):
-    """{machine: task number, or "7 of <project>" when another team has it}"""
-    return {r["machine"]: r["task"] if r["team"] == folder() else f"{r['task']} of {r['project']}" for r in db.execute("SELECT * FROM machine_use")}
-
-
-def hold(db, cfg, machine, no, until):
-    db.execute("INSERT OR REPLACE INTO machine_use VALUES (?,?,?,?,?)", (machine, folder(), cfg["meta"]["project"], no, until))
-
-
-def held(db, no): return col(db, "SELECT machine FROM machine_use WHERE task = ? AND team = ? ORDER BY machine", no, folder())
+def tidy(db, d):
+    """This team's folder was moved: its machines come along. Another team's folder is gone: it holds nothing any more."""
+    before = col(db, "SELECT value FROM loop WHERE name = 'folder'")
+    if before != [json.dumps(d)]:
+        if before and not os.path.exists(json.loads(before[0])):
+            db.execute("UPDATE machine_use SET team = ? WHERE team = ?", (d, json.loads(before[0])))
+        db.execute("INSERT OR REPLACE INTO loop VALUES ('folder', ?)", (json.dumps(d),))
+    for u in db.execute("SELECT * FROM machine_use WHERE team <> ?", (d,)).fetchall():
+        if not os.path.exists(u["team"]):
+            db.execute("DELETE FROM machine_use WHERE machine = ?", (u["machine"],))
+            note(db, "eng", None, f"freed {u['machine']}: the folder of {u['project']} is gone")
 
 
 def col(db, sql, *a): return [r[0] for r in db.execute(sql, a)]
-def note(db, who, task, act): db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)", (time.time(), who, task, act))
+
+
+def note(db, who, task, act):
+    db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)", (time.time(), who, task, act))
+
+
 def hm(at): return time.strftime("%H:%M", time.localtime(at)) if at else ""
 
 
@@ -227,6 +300,17 @@ def get(db, no):
     if not t:
         raise No(f"there is no task {no}")
     return t
+
+
+def put(db, no, **f):
+    f["changed"] = time.time()
+    db.execute(f"UPDATE task SET {', '.join(k + ' = ?' for k in f)} WHERE id = ?", (*f.values(), no))
+
+
+def insert(db, **f):
+    f = {"state": "READY", "changed": time.time(), **f}
+    sql = f"INSERT INTO task ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})"
+    return db.execute(sql, tuple(f.values())).lastrowid
 
 
 def clock(text):
@@ -241,45 +325,90 @@ def clock(text):
     return at if at > now else time.mktime((*day[:2], day[2] + 1, h, m, 0, 0, 0, -1))
 
 
-# --- who gets what
-def blocked(db, cfg, t):
-    """Why nobody can start this READY task now, or None."""
-    after = col(db, "SELECT after FROM task_after JOIN task ON id = after WHERE task = ? AND state <> 'DONE'", t["id"])
-    if after:
-        return f"waits for task {', '.join(map(str, after))}"
+# --- machines
+def in_use(db):
+    """{machine: task number, or "7 of <project>" when another team has it}"""
+    use = {}
+    for r in db.execute("SELECT * FROM machine_use"):
+        use[r["machine"]] = r["task"] if r["team"] == folder() else f"{r['task']} of {r['project']}"
+    return use
+
+
+def held(db, no):
+    return col(db, "SELECT machine FROM machine_use WHERE task = ? AND team = ? ORDER BY machine", no, folder())
+
+
+def no_machine(db, cfg, no, wants):
+    """Why this task can't have these machines now, or None."""
     use = in_use(db)
-    wants = col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"])
     for m in wants:
-        if m in use:
+        if use.get(m, no) != no:
             return f"{m} belongs to task {use[m]}"
-    full = group_full(cfg, set(use) | set(wants))
-    if full:
-        return full
-    most = cfg.get("limits", {}).get("running_at_most", {}).get(str(t["priority"]))
-    if most is not None and col(db, "SELECT count(*) FROM task WHERE state = 'RUNNING' AND priority = ?", t["priority"])[0] >= most:
-        return f"{most} tasks of priority {t['priority']} run already"
-    return None
-
-
-def group_full(cfg, used):
+    used = set(use) | set(wants)
     for g, most in cfg.get("limits", {}).get("machine_groups", {}).items():
         if sum(cfg.get("machines", {}).get(m, {}).get("group") == g for m in used) > most:
             return f"only {most} machines of {g} at once"
     return None
 
 
-def misfit(db, cfg, t, who):
-    """Why this member can't have it, or None."""
+def hold(db, cfg, no, wants, until):
+    why = no_machine(db, cfg, no, wants)
+    if why:
+        raise No(why)
+    for m in wants:
+        db.execute("INSERT OR REPLACE INTO machine_use VALUES (?,?,?,?,?)", (m, folder(), cfg["meta"]["project"], no, until))
+
+
+# --- who gets what
+def blocked(db, cfg, t):
+    """Why nobody can start this READY task now, or None."""
+    looks_at = col(db, "SELECT other FROM task_looks_at WHERE task = ?", t["id"])
+    waits = []
+    for n in col(db, "SELECT after FROM needs WHERE task = ?", t["id"]):
+        if get(db, n)["state"] != "DONE":
+            waits.append(n)
+        elif n not in looks_at:             # done is not enough: every look at it must be over too
+            waits += col(db, f"SELECT id FROM task JOIN task_looks_at ON task = id WHERE other = ? AND {OPEN}", n)
+    if waits:
+        return f"waits for task {', '.join(map(str, waits))}"
+    if t["not_before"] and time.time() < t["not_before"]:
+        return f"not before {hm(t['not_before'])}"
+    why = no_machine(db, cfg, t["id"], col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]))
+    if why:
+        return why
+    most = cfg.get("limits", {}).get("running_at_most", {}).get(str(t["priority"]))
+    running = col(db, "SELECT count(*) FROM task WHERE state = 'RUNNING' AND priority = ?", t["priority"])[0]
+    if most is not None and running >= most:
+        return f"{most} tasks of priority {t['priority']} run already"
+    return None
+
+
+def names(db, no, what): return col(db, "SELECT who FROM task_who WHERE task = ? AND what = ? ORDER BY who", no, what)
+
+
+def not_for(db, cfg, t, who):
+    """Why the task's own rules keep this member away, or None."""
     me = cfg["members"][who]
-    if col(db, "SELECT 1 FROM worked_on JOIN task_looks_at ON other = worked_on.task WHERE task_looks_at.task = ? AND member = ?", t["id"], who):
-        return "it looks at your own work"
-    rules = dict(db.execute("SELECT who, may FROM task_who WHERE task = ?", (t["id"],)).fetchall())
-    mine = [rules[n] for n in (who, me["group"]) if n in rules]
-    if 0 in mine or (1 in rules.values() and 1 not in mine):
+    only, mine = names(db, t["id"], "only"), {who, me["group"]}
+    if mine & set(names(db, t["id"], "never")) or (only and not mine & set(only)):
         return "it is for somebody else"
-    if t["level"] not in me["levels"] and rules.get(who) != 1:      # the lead may name a member for a harder task
+    if t["level"] not in me["levels"] and who not in only:          # the lead may name a member for a harder task
         return f"its level is {t['level']}"
     return None
+
+
+def misfit(db, cfg, t, who):
+    """Why this member can't have it, or None."""
+    if cfg["members"][who].get("out"):
+        return f"you are out: {cfg['members'][who]['out']}"
+    seen = "SELECT 1 FROM worked_on JOIN task_looks_at ON {} = worked_on.task WHERE {} = ? AND member = ?"
+    if col(db, seen.format("other", "task_looks_at.task"), t["id"], who):
+        return "it looks at your own work"
+    if col(db, seen.format("task_looks_at.task", "other"), t["id"], who):
+        return "you looked at it"
+    if t["member"] not in (None, who):
+        return f"it belongs to {t['member']}"
+    return not_for(db, cfg, t, who)
 
 
 def pick(db, cfg, who):
@@ -287,87 +416,144 @@ def pick(db, cfg, who):
     fits, why = [], []
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
         reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
-        why.append(f"  {t['id']}: {reason}") if reason else fits.append(t)
+        if reason:
+            why.append(f"  {t['id']}: {reason}")
+        else:
+            fits.append(t)
     first = [n for n, m in cfg["members"].items() if m.get("first")]
-    leave = lambda t: who not in first and any(misfit(db, cfg, t, n) is None for n in first)
-    return min(fits, key=lambda t: (t["priority"], leave(t), -cfg["levels"].index(t["level"]), t["id"]), default=None), why
+
+    def order(t):
+        leave = who not in first and any(misfit(db, cfg, t, n) is None for n in first)
+        return t["member"] != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"]
+    return min(fits, key=order, default=None), why
+
+
+def running(db, who):
+    return db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND member = ? AND NOT side", (who,)).fetchone()
+
+
+def start(db, cfg, t, who):
+    due = time.time() + t["minutes"] * 60 if t["minutes"] else None
+    put(db, t["id"], state="RUNNING", member=who, due=due)
+    db.execute("INSERT OR IGNORE INTO worked_on VALUES (?,?)", (t["id"], who))
+    hold(db, cfg, t["id"], col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]), due)
+    note(db, who, t["id"], "started")
 
 
 def give(db, cfg, who):
-    """The best task that fits starts for this member. The answer to print."""
-    mine = col(db, "SELECT id FROM task WHERE state = 'RUNNING' AND member = ? AND NOT side", who)
-    if mine:
-        return f"NO NEW TASK: task {mine[0]} is still yours. Report it first"
-    t, why = pick(db, cfg, who)
+    """The task this member has, or the best one that fits, which starts. The answer to print."""
+    stopped = db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,)).fetchall()
+    out = [f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with it" for t in stopped]
+    t = running(db, who)
     if not t:
-        return "NO TASK FITS\n" + ("\n".join(why) or "  no task is READY")
-    now = time.time()
-    due = now + t["minutes"] * 60 if t["minutes"] else None
-    db.execute("UPDATE task SET state = 'RUNNING', member = ?, due = ?, changed = ? WHERE id = ?", (who, due, now, t["id"]))
-    db.execute("INSERT OR IGNORE INTO worked_on VALUES (?,?)", (t["id"], who))
-    for m in col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]):
-        hold(db, cfg, m, t["id"], due)
-    note(db, who, t["id"], "started")
-    return "YOUR NEXT TASK\n" + describe(db, get(db, t["id"])) + f'\nReport: python3 {os.path.abspath(__file__)} report {t["id"]} DONE "<one line>" --file <report file> --dir {folder()} --from {who}'
+        t, why = pick(db, cfg, who)
+        if not t:
+            return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
+        start(db, cfg, t, who)
+    out += ["YOUR TASK", describe(db, get(db, t["id"]))]
+    out.append(f"Report: python3 {os.path.abspath(__file__)} report {t['id']} DONE \"<one line>\" --file <report file>"
+               f" --dir {folder()} --from {who}")
+    return "\n".join(out)
 
 
 def describe(db, t):
-    lists = {k: ", ".join(map(str, col(db, f"SELECT {c} FROM {table} WHERE task = ?", t["id"]))) for k, (table, c) in LISTS.items()}
-    who = db.execute("SELECT who, may FROM task_who WHERE task = ?", (t["id"],)).fetchall()
-    rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", lists["machines"]), ("After", lists["after"]), ("Looks at", lists["look_at"]),
-            ("Only", ", ".join(w["who"] for w in who if w["may"])), ("Never", ", ".join(w["who"] for w in who if not w["may"])), ("Until", hm(t["due"])), ("Note", t["note"])]
-    return f"Task {t['id']} (priority {t['priority']}, {t['kind']}, {t['level']}): {t['title']}" + "".join(f"\n{k}: {v}" for k, v in rows if v)
+    no = t["id"]
+    linked = {k: ", ".join(map(str, col(db, f"SELECT {c} FROM {table} WHERE task = ?", no))) for k, (table, c) in LINKS.items()}
+    who = {k: ", ".join(names(db, no, k)) for k in NAMES}
+    rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]), ("After", linked["after"]),
+            ("Looks at", linked["look_at"]), ("Only", who["only"]), ("Never", who["never"]),
+            ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
+            ("Side task", t["side"] and "it leaves its member free for others"), ("Minutes", t["minutes"]),
+            ("Not before", hm(t["not_before"])), ("Until", hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
+    for r in db.execute("SELECT * FROM report WHERE task = ? AND state IN ('QUESTION','ANSWER') ORDER BY id", (no,)):
+        rows.append((r["state"].capitalize(), r["line"] + (f" ({r['file']})" if r["file"] else "")))
+    head = f"Task {no} (priority {t['priority']}, {t['kind']}, {t['level']}): {t['title']}"
+    return "\n".join([head] + [f"{k}: {v}" for k, v in rows if v])
 
 
 # --- the commands of the members
 def next_task(who):
-    with data() as db:
-        return give(db, team_of(who), who)
-
-
-def team_of(who):
     cfg = team()
     if who not in cfg["members"]:
-        raise No(f"{who} is not a member in team.json")
-    return cfg
+        raise No(f"{who} is not a member in team.json" + (". The lead uses add, edit, answer, status and show"
+                                                         if who in cfg["meta"]["lead"] else ""))
+    with data() as db:
+        return give(db, cfg, who)
+
+
+def checked(line, file):
+    """The line and the file of a report or an answer."""
+    line = " ".join(line.split())
+    if not line or len(line) > 300:
+        raise No("the line is empty or over 300 characters. Put more into the file")
+    if file and not (os.path.isfile(file) and os.path.getsize(file)):
+        raise No(f"the file is missing or empty: {file}")
+    return line, os.path.abspath(file) if file else ""
+
+
+def store(db, no, state, who, line, file):
+    db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)",
+               (time.time(), no, state, who, line, file))
+    note(db, who, no, f"{state}: {line}")
 
 
 def report(who, no, state, line, file=""):
-    cfg, line = team(), " ".join(line.split())
+    cfg = team()
     if state not in REPORTS:
         raise No(f"the state is one of {', '.join(REPORTS)}")
-    if not line or len(line) > 300:
-        raise No("the line is empty or over 300 characters. Put more into the file")
     if state in ("DONE", "RED") and not file:
         raise No(f"{state} needs --file with a report")
-    if file and not (os.path.isfile(file) and os.path.getsize(file)):
-        raise No(f"the file is missing or empty: {file}")
-    file = os.path.abspath(file) if file else ""
+    line, file = checked(line, file)
     with data() as db:
         t = get(db, no)
-        if t["member"] != who:
-            raise No(f"task {no} " + (f"belongs to {t['member']}" if t["member"] else "was not started: eng next"))
-        db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)", (time.time(), no, state, who, line, file))
-        note(db, who, no, f"{state}: {line}")
+        if t["member"] not in (None, who):
+            raise No(f"task {no} belongs to {t['member']}")
+        if t["state"] == "READY" or not t["member"]:
+            raise No(f"task {no} was not started: eng next")
+        store(db, no, state, who, line, file)
         out = [f"stored: task {no} {state}"]
-        if t["state"] in ("DONE", "DROPPED"):       # an addition to a task that has ended
-            return out[0] + f". It stays {t['state']}"
-        if state == "GREEN":
-            return out[0]
-        db.execute("UPDATE task SET state = ?, note = ?, due = NULL, changed = ? WHERE id = ?", (REPORTS[state], line, time.time(), no))
-        if state == "DONE":
-            db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
-            if t["needs_look"]:
-                kind = cfg["kinds"]["look"]
-                new = insert(db, dict(title=f"Second look at task {no}: {t['title']}", kind="look", priority=t["priority"], level=kind["level"], job=file))
-                db.execute("INSERT INTO task_looks_at VALUES (?,?)", (new, no))
-                note(db, "eng", new, f"made: task {no} needs a look")
-                out.append(f"Task {new} is the second look")
-        else:
-            out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in held(db, no)]
-        if state != "RED" and who in cfg["members"]:
+        ended = t["state"] in ("DONE", "DROPPED")
+        if ended:                                   # an addition, or the same report again
+            out[0] += f". It stays {t['state']}"
+        elif state != "GREEN":
+            out += settle(db, cfg, t, state, line, file)
+        if who in cfg["members"] and (state == "DONE" or (state == "QUESTION" and not ended)):
             out.append(give(db, cfg, who))
     return "\n".join(out)
+
+
+def settle(db, cfg, t, state, line, file):
+    """What DONE, RED and QUESTION change. Lines for the member."""
+    no, out = t["id"], []
+    new = "RED" if t["state"] == "RED" and state == "QUESTION" else REPORTS[state]
+    put(db, no, state=new, note=line, due=None, hold=t["hold"] if new == "WAITS" else "")
+    if state == "DONE":
+        db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
+        looks = db.execute("SELECT * FROM task JOIN task_looks_at ON task = id WHERE other = ? AND state <> 'DROPPED'", (no,))
+        looks = looks.fetchall()
+        for look in looks:
+            if look["state"] in ("RED", "DONE"):    # it judged an older state of the work
+                put(db, look["id"], state="READY", note=f"task {no} is done again: {line}" + (f" ({file})" if file else ""))
+                out.append(f"Task {look['id']}, the second look, goes to {look['member']} again")
+        if t["needs_look"] and not looks:
+            kind = cfg["kinds"]["look"]
+            new = insert(db, title=f"Second look at task {no}: {t['title']}", kind="look", priority=t["priority"],
+                         level=kind["level"], job=file)
+            db.execute("INSERT INTO task_looks_at VALUES (?,?)", (new, no))
+            for who in names(db, no, "look_by"):
+                db.execute("INSERT INTO task_who VALUES (?,?,'only')", (new, who))
+            note(db, "eng", new, f"made: task {no} needs a look")
+            out.append(f"Task {new} is the second look, somebody else does it")
+    else:
+        out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in held(db, no)]
+    if state == "RED":
+        for n in col(db, "SELECT other FROM task_looks_at WHERE task = ?", no):
+            work = get(db, n)
+            if work["state"] == "DONE":
+                put(db, n, state="READY", note=f"look {no} is RED: {line} ({file})")
+                note(db, "eng", n, f"back to {work['member']}: look {no} is RED")
+                out.append(f"Task {n} goes back to {work['member']}")
+    return out
 
 
 def take(who, machine, no, until):
@@ -375,93 +561,145 @@ def take(who, machine, no, until):
     if machine not in cfg.get("machines", {}):
         raise No(f"the machines are {', '.join(cfg.get('machines', {}))}")
     with data() as db:
-        t, use = get(db, no), in_use(db)
+        t = get(db, no)
         if t["member"] != who or t["state"] != "RUNNING":
             raise No(f"task {no} does not run with you")
-        if use.get(machine, no) != no:
-            raise No(f"{machine} belongs to task {use[machine]}")
-        full = group_full(cfg, set(use) | {machine})
-        if full:
-            raise No(full)
-        hold(db, cfg, machine, no, clock(until))
+        hold(db, cfg, no, [machine], clock(until))
         note(db, who, no, f"took {machine} until {until}")
     return f"{machine} is yours until {until}"
 
 
-def free(who, machine):
+def free(who, machine, force=False):
+    cfg = team()
+    if force:
+        lead_only(cfg, who, "use --force")
     with data() as db:
         no = in_use(db).get(machine)
         if no is None:
             raise No(f"{machine} is not in use")
-        if not isinstance(no, int) or (get(db, no)["member"] != who and who not in team()["meta"]["lead"]):
+        mine = isinstance(no, int) and (get(db, no)["member"] == who or who in cfg["meta"]["lead"])
+        if not mine and not force:
             raise No(f"{machine} belongs to task {no}")
         db.execute("DELETE FROM machine_use WHERE machine = ?", (machine,))
-        note(db, who, no, f"freed {machine}")
+        note(db, who, no if isinstance(no, int) else None, f"freed {machine} of task {no}")
     return f"{machine} is free"
 
 
 # --- the commands of the lead
-def insert(db, f):
-    f = {"state": "READY", "changed": time.time(), **f}
-    return db.execute(f"INSERT INTO task ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})", tuple(f.values())).lastrowid
+def answer(who, no, text, file=""):
+    """The member goes on with the task: at once, or first of all when they have another one or its machine is taken."""
+    cfg = team()
+    lead_only(cfg, who, "answer")
+    text, file = checked(text, file)
+    with data() as db:
+        t = get(db, no)
+        if t["state"] not in ("WAITS", "RED") or t["hold"] or not t["member"]:
+            raise No(f"nobody waits for an answer to task {no}: it is {t['state']}")
+        store(db, no, "ANSWER", who, text, file)
+        put(db, no, state="READY", note="")
+        if (t["side"] or not running(db, t["member"])) and not blocked(db, cfg, get(db, no)):
+            start(db, cfg, t, t["member"])
+            return f"stored. Task {no} runs again with {t['member']}"
+        return f"stored. Task {no} comes first at {t['member']}'s next: eng next"
 
 
 def change(who, no, opts):
     """Adds a task (no is None) or edits one. opts: only what was given."""
     cfg, opts = team(), dict(opts)
-    if who not in cfg["meta"]["lead"]:
-        raise No(f"only {', '.join(cfg['meta']['lead'])} can add and edit tasks")
-    lists = {k: opts.pop(k) for k in (*LISTS, "only", "never") if k in opts}
-    if "hold" in opts:
-        opts.update(state="WAITS", note=opts.pop("hold"))
+    lead_only(cfg, who, "add and edit tasks")
+    links = {k: opts.pop(k) for k in LINKS if k in opts}
+    people = {k: opts.pop(k) for k in NAMES if k in opts}
     if no is None:
         opts.setdefault("priority", 2)
         opts.setdefault("level", cfg["kinds"].get(opts["kind"], {}).get("level"))
-    groups = {m["group"] for m in cfg["members"].values()}
-    for what, given, known in (("kind", [opts.get("kind")], cfg["kinds"]), ("level", [opts.get("level")], cfg["levels"]), ("machine", lists.get("machines", []), cfg.get("machines", {})),
-                               ("member", lists.get("only", []) + lists.get("never", []), groups | set(cfg["members"]))):
-        for x in given:
-            if x is not None and x not in known:
-                raise No(f"unknown {what}: {x}. Known: {', '.join(sorted(known))}")
+    known(("kind", [opts.get("kind")], cfg["kinds"]), ("level", [opts.get("level")], cfg["levels"]),
+          ("machine", links.get("machines", []), cfg.get("machines", {})),
+          ("member", [w for given in people.values() for w in given], names_in(cfg)))
+    if not opts.get("title", "-").strip():
+        raise No("the title is empty")
+    if opts.get("minutes", 1) < 1:
+        raise No("--minutes must be 1 or more")
+    if opts.get("not_before"):
+        opts["not_before"] = clock(opts["not_before"])
+    if people.get("look_by"):
+        opts["needs_look"] = True
+    if opts.get("hold"):
+        opts["state"] = "WAITS"
     with data() as db:
         if no is None:
-            no, act = insert(db, opts), "added"
+            t, act = None, "added"
+            no = insert(db, **opts)
         else:
-            t, act = get(db, no), "edited: " + ", ".join([*opts, *lists])
+            t, act = get(db, no), "edited: " + ", ".join([*opts, *links, *people])
             if "state" in opts:
-                if t["state"] == "RUNNING" and opts["state"] == "READY":
-                    raise No(f"it runs with {t['member']}. First --state WAITS, when they have stopped")
-                if held(db, no) and opts["state"] != "WAITS":
+                new_state(db, who, t, opts)
+            put(db, no, **opts)
+        set_lists(db, no, links, people)
+        if t and t["state"] == "RUNNING" and "machines" in links:
+            for m in set(held(db, no)) - set(links["machines"]):
+                db.execute("DELETE FROM machine_use WHERE machine = ?", (m,))
+            hold(db, cfg, no, set(links["machines"]) - set(held(db, no)), t["due"])
+        now = get(db, no)
+        if now["state"] == "READY" and now["member"]:           # it goes back to its member, if that may still have it
+            if now["member"] not in cfg["members"] or not_for(db, cfg, now, now["member"]):
+                if held(db, no):
                     raise No(f"it still holds {', '.join(held(db, no))}: eng free")
-                opts["due"] = None
-                if opts["state"] == "READY":
-                    opts["member"] = None
-            if opts:
-                opts["changed"] = time.time()
-                db.execute(f"UPDATE task SET {', '.join(k + ' = ?' for k in opts)} WHERE id = ?", (*opts.values(), no))
-        for k, values in lists.items():
-            table, column = LISTS.get(k, ("task_who", "who"))
-            if k in LISTS:
-                db.execute(f"DELETE FROM {table} WHERE task = ?", (no,))
-                for v in values:
-                    if k != "machines":
-                        get(db, v)
-                    db.execute(f"INSERT OR IGNORE INTO {table} (task, {column}) VALUES (?,?)", (no, v))
-            else:
-                db.execute("DELETE FROM task_who WHERE task = ? AND may = ?", (no, k == "only"))
-                db.executemany("INSERT OR REPLACE INTO task_who VALUES (?,?,?)", [(no, v, k == "only") for v in values])
-        circle = col(db, "WITH RECURSIVE w(n) AS (SELECT after FROM task_after WHERE task = ? UNION SELECT after FROM task_after JOIN w ON task = n) SELECT 1 FROM w WHERE n = ?", no, no)
-        if circle:
-            raise No(f"task {no} would wait for itself")
+                put(db, no, member=None)
         note(db, who, no, act)
         return f"{act.split(':')[0]}\n" + describe(db, get(db, no))
 
 
+def known(*checks):
+    for what, given, words in checks:
+        for x in given:
+            if x is not None and x not in words:
+                raise No(f"unknown {what}: {x}. Known: {', '.join(sorted(words))}")
+
+
+def new_state(db, who, t, opts):
+    """The rules for --state and --hold. Fills opts."""
+    no, state = t["id"], opts["state"]
+    if t["state"] == "RUNNING" and state == "READY":
+        raise No(f"it runs with {t['member']}. First --hold WHY")
+    if t["state"] in ("DONE", "DROPPED") and state == "WAITS":
+        raise No(f"task {no} is {t['state']}")
+    if state == "DROPPED":
+        waits = col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND {OPEN}", no)
+        if waits:
+            raise No(f"task {', '.join(map(str, waits))} waits for it. Change or drop that first")
+        if held(db, no):
+            raise No(f"it still holds {', '.join(held(db, no))}: eng free")
+    if t["hold"] and not opts.get("hold"):
+        note(db, who, no, f"the hold ended: {t['hold']}")
+    opts["hold"] = opts.get("hold", "")
+    opts["due"] = None
+
+
+def set_lists(db, no, links, people):
+    for k, values in links.items():
+        table, column = LINKS[k]
+        db.execute(f"DELETE FROM {table} WHERE task = ?", (no,))
+        for v in values:
+            if k != "machines":
+                get(db, v)
+            db.execute(f"INSERT OR IGNORE INTO {table} (task, {column}) VALUES (?,?)", (no, v))
+    for k, values in people.items():
+        db.execute("DELETE FROM task_who WHERE task = ? AND what = ?", (no, k))
+        for v in values:
+            db.execute("INSERT OR IGNORE INTO task_who VALUES (?,?,?)", (no, v, k))
+    circle = """WITH RECURSIVE w(n) AS (SELECT after FROM needs WHERE task = ? UNION SELECT after FROM needs JOIN w ON task = n)
+                SELECT 1 FROM w WHERE n = ?"""
+    if col(db, circle, no, no):
+        raise No(f"task {no} would wait for itself")
+
+
+# --- to read
 def show(no):
     with data() as db:
         t = get(db, no)
         lines = [describe(db, t), f"State: {t['state']}" + (f" ({t['member']})" if t["member"] else "")]
-        lines += [f"{time.strftime('%m-%d %H:%M', time.localtime(r['at']))} {r['who']}: {r['act']}" for r in db.execute("SELECT * FROM log WHERE task = ? ORDER BY id", (no,))]
+        for r in db.execute("SELECT * FROM log WHERE task = ? ORDER BY id", (no,)):
+            lines.append(f"{time.strftime('%m-%d %H:%M', time.localtime(r['at']))} {r['who']}: {r['act']}")
         return "\n".join(lines + col(db, "SELECT 'File: ' || file FROM report WHERE task = ? AND file <> '' ORDER BY id", no))
 
 
@@ -470,87 +708,153 @@ def status():
     cfg = team()
     with data() as db:
         tasks = []
-        for t in db.execute("SELECT * FROM task WHERE state NOT IN ('DONE','DROPPED') ORDER BY state, side, priority, id").fetchall():
-            tasks.append({**dict(t), "why": (blocked(db, cfg, t) if t["state"] == "READY" else t["note"]) or ""})
+        for t in db.execute(f"SELECT * FROM task WHERE {OPEN} ORDER BY state, side, priority, id").fetchall():
+            why = t["hold"] or t["note"]
+            if t["state"] == "READY":
+                why = blocked(db, cfg, t) or (f"goes back to {t['member']}" if t["member"] else "")
+            tasks.append({**dict(t), "why": why})
         use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
         loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
-        return {"project": cfg["meta"]["project"], "loop": {"mode": loop.get("mode", "dry"), "beat": loop.get("beat")}, "states": loop.get("states", {}), "members": {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}, "tasks": tasks,
-                "ended": dict(db.execute("SELECT state, count(*) FROM task WHERE state IN ('DONE','DROPPED') GROUP BY state").fetchall()),
-                "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
+        ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
+    has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
+    return {"project": cfg["meta"]["project"], "loop": {"mode": loop.get("mode", "dry"), "beat": loop.get("beat")},
+            "states": loop.get("states", {}), "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
+            "members": has, "tasks": tasks, "ended": ended,
+            "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
 
 
 def screen(s):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
-    look = lambda w: f"{s['states'][w]['state']:<8}{s['states'][w]['used'] // 1000:>4}k  " if w in s["states"] else ""
     out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}", "MEMBERS"]
-    out += [f"  {w:<18}{look(w)}{'; '.join(title[n] for n in has) or '-'}" for w, has in s["members"].items()] + ["TASKS"]
-    out += [f"  {t['state']:<6}{t['id']:>5} P{t['priority']} {t['title'][:60]}" + (f" ({t['why'][:80]})" if t["why"] else "") for t in s["tasks"] if t["state"] != "RUNNING"]
+    for who, has in s["members"].items():
+        seen = s["states"].get(who)
+        look = f"{seen['state']:<8}{seen['used'] // 1000:>4}k  " if seen else ""
+        work = "; ".join(title[n] for n in has) or "-"
+        out.append(f"  {who:<18}{look}{work}" + (f" (out: {s['out'][who]})" if who in s["out"] else ""))
+    out.append("TASKS")
+    for t in s["tasks"]:
+        if t["state"] != "RUNNING":
+            why = f" ({t['why'][:80]})" if t["why"] else ""
+            out.append(f"  {t['state']:<6}{t['id']:>5} P{t['priority']} {t['title'][:60]}{why}")
     out += [f"  {s['ended'].get('DONE', 0)} done, {s['ended'].get('DROPPED', 0)} dropped", "MACHINES"]
-    return "\n".join(out + [f"  {m:<18}" + (f"task {u['task']}" + (f" until {hm(u['until'])}" if u["until"] else "") if u["task"] else "free") for m, u in s["machines"].items()])
+    for m, u in s["machines"].items():
+        until = f" until {hm(u['until'])}" if u["until"] else ""
+        out.append(f"  {m:<18}" + (f"task {u['task']}{until}" if u["task"] else "free"))
+    return "\n".join(out)
 
 
+# --- the command line
 def me(given):
-    pane = os.environ.get("TMUX_PANE")
-    who = given or next((n for n, m in team()["members"].items() if pane and m.get("pane") == pane), None)
+    pane, cfg = os.environ.get("TMUX_PANE"), team()
+    panes = {m["pane"]: n for n, m in cfg["members"].items() if m.get("pane")}
+    panes.update({p: n for n, p in cfg["meta"].get("lead_panes", {}).items()})
+    who = given or panes.get(pane)
     if not who:
         raise No("who are you? Add --from NAME")
     return who
 
 
-def main(argv):
+def words(text): return [w for w in text.split(",") if w]
+
+
+def numbers(text): return [int(w) for w in words(text)]
+
+
+def parser():
     p = argparse.ArgumentParser(prog="eng", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    cmds = {c: sub.add_parser(c) for c in ("next", "report", "take", "free", "status", "show", "add", "edit", "init", "config", "run", "wait", "mode")}
-    for c in cmds.values():
+
+    def command(name, *places):
+        c = sub.add_parser(name)
+        for place in places:
+            c.add_argument(place, **({"type": int} if place == "task" else {}))
         c.add_argument("--from", dest="who")
         c.add_argument("--dir")
-    for c in ("report", "show", "edit"):
-        cmds[c].add_argument("task", type=int)
-    cmds["report"].add_argument("state"); cmds["report"].add_argument("line"); cmds["report"].add_argument("--file", default="")
-    cmds["take"].add_argument("machine"); cmds["take"].add_argument("task", type=int); cmds["take"].add_argument("until")
-    cmds["free"].add_argument("machine")
+        return c
+    command("next")
+    command("show", "task")
+    command("init")
+    command("take", "machine", "task", "until")
+    command("report", "task", "state", "line").add_argument("--file", default="")
+    command("answer", "task", "line").add_argument("--file", default="")
+    command("free", "machine").add_argument("--force", action="store_true")
+    command("config").add_argument("file", nargs="?")
+    command("run").add_argument("--rounds", type=int)
+    command("mode").add_argument("mode", choices=("off", "dry"))
     for c in ("status", "wait"):
-        cmds[c].add_argument("--json", action="store_true")
-    cmds["run"].add_argument("--rounds", type=int)
-    cmds["mode"].add_argument("mode", choices=("off", "dry"))
-    cmds["config"].add_argument("file", nargs="?")
-    cmds["add"].add_argument("title")
-    cmds["edit"].add_argument("--title", default=argparse.SUPPRESS)
-    cmds["edit"].add_argument("--state", choices=("READY", "WAITS", "DROPPED"), default=argparse.SUPPRESS)
-    words = lambda s: [w for w in s.split(",") if w]
-    nums = lambda s: [int(w) for w in words(s)]
-    for c in ("add", "edit"):
-        def opt(name, **k): cmds[c].add_argument(name, **{"default": argparse.SUPPRESS, **k})
-        opt("--kind", required=c == "add")
-        opt("--priority", type=int, choices=(1, 2, 3)); opt("--minutes", type=int)
-        for n in ("--level", "--job", "--done-when", "--hold"): opt(n)
-        for n in ("--after", "--look-at"): opt(n, type=nums)
-        for n in ("--machines", "--only", "--never"): opt(n, type=words)
-        for n in ("--needs-look", "--lead-decides", "--side"): opt(n, action=argparse.BooleanOptionalAction)
-    a = vars(p.parse_args(argv))
+        command(c).add_argument("--json", action="store_true")
+    edit = command("edit", "task")
+    for c, new in ((command("add", "title"), True), (edit, False)):
+        def opt(name, **k): c.add_argument(name, default=argparse.SUPPRESS, **k)
+        opt("--kind", required=new)
+        opt("--priority", type=int, choices=(1, 2, 3))
+        opt("--minutes", type=int)
+        for n in ("--level", "--job", "--done-when", "--hold", "--not-before"):
+            opt(n)
+        for n in ("--after", "--look-at"):
+            opt(n, type=numbers)
+        for n in ("--machines", "--only", "--never", "--look-by"):
+            opt(n, type=words)
+        for n in ("--needs-look", "--side"):
+            opt(n, action=argparse.BooleanOptionalAction)
+    edit.add_argument("--title", default=argparse.SUPPRESS)
+    edit.add_argument("--state", choices=("READY", "WAITS", "DROPPED"), default=argparse.SUPPRESS)
+    return p
+
+
+def do(cmd, who, a):
+    """Does one command. What it returns is printed."""
+    import loop
+    if cmd == "init":
+        return init()
+    if cmd == "show":
+        return show(a["task"])
+    if cmd == "run":
+        return loop.run(a["rounds"])
+    if cmd == "status":
+        return as_json(status()) if a["json"] else screen(status())
+    if cmd == "config":
+        if not a["file"]:
+            return as_json(team())
+        if not who and os.path.exists(os.path.join(folder(), "team.json")):
+            who = me(None)
+        with open(0 if a["file"] == "-" else a["file"], encoding="utf-8") as f:
+            return config(who, f.read())
+    who = me(who)
+    if cmd == "next":
+        return next_task(who)
+    if cmd == "report":
+        return report(who, a["task"], a["state"], a["line"], a["file"])
+    if cmd == "answer":
+        return answer(who, a["task"], a["line"], a["file"])
+    if cmd == "take":
+        return take(who, a["machine"], a["task"], a["until"])
+    if cmd == "free":
+        return free(who, a["machine"], a["force"])
+    if cmd == "mode":
+        return loop.mode(who, a["mode"])
+    if cmd == "wait":
+        new = loop.wait(who)
+        return as_json(new) if a["json"] else loop.short(new)
+    return change(who, a.pop("task", None), a)          # add and edit
+
+
+def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
+
+
+def main(argv):
+    a = vars(parser().parse_args(argv))
     cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")
     if where:
         os.environ["ENG_DIR"] = where
-    import loop
     try:
-        if cmd == "init": return print(init())
-        if cmd == "config" and not a["file"]: return print(json.dumps(team(), indent=1, ensure_ascii=False))
-        if cmd == "config":
-            with open(0 if a["file"] == "-" else a["file"], encoding="utf-8") as f:
-                return print(config(who, f.read()))
-        if cmd == "status": return print(json.dumps(status(), indent=1, ensure_ascii=False) if a["json"] else screen(status()))
-        if cmd == "show": return print(show(a["task"]))
-        if cmd == "run": return loop.run(a["rounds"])
-        who = me(who)
-        if cmd == "mode": return print(loop.mode(who, a["mode"]))
-        if cmd == "wait":
-            new = loop.wait(who)
-            return print(json.dumps(new, indent=1, ensure_ascii=False) if a["json"] else loop.short(new))
-        print(next_task(who) if cmd == "next" else report(who, a["task"], a["state"], a["line"], a["file"]) if cmd == "report" else
-              take(who, a["machine"], a["task"], a["until"]) if cmd == "take" else free(who, a["machine"]) if cmd == "free" else
-              change(who, a.pop("task", None), a))
+        text = do(cmd, who, a)
+    except sqlite3.Error as e:
+        sys.exit(f"NOT DONE: the database: {e}")
     except (No, OSError) as e:
         sys.exit(f"NOT DONE: {e}")
+    if text:
+        print(text)
 
 
 if __name__ == "__main__":

@@ -78,9 +78,9 @@ def last_step(file):
 # --- the rules
 def judge(db, cfg, states, now):
     """All that is to be done now: (key, mark, member, task, text, helper). The mark is ACT, NOW or LATER. A key counts once."""
-    helper = lambda t: "lead" if t["lead_decides"] else cfg["kinds"].get(t["kind"], {}).get("helper", "lead")
+    helper = lambda t: cfg["kinds"].get(t["kind"], {}).get("helper", "lead")
     mins = lambda s: f"{s / 60:.0f} min"
-    for r in db.execute("SELECT * FROM report WHERE 'report ' || id NOT IN (SELECT key FROM notice) ORDER BY id").fetchall():
+    for r in db.execute("SELECT * FROM report WHERE state <> 'ANSWER' AND 'report ' || id NOT IN (SELECT key FROM notice) ORDER BY id").fetchall():
         t = eng.get(db, r["task"])
         yield (f"report {r['id']}", "NOW" if r["state"] in ("RED", "QUESTION") else "LATER", r["member"], t["id"], f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else ""),
                "lead" if r["state"] == "QUESTION" else helper(t))
@@ -94,6 +94,8 @@ def judge(db, cfg, states, now):
             yield (f"machine {u['machine']} {t['id']} {t['state']} {u['until']} {mark}", mark, t["member"], t["id"], f"{t['state']} and still holds {u['machine']}, " +
                    (f"its time ended at {eng.hm(u['until'])}" if u["until"] else "with no end time") + (f". Task {', '.join(map(str, waits))} waits for it" if waits else ""), "lead")
     for who, s in states.items():
+        if cfg["members"][who].get("out"):
+            continue
         idle, state = now - s["since"], s["state"]
         episode = f"{who} {int(s['since'])}"
         if state not in ("idle", "shell", "busy"):              # shell: idle, but a command of its own runs in the background
@@ -112,7 +114,7 @@ def judge(db, cfg, states, now):
             yield f"clear {episode}", "ACT", who, None, f"{CLEAR}: its cache ends in {mins(ends)} with {s['used'] // 1000}k context", ""
         elif limit and s["used"] >= limit and idle >= REMIND:
             yield f"clear {episode}", "ACT", who, None, f"{CLEAR}: idle with {s['used'] // 1000}k context, its limit is {limit // 1000}k", ""
-        mine = db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND member = ? AND NOT side", (who,)).fetchone()
+        mine = eng.running(db, who)
         if mine:
             idle = min(idle, now - mine["changed"])             # it may have got the task just now
             if idle >= REMIND:
@@ -185,8 +187,7 @@ def run(rounds=None, every=EVERY):
 
 
 def mode(who, new):
-    if who not in eng.team()["meta"]["lead"]:
-        raise eng.No("only the lead switches the loop")
+    eng.lead_only(eng.team(), who, "switch the loop")
     with eng.data() as db:
         value(db, "mode", new)
         eng.note(db, who, None, f"loop: {new}")
@@ -196,8 +197,7 @@ def mode(who, new):
 # --- the lead waits
 def wait(who, hours=10, every=5):
     """What the lead must know, as soon as there is something. [notices], each is told once."""
-    if who not in eng.team()["meta"]["lead"]:
-        raise eng.No("only the lead can wait: what is told once isn't told again")
+    eng.lead_only(eng.team(), who, "wait")              # what is told once isn't told again
     end = time.time() + hours * 3600
     began = time.time()
     while True:

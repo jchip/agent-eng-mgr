@@ -40,11 +40,11 @@ class Case(unittest.TestCase):
             return {m: t for m, t in db.execute("SELECT machine, task FROM machine_use")}
 
     def gets(self, who, no):
-        self.assertIn(f"YOUR NEXT TASK\nTask {no} ", eng.next_task(who))
+        self.assertIn(f"YOUR TASK\nTask {no} ", eng.next_task(who))
 
     def refused(self, who, no, why):
         out = eng.next_task(who)
-        self.assertNotIn("YOUR NEXT TASK", out)
+        self.assertNotIn("YOUR TASK", out)
         self.assertRegex(out, rf"  {no}: .*{re.escape(why)}")
         self.assertEqual(self.task(no)["state"], "READY")
 
@@ -70,7 +70,7 @@ class Reports(Case):
 
     def test_red_gives_no_task(self):
         a = self.add(); self.add(); self.gets("ada", a)
-        self.assertNotIn("NEXT", self.done("ada", a, "RED"))
+        self.assertNotIn("YOUR TASK", self.done("ada", a, "RED"))
         self.assertEqual(self.task(a)["state"], "RED")
 
     def test_question_waits_and_offers_another_and_can_still_end(self):
@@ -144,7 +144,7 @@ class Choice(Case):
     def test_one_task_each_but_a_side_task_does_not_count(self):
         a = self.add(side=True); b = self.add(); c = self.add()
         self.gets("ada", a); self.gets("ada", b)
-        self.assertIn(f"task {b} is still yours", eng.next_task("ada"))
+        self.gets("ada", b)
         self.assertEqual(self.task(c)["state"], "READY")
 
     def test_running_at_most(self):
@@ -197,7 +197,7 @@ class Machines(Case):
             a = self.add(machines=["bench"]); self.gets("ada", a)
             self.assertIn("bench stays yours", self.done("ada", a, state))
             self.assertEqual(self.used(), {"bench": a})
-            self.no("still holds bench", self.edit, a, state="READY")
+            self.no("still holds bench", self.edit, a, state="DROPPED")
             self.no("belongs to task", eng.free, "ben", "bench")
             eng.free("ada" if state == "RED" else "lead", "bench"); self.assertEqual(self.used(), {})
 
@@ -375,7 +375,7 @@ class Race(Case):
             for p, c in zip(two, cmds):
                 p.stdin.write("\t".join(map(str, (at, *c))) + "\n"); p.stdin.flush()
             out = [p.stdout.readline() for p in two]
-            return [int(m[1]) if (m := re.search(r"NEXT TASK Task (\d+)", o)) else None for o in out]
+            return [int(m[1]) if (m := re.search(r"YOUR TASK Task (\d+)", o)) else None for o in out]
 
         rounds, firsts = int(os.environ.get("ROUNDS", 200)), {0: 0, 1: 0}
         for i in range(rounds):

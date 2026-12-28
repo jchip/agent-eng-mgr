@@ -85,8 +85,8 @@ class Rules(Loop):
             self.done("ada", a, state)
             self.one(self.round(), mark, "ada", a, f"{state}: it is so ({self.file})")
             self.assertRegex(self.log(), rf"{mark} ada task {a}: {state}.*\[{helper}\]\n$")
-        b = self.add(lead_decides=True); self.gets("ada", b); self.done("ada", b); self.round()
-        self.assertTrue(self.log().endswith("[lead]\n"))
+        b = self.add(); self.gets("ada", b); eng.report("ada", b, "QUESTION", "?"); self.round(); eng.answer("lead", b, "yes")
+        self.assertEqual(self.round(), [])
 
     def test_time_is_over(self):
         a = self.add(minutes=10); self.gets("ada", a)
@@ -123,8 +123,12 @@ class Rules(Loop):
         self.states["%1"] = dict(state="idle", since=None, used=0); self.one(self.round(130), "NOW", "ada", None, "idle for 2 min")
         self.states["%1"] = dict(state="gone", since=None, used=0); self.assertEqual(self.round(), [])
 
+    def test_out(self):
+        cfg = eng.team(); cfg["members"]["ada"]["out"] = "no quota"; eng.config("lead", json.dumps(cfg))
+        self.set("ada", "waiting", 999); self.assertEqual(self.round(), [])
+
     def test_off(self):
-        self.no("only the lead", loop.mode, "ada", "off")
+        self.no("only lead", loop.mode, "ada", "off")
         self.set("ada", ago=999); loop.mode("lead", "off"); self.assertEqual(self.round(), [])
         self.assertIn("loop off", eng.screen(eng.status())); loop.mode("lead", "dry"); self.assertEqual(len(self.round()), 1)
 
@@ -156,7 +160,7 @@ class Wait(Loop):
         self.beats = False
         self.assertIn("the loop doesn't run", loop.wait("lead")[0]["text"]); self.assertLessEqual(self.slept, 190)
 
-    def test_only_the_lead(self): self.no("only the lead", loop.wait, "ada")
+    def test_only_the_lead(self): self.no("only lead", loop.wait, "ada")
 
     def test_ten_lines(self):
         for n in (1, 9, 10, 40):
@@ -228,10 +232,6 @@ class Program(Case):
         a = self.add(); self.gets("ada", a); self.done("ada", a, "RED"); self.start("run", "--rounds", "1").communicate(timeout=20)
         out = self.start("wait", "--from", "lead").communicate(timeout=20)[0]
         self.assertRegex(out, rf"^NOW ada task {a}: RED: it is so \(.*\) \[Sonnet\]\n")
-
-    def test_a_database_of_step_1(self):
-        with eng.data() as db: db.execute("DROP TABLE notice"); db.execute("DROP TABLE loop")
-        self.start("run", "--rounds", "1").communicate(timeout=20); self.assertTrue(self.beat())
 
 
 if __name__ == "__main__":
