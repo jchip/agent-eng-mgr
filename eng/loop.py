@@ -27,6 +27,8 @@ SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in
 BOTTLE = 900                    # a READY task of priority 1 or 2 that only busy members may take, for so long
 SAME_REPORT = 300               # the same report again within so long is told once
 ROUNDS_KEEP = 2000              # lines kept in rounds.log
+LOG_CHUNK = 1 << 20             # 1 MiB per read when scanning a log for eng until
+LOG_TAIL = 65536                # max partial-line carry across chunks or rounds
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
@@ -294,6 +296,10 @@ def of_member(db, cfg, who, s, now, tell):
     if s.get("quota") is not None and s["quota"] < QUOTA:
         tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
     if state == "busy":
+        for u in (value(db, "untils") or {}).values():
+            if u["member"] == who and u.get("ended") == "timeout":
+                tell("NOW", f"until-timeout {who} {u['task']} {u['id']}", who, u["task"],
+                     f"wait on {os.path.basename(u['file'])} timed out at {eng.hm(u['by'])}")
         return
     m = cfg["members"][who]
     never = never_type(db, who, state, what=NEXT)
@@ -311,24 +317,51 @@ def of_member(db, cfg, who, s, now, tell):
             tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {why_no}")
         else:
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {why_no}")
+    untils = value(db, "untils") or {}
+    mine = eng.running(db, who)
+    mine_u = untils.get(str(mine["id"])) if mine else None
     if not m.get("state"):
         limit, ends = m.get("context"), s.get("cache_ends", 0) - now
         saved = (value(db, "saved") or {}).get(who)
         if may_clear(saved, s, now):
             types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
-        elif used >= WORTH and 0 < ends <= CACHE_ENDS:
+        elif not mine_u and used >= WORTH and 0 < ends <= CACHE_ENDS:
             types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
-        elif limit and used >= limit and idle >= REMIND:
+        elif not mine_u and limit and used >= limit and idle >= REMIND:
             types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
         shuffled, name = value(db, "shuffled"), m["name"]
         if shuffled and "session" in s and s.get("name") != name:
             types(RENAME, f"rename {int(shuffled * 1000)} {who} {s['session']}", None,
                   f"its session is called {s.get('name') or 'nothing'}")
-    mine = eng.running(db, who)
+    for u in untils.values():
+        if u["member"] != who or not u.get("ended"):
+            continue
+        ukey = f"{who} {u['task']} {u['id']}"
+        base = os.path.basename(u["file"])
+        if u["ended"] == "timeout":
+            why_ended = f"wait on {base} timed out at {eng.hm(u['by'])}"
+            tell("NOW", f"until-timeout {ukey}", who, u["task"], why_ended)
+        else:
+            why_ended = f"wait on {base} matched {u['matched']!r}"
+        if m.get("send"):
+            if state == "idle":
+                if m.get("answer_send"):
+                    types(NEXT, f"until {ukey}", u["task"], why_ended)
+                else:
+                    tell("NOW", f"until-no-send {ukey}", who, u["task"],
+                         f"{why_ended}. It has no answer_send: tell it yourself")
+        elif state in ("idle", "shell"):
+            types(NEXT, f"until {ukey}", u["task"], why_ended, allow_shell=True)
     if state == "shell":
-        if mine and min(idle, now - mine["changed"]) >= STUCK:
-            tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
-                 f"a command of its own runs for {mins(idle)}, and it does nothing else")
+        if mine and not mine_u:
+            waited = min(idle, now - mine["changed"])
+            if mine["minutes"] and waited > mine["minutes"] * 60:
+                handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0])
+                tell("NOW", f"shell-over {who} {mine['id']} {handed}", who, mine["id"],
+                     f"waits for a command for {mins(waited)} (over {mine['minutes']} min) without eng until")
+            elif waited >= STUCK:
+                tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
+                     f"a command of its own runs for {mins(idle)}, and it does nothing else")
         if not mine and idle >= TELL and not m.get("state"):    # a Claude Code member with only a leftover shell counts as free
             t = eng.pick(db, cfg, who)[0]
             if t:
@@ -336,6 +369,8 @@ def of_member(db, cfg, who, s, now, tell):
                       f"no task for {mins(idle)}, a command of its own runs, this task fits", allow_shell=True)
         return
     if mine:
+        if mine_u:
+            return
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
         handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0])
         if idle >= REMIND and not m.get("send"):        # a new handout (also an answer) is a new line
@@ -416,14 +451,15 @@ def of_jams(db, cfg, states, seat, now):
                 if at:
                     pane_lock[at] = q["lock"]
     # b. Member that mostly waits (16 of last 20 rounds not busy while having a running task)
-    hist = dict(value(db, "wait_hist") or {})
+    hist, untils = dict(value(db, "wait_hist") or {}), value(db, "untils") or {}
     combined_locks = set()
     for who, s in states.items():
         m = cfg["members"][who]
         if m.get("out"):
             continue
         mine = eng.running(db, who)
-        h = (hist.get(who) or []) + [1 if (mine and s["state"] != "busy") else 0]
+        waiting_until = bool(mine and untils.get(str(mine["id"])))
+        h = (hist.get(who) or []) + [1 if (mine and not waiting_until and s["state"] != "busy") else 0]
         h = h[-WAIT_ROUNDS:]
         hist[who] = h
         if mine and len(h) == WAIT_ROUNDS and sum(h) >= WAIT_MOSTLY:
@@ -584,6 +620,10 @@ def plain(db, cfg, who, s):
     stopped = db.execute("SELECT * FROM task WHERE member = ? AND hold <> '' ORDER BY id", (who,)).fetchone()
     if stopped:
         return f"waits, task {stopped['id']} is stopped: {stopped['hold']}, since {eng.hm(stopped['changed'])}"
+    if mine and state in ("idle", "shell"):
+        u = (value(db, "untils") or {}).get(str(mine["id"]))
+        if u and not u.get("ended"):
+            return f"waits for {os.path.basename(u['file'])} until {eng.hm(u['by'])}, task {mine['id']}"
     if mine and state == "shell":
         return f"waits for a command of its own, task {mine['id']}, since {since}"
     if mine and state:
@@ -874,14 +914,87 @@ def remember_tmux(db, cfg):
         db.execute("DELETE FROM loop WHERE name = 'tmux'")
 
 
+def scan_log(path, pos, matches):
+    """Reads only new bytes from path starting at pos. Handles missing, truncated, and huge files."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return pos, None, None
+    if size < pos:
+        pos = 0
+    if size == pos:
+        return pos, None, None
+    needles = [(m, m.encode("utf-8")) for m in matches]
+    try:
+        with open(path, "rb") as f:
+            f.seek(pos)
+            carry = b""
+            while pos < size:
+                chunk = f.read(min(LOG_CHUNK, size - pos))
+                if not chunk:
+                    break
+                pos += len(chunk)
+                buf = carry + chunk
+                if any(nb in buf for _, nb in needles):
+                    for raw in buf.splitlines():
+                        for text, nb in needles:
+                            if nb in raw:
+                                matched = raw.decode("utf-8", errors="replace").strip()
+                                if len(matched) > 300:
+                                    idx = matched.find(text)
+                                    lo = max(0, idx - 100) if idx >= 0 else 0
+                                    matched = matched[lo:lo + 300]
+                                return pos, text, matched
+                nl = buf.rfind(b"\n")
+                carry = buf[nl + 1:] if nl >= 0 else buf[-LOG_TAIL:]
+                if len(carry) > LOG_TAIL:
+                    carry = carry[-LOG_TAIL:]
+            pos -= len(carry)
+    except OSError:
+        return pos, None, None
+    return pos, None, None
+
+
+def apply_untils(db, scanned, now):
+    """Updates active waits from scanned log results, marks matches or timeouts, and drops waits of ended tasks."""
+    untils = dict(value(db, "untils") or {})
+    if not untils:
+        return
+    changed = False
+    for key in list(untils):
+        u = untils[key]
+        t = db.execute("SELECT state, member FROM task WHERE id = ?", (u["task"],)).fetchone()
+        if not t or t["state"] != "RUNNING" or t["member"] != u["member"]:
+            untils.pop(key)
+            changed = True
+            continue
+        if u.get("ended"):
+            continue
+        hit = scanned.get(key)
+        if hit and hit[0] == u["id"]:
+            new_pos, matched_text, matched_line = hit[1:]
+            if new_pos != u["pos"]:
+                u["pos"], changed = new_pos, True
+            if matched_text is not None:
+                u["ended"], u["ended_at"], u["matched"], u["line"] = "matched", now, matched_text, matched_line
+                changed = True
+        if not u.get("ended") and now >= u["by"]:
+            u["ended"], u["ended_at"] = "timeout", now
+            changed = True
+    if changed:
+        value(db, "untils", untils)
+
+
 def one_round():
     cfg = eng.team()
     with eng.data() as db:
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
+        active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
     seat = window.seats(cfg)
     srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
     states = {who: s for who, m in cfg["members"].items() if (s := look(m, seat))}      # slow, so outside of the lock
+    scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
     now = time.time()
     with eng.data() as db:
         if not 0 <= now - (value(db, "beat") or now) <= DEAD:       # the computer slept, or the clock was set
@@ -892,6 +1005,7 @@ def one_round():
                 old = before.get(who, {})
                 s["since"] = old["since"] if old.get("state") == s["state"] else now
         value(db, "states", states)
+        apply_untils(db, scanned, now)
         want = value(db, "tmux")
         restarted = bool(want and srv and srv != want)
         found = judge(db, cfg, states, now) + of_jams(db, cfg, states, seat, now)
@@ -984,8 +1098,10 @@ def prepare_send(db, cfg, s, key):
                        n["task"])[0] if n["task"] else 0
     returned = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
                        n["task"])[0] if n["task"] else 0
+    u = (value(db, "untils") or {}).get(str(n["task"])) if n["task"] else None
+    until_at = u["ended_at"] if (n["key"].startswith("until ") and u and u.get("ended_at")) else 0
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
-                     who, what, n["task"], max(cleared, answered, returned))[0]
+                     who, what, n["task"], max(cleared, answered, returned, until_at))[0]
     if before:
         return trouble(f"not sent again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
@@ -993,19 +1109,19 @@ def prepare_send(db, cfg, s, key):
     allow_shell = s["state"] == "shell" and n["key"].startswith("side ")
     if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer ")):
         return None, []
-    answer = n["key"].startswith("answer ")
-    if n["key"].startswith("remind ") or (not answer and not n["key"].startswith("side ") and eng.running(db, who)):
+    no_clear = n["key"].startswith(("answer ", "until "))
+    if n["key"].startswith("remind ") or (not no_clear and not n["key"].startswith("side ") and eng.running(db, who)):
         return None, []
     if n["task"]:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
-        if answer and (not t or t["state"] != "RUNNING" or t["member"] != who or not m.get("answer_send")
-                       or s["state"] != "idle"):
+        if no_clear and (not t or t["state"] != "RUNNING" or t["member"] != who or not m.get("answer_send")
+                         or s["state"] != "idle"):
             return None, []
-        if not answer and (not t or t["state"] != "READY"):
+        if not no_clear and (not t or t["state"] != "READY"):
             return None, []
         if n["key"].startswith("side ") and (not t["side"] or eng.side_running(db, who)):
             return None, []
-    return dict(cmd=list(m["answer_send" if answer else "send"]), text=line(what, who), notice=n, who=who, key=key), []
+    return dict(cmd=list(m["answer_send" if no_clear else "send"]), text=line(what, who), notice=n, who=who, key=key), []
 
 
 def invoke_send(cmd, text, timeout=None):
@@ -1075,8 +1191,10 @@ def act(db, cfg, seat, s, key):
                        n["task"])[0] if n["task"] else 0
     returned = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
                        n["task"])[0] if n["task"] else 0
+    u = (value(db, "untils") or {}).get(str(n["task"])) if n["task"] else None
+    until_at = u["ended_at"] if (n["key"].startswith("until ") and u and u.get("ended_at")) else 0
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
-                     who, what, n["task"], max(cleared, answered, returned))[0]
+                     who, what, n["task"], max(cleared, answered, returned, until_at))[0]
     if before and what != RENAME:                       # each apply renames once
         return trouble(f"not typed again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
@@ -1086,7 +1204,7 @@ def act(db, cfg, seat, s, key):
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
     free_shell = (what == NEXT and s.get("state") == "shell"
                   and ((n["key"].startswith("next ") and not eng.running(db, who) and now - s["since"] >= TELL)
-                       or n["key"].startswith("side ")))
+                       or n["key"].startswith(("side ", "until "))))
     again = look(m, window.seats(cfg))
     want_state = "shell" if free_shell else "idle"
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != [want_state, s.get("session")]
@@ -1103,7 +1221,7 @@ def act(db, cfg, seat, s, key):
         return []
     if what == NEXT and n["task"]:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
-        if n["key"].startswith("remind ") and (not t or t["state"] != "RUNNING" or t["member"] != who):
+        if n["key"].startswith(("remind ", "until ")) and (not t or t["state"] != "RUNNING" or t["member"] != who):
             return []
         if n["key"].startswith("next ") and (not t or t["state"] != "READY" or eng.running(db, who)):
             return []
