@@ -2,7 +2,8 @@
 """eng: hands out a team's tasks and machines. Members fetch their work, nobody types it to them.
 
 Members:
-  eng next                        starts your next task, or shows the one you have again
+  eng next [--task N]             starts your next task, or shows the one you have again.
+                                  --task: exactly this task, if you may have it now, else an error that says why not
   eng report TASK GREEN|DONE|RED|QUESTION "LINE" [--file F]
         GREEN: a part is good, the task goes on. DONE and RED need the file.
         DONE and QUESTION answer with your next task.
@@ -562,8 +563,32 @@ def message(db, who, text):
 def stopped(t): return f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with it"
 
 
-def give(db, cfg, who):
-    """The task this member has, or the best one that fits, which starts. The answer to print."""
+def present(db, who, t, head, out):
+    """Adds the lines that tell a member its task."""
+    rep = f"{command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>"
+    if t["job"]:
+        out.insert(0, f"Read {t['job']} and report with: {rep}")
+    out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
+
+
+def ask(db, cfg, who, no, mine):
+    """Why this member may not have exactly this task now, or None."""
+    t = get(db, no)
+    if t["state"] != "READY":
+        return f"it is {t['state']}" + (f" ({called(cfg, t['member'])})" if t["member"] else "")
+    reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
+    if reason:
+        return reason
+    if not t["side"] and mine:
+        return f"task {mine['id']} runs with you. Report it first"
+    if t["side"] and side_running(db, who):
+        return "one side task at a time"
+    return None
+
+
+def give(db, cfg, who, only=None):
+    """The task this member has, or the best one that fits, which starts. The answer to print.
+    With only: exactly this task, or an error that says why not."""
     out = loop.dead(db) + messages(db, who)
     out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
     waits = ("SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? "
@@ -572,6 +597,17 @@ def give(db, cfg, who):
     out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
             db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND side AND member = ? ORDER BY id", (who,))]
     t, side = running(db, who), None
+    if only is not None:
+        want = get(db, only)
+        if want["state"] == "RUNNING" and want["member"] == who:        # it is yours: shown again
+            present(db, who, want, "ALSO YOURS, A SIDE TASK" if want["side"] else "YOUR TASK", out)
+            return "\n".join(out)
+        why = ask(db, cfg, who, only, t)
+        if why:
+            raise No(f"task {only} is not for you now: {why}")
+        start(db, cfg, want, who)
+        present(db, who, want, "ALSO YOURS, A SIDE TASK" if want["side"] and t else "YOUR TASK", out)
+        return "\n".join(out)
     if t:                                               # a side task may start beside it
         side = pick(db, cfg, who, side_only=True)[0]
     else:
@@ -580,16 +616,10 @@ def give(db, cfg, who):
             return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
         start(db, cfg, t, who)
 
-    def told(t, head):
-        rep = f"{command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>"
-        if t["job"]:
-            out.insert(0, f"Read {t['job']} and report with: {rep}")
-        out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
-
-    told(t, "YOUR TASK")
+    present(db, who, t, "YOUR TASK", out)
     if side:
         start(db, cfg, side, who)
-        told(side, "ALSO YOURS, A SIDE TASK")
+        present(db, who, side, "ALSO YOURS, A SIDE TASK", out)
     return "\n".join(out)
 
 
@@ -618,13 +648,13 @@ def describe(db, t):
 
 
 # --- the commands of the members
-def next_task(who):
+def next_task(who, task=None):
     cfg = team()
     if who not in cfg["members"]:
         raise No(f"{who} is not a member in team.json" + (". The lead uses add, edit, answer, status and show"
                                                          if who in cfg["meta"]["lead"] else ""))
     with data() as db:
-        return give(db, cfg, who)
+        return give(db, cfg, who, task)
 
 
 def checked(line, file):
@@ -1079,7 +1109,7 @@ def parser():
         c.add_argument("--from", dest="who")
         c.add_argument("--dir")
         return c
-    add("next")
+    add("next").add_argument("--task", type=whole, default=None)
     add("stats").add_argument("--hours", type=float, default=24)
     add("show", "task")
     add("init")
@@ -1144,7 +1174,7 @@ def do(cmd, who, a):
             return config(who, f.read())
     who = me(who)
     if cmd == "next":
-        return next_task(who)
+        return next_task(who, a["task"])
     if cmd == "report":
         return report(who, a["task"], a["state"], a["line"], a["file"])
     if cmd == "answer":
