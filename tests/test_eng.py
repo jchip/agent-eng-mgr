@@ -21,6 +21,7 @@ class Case(unittest.TestCase):
         os.environ["ENG_DIR"] = os.path.join(self.dir, name)
         with open(os.path.join(ROOT, "team.example.json")) as f:
             cfg = {**json.load(f), **more}
+        cfg["members"] = {m["name"]: m for m in cfg["members"].values()}         # name and id differ in test_shuffle.py
         cfg["meta"]["project"] = name
         eng.init(); eng.config(None, json.dumps(cfg))
         return os.environ["ENG_DIR"]

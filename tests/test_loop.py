@@ -165,7 +165,10 @@ class Rules(Loop):
 class Wait(Loop):
     def setUp(self):
         super().setUp()
-        def sleep(s): self.now += s; self.slept += s; self.beats and self.beat()
+        real = time.sleep
+        def sleep(s):
+            if s < 1: return real(s)                    # not eng: subprocess waits for its program
+            self.now += s; self.slept += s; self.beats and self.beat()
         self.slept, self.beats = 0, True
         p = mock.patch("time.sleep", sleep); p.start(); self.addCleanup(p.stop); self.beat()
 

@@ -13,13 +13,15 @@ DEAD = 180                      # no good round for so long: the loop doesn't ru
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
 QUOTA = 5                       # percent
 ME = uuid.uuid4().hex           # this program, among several eng wait
-NEXT, SAVE, CLEAR = "next", "save", "clear"
+NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
 
 
 def line(what, who):
     """All that is ever typed. A member may know nothing any more, so the command is whole."""
     if what == CLEAR:
         return "/clear"
+    if what == RENAME:
+        return "/rename " + eng.team()["members"][who]["name"]
     return "Run: " + eng.command(what, who)
 
 
@@ -59,7 +61,7 @@ def claude(pane, seat):
         return dict(state="gone", since=None, used=0)
     s = max(found, key=lambda f: f[:3])[3]
     since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
-    out = dict(state=s.get("status", "unknown"), since=since, used=0, session=s["sessionId"])
+    out = dict(state=s.get("status", "unknown"), since=since, used=0, session=s["sessionId"], name=s.get("name"))
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         out.update(last_step(file), wrote=os.path.getmtime(file))
     return out
@@ -167,7 +169,7 @@ def of_member(db, cfg, who, s, now, tell):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
         if not never:
             tell("ACT", key, who, task, text, what)
-        elif what == NEXT:
+        elif what in (NEXT, RENAME):
             tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {never}")
         else:
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {never}")
@@ -179,6 +181,9 @@ def of_member(db, cfg, who, s, now, tell):
         types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
     elif limit and used >= limit and idle >= REMIND:
         types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
+    shuffled, name = value(db, "shuffled"), cfg["members"][who]["name"]
+    if shuffled and "session" in s and s.get("name") != name:
+        types(RENAME, f"rename {int(shuffled * 1000)} {who}", None, f"its session is called {s.get('name') or 'nothing'}")
     mine = eng.running(db, who)
     if state == "shell":
         if mine and min(idle, now - mine["changed"]) >= STUCK:
@@ -202,12 +207,19 @@ def of_member(db, cfg, who, s, now, tell):
                  f"idle for {mins(idle)}, no task fits. It can do {can}. {len(why)} are READY")
 
 
+def shown(m, s, shuffled):
+    """A member's name in status. After eng team apply it is still both, until its session has the new one."""
+    old = s and s.get("name")
+    return f"{old}, will be {m['name']}" if shuffled and old and old != m["name"] else m["name"]
+
+
 def line_of(n):
+    who = n["member"] and eng.called(eng.team(), n["member"])
     task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
     if n["types"]:
         text = f"\"{line(n['types'], n['member'])}\": {n['text']}"
-        return " ".join(x for x in ("TYPED to" if n.get("typed") else "WOULD type to", n["member"], task, text) if x)
-    return " ".join(x for x in (n["mark"], n["member"], task, n["text"], helper) if x)
+        return " ".join(x for x in ("TYPED to" if n.get("typed") else "WOULD type to", who, task, text) if x)
+    return " ".join(x for x in (n["mark"], who, task, n["text"], helper) if x)
 
 
 def log(at, text):
@@ -284,7 +296,7 @@ def act(db, cfg, seat, s, key):
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
                      who, what, n["task"], cleared)[0]
-    if before:
+    if before and what != RENAME:                       # each apply renames once
         return trouble(f"not typed again, it came at {eng.hm(before)}")
     again = look(m, seat)
     if [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")] or again["since"] != s["since"]:
@@ -364,8 +376,8 @@ def mode(who, new):
         seat = window.seats(cfg)
         sits = {w: look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
                 if m.get("pane") and not m.get("state") and not m.get("out")}
-        more = f". It types to {', '.join(w for w in sits if sits[w]) or 'nobody'}"
-        lost = [w for w in sits if not sits[w]]
+        more = f". It types to {', '.join(eng.called(cfg, w) for w in sits if sits[w]) or 'nobody'}"
+        lost = [eng.called(cfg, w) for w in sits if not sits[w]]
         more += f". Not found: {', '.join(lost)}" if lost else ""
         more += ". The way back: eng mode dry"
     with eng.data() as db:

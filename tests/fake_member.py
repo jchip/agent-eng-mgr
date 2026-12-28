@@ -6,7 +6,7 @@ import json, os, sys, termios, time, tty, uuid
 
 name, home = sys.argv[1], os.environ["HOME"]
 base = os.path.join(home, ".claude"); os.makedirs(os.path.join(base, "projects/x"), exist_ok=True); os.makedirs(os.path.join(base, "sessions"), exist_ok=True)
-s = dict(pid=os.getpid(), sessionId=str(uuid.uuid4()), status="idle", statusUpdatedAt=int(time.time() * 1000))
+s = dict(pid=os.getpid(), sessionId=str(uuid.uuid4()), status="idle", statusUpdatedAt=int(time.time() * 1000), name="its-old-name")
 text = os.environ.get("DRAFT", "")
 
 
@@ -41,10 +41,11 @@ while True:
         if c != "\r": text += c + ("x" if "slip" in how() else ""); continue
         if "deaf" in how(): continue
         with open(os.path.join(home, name + ".got"), "a") as f: f.write(text + "\n")
-        if text == "/clear": keep(sessionId=str(uuid.uuid4()))
+        if text.startswith("/rename "): keep(name=text.split()[1])
+        elif text == "/clear": keep(sessionId=str(uuid.uuid4()))
         else: keep(status="busy", statusUpdatedAt=int(time.time() * 1000))
-        record("user", text)
-        if text != "/clear":
+        if text[0] != "/" or text == "/clear": record("user", text)
+        if text[0] != "/":
             record("assistant", [], usage={"input_tokens": 200_000}); time.sleep(0.3)
             keep(status="idle", statusUpdatedAt=int(time.time() * 1000))
         text = ""

@@ -34,6 +34,49 @@ def seats(cfg):
     return seat
 
 
+def wanted(cfg):
+    """({member: (window, session, number)} for each member whose window has another number than "window" says, all windows)"""
+    form = "#{pane_id} #{window_id} #{session_id} #{window_index} #{window_active}"
+    at = {p: (w, s, int(i), a) for p, w, s, i, a in map(str.split, (tmux(cfg, "list-panes", "-a", "-F", form) or "").splitlines())}
+    want = {}
+    for who, m in cfg["members"].items():
+        if "window" in m:
+            w, s, i, _ = at.get(m["pane"], (None, None, None, None))
+            if i != m["window"]:
+                want[who] = (w, s, m["window"])
+    return want, at
+
+
+def moves(cfg):
+    """([(window, session, number)] to move, why it can't be done)"""
+    (want, at), wrong = wanted(cfg), []
+    goes, has = {w: n for w, s, n in want.values()}, {(s, i): w for w, s, i, a in at.values()}
+    for who, (w, s, n) in want.items():
+        name, other = cfg["members"][who]["name"], has.get((s, n))
+        if not w:
+            wrong.append(f"{name}: its pane {cfg['members'][who]['pane']} isn't there")
+        elif goes[w] != n:
+            wrong.append(f"{name}: it shares its window with another member, and they want two numbers")
+        elif other and other not in goes:
+            wrong.append(f"{name}: window {n} is taken by another window")
+        elif [x for x in want if x != who and want[x][1:] == (s, n) and want[x][0] != w]:
+            wrong.append(f"{name}: two members want window {n}")
+    return sorted(set(want.values()), key=str), wrong
+
+
+def move(cfg, todo):
+    """Moves windows by their ids, first all to free numbers. The window that somebody looks at stays selected."""
+    at = wanted(cfg)[1].values()
+    looked_at = {s: w for w, s, i, a in at if a == "1"}
+    free = max((i for w, s, i, a in at), default=0) + 1
+    for n, (w, s, _) in enumerate(todo):
+        tmux(cfg, "move-window", "-d", "-s", w, "-t", f"{s}:{free + n}")
+    for w, s, n in todo:
+        tmux(cfg, "move-window", "-d", "-s", w, "-t", f"{s}:{n}")
+    for s in {s for w, s, n in todo}:
+        tmux(cfg, "select-window", "-t", f"{s}:{looked_at[s]}")
+
+
 def input_line(cfg, pane):
     """The text in the input line, without any white space. '' is empty. None: no input line is to be seen, for example
     in a dialog, or while somebody scrolls. What isn't understood counts as text."""

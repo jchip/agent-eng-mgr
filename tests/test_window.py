@@ -104,6 +104,11 @@ class Live(Windows):
         self.assertEqual(self.got(), ["one more thing"])
         loop.save("ada", self.file); self.round(); self.assertEqual(self.got(), ["one more thing", "/clear"])
 
+    def test_after_a_clear_the_same_task_is_typed_again(self):
+        a = self.add(); self.gets("ada", a); self.live(); self.later = 5000; self.round(); self.assertEqual(self.got(), [self.line("next")]); time.sleep(0.1)
+        with eng.data() as db: loop.value(db, "saved", {"ada": dict(at=time.time() - self.later, file=self.file)})
+        self.round(); self.assertEqual(self.got()[1:], ["/clear"]); self.later = 10000; self.round(); self.assertEqual(self.got()[2:], [self.line("next")])
+
     def test_a_text_in_the_input_line_stays(self):
         self.settings(lambda c: c["members"]["ada"].update(pane=self.window("ada", "-e", "DRAFT=half a thought"))); self.add(); self.live()
         self.round(200); self.assertEqual(self.got(), []); self.assertIn("half a thought\n", self.tmux("capture-pane", "-p", "-t", self.pane()))
@@ -175,6 +180,12 @@ class Seats(Windows):
             with open(os.path.join(self.dir, f".claude/sessions/{pid}.json"), "w") as f: json.dump(dict(pid=pid, sessionId=f"s{pid}", status="idle", statusUpdatedAt=pid * 1000), f)
         self.assertEqual(loop.claude("%7", lambda pid: at.get(pid, (None, 0)))["session"], "s11")
 
+    def test_the_server_of_the_window_that_eng_runs_in_does_not_count(self):
+        new = ("-f", "/dev/null", "new-session", "-d", "-s"); self.tmux(*new, "wrong", "cat", server="other"); self.addCleanup(self.tmux, "kill-server", server="other")
+        self.settings(lambda c: c["members"]["ada"].pop("pane")); cfg = eng.team(); del cfg["meta"]["tmux"]       # the default server, in the test's own folder
+        window.tmux(cfg, *new, "right", "cat"); self.addCleanup(window.tmux, cfg, "kill-server")
+        with mock.patch.dict(os.environ, TMUX=os.path.join(self.dir, "other") + ",1,0"): self.assertEqual(window.tmux(cfg, "list-sessions", "-F", "#S"), "right\n")
+
     def test_no_tmux(self):
         self.settings(lambda c: c["meta"].update(tmux="/no/such/server"))
         self.assertIsNone(window.input_line(eng.team(), "%1")); self.assertEqual(loop.look({"pane": "%1"}, window.seats(eng.team()))["state"], "gone")
@@ -189,7 +200,7 @@ class Rules(Windows):
 
     def test_live_is_the_leads_and_only_plain_names_are_typed(self):
         self.no("only lead", loop.mode, "ada", "live")
-        self.no("members.a b: a name can have only", self.settings, lambda c: c["members"].update({"a b": c["members"]["ada"]}))
+        self.no("members.a b: can have only", self.settings, lambda c: c["members"].update({"a b": c["members"]["ada"]}))
         self.new_team("say yes"); self.no("can have only letters", loop.mode, "lead", "live"); self.assertEqual(eng.status()["loop"]["mode"], "dry")
 
 
