@@ -25,6 +25,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.first` | no | true: when others could do a task too, they leave it to this member |
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
 | `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
+| `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |

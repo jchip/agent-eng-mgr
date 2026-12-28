@@ -179,7 +179,7 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "out": str, "state": list, "context": int, "window": int}
+    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "context": int, "window": int}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
             if not plain.fullmatch(text):
@@ -194,6 +194,9 @@ def faults(cfg):
             out.append(f"members.{name}.window: needs the pane")
         words(f"members.{name}.levels", m.get("levels", []), levels)
         words(f"members.{name}.state", m.get("state", []))
+        words(f"members.{name}.send", m.get("send", []))
+        if "send" in m and not m["send"]:
+            out.append(f"members.{name}.send: must not be empty")
         if m.get("group") in {*c["members"], *(o.get("name") for o in c["members"].values() if isinstance(o, dict))}:
             out.append(f"members.{name}.group: {m['group']} is also the name of a member")
         if m.get("pane") and panes.setdefault(m["pane"], name) != name:
@@ -563,8 +566,10 @@ def give(db, cfg, who):
         if not t:
             return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
         start(db, cfg, t, who)
-    out += ["YOUR TASK", describe(db, get(db, t["id"]))]
-    out.append(f"Report: {command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>")
+    rep = f"{command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>"
+    if t["job"]:
+        out.insert(0, f"Read {t['job']} and report with: {rep}")
+    out += ["YOUR TASK", describe(db, get(db, t["id"])), f"Report: {rep}"]
     return "\n".join(out)
 
 
@@ -633,7 +638,8 @@ def report(who, no, state, line, file=""):
         store(db, no, state, who, line, file)
         out = [f"stored: task {no} {state}"]
         ended = t["state"] in ("DONE", "DROPPED")
-        more = who in cfg["members"] and (state == "DONE" or (state == "QUESTION" and not ended))
+        more = (who in cfg["members"] and not cfg["members"][who].get("send")
+                and (state == "DONE" or (state == "QUESTION" and not ended)))
         if ended:                                   # an addition, or the same report again
             out[0] += f". It stays {t['state']}"
         elif t["hold"]:                             # only the lead ends a stop

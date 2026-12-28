@@ -1,12 +1,19 @@
-"""A made-up Claude Code session for a tmux pane: python3 fake_member.py NAME. It draws the input line, keeps the session's files
-under $HOME/.claude, and appends each line that it gets to $HOME/NAME.got. It does not reproduce: colours other than the hint's,
-long lines that wrap at words, and how long a real clear takes. The file $HOME/NAME.how says how it behaves:
+"""A made-up session for a tmux pane: python3 fake_member.py NAME [--external].
+Default mode mimics Claude Code ($HOME/.claude, input line, $HOME/NAME.got).
+--external mimics an external tool with a status file ($HOME/NAME.state: STATE TOKENS QUOTA) that clears to
+idle 0 on /clear and runs 'Run: ...' lines, reading the job file and report command from line 1 of the output.
+The file $HOME/NAME.how says how it behaves:
 dialog: a menu instead of an input line. deaf: Enter does nothing. slip: it adds a letter to what is typed."""
-import json, os, sys, termios, time, tty, uuid
+import json, os, re, shlex, subprocess, sys, termios, time, tty, uuid
 
 name, home = sys.argv[1], os.environ["HOME"]
-base = os.path.join(home, ".claude"); os.makedirs(os.path.join(base, "projects/x"), exist_ok=True); os.makedirs(os.path.join(base, "sessions"), exist_ok=True)
+external = "--external" in sys.argv[2:]
+base = os.path.join(home, ".claude")
+if not external:
+    os.makedirs(os.path.join(base, "projects/x"), exist_ok=True)
+    os.makedirs(os.path.join(base, "sessions"), exist_ok=True)
 s = dict(pid=os.getpid(), sessionId=str(uuid.uuid4()), status="idle", statusUpdatedAt=int(time.time() * 1000), name="its-old-name")
+ext = dict(state="idle", tokens=int(os.environ.get("TOKENS", "0")), quota=os.environ.get("QUOTA", "90.0"))
 text = os.environ.get("DRAFT", "")
 
 
@@ -17,6 +24,10 @@ def how():
 
 
 def keep(**new):
+    if external:
+        ext.update(new); file = os.path.join(home, name + ".state")
+        with open(file + ".new", "w") as f: f.write(f"{ext['state']} {ext['tokens']} {ext['quota']}\n")
+        os.replace(file + ".new", file); return
     s.update(new); file = os.path.join(base, "sessions", f"{os.getpid()}.json")
     with open(file + ".new", "w") as f: json.dump(s, f)
     os.replace(file + ".new", file)
@@ -35,18 +46,41 @@ def draw():
     sys.stdout.flush()
 
 
+def run_external(line):
+    if line == "/clear":
+        if "noclear" in how(): return
+        keep(state="busy"); time.sleep(float(os.environ.get("CLEAR_SEC", "0.1"))); keep(state="idle", tokens=0); return
+    keep(state="busy")
+    if line.startswith("Run: "):
+        r = subprocess.run(shlex.split(line[5:]), capture_output=True, text=True, timeout=20)
+        first = r.stdout.splitlines()[0] if r.stdout.splitlines() else ""
+        m = re.match(r"^Read (\S+) and report with: (.+)$", first)
+        if m:
+            job_path, rep = m.group(1), m.group(2)
+            with open(job_path, encoding="utf-8") as jf: job_text = jf.read().strip()
+            rep_file = os.path.join(home, f"{name}-rep-{uuid.uuid4().hex[:6]}.md")
+            with open(rep_file, "w", encoding="utf-8") as rf: rf.write(f"done: {job_text}\n")
+            cmd = rep.replace('"<one line>"', f'"finished {os.path.basename(job_path)}"').replace("<report file>", shlex.quote(rep_file))
+            subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=20)
+    time.sleep(0.05)
+    keep(state="idle", tokens=50_000)
+
+
 tty.setraw(0); termios.tcflush(0, termios.TCIFLUSH); keep(); draw()
 while True:
     for c in os.read(0, 1000).decode():
         if c != "\r": text += c + ("x" if "slip" in how() else ""); continue
         if "deaf" in how(): continue
         with open(os.path.join(home, name + ".got"), "a") as f: f.write(text + "\n")
-        if text.startswith("/rename "): keep(name=text.split()[1])
-        elif text == "/clear": keep(sessionId=str(uuid.uuid4()))
-        else: keep(status="busy", statusUpdatedAt=int(time.time() * 1000))
-        if text[0] != "/" or text == "/clear": record("user", text)
-        if text[0] != "/":
-            record("assistant", [], usage={"input_tokens": 200_000}); time.sleep(0.3)
-            keep(status="idle", statusUpdatedAt=int(time.time() * 1000))
+        if external:
+            run_external(text)
+        else:
+            if text.startswith("/rename "): keep(name=text.split()[1])
+            elif text == "/clear": keep(sessionId=str(uuid.uuid4()))
+            else: keep(status="busy", statusUpdatedAt=int(time.time() * 1000))
+            if text[0] != "/" or text == "/clear": record("user", text)
+            if text[0] != "/":
+                record("assistant", [], usage={"input_tokens": 200_000}); time.sleep(0.3)
+                keep(status="idle", statusUpdatedAt=int(time.time() * 1000))
         text = ""
     draw()

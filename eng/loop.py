@@ -1,6 +1,6 @@
 """The loop of eng: looks at every member once a minute, reminds it, has it cleared, tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
-import fcntl, glob, json, os, re, subprocess, time, uuid
+import fcntl, glob, json, os, re, signal, subprocess, threading, time, uuid
 from datetime import datetime
 
 import eng, window
@@ -13,6 +13,7 @@ LATER = 1800                    # what can wait is told after so long
 DEAD = 180                      # no good round for so long: the loop doesn't run
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
 QUOTA = 5                       # percent
+SEND_TIMEOUT = 30               # seconds to wait for a member's send command
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
@@ -201,28 +202,34 @@ def of_member(db, cfg, who, s, now, tell):
         tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
     if state == "busy":
         return
+    m = cfg["members"][who]
     never = never_type(db, who, state)
 
     def types(what, key, task, text):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
         if not never:
-            tell("ACT", key, who, task, text, what)
+            if m.get("state") and (what != NEXT or not m.get("send")):
+                tell("NOW", f"not typed {key}", who, task,
+                     f"eng types only to Claude Code. It should get \"{line(what, who)}\": {text}")
+            else:
+                tell("ACT", key, who, task, text, what)
         elif what in (NEXT, RENAME):
             tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {never}")
         else:
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {never}")
-    limit, ends = cfg["members"][who].get("context"), s.get("cache_ends", 0) - now
-    saved = (value(db, "saved") or {}).get(who)
-    if may_clear(saved, s, now):
-        types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
-    elif used >= WORTH and 0 < ends <= CACHE_ENDS:
-        types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
-    elif limit and used >= limit and idle >= REMIND:
-        types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
-    shuffled, name = value(db, "shuffled"), cfg["members"][who]["name"]
-    if shuffled and "session" in s and s.get("name") != name:
-        types(RENAME, f"rename {int(shuffled * 1000)} {who} {s['session']}", None,
-              f"its session is called {s.get('name') or 'nothing'}")
+    if not m.get("state"):
+        limit, ends = m.get("context"), s.get("cache_ends", 0) - now
+        saved = (value(db, "saved") or {}).get(who)
+        if may_clear(saved, s, now):
+            types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
+        elif used >= WORTH and 0 < ends <= CACHE_ENDS:
+            types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
+        elif limit and used >= limit and idle >= REMIND:
+            types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
+        shuffled, name = value(db, "shuffled"), m["name"]
+        if shuffled and "session" in s and s.get("name") != name:
+            types(RENAME, f"rename {int(shuffled * 1000)} {who} {s['session']}", None,
+                  f"its session is called {s.get('name') or 'nothing'}")
     mine = eng.running(db, who)
     if state == "shell":
         if mine and min(idle, now - mine["changed"]) >= STUCK:
@@ -231,7 +238,7 @@ def of_member(db, cfg, who, s, now, tell):
         return
     if mine:
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
-        if idle >= REMIND:
+        if idle >= REMIND and not m.get("send"):
             types(NEXT, f"remind {episode} {mine['id']}", mine["id"], f"idle for {mins(idle)} with a task")
         if idle >= TELL and not never:
             tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
@@ -241,7 +248,7 @@ def of_member(db, cfg, who, s, now, tell):
         if t:
             types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
         else:
-            can = ", ".join(cfg["members"][who]["levels"])
+            can = ", ".join(m["levels"])
             tell("NOW", f"no work {episode}", who, None,
                  f"idle for {mins(idle)}, no task fits. It can do {can}. {len(why)} are READY")
 
@@ -253,11 +260,14 @@ def shown(m, s, shuffled):
 
 
 def line_of(n):
-    who = n["member"] and eng.called(eng.team(), n["member"])
+    cfg = eng.team()
+    who = n["member"] and eng.called(cfg, n["member"])
     task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
     if n["types"]:
         text = f"\"{line(n['types'], n['member'])}\": {n['text']}"
-        return " ".join(x for x in ("TYPED to" if n.get("typed") else "WOULD type to", who, task, text) if x)
+        sends = bool(n["member"] and cfg["members"].get(n["member"], {}).get("send") and n["types"] == NEXT)
+        verb = ("SENT to" if n.get("typed") else "WOULD send to") if sends else ("TYPED to" if n.get("typed") else "WOULD type to")
+        return " ".join(x for x in (verb, who, task, text) if x)
     return " ".join(x for x in (n["mark"], who, task, n["text"], helper) if x)
 
 
@@ -324,15 +334,125 @@ def one_round():
     for n in found:
         if n["types"]:
             acts.setdefault(n["member"], n)             # only the first one for each member: save, clear, then next
+    send_jobs, claimed = [], set()
     for who, n in acts.items():
-        if restarted and not cfg["members"].get(who, {}).get("state"):
-            continue
-        with eng.data() as db:                          # it holds the lock while it types: after a switch nothing comes
-            if value(db, "mode") != "live":
-                return
-            cfg = eng.team()                            # as it is now: eng out waits for the same lock
-            if who in cfg["members"] and not cfg["members"][who].get("out"):
-                keep(db, act(db, cfg, seat, states[who], n["key"]), now)
+        m = cfg["members"].get(who, {})
+        if m.get("send") and n["types"] == NEXT:
+            if n["task"] and n["task"] in claimed:
+                continue
+            with eng.data() as db:
+                if value(db, "mode") != "live":
+                    return
+                cur = eng.team()
+                if who in cur["members"] and not cur["members"][who].get("out"):
+                    job, notices = prepare_send(db, cur, states[who], n["key"])
+                    keep(db, notices, now)
+                    if job:
+                        if n["task"]:
+                            claimed.add(n["task"])
+                        send_jobs.append(job)
+    threads = []
+    for job in send_jobs:
+        t = threading.Thread(target=run_send, args=(job, now))
+        t.start()
+        threads.append(t)
+    try:
+        for who, n in acts.items():
+            m = cfg["members"].get(who, {})
+            if m.get("send") and n["types"] == NEXT:
+                continue
+            if restarted and not m.get("state"):
+                continue
+            with eng.data() as db:                      # it holds the lock while it types: after a switch nothing comes
+                if value(db, "mode") != "live":
+                    return
+                cur = eng.team()                        # as it is now: eng out waits for the same lock
+                if who in cur["members"] and not cur["members"][who].get("out"):
+                    keep(db, act(db, cur, seat, states[who], n["key"]), now)
+    finally:
+        for t in threads:
+            t.join()
+
+
+# --- sending via a member's send command
+def prepare_send(db, cfg, s, key):
+    """Checks all guards for a send command under the DB lock. Returns (job_dict or None, notices)."""
+    n, now = dict(db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()), time.time()
+    who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
+
+    def trouble(why):
+        text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
+        return None, [notice("NOW", f"not typed {key}", who, n["task"], text, "lead")]
+    if n["typed"]:
+        return trouble(f"sent at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else (None, [])
+    if eng.col(db, "SELECT 1 FROM notice WHERE key = ?", f"not typed {key}"):
+        return None, []
+    if what != NEXT or not m.get("send"):
+        return trouble("eng types only to Claude Code")
+    cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
+    answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
+                       n["task"])[0] if n["task"] else 0
+    before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
+                     who, what, n["task"], max(cleared, answered))[0]
+    if before:
+        return trouble(f"not sent again, it came at {eng.hm(before)}")
+    if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
+        return trouble("path has unsupported characters")
+    if never_type(db, who, s["state"]):
+        return None, []
+    if n["key"].startswith("remind ") or eng.running(db, who):
+        return None, []
+    if n["task"]:
+        t = db.execute("SELECT state, member FROM task WHERE id = ?", (n["task"],)).fetchone()
+        if not t or t["state"] != "READY":
+            return None, []
+    return dict(cmd=list(m["send"]), text=line(what, who), notice=n, who=who, key=key), []
+
+
+def invoke_send(cmd, text, timeout=None):
+    """Runs cmd with text on stdin, bounded by timeout. Kills the process group on timeout. Returns (ok, detail)."""
+    bound = SEND_TIMEOUT if timeout is None else timeout
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+    except OSError as e:
+        return False, f"send failed: {e}"
+    try:
+        out, err = p.communicate(text + "\n", timeout=bound)
+    except subprocess.TimeoutExpired:
+        for sig, wait in ((signal.SIGTERM, 0.2), (signal.SIGKILL, None)):
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                p.communicate(timeout=wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        return False, f"send timed out after {bound}s"
+    msg = next((x.strip() for x in (out + "\n" + err).splitlines() if x.strip()), "")
+    if p.returncode == 0:
+        return True, msg or "started"
+    return False, msg or f"send exited {p.returncode}"
+
+
+def run_send(job, now):
+    """Runs one prepared send outside the DB lock, then records its outcome."""
+    ok, detail = invoke_send(job["cmd"], job["text"])
+    n = dict(job["notice"])
+    with eng.data() as db:
+        if ok:
+            n["typed"] = time.time()
+            db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
+            db.execute("COMMIT")
+            try:
+                log(n["typed"], line_of(n))
+            except OSError:
+                pass
+        else:
+            text = f"{detail}. It should get \"{job['text']}\": {n['text']}"
+            keep(db, [notice("NOW", f"not typed {job['key']}", job["who"], n["task"], text, "lead")], now)
 
 
 # --- typing
@@ -467,7 +587,9 @@ def mode(who, new):
         seat = window.seats(cfg)
         sits = {w: look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
                 if m.get("pane") and not m.get("state") and not m.get("out")}
+        sends = [eng.called(cfg, w) for w, m in cfg["members"].items() if m.get("send") and not m.get("out")]
         more = f". It types to {', '.join(eng.called(cfg, w) for w in sits if sits[w]) or 'nobody'}"
+        more += f". It sends to {', '.join(sends)}" if sends else ""
         lost = [eng.called(cfg, w) for w in sits if not sits[w]]
         more += f". Not found: {', '.join(lost)}" if lost else ""
         more += ". The way back: eng mode dry"

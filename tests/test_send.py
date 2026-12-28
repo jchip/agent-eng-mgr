@@ -1,0 +1,377 @@
+"""Tests for optional member send commands, dry-mode wording, job-file first line, bounds, and stand-in lifecycle."""
+import json, os, stat, subprocess, sys, time, unittest
+from unittest import mock
+
+from test_eng import Case, eng
+import loop, window
+
+FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_member.py")
+
+
+class SendConfigAndNext(Case):
+    def test_config_validates_send_field(self):
+        cfg = eng.team()
+        cfg["members"]["ada"]["send"] = ["/bin/echo", "started"]
+        eng.config("lead", json.dumps(cfg))
+        self.assertEqual(eng.team()["members"]["ada"]["send"], ["/bin/echo", "started"])
+
+        for bad in ("not-a-list", [], [123], [""]):
+            cfg = eng.team()
+            cfg["members"]["ada"]["send"] = bad
+            self.no("send", eng.config, "lead", json.dumps(cfg))
+
+    def test_next_first_line_has_job_file_and_report_command(self):
+        job = os.path.join(self.dir, "task1-job.md")
+        with open(job, "w") as f:
+            f.write("Do the job.\n")
+        a = self.add("job with file", job=job)
+        out = eng.next_task("ada")
+        lines = out.splitlines()
+        self.assertRegex(
+            lines[0],
+            rf"^Read {job} and report with: python3 .*eng\.py report --dir .* --from ada {a} DONE \"<one line>\" --file <report file>$",
+        )
+        self.assertIn(f"YOUR TASK\nTask {a} ", out)
+        self.assertIn(f"Job: {job}", out)
+
+        b = self.add("job without file")
+        out_b = eng.next_task("ben")
+        self.assertEqual(out_b.splitlines()[0], "YOUR TASK")
+        self.assertNotIn("Read ", out_b.splitlines()[0])
+
+
+class SendLoop(Case):
+    def setUp(self):
+        super().setUp()
+        self.now, self.jumped = time.time(), 0
+        self.real_mono = time.monotonic
+        for what, new in ((("time.time",), lambda: self.now), (("time.monotonic",), lambda: self.now - self.jumped)):
+            p = mock.patch(*what, new); p.start(); self.addCleanup(p.stop)
+
+    def script(self, name, body):
+        p = os.path.join(self.dir, name)
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        return p
+
+    def state_cmd(self, text):
+        return [sys.executable, "-c", f"print({text!r})"]
+
+    def round(self, later=0):
+        self.now += later
+        with eng.data() as db:
+            last = eng.col(db, "SELECT coalesce(max(id), 0) FROM notice")[0]
+        loop.one_round()
+        with eng.data() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM notice WHERE id > ? ORDER BY id", (last,))]
+
+    def read_text(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def log(self):
+        p = os.path.join(eng.folder(), "loop.log")
+        return self.read_text(p) if os.path.exists(p) else ""
+
+    def set_member(self, who, **fields):
+        cfg = eng.team()
+        cfg["members"][who].pop("pane", None)
+        cfg["members"][who].update(fields)
+        eng.config("lead", json.dumps(cfg))
+
+    def test_state_member_never_gets_save_clear_or_rename(self):
+        hit = os.path.join(self.dir, "hit")
+        snd = self.script("snd.sh", f"cat >> {hit}; echo started")
+        self.set_member("ada", state=self.state_cmd("idle 300000 90.0"), send=[snd], context=100_000)
+        with eng.data() as db:
+            loop.value(db, "saved", {"ada": dict(at=self.now, file=self.file)})
+            loop.value(db, "shuffled", self.now)
+        loop.mode("lead", "live")
+        self.round()
+        got = self.round(200)
+        self.assertFalse(os.path.exists(hit))
+        self.assertEqual([n for n in got if n["types"] in (loop.SAVE, loop.CLEAR, loop.RENAME)], [])
+
+    def test_dry_mode_logs_would_send_vs_now_for_state_alone(self):
+        hit = os.path.join(self.dir, "hit")
+        snd = self.script("snd.sh", f"cat >> {hit}; echo started")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        self.set_member("ben", state=self.state_cmd("idle 0 90.0"))
+        a = self.add(only=["ada"])
+        b = self.add(only=["ben"])
+        self.round()
+        got = self.round(130)
+        self.assertFalse(os.path.exists(hit))
+        lg = self.log()
+        self.assertIn(f"WOULD send to ada task {a}:", lg)
+        self.assertNotIn("WOULD type to ada", lg)
+        self.assertIn(f"NOW ben task {b}: eng types only to Claude Code", lg)
+        self.assertNotIn("WOULD type to ben", lg)
+        self.assertNotIn("WOULD send to ben", lg)
+        # Same story in live for state-alone member.
+        loop.mode("lead", "live")
+        self.round(10)
+        self.assertTrue(os.path.exists(hit))
+        self.assertIn(f"SENT to ada task {a}:", self.log())
+
+    def test_send_success_and_never_sends_same_job_twice(self):
+        hit = os.path.join(self.dir, "hit")
+        snd = self.script("snd.sh", f"cat >> {hit}; echo started")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        a = self.add(only=["ada"])
+        self.assertIn("It sends to ada", loop.mode("lead", "live"))
+        self.round()
+        self.round(130)
+        lines = self.read_text(hit).splitlines()
+        self.assertEqual(lines, [loop.line("next", "ada")])
+        # Same episode: never sends again, raises NOW after TELL.
+        self.assertEqual(self.round(60), [])
+        got = self.round(250)
+        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
+        self.assertTrue(any(n["mark"] == "NOW" and "nothing came of it" in n["text"] for n in got), got)
+        # New idle episode for the same task: never sends again, raises NOW.
+        self.set_member("ada", state=self.state_cmd("busy 0 90.0"), send=[snd])
+        self.round(10)
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        self.round(10)
+        got = self.round(130)
+        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
+        self.assertTrue(any(n["mark"] == "NOW" and "not sent again" in n["text"] for n in got), got)
+
+    def test_send_never_sends_to_member_who_already_has_running_task(self):
+        hit = os.path.join(self.dir, "hit")
+        snd = self.script("snd.sh", f"cat >> {hit}; echo started")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        a = self.add(only=["ada"])
+        eng.next_task("ada")  # ada already has task a RUNNING
+        loop.mode("lead", "live")
+        self.round()
+        self.round(130)
+        self.assertFalse(os.path.exists(hit))
+        got = self.round(180)
+        self.assertFalse(os.path.exists(hit))
+        self.assertTrue(any(n["mark"] == "NOW" and "idle for 5 min with a task, and no report" in n["text"] for n in got), got)
+
+    def test_send_nonzero_exits_raise_now_and_retry_on_new_episode(self):
+        cases = ((2, "busy"), (3, "no quota"), (4, "pane gone"), (5, "not cleared"))
+        for rc, msg in cases:
+            self.new_team(f"rc{rc}")
+            calls = os.path.join(self.dir, f"calls-{rc}")
+            snd = self.script(f"snd-{rc}.sh", f"echo x >> {calls}; echo '{msg}'; exit {rc}")
+            self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+            self.add(only=["ada"])
+            loop.mode("lead", "live")
+            self.round()
+            got = self.round(130)
+            self.assertTrue(any(n["mark"] == "NOW" and msg in n["text"] for n in got), (rc, got))
+            self.assertEqual(len(self.read_text(calls).splitlines()), 1)
+            # Same episode does not spam send again.
+            self.round(60)
+            self.assertEqual(len(self.read_text(calls).splitlines()), 1)
+
+        # Missing executable raises NOW.
+        self.new_team("missing")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=["/no/such/send/cmd"])
+        self.add(only=["ada"])
+        loop.mode("lead", "live")
+        self.round()
+        got = self.round(130)
+        self.assertTrue(any(n["mark"] == "NOW" and "send failed" in n["text"] for n in got), got)
+
+        # After a failed send (busy), a new episode retries and succeeds.
+        self.new_team("retry")
+        flag = os.path.join(self.dir, "ok")
+        snd = self.script("retry.sh", f"if [ -f {flag} ]; then echo started; exit 0; fi; echo busy; exit 2")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        self.add(only=["ada"])
+        loop.mode("lead", "live")
+        self.round()
+        got = self.round(130)
+        self.assertTrue(any(n["mark"] == "NOW" and "busy" in n["text"] for n in got))
+        with open(flag, "w") as f:
+            f.write("1")
+        self.set_member("ada", state=self.state_cmd("busy 0 90.0"), send=[snd])
+        self.round(10)
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        self.round(10)
+        self.round(130)
+        self.assertIn("SENT to ada task 1:", self.log())
+
+    def test_send_timeout_bounds_call_and_kills_children(self):
+        marker = os.path.join(self.dir, "survived")
+        snd = self.script("hang.sh", f"(sleep 10; echo oops > {marker}) & wait")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        self.add(only=["ada"])
+        loop.mode("lead", "live")
+        self.round()
+        t0 = self.real_mono()
+        with mock.patch("loop.SEND_TIMEOUT", 1):
+            got = self.round(130)
+        elapsed = self.real_mono() - t0
+        self.assertLess(elapsed, 4.0)
+        self.assertTrue(any(n["mark"] == "NOW" and "timed out" in n["text"] for n in got), got)
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(marker))
+
+
+class SendStandIn(Case):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
+        self.later = 0; real = time.time
+        p = mock.patch("time.time", lambda: real() + self.later); p.start(); self.addCleanup(p.stop)
+        self.addCleanup(self.tmux, "kill-server")
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])
+
+    def tmux(self, *a):
+        r = subprocess.run(["tmux", "-S", os.path.join(self.dir, "own"), *a], capture_output=True, text=True, timeout=20)
+        return r.stdout.strip()
+
+    def settings(self, change):
+        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "own"); change(cfg); eng.config("lead", json.dumps(cfg))
+
+    def until(self, f, msg="nothing came"):
+        end = time.monotonic() + 20
+        while not f():
+            self.assertLess(time.monotonic(), end, msg); time.sleep(0.05)
+
+    def claude_window(self, name):
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-e", f"HOME={self.dir}", sys.executable, FAKE, name)
+        self.until(lambda: "status" in self.tmux("capture-pane", "-p", "-t", pane))
+        return pane
+
+    def ext_window(self, name, **env):
+        extra = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-e", f"HOME={self.dir}", *extra, sys.executable, FAKE, name, "--external")
+        self.until(lambda: os.path.exists(os.path.join(self.dir, name + ".state")))
+        return pane
+
+    def make_ext_scripts(self, name, pane):
+        sock = os.path.join(self.dir, "own")
+        st_file = os.path.join(self.dir, name + ".state")
+        st = os.path.join(self.dir, f"state-{name}.py")
+        with open(st, "w") as f:
+            f.write(
+                f"import os, subprocess\n"
+                f"r = subprocess.run(['tmux', '-S', {sock!r}, 'display-message', '-p', '-t', {pane!r}, '#{{pane_id}}'], capture_output=True, text=True)\n"
+                f"if r.returncode != 0 or not os.path.exists({st_file!r}): print('gone 0 ?')\n"
+                f"else: print(open({st_file!r}).read().strip())\n"
+            )
+        snd = os.path.join(self.dir, f"send-{name}.py")
+        with open(snd, "w") as f:
+            f.write(
+                f"import subprocess, sys, time\n"
+                f"line = sys.stdin.read().strip()\n"
+                f"def read_st(): return subprocess.run([sys.executable, {st!r}], capture_output=True, text=True).stdout.strip().split()\n"
+                f"w = read_st()\n"
+                f"if not w or w[0] == 'gone': print('pane gone'); sys.exit(4)\n"
+                f"if w[2] != '?' and float(w[2]) < 1: print('no quota'); sys.exit(3)\n"
+                f"if w[0] != 'idle': print('busy'); sys.exit(2)\n"
+                f"tmux = lambda *a: subprocess.run(['tmux', '-S', {sock!r}, *a], capture_output=True, text=True)\n"
+                f"tmux('send-keys', '-t', {pane!r}, '-l', '/clear'); time.sleep(0.05); tmux('send-keys', '-t', {pane!r}, 'Enter')\n"
+                f"for _ in range(40):\n"
+                f"    time.sleep(0.05)\n"
+                f"    w = read_st()\n"
+                f"    if w[:2] == ['idle', '0']: break\n"
+                f"if w[:2] != ['idle', '0']: print('not cleared'); sys.exit(5)\n"
+                f"tmux('send-keys', '-t', {pane!r}, '-l', line); time.sleep(0.05); tmux('send-keys', '-t', {pane!r}, 'Enter')\n"
+                f"print('started')\n"
+            )
+        return [sys.executable, st], [sys.executable, snd]
+
+    def read_text(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def test_external_standin_full_lifecycle_ready_start_done_next(self):
+        pane = self.ext_window("ada", TOKENS="12000")
+        st_cmd, snd_cmd = self.make_ext_scripts("ada", pane)
+        self.settings(lambda c: c["members"]["ada"].update(pane=pane, state=st_cmd, send=snd_cmd))
+
+        job1 = os.path.join(self.dir, "job1.md")
+        job2 = os.path.join(self.dir, "job2.md")
+        with open(job1, "w") as f:
+            f.write("first task instructions\n")
+        with open(job2, "w") as f:
+            f.write("second task instructions\n")
+        t1 = self.add("first job", job=job1, only=["ada"])
+        t2 = self.add("second job", job=job2, only=["ada"])
+
+        loop.mode("lead", "live")
+        loop.one_round()
+        self.later += 130
+        loop.one_round()
+
+        # Stand-in executes eng next -> reads job1 -> runs eng report 1 DONE -> returns to idle 50000.
+        self.until(lambda: self.task(t1)["state"] == "DONE", "task 1 did not finish")
+        self.until(lambda: self.read_text(os.path.join(self.dir, "ada.state")).startswith("idle 50000"), "ada not idle after t1")
+        # Task 2 must stay READY until the loop clears and sends it.
+        self.assertEqual(self.task(t2)["state"], "READY")
+
+        # Next episode: loop sees idle 50000, sends /clear -> idle 0 -> Run: eng next -> task 2 DONE.
+        loop.one_round()
+        self.later += 130
+        loop.one_round()
+        self.until(lambda: self.task(t2)["state"] == "DONE", "task 2 did not finish")
+
+        got = self.read_text(os.path.join(self.dir, "ada.got")).splitlines()
+        self.assertEqual(got.count("/clear"), 2)
+        self.assertEqual(got.count(loop.line("next", "ada")), 2)
+        lg = self.read_text(os.path.join(self.team, "loop.log"))
+        self.assertIn(f"SENT to ada task {t1}:", lg)
+        self.assertIn(f"SENT to ada task {t2}:", lg)
+        self.assertNotIn("NOW ", lg)
+
+    def test_send_runs_concurrently_without_blocking_other_members_or_db(self):
+        # ada is Claude; ben has a slow send (1.5s); cleo has a fast send (0.05s).
+        ada_pane = self.claude_window("ada")
+        slow_log = os.path.join(self.dir, "slow.t")
+        fast_log = os.path.join(self.dir, "fast.t")
+        slow_py = os.path.join(self.dir, "slow_send.py")
+        fast_py = os.path.join(self.dir, "fast_send.py")
+        with open(slow_py, "w") as f:
+            f.write(f"import time; time.sleep(1.5); open({slow_log!r}, 'w').write(str(time.monotonic())); print('started')\n")
+        with open(fast_py, "w") as f:
+            f.write(f"import time; time.sleep(0.05); open({fast_log!r}, 'w').write(str(time.monotonic())); print('started')\n")
+        idle_cmd = [sys.executable, "-c", "print('idle 0 90.0')"]
+        self.settings(lambda c: (
+            c["members"]["ada"].update(pane=ada_pane),
+            c["members"]["ben"].update(state=idle_cmd, send=[sys.executable, slow_py]),
+            c["members"]["cleo"].update(state=idle_cmd, send=[sys.executable, fast_py]),
+        ))
+        self.add("for ada", only=["ada"])
+        self.add("for ben", only=["ben"])
+        self.add("for cleo", only=["cleo"])
+        loop.mode("lead", "live")
+        loop.one_round()
+        self.later += 130
+
+        # Check DB is NOT locked while slow send runs, and ada + cleo finish well before slow send!
+        t0 = time.monotonic()
+        db_ok = []
+        import threading
+        def probe_db():
+            time.sleep(0.4)
+            t_start = time.monotonic()
+            eng.status()
+            db_ok.append(time.monotonic() - t_start)
+        p = threading.Thread(target=probe_db)
+        p.start()
+        loop.one_round()
+        p.join()
+        total = time.monotonic() - t0
+
+        slow_end = float(self.read_text(slow_log))
+        fast_end = float(self.read_text(fast_log))
+        self.assertLess(fast_end - t0, 0.8)
+        self.assertGreater(slow_end - fast_end, 0.7)
+        self.assertLess(total, 3.0)
+        self.assertTrue(db_ok and db_ok[0] < 0.3, f"DB blocked during send: {db_ok}")
+        self.until(lambda: os.path.exists(os.path.join(self.dir, "ada.got")))
+        self.assertEqual(self.read_text(os.path.join(self.dir, "ada.got")).splitlines(), [loop.line("next", "ada")])
+
+
+if __name__ == "__main__":
+    unittest.main()
