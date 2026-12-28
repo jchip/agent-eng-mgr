@@ -289,7 +289,7 @@ class SendStandIn(Case):
     def test_external_standin_full_lifecycle_ready_start_done_next(self):
         pane = self.ext_window("ada", TOKENS="12000")
         st_cmd, snd_cmd = self.make_ext_scripts("ada", pane)
-        self.settings(lambda c: c["members"]["ada"].update(pane=pane, state=st_cmd, send=snd_cmd))
+        self.settings(lambda c: c["members"]["ada"].update(pane=pane, state=st_cmd, send=snd_cmd, context=10000))   # over its limit: no next task before the clear
 
         job1 = os.path.join(self.dir, "job1.md")
         job2 = os.path.join(self.dir, "job2.md")
