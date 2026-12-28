@@ -49,7 +49,8 @@ class Windows(Case):
         """One round, so many seconds later. What is new for the lead."""
         self.later += later; loop.one_round()
         with eng.data() as db:
-            new = [n["text"] for n in db.execute("SELECT * FROM notice WHERE types IS NULL AND told IS NULL AND member = 'ada' ORDER BY id")]
+            new = [n["text"] for n in db.execute(
+                "SELECT * FROM notice WHERE types IS NULL AND told IS NULL AND (member = 'ada' OR (member IS NULL AND text LIKE '%ada %')) ORDER BY id")]
             db.execute("UPDATE notice SET told = 1 WHERE types IS NULL")
         return new
 

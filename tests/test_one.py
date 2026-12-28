@@ -27,7 +27,7 @@ class One(Case):
             with eng.data() as db: return loop.value(db, "waiter")
         old = self.start("wait", "--from", "lead"); self.until(waiter); first = waiter()
         new = self.start("wait", "--from", "lead"); self.until(lambda: waiter() != first)
-        a = self.add(); self.gets("ada", a); eng.report("ada", a, "RED", "it broke", self.file)
+        a = self.add(priority=1); self.gets("ada", a); eng.report("ada", a, "RED", "it broke", self.file)
         self.assertIn("it broke", new.communicate(timeout=30)[0]); out = old.communicate(timeout=30)[0]
         self.assertIn("another eng wait of this team has taken over", out); self.assertNotIn("it broke", out)
 

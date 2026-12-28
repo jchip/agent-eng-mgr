@@ -44,7 +44,7 @@ class Rules(Loop):
         self.assertEqual(self.round(110), [])
         self.one(self.round(20), "ACT", "ada", a, "Run: eng next")
         self.assertEqual(self.round(60), [])                                    # once
-        self.one(self.round(120), "NOW", "ada", a, "idle for 5 min with a task")
+        self.one(self.round(120), "NOW", None, None, f"ada task {a}: idle for 5 min with a task")
         self.assertEqual(self.round(3600), [])
         self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", a, "Run: eng next")      # idle again, so again
         self.assertIn(f"WOULD type to ada task {a}: \"{loop.line('next', 'ada')}\": idle for", self.log())
@@ -56,29 +56,33 @@ class Rules(Loop):
     def test_a_running_command_of_its_own(self):
         a = self.add(); self.gets("ada", a); self.set("ada", "shell", 9999, used=900000, cache_ends=self.now + 60)
         got = self.round(); self.assertEqual([n[0] for n in got], ["NOW"]); self.assertIn("eng types no save: a command of its own still runs", got[0][3])
-        self.now += 1600; self.set("ada", "shell", 9999); self.one(self.round(), "LATER", "ada", a, "a command of its own runs for")
+        self.now += 1600; self.set("ada", "shell", 9999); self.assertEqual(self.round(), [])
+        self.one(self.round(loop.LATER), "NOW", None, None, f"ada task {a}: a command of its own runs for")
 
     def test_a_leftover_shell_hides_no_ready_task(self):
-        self.set("ada", "shell", 290); self.assertEqual(self.round(600), [])            # nothing is READY
+        self.set("ada", "shell", 290); self.assertEqual(self.round(200), [])            # nothing is READY, under FREE_WAIT
         a = self.add(); self.set("ada", "shell", 290); self.assertEqual(self.round(), [])
-        self.one(self.round(20), "NOW", "ada", a, "no task for 5 min")
-        self.assertEqual(self.round(3600), [])                                  # once
+        self.one(self.round(20), "NOW", None, None, "no task for 5 min")
+        self.assertEqual(self.round(300), [])                                           # once
         self.assertNotIn("WOULD", self.log())
 
     def test_nothing_is_typed_to_a_member_that_waits(self):
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000, cache_ends=self.now + 60)
-        all_ = self.round(); got = [n for n in all_ if "eng types n" in n[3]]; self.assertEqual({n[0] for n in got}, {"NOW", "LATER"}, all_)
-        for n in got: self.assertIn(f"task {a} waits for the lead's answer", n[3])
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        self.assertIn(f"eng types no save: task {a} waits for the lead's answer", got[0][3])
+        self.assertIn(f"eng types nothing: task {a} waits for the lead's answer", got[0][3])
         self.assertNotIn("WOULD", self.log())
 
     def test_nothing_is_typed_to_a_member_with_a_stop_or_done_report(self):
         a = self.add(); self.gets("ada", a); self.edit(a, hold="wait for lead"); self.add(); self.set("ada", ago=400)
-        got = self.round(); self.assertEqual([n[0] for n in got], ["LATER"]); self.assertIn(f"task {a} is stopped", got[0][3])
+        self.assertEqual(self.round(), [])                                              # LATER is collected
+        got = self.round(loop.LATER); self.assertIn(f"task {a} is stopped", got[0][3])
         self.assertNotIn("WOULD", self.log())
         b = self.add(only=["ben"]); self.gets("ben", b)
         with eng.data() as db: eng.store(db, b, "DONE", "ben", "all done", self.file)
-        self.set("ben", ago=400); got = self.round(400)
-        self.assertEqual([n[0] for n in got if n[1] == "ben"], ["LATER", "LATER"], got)
+        self.set("ben", ago=400); self.assertEqual(self.round(400), [])
+        got = self.round(loop.LATER)
         self.assertIn(f"task {b} already has a DONE report", str(got))
         self.assertNotIn("and no report", str(got)); self.assertNotIn("WOULD", self.log())
         self.edit(b, state="WAITS"); self.edit(b, state="READY"); self.gets("ben", b); self.set("ben", ago=400)
@@ -102,51 +106,57 @@ class Rules(Loop):
         self.one(self.round(130), "ACT", "ada", b, "this task fits")
 
     def test_nothing_fits(self):
-        self.add(level="high"); self.set("cleo", ago=130)
-        self.one(self.round(), "NOW", "cleo", None, "no task fits. It can do low. 1 are READY")
-        self.assertEqual(self.round(600), [])
+        self.add(level="high"); self.now += loop.LEAD_QUIET + 10; self.set("cleo", ago=loop.FREE_WAIT)
+        self.one(self.round(), "NOW", None, None, "cleo free 10 min (level, levels: low)")
+        self.assertEqual(self.round(300), [])
 
     def test_a_dialog_or_no_session(self):
         for state in ("waiting", "gone", "unreadable"):
             self.set("ada", state, 110); self.assertEqual(self.round(), [])
-            self.one(self.round(20), "NOW", "ada", None, state); self.assertEqual(self.round(600), [])
+            self.one(self.round(20), "NOW", None, None, state); self.assertEqual(self.round(600), [])
 
     def test_stuck(self):
+        a = self.add(); self.gets("ada", a)
         self.set("ada", "shell", 9999, wrote=self.now - 9999); self.assertEqual(self.round(), [])
         self.set("ada", "busy", 9999, wrote=self.now - 1490); self.assertEqual(self.round(), [])
-        self.one(self.round(20), "NOW", "ada", None, "nothing written for 25 min"); self.assertEqual(self.round(60), [])
+        self.one(self.round(20), "NOW", None, None, "nothing written for 25 min"); self.assertEqual(self.round(60), [])
 
     def test_no_alarm_after_a_sleep(self):
         self.set("ada", "busy", 60, wrote=self.now); self.assertEqual(self.round(), [])
         self.assertEqual(self.round(7200), []); self.assertEqual(self.round(60), [])        # it slept for two hours too
         for _ in range(24): self.assertEqual(self.round(59), [])
-        self.one(self.round(59), "NOW", "ada", None, "nothing written for 26 min")
+        self.one(self.round(59), "NOW", None, None, "nothing written for 26 min")
 
     def test_reports(self):
-        a = self.add(kind="code"); self.gets("ada", a)
-        for state, mark, helper in (("GREEN", "LATER", "Opus"), ("QUESTION", "NOW", "lead"), ("RED", "NOW", "Opus"), ("DONE", "LATER", "Opus")):
-            self.done("ada", a, state)
-            self.one(self.round(), mark, "ada", a, f"{state}: it is so ({self.file})")
-            self.assertRegex(self.log(), rf"{mark} ada task {a}: {state}.*\[{helper}\]\n$")
+        a = self.add(kind="code", priority=1); self.gets("ada", a)
+        self.done("ada", a, "GREEN"); self.assertEqual(self.round(), [])                    # GREEN is collected
+        self.done("ada", a, "QUESTION")
+        got = self.round(); self.one(got, "NOW", None, None, f"QUESTION: it is so ({self.file})")
+        self.assertIn(f"GREEN: it is so ({self.file})", got[0][3])
+        self.done("ada", a, "RED")
+        self.one(self.round(), "NOW", None, None, f"RED: it is so ({self.file})")           # P1 RED interrupts
+        self.done("ada", a, "DONE"); self.assertEqual(self.round(), [])                     # DONE is collected
+        self.one(self.round(loop.LATER), "NOW", None, None, f"DONE: it is so ({self.file})")
         b = self.add(); self.gets("ada", b); eng.report("ada", b, "QUESTION", "?"); self.round(); eng.answer("lead", b, "yes")
         self.assertEqual(self.round(), [])
 
     def test_time_is_over(self):
         a = self.add(minutes=10); self.gets("ada", a)
-        self.assertEqual(self.round(590), []); self.one(self.round(20), "LATER", "ada", a, "its time ended"); self.assertEqual(self.round(600), [])
+        self.assertEqual(self.round(590), []); self.assertEqual(self.round(20), [])         # collected
+        self.one(self.round(loop.LATER), "NOW", None, None, "its time ended"); self.assertEqual(self.round(600), [])
 
     def test_a_machine_held_too_long(self):
         a = self.add(machines=["bench"], minutes=10); self.gets("ada", a); self.done("ada", a, "RED"); self.round()
         self.assertEqual(self.round(500), [])
-        self.one(self.round(110), "LATER", "ada", a, "RED and still holds bench, its time ended")
+        self.assertEqual(self.round(110), [])                                               # collected
         b = self.add(machines=["bench"])
-        self.one(self.round(), "NOW", "ada", a, f"Task {b} waits for it"); self.assertEqual(self.round(600), [])
+        self.one(self.round(), "NOW", None, None, f"Task {b} waits for it"); self.assertEqual(self.round(600), [])
         eng.free("ada", "bench"); self.assertEqual(self.round(), [])
 
     def test_a_machine_without_an_end_time(self):
         a = self.add(machines=["bench"]); self.gets("ada", a); self.assertEqual(self.round(9999), [])
         eng.report("ada", a, "QUESTION", "A or B?")
-        self.assertIn("WAITS and still holds bench, with no end time", self.round()[1][3])
+        self.assertIn("WAITS and still holds bench, with no end time", self.round()[0][3])
 
     def test_clear(self):
         hold = lambda **k: self.set("ada", "idle", 60, **k)
@@ -164,11 +174,12 @@ class Rules(Loop):
 
     def test_quota(self):
         self.set("ada", "busy", quota=5.0); self.assertEqual(self.round(), [])
-        self.set("ada", "busy", quota=4.0); self.one(self.round(), "LATER", "ada", None, "4 % of its quota"); self.assertEqual(self.round(1), [])
+        self.set("ada", "busy", quota=4.0); self.assertEqual(self.round(), [])
+        self.one(self.round(loop.LATER), "NOW", None, None, "4 % of its quota"); self.assertEqual(self.round(1), [])
 
     def test_since_is_kept_when_the_source_doesnt_know_it(self):
-        self.states["%1"] = dict(state="idle", since=None, used=0); self.assertEqual(self.round(), [])
-        self.states["%1"] = dict(state="idle", since=None, used=0); self.one(self.round(130), "NOW", "ada", None, "idle for 2 min")
+        self.states["%1"] = dict(state="waiting", since=None, used=0); self.assertEqual(self.round(), [])
+        self.states["%1"] = dict(state="waiting", since=None, used=0); self.one(self.round(130), "NOW", None, None, "waiting for 2 min")
         self.states["%1"] = dict(state="gone", since=None, used=0); self.assertEqual(self.round(), [])
 
     def test_out(self):
@@ -215,8 +226,9 @@ class Wait(Loop):
         self.assertEqual(len(loop.wait("lead")), 1); self.assertEqual(len(self.waits("lead")), 1); self.assertEqual(self.slept, 0)
 
     def test_now_brings_the_rest_along_and_each_once(self):
-        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN"); self.round(); self.done("ada", a, "RED"); self.round()
-        self.assertEqual([n["mark"] for n in self.waits("lead")], ["NOW", "LATER"]); self.assertEqual(self.slept, 0)
+        a = self.add(priority=1); self.gets("ada", a); self.done("ada", a, "GREEN"); self.round(); self.done("ada", a, "RED"); self.round()
+        got = self.waits("lead"); self.assertEqual([n["mark"] for n in got], ["NOW"]); self.assertEqual(self.slept, 0)
+        self.assertIn("RED:", got[0]["text"]); self.assertIn("GREEN:", got[0]["text"])
         self.assertIn("nothing in 1 hours", self.waits("lead", hours=1)[0]["text"])
 
     def test_a_question_from_before_needs_no_loop(self):
@@ -228,7 +240,7 @@ class Wait(Loop):
         self.assertIn("nothing in", self.waits("lead", hours=1)[0]["text"])
 
     def test_what_came_before_comes_at_once_the_rest_after_half_an_hour(self):
-        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN", "part one"); self.round()
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN", "part one")
         self.assertIn("part one", self.waits("lead")[0]["text"]); self.assertEqual(self.slept, 0)
         beat, sent = self.beat, []
         def later(): beat(); sent or (sent.append(1), self.done("ada", a, "GREEN", "part two"))
@@ -412,9 +424,9 @@ class Program(Case):
         self.assertEqual([re.findall(r"fault number (\d+)", x) for x in out], [[str(n) for n in range(8)], [str(n) for n in range(8, 12)]])
 
     def test_wait_as_a_program(self):
-        a = self.add(); self.gets("ada", a); self.done("ada", a, "RED"); self.start("run", "--rounds", "1").communicate(timeout=20)
+        a = self.add(priority=1); self.gets("ada", a); self.done("ada", a, "RED"); self.start("run", "--rounds", "1").communicate(timeout=20)
         out = self.start("wait", "--from", "lead").communicate(timeout=20)[0]
-        self.assertRegex(out, rf"^NOW ada task {a}: RED: it is so \(.*\) \[Sonnet\]\n")
+        self.assertRegex(out, rf"^NOW decide: ada task {a}: RED: it is so \(.*\)")
 
 
 if __name__ == "__main__":

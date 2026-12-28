@@ -1,0 +1,199 @@
+"""Point 6: consolidated lead check-in and batching judgement. Every rule is tested in both directions."""
+import json, os, time, unittest
+from unittest import mock
+
+from test_eng import Case, eng
+from test_loop import Loop
+import loop
+
+
+class Checkin(Loop):
+    def notices(self):
+        with eng.data() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM notice WHERE types IS NULL AND told IS NULL ORDER BY id")]
+
+    def advance_past_lead_quiet(self):
+        self.now += loop.LEAD_QUIET + 10
+
+    def test_collecting_is_the_rule_for_done_green_p2_red_and_overtime(self):
+        a = self.add(priority=2, minutes=10); self.gets("ada", a)
+        self.done("ada", a, "GREEN", "step one")
+        self.assertEqual(self.round(), [])                                      # collected, not immediate
+        self.done("ada", a, "RED", "minor issue")
+        self.assertEqual(self.round(60), [])                                    # P2 RED is collected too
+        b = self.add(priority=3, minutes=5); self.gets("ben", b)
+        self.assertEqual(self.round(400), [])                                   # overtime is collected
+        self.done("ben", b, "DONE", "finished b")
+        self.assertEqual(self.round(60), [])                                    # DONE is collected
+        # At 30 min from oldest item, one consolidated batch goes out
+        got = self.round(loop.LATER)
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(got[0][0], "NOW")
+        text = got[0][3]
+        self.assertIn("minor issue", text)
+        self.assertIn("finished b", text)
+        self.assertIn("BATCH ", self.log())
+
+    def test_interruptions_fire_at_once_and_take_whole_batch(self):
+        # 1. QUESTION takes collected DONE with it
+        a = self.add(priority=2); self.gets("ada", a); self.done("ada", a, "DONE", "done a")
+        self.assertEqual(self.round(), [])
+        b = self.add(priority=2); self.gets("ben", b); eng.report("ben", b, "QUESTION", "keep old?")
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(got[0][0], "NOW")
+        self.assertIn("decide:", got[0][3])
+        self.assertIn("keep old?", got[0][3])
+        self.assertIn("know:", got[0][3])
+        self.assertIn("done a", got[0][3])
+        self.assertEqual(self.round(60), [])                                    # clock restarted, batch empty
+
+        # 2. Priority 1 RED interrupts at once; priority 2 RED does not
+        c = self.add(priority=1); self.gets("ada", c); self.done("ada", c, "RED", "p1 broke")
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("p1 broke", got[0][3])
+
+        # 3. Open dialog interrupts at once (after REMIND)
+        self.set("cleo", "waiting", 110); self.assertEqual(self.round(), [])
+        got = self.round(20)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("waiting", got[0][3])
+
+        # 4. Stuck member interrupts at once (after STUCK)
+        self.set("dora", "busy", 9999, wrote=self.now - loop.STUCK + 10)
+        self.assertEqual(self.round(), [])
+        got = self.round(20)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("nothing written", got[0][3])
+
+    def test_free_member_notifies_at_10_min_and_skips_before(self):
+        self.add(level="high")                                                  # cleo can only do low
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT - 60)
+        self.assertEqual(self.round(), [])
+        self.assertIn("SKIP checkin:", self.log())
+        got = self.round(70)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("give work:", got[0][3])
+        self.assertIn("cleo", got[0][3])
+        self.assertIn("add a task of level low", got[0][3])
+
+    def test_free_member_skipped_when_work_comes_free_within_15_min(self):
+        # Task with not_before in 10 min -> skip; not_before in 20 min -> notify
+        a = self.add(level="low")
+        with eng.data() as db:
+            eng.put(db, a, not_before=self.now + 600)
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.assertEqual(self.round(), [])
+        self.assertIn("SKIP checkin:", self.log())
+        with eng.data() as db:
+            eng.put(db, a, not_before=self.now + loop.UNBLOCK_SOON + 300)
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cleo", got[0][3])
+
+    def test_free_member_skipped_when_dependency_or_look_due_within_15_min(self):
+        a = self.add(level="high", minutes=10); self.gets("ada", a)
+        b = self.add(level="low", after=[a])
+        self.advance_past_lead_quiet()
+        # a is due in ~7 min (< 15 min), so cleo has work coming free soon
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.assertEqual(self.round(), [])
+        # Push a's due past 15 min -> now notify
+        with eng.data() as db:
+            eng.put(db, a, due=self.now + loop.UNBLOCK_SOON + 300)
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cleo", got[0][3])
+        self.assertIn(f"unblock task {a}", got[0][3])
+
+    def test_out_member_is_left_alone(self):
+        cfg = eng.team(); cfg["members"]["cleo"]["out"] = "away"; eng.config("lead", json.dumps(cfg))
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT + 600)
+        self.assertEqual(self.round(), [])
+
+    def test_nothing_changed_skips_until_doubled_or_changed(self):
+        self.add(level="high", only=["ada"])
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT)
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        # Same state 5 min later: nothing changed -> skip
+        self.assertEqual(self.round(300), [])
+        self.assertIn("nothing changed", self.log())
+        # Wait became twice as long (20 min >= 2 * 10 min) -> notify again
+        got = self.round(300)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cleo", got[0][3])
+        # Another member becomes free -> changed -> notify
+        self.set("dora", "idle", loop.FREE_WAIT)
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("dora", got[0][3])
+
+    def test_p1_waiting_result_flushes_at_10_min(self):
+        a = self.add(priority=2); b = self.add(priority=1, after=[a])
+        self.gets("ada", a); self.done("ada", a, "DONE", "ready for p1")
+        self.advance_past_lead_quiet()
+        self.assertEqual(self.round(), [])                                      # < 10 min old
+        got = self.round(loop.P1_WAIT)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("ready for p1", got[0][3])
+        self.assertIn(f"priority 1 task {b}", self.log())
+
+    def test_lead_quiet_defers_non_interruption_batch_but_not_interruption(self):
+        self.add(level="high")                                                  # lead just added a task
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.assertEqual(self.round(), [])                                      # deferred: lead active
+        self.assertIn("lead changed tasks", self.log())
+        # After LEAD_QUIET, it goes out
+        got = self.round(loop.LEAD_QUIET + 10)
+        self.assertEqual(len(got), 1, got)
+        # An interruption is NOT deferred by lead activity
+        a = self.add(priority=1); self.gets("ada", a); eng.report("ada", a, "QUESTION", "urgent?")
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("urgent?", got[0][3])
+
+    def test_soon_ending_task_waits_once(self):
+        a = self.add(level="high", minutes=10); self.gets("ada", a)
+        self.advance_past_lead_quiet()
+        # Put a due in 2 min (< SOON = 3 min)
+        with eng.data() as db:
+            eng.put(db, a, due=self.now + 120)
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.assertEqual(self.round(), [])                                      # waits once for task a
+        self.assertIn("waiting once", self.log())
+        # Next round: already waited once for that task+due -> sends now
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("cleo", got[0][3])
+
+    def test_batch_format_has_groups_self_count_and_max_15_lines(self):
+        # Record a self-typed action
+        t1 = self.add(level="high")
+        self.set("ada", "idle", 130)
+        self.round()
+        with eng.data() as db:
+            db.execute("UPDATE notice SET typed = ? WHERE types = 'next'", (self.now,))
+        self.gets("ada", t1); self.set("ada", "busy", 0, wrote=self.now)
+        # Add several DONE results to test 15-line cap
+        for i in range(18):
+            t = self.add(f"task {i}", level="medium")
+            self.gets("ben", t); self.done("ben", t, "DONE", f"finished item {i}")
+            self.round()
+        self.advance_past_lead_quiet()
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        lines = got[0][3].splitlines()
+        self.assertLessEqual(len(lines), 15, lines)
+        self.assertIn("self:", got[0][3])
+        self.assertIn("1", got[0][3])
+
+
+if __name__ == "__main__":
+    unittest.main()

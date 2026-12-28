@@ -9,11 +9,17 @@ EVERY = 60                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
 SETTLE = 300                    # after eng save, the turn must end within so long to clear
 STUCK = 1500                    # busy, but nothing written for so long
-LATER = 1800                    # what can wait is told after so long
+LATER = 1800                    # what can wait is told after so long (oldest batch item)
+FREE_WAIT = 600                 # a free member waited so long and only the lead can give it work
+P1_WAIT = 600                   # a finished result that a priority 1 task waits for is so old
+UNBLOCK_SOON = 900              # a task or look becomes free for a member within so long
+SOON = 180                      # another running task is due within so long: wait for it once
+LEAD_QUIET = 180                # the lead added or edited tasks within so long: wait one round
 DEAD = 180                      # no good round for so long: the loop doesn't run
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
 QUOTA = 5                       # percent
 SEND_TIMEOUT = 30               # seconds to wait for a member's send command
+CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
@@ -146,15 +152,18 @@ def notice(mark, key, member, task, text, helper, types=None):
 
 
 def of_reports(db, cfg):
-    out = []
-    new = """SELECT report.*, kind FROM report JOIN task ON task.id = task
+    out, seen = [], set(value(db, "seen") or ())
+    new = """SELECT report.*, kind, priority FROM report JOIN task ON task.id = task
              WHERE report.state <> 'ANSWER' AND 'report ' || report.id NOT IN (SELECT key FROM notice)
              ORDER BY report.id"""
     for r in db.execute(new).fetchall():
+        key = f"report {r['id']}"
+        if key in seen:
+            continue
         helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
         text = f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
-        mark = "NOW" if r["state"] in ("RED", "QUESTION") else "LATER"
-        out.append(notice(mark, f"report {r['id']}", r["member"], r["task"], text, helper))
+        mark = "NOW" if r["state"] == "QUESTION" or (r["state"] == "RED" and r["priority"] == 1) else "LATER"
+        out.append(notice(mark, key, r["member"], r["task"], text, helper))
     return out
 
 
@@ -261,13 +270,245 @@ def of_member(db, cfg, who, s, now, tell):
             tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
     elif idle >= REMIND:
-        t, why = eng.pick(db, cfg, who)
+        t, _ = eng.pick(db, cfg, who)
         if t:
             types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
+
+
+# --- consolidated check-in for the lead
+def coming_free_soon(db, cfg, who, now):
+    """Reason why a task or look will become free for who within UNBLOCK_SOON, or None."""
+    me = cfg["members"][who]
+    mine = {who, me["group"]}
+    for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
+        if eng.misfit(db, cfg, t, who) is not None:
+            continue
+        if t["not_before"] and now < t["not_before"] <= now + UNBLOCK_SOON:
+            return f"task {t['id']} opens at {eng.hm(t['not_before'])}"
+        deps = [eng.get(db, n) for n in eng.col(db, "SELECT after FROM needs WHERE task = ?", t["id"])]
+        open_deps = [d for d in deps if d["state"] != "DONE"]
+        if open_deps and all(d["state"] == "RUNNING" and d["due"] and now < d["due"] <= now + UNBLOCK_SOON for d in open_deps):
+            first = min(open_deps, key=lambda d: d["due"])
+            return f"task {first['id']} due in {mins(first['due'] - now)}"
+    look_level = cfg["kinds"]["look"]["level"]
+    for w in db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND needs_look = 1 AND due > ? AND due <= ? ORDER BY due",
+                        (now, now + UNBLOCK_SOON)).fetchall():
+        if w["member"] == who or eng.col(db, "SELECT 1 FROM worked_on WHERE task = ? AND member = ?", w["id"], who):
+            continue
+        look_by = eng.names(db, w["id"], "look_by")
+        if (not look_by or mine & set(look_by)) and (look_level in me["levels"] or who in look_by):
+            return f"look on task {w['id']} due in {mins(w['due'] - now)}"
+    return None
+
+
+def free_members_info(db, cfg, states, now):
+    """(free members only the lead can help, [(who, reason)] skipped because work comes free soon)."""
+    free, skipped = [], []
+    for who, s in states.items():
+        m = cfg["members"][who]
+        if m.get("out") or s["state"] not in ("idle", "shell") or eng.running(db, who):
+            continue
+        t, why = eng.pick(db, cfg, who)
+        if t and not never_type(db, who, s["state"]):
+            continue
+        soon = coming_free_soon(db, cfg, who, now)
+        if soon:
+            skipped.append((who, soon))
+            continue
+        waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
+                           (who,)).fetchone()
+        if waits:
+            if waits["hold"]:
+                continue
+            reason = f"waits for task {waits['id']}"
+        elif s["state"] == "shell":
+            reason = "shell"
+        elif not why:
+            reason = "no READY tasks"
         else:
-            can = ", ".join(m["levels"])
-            tell("NOW", f"no work {episode}", who, None,
-                 f"idle for {mins(idle)}, no task fits. It can do {can}. {len(why)} are READY")
+            joined = " ".join(why)
+            if "its level is" in joined:
+                reason = "level"
+            elif "somebody else" in joined or "belongs to" in joined:
+                reason = "--only"
+            elif "waits for task" in joined:
+                reason = next((w.strip().split(": ", 1)[1] for w in why if "waits for task" in w), "waits")
+            else:
+                reason = f"{len(why)} READY don't fit"
+        free.append(dict(who=who, idle=now - s["since"], state=s["state"], levels=m["levels"], why=reason))
+    return free, skipped
+
+
+def unblock_hint(db, cfg, free_list):
+    """What single lead action would unblock most work, or None."""
+    rows = db.execute(f"""SELECT after, count(*) AS c FROM needs JOIN task ON task = id
+                          WHERE {eng.OPEN} GROUP BY after ORDER BY c DESC, after""").fetchall()
+    for r in rows:
+        t = eng.get(db, r["after"])
+        if t["state"] not in ("DONE", "DROPPED"):
+            return f"unblock task {t['id']} ({r['c']} wait)"
+    if free_list:
+        levels = cfg["levels"]
+        low = min((lvl for f in free_list for lvl in f["levels"]), key=lambda x: levels.index(x))
+        return f"add a task of level {low}"
+    return None
+
+
+def thin_list_info(db, cfg, states):
+    """(assignable READY count, free member count) when READY < free, else None."""
+    free_count = sum(1 for who, s in states.items()
+                     if not cfg["members"][who].get("out") and s["state"] in ("idle", "shell") and not eng.running(db, who))
+    if not free_count:
+        return None
+    ready = 0
+    for t in db.execute("SELECT * FROM task WHERE state = 'READY'").fetchall():
+        if eng.blocked(db, cfg, t) is None and any(
+                not m.get("out") and eng.misfit(db, cfg, t, w) is None for w, m in cfg["members"].items()):
+            ready += 1
+    return (ready, free_count) if ready < free_count else None
+
+
+def collect_batch(db, notices, now):
+    """Splits ACT notices from lead notices; stores new lead notices in the pending batch. Returns ACT notices."""
+    acts, batch, seen = [], list(value(db, "batch") or []), set(value(db, "seen") or ())
+    existing = set(eng.col(db, "SELECT key FROM notice"))
+    changed = False
+    for n in notices:
+        if n["types"]:
+            acts.append(n)
+            continue
+        if n["key"] in seen or n["key"] in existing:
+            continue
+        seen.add(n["key"])
+        batch.append(dict(at=now, mark=n["mark"], key=n["key"], member=n["member"],
+                          task=n["task"], text=n["text"], helper=n["helper"]))
+        changed = True
+    if changed:
+        value(db, "batch", batch)
+        value(db, "seen", sorted(seen))
+    return acts
+
+
+def decide_notify(db, cfg, states, now):
+    """One decision function: can the lead change something NOW that eng can't do itself?"""
+    batch = list(value(db, "batch") or [])
+    urgent = [b for b in batch if b["mark"] == "NOW"]
+    collected = [b for b in batch if b["mark"] != "NOW"]
+    free_list, free_skipped = free_members_info(db, cfg, states, now)
+    thin = thin_list_info(db, cfg, states)
+    p1_waits = []
+    for b in collected:
+        if b["task"] and b["text"].startswith(("DONE:", "RED:")):
+            p1 = eng.col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND priority = 1 AND {eng.OPEN}",
+                         b["task"])
+            if p1:
+                p1_waits.append((b, p1, now - b["at"]))
+    last = value(db, "checkin_last") or {}
+    cur_free = {f["who"]: f["idle"] for f in free_list}
+    cur_ready = eng.col(db, "SELECT id FROM task WHERE state = 'READY' ORDER BY id")
+    cur_done = eng.col(db, "SELECT id FROM task WHERE state = 'DONE' ORDER BY id")
+    snapshot = dict(at=now, free=cur_free, ready=cur_ready, done=cur_done)
+    prev_free = last.get("free", {})
+    changed = (not last or set(cur_free) != set(prev_free) or cur_ready != last.get("ready")
+               or cur_done != last.get("done") or bool(collected)
+               or any(idle >= 2 * max(prev_free.get(w, 0), FREE_WAIT) for w, idle in cur_free.items()))
+    ages = [now - b["at"] for b in batch] + [f["idle"] for f in free_list]
+    oldest = max(ages) if ages else 0
+    count = len(batch) + len(free_list) + (1 if thin else 0)
+    base = dict(notify=False, reason=None, skip_reason=None, wait_key=None, urgent=urgent,
+                collected=collected, free=free_list, thin=thin, oldest=oldest, count=count, snapshot=snapshot)
+    if urgent:
+        return {**base, "notify": True, "reason": urgent[0]["text"]}
+    long_free = [f for f in free_list if f["idle"] >= FREE_WAIT]
+    old_p1 = [x for x in p1_waits if x[2] >= P1_WAIT]
+    oldest_collected = max((now - b["at"] for b in collected), default=0)
+    trigger = None
+    if long_free and changed:
+        trigger = f"free member ({', '.join(eng.called(cfg, f['who']) for f in long_free)})"
+    elif old_p1:
+        trigger = f"priority 1 task {old_p1[0][1][0]} waits for result ({mins(old_p1[0][2])})"
+    elif collected and oldest_collected >= LATER:
+        trigger = f"oldest item {mins(oldest_collected)} old"
+    if not trigger:
+        if free_skipped:
+            skip = f"{eng.called(cfg, free_skipped[0][0])} has {free_skipped[0][1]}"
+        elif long_free and not changed:
+            skip = "nothing changed since last check-in"
+        elif free_list:
+            skip = f"free member {eng.called(cfg, free_list[0]['who'])} under {mins(FREE_WAIT)}"
+        elif collected:
+            skip = f"collecting ({len(collected)} items, oldest {mins(oldest_collected)})"
+        else:
+            skip = None
+        return {**base, "skip_reason": skip}
+    leads = cfg["meta"]["lead"]
+    q = ",".join("?" * len(leads))
+    last_lead = eng.col(db, f"SELECT max(at) FROM log WHERE who IN ({q}) AND (act = 'added' OR act LIKE 'edited:%') AND at > ?",
+                        *leads, now - LEAD_QUIET)[0]
+    if last_lead:
+        return {**base, "skip_reason": f"lead changed tasks {mins(now - last_lead)} ago"}
+    soon = db.execute("SELECT id, due FROM task WHERE state = 'RUNNING' AND due > ? AND due <= ? ORDER BY due",
+                      (now, now + SOON)).fetchone()
+    waited = value(db, "checkin_waited") or {}
+    if soon and f"{soon['id']}:{int(soon['due'])}" not in waited:
+        key = f"{soon['id']}:{int(soon['due'])}"
+        return {**base, "skip_reason": f"task {soon['id']} due in {mins(soon['due'] - now)}, waiting once", "wait_key": key}
+    return {**base, "notify": True, "reason": trigger}
+
+
+def format_checkin(db, cfg, d, now):
+    """One consolidated notice, at most CHECKIN_LINES short lines, grouped: decide, give work, know, self."""
+    def item_line(b):
+        who = eng.called(cfg, b["member"]) if b["member"] else ""
+        task = f"task {b['task']}:" if b["task"] else ""
+        return " ".join(x for x in (who, task, b["text"]) if x)
+
+    decide = [item_line(b) for b in d["urgent"]] + [item_line(b) for b in d["collected"] if b["text"].startswith("RED:")]
+    give = [f"{eng.called(cfg, f['who'])} free {mins(f['idle'])} ({f['why']}, levels: {', '.join(f['levels'])})"
+            for f in d["free"]]
+    hint = unblock_hint(db, cfg, d["free"])
+    if hint and d["free"]:
+        give.append(hint)
+    if d["thin"]:
+        give.append(f"thin list: {d['thin'][0]} READY for {d['thin'][1]} free")
+    know = [item_line(b) for b in d["collected"] if not b["text"].startswith("RED:")]
+    since = (value(db, "checkin_last") or {}).get("at", 0)
+    done_self = db.execute("SELECT types, count(*) FROM notice WHERE typed > ? AND types IS NOT NULL GROUP BY types ORDER BY types",
+                           (since,)).fetchall()
+    total_self = sum(r[1] for r in done_self)
+    parts = ", ".join(f"{r[1]} {r[0]}" for r in done_self)
+    self_line = f"self: eng did {total_self} acts" + (f" ({parts})" if parts else "")
+    lines = []
+    for head, group in (("decide", decide), ("give work", give), ("know", know)):
+        for i, text in enumerate(group):
+            lines.append(f"{head}: {text}" if i == 0 else f"  {text}")
+    if len(lines) + 1 > CHECKIN_LINES:
+        more = len(lines) - (CHECKIN_LINES - 2)
+        lines = lines[:CHECKIN_LINES - 2] + [f"... and {more} more in loop.log"]
+    lines.append(self_line)
+    return "\n".join(lines)
+
+
+def checkin(db, cfg, states, now):
+    """Applies decide_notify: logs skips once, or emits one consolidated check-in notice and logs the batch."""
+    d = decide_notify(db, cfg, states, now)
+    if not d["notify"]:
+        if d["wait_key"]:
+            waited = dict(value(db, "checkin_waited") or {})
+            waited[d["wait_key"]] = now
+            value(db, "checkin_waited", waited)
+        if d["skip_reason"] and value(db, "checkin_skip") != d["skip_reason"]:
+            value(db, "checkin_skip", d["skip_reason"])
+            log(now, f"SKIP checkin: {d['skip_reason']}")
+        return None
+    text = format_checkin(db, cfg, d, now)
+    seq = (value(db, "checkin_seq") or 0) + 1
+    value(db, "checkin_seq", seq)
+    value(db, "batch", [])
+    value(db, "checkin_skip", "")
+    value(db, "checkin_last", d["snapshot"])
+    log(now, f"BATCH {d['count']} items, oldest {mins(d['oldest'])}, reason: {d['reason']}")
+    return notice("NOW", f"checkin {seq}", None, None, text, "lead")
 
 
 def shown(m, s, shuffled):
@@ -345,10 +586,12 @@ def one_round():
         if restarted:
             found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
                                 "tmux restarted, panes may have changed. Confirm them: eng config or eng team apply", "lead"))
-        keep(db, found, now)
+        acts_found = collect_batch(db, found, now)
+        out = checkin(db, cfg, states, now)
+        keep(db, acts_found + ([out] if out else []), now)
         value(db, "beat", now)
     acts = {}
-    for n in found:
+    for n in acts_found:
         if n["types"]:
             acts.setdefault(n["member"], n)             # only the first one for each member: save, clear, then next
     send_jobs, claimed = [], set()
