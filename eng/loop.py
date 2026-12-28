@@ -1,5 +1,5 @@
-"""The loop of eng: looks at every member once a minute, reminds it, has it cleared, and tells the lead what it must know.
-Dry, as it starts: it types into no window and only says what it would type. Live: it types, and only what line() makes."""
+"""The loop of eng: looks at every member once a minute, reminds it, has it cleared, tells the lead what it must know.
+Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
 import fcntl, glob, json, os, re, subprocess, time, uuid
 from datetime import datetime
 
@@ -68,7 +68,7 @@ def claude(pane, seat):
 
 
 def last_step(file):
-    """The context and the end of the cache after the last answer of the model, and when somebody last asked it something.
+    """The context and the end of the cache after the last answer of the model, and when somebody last asked it.
     Only the end of the file is read. If nobody asked in it, its first time counts: it was before that."""
     with open(file, "rb") as f:
         f.seek(max(0, f.seek(0, 2) - (4 << 20)))
@@ -81,7 +81,8 @@ def last_step(file):
             if r.get("isSidechain") or r.get("isMeta"):
                 continue
             said = r["message"]
-            if r["type"] == "user" and not any(p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
+            if r["type"] == "user" and not any(
+                    p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
                 return {**out, "asked": at}
             out["asked"] = at
             if r["type"] != "assistant" or "used" in out or said.get("model") == "<synthetic>":
@@ -90,7 +91,8 @@ def last_step(file):
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
         short = (u.get("cache_creation") or {}).get("ephemeral_5m_input_tokens")
-        out["used"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        kinds = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        out["used"] = sum(u.get(k) or 0 for k in kinds)
         out["cache_ends"] = at + (300 if short else 3600)
     return out
 
@@ -161,7 +163,8 @@ def of_member(db, cfg, who, s, now, tell):
         tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
     if state == "busy":
         return
-    waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id", (who,)).fetchone()
+    waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
+                       (who,)).fetchone()
     never = ("a command of its own still runs" if state == "shell" else waits and
              (f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"))
 
@@ -183,7 +186,8 @@ def of_member(db, cfg, who, s, now, tell):
         types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
     shuffled, name = value(db, "shuffled"), cfg["members"][who]["name"]
     if shuffled and "session" in s and s.get("name") != name:
-        types(RENAME, f"rename {int(shuffled * 1000)} {who}", None, f"its session is called {s.get('name') or 'nothing'}")
+        types(RENAME, f"rename {int(shuffled * 1000)} {who}", None,
+              f"its session is called {s.get('name') or 'nothing'}")
     mine = eng.running(db, who)
     if state == "shell":
         if mine and min(idle, now - mine["changed"]) >= STUCK:
@@ -372,7 +376,7 @@ def mode(who, new):
     eng.lead_only(cfg, who, "switch the loop")
     if new == "live":
         if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
-            raise eng.No("eng types the paths of itself and of the team's folder: they can have only letters, digits and ._-/")
+            raise eng.No("eng types its own path and the team's folder: they can have only letters, digits and ._-/")
         seat = window.seats(cfg)
         sits = {w: look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
                 if m.get("pane") and not m.get("state") and not m.get("out")}
@@ -407,7 +411,8 @@ def wait(who, hours=10, every=5):
                 raise eng.No("another eng wait of this team has taken over")
             keep(db, of_reports(db, cfg), now)
             mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
-            new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', mark = 'ACT', id")]
+            new = [dict(r) for r in db.execute(
+                f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', mark = 'ACT', id")]
             if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
                 return new
             beat = value(db, "beat") or 0
@@ -426,7 +431,7 @@ def wait(who, hours=10, every=5):
 
 
 def told(notices):
-    """The lead has seen these. Only after they were printed, and not when a newer wait took over: better twice than never."""
+    """The lead has seen these. Only after they were printed, and not when a newer wait took over: twice beats never."""
     with eng.data() as db:
         if value(db, "waiter") != ME:
             return

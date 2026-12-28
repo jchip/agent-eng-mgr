@@ -20,7 +20,8 @@ def tmux(cfg, *words):
 def seats(cfg):
     """Finds the window of a program: seat(pid) is (pane, steps up to the pane's first program) or (None, 0).
     Pane numbers of two servers can be the same, a program's parents can't."""
-    panes = dict(line.split()[::-1] for line in (tmux(cfg, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}") or "").splitlines())
+    listed = tmux(cfg, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}") or ""
+    panes = dict(line.split()[::-1] for line in listed.splitlines())
     ps = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10, check=True).stdout
     parent = dict(line.split() for line in ps.splitlines())
 
@@ -35,9 +36,10 @@ def seats(cfg):
 
 
 def wanted(cfg):
-    """({member: (window, session, number)} for each member whose window has another number than "window" says, all windows)"""
+    """({member: (window, session, number)} where the number isn't the one that "window" says, all windows by pane)"""
     form = "#{pane_id} #{window_id} #{session_id} #{window_index} #{window_active}"
-    at = {p: (w, s, int(i), a) for p, w, s, i, a in map(str.split, (tmux(cfg, "list-panes", "-a", "-F", form) or "").splitlines())}
+    listed = (tmux(cfg, "list-panes", "-a", "-F", form) or "").splitlines()
+    at = {p: (w, s, int(i), a) for p, w, s, i, a in map(str.split, listed)}
     want = {}
     for who, m in cfg["members"].items():
         if "window" in m:

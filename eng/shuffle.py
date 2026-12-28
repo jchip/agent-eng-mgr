@@ -1,5 +1,5 @@
-"""New names, windows, members: eng team plan, apply and back. Everything in the database hangs on a member's fixed id, the key
-in team.json, so a new name moves nothing. The loop then types /rename where a session's own name is another one."""
+"""New names, windows, members: eng team plan, apply and back. Everything in the database hangs on a member's fixed id,
+the key in team.json, so a new name moves nothing. The loop then types /rename where a session has another name."""
 import json, os, time
 
 import eng, loop, window
@@ -47,7 +47,7 @@ def shuffle(who, text, do):
             was, new = old["members"], cfg["members"]
             for i, to in hands.items():
                 if i not in was or i in new or to not in new:
-                    wrong.append(f"hands.{i}: must be the id of a member that leaves, and its value the id of one that stays")
+                    wrong.append(f"hands.{i}: must be the id of a member that leaves, to one that stays")
             if wrong:
                 raise eng.No("nothing was changed\n  " + "\n  ".join(wrong))
             for i in {**was, **new}:
@@ -102,12 +102,14 @@ def leaves(db, cfg, i, name, to, wrong):
     for t in db.execute(f"SELECT * FROM task WHERE member = ? AND {eng.OPEN} ORDER BY id", (i,)).fetchall():
         if eng.held(db, t["id"]):
             wrong.append(f"task {t['id']} of {name} holds {', '.join(eng.held(db, t['id']))}: first eng free --force")
-        new = dict(member=to) if t["hold"] else dict(member=to, state="READY", due=None, note=f"{name} left. {t['note']}".strip())
+        ready = dict(state="READY", due=None, note=f"{name} left. {t['note']}".strip())
+        new = dict(member=to) if t["hold"] else dict(member=to, **ready)
         eng.put(db, t["id"], **new)
         why = to and eng.misfit(db, cfg, eng.get(db, t["id"]), to)
         if why:
             wrong.append(f"task {t['id']} can't go to {eng.called(cfg, to)}: {why}")
-        out.append(f"task {t['id']} of {name} goes to {eng.called(cfg, to) if to else 'anybody'}" + (", still stopped" if t["hold"] else ""))
+        out.append(f"task {t['id']} of {name} goes to {eng.called(cfg, to) if to else 'anybody'}"
+                   + (", still stopped" if t["hold"] else ""))
         eng.note(db, "eng", t["id"], out[-1])
     db.execute("DELETE FROM message WHERE member = ?", (i,))
     return out
@@ -124,4 +126,5 @@ def news(db, i):
         return []
     before, (name, lead) = (heard.get(i) or [None])[0], heard_of(cfg, i)
     loop.value(db, "heard", {**heard, i: [name, lead]})
-    return [f"Your name is {name}" + (f" now (before: {before})" if before not in (None, name) else "") + f". The lead is {lead}"]
+    changed = f" now (before: {before})" if before not in (None, name) else ""
+    return [f"Your name is {name}{changed}. The lead is {lead}"]

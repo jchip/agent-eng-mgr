@@ -252,10 +252,12 @@ def whose(given, pane=None):
     if given in cfg["members"] or given in names_in(cfg) or given in cfg["meta"]["lead"]:
         return given
     with data() as db:
-        ids = {i for i, m in cfg["members"].items() if m["name"] == given} | set(col(db, "SELECT member FROM old_name WHERE name = ?", given))
+        ids = {i for i, m in cfg["members"].items() if m["name"] == given}
+        ids |= set(col(db, "SELECT member FROM old_name WHERE name = ?", given))
     if pane in ids or len(ids) < 2:
         return pane if pane in ids else [*ids, given][0]
-    raise No(f"{given} is a name that {len(ids)} members had. Who is it: --from " + " or --from ".join(sorted(ids)) + "?")
+    which = " or --from ".join(sorted(ids))
+    raise No(f"{given} is a name that {len(ids)} members had. Who is it: --from {which}?")
 
 
 def lead_only(cfg, who, what):
@@ -286,8 +288,8 @@ def config(who, text):
     file = os.path.join(d, "team.json")
     if not wrong and os.path.exists(file):
         lead_only(team(), who, "change the settings")
-        wrong = [f"members.{i}.{k}: changes only with eng team apply" for i, m in team()["members"].items() if i in cfg["members"]
-                 for k in ("name", "window") if m.get(k) != cfg["members"][i].get(k)]
+        wrong = [f"members.{i}.{k}: changes only with eng team apply" for i, m in team()["members"].items()
+                 for k in ("name", "window") if i in cfg["members"] and m.get(k) != cfg["members"][i].get(k)]
     if not wrong and os.path.exists(file):
         with data() as db:
             wrong = missed(db, team(), cfg)
