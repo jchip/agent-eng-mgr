@@ -267,6 +267,13 @@ def never_type(db, who, state, allow_shell=False, what=None):
     return None
 
 
+def answer_started(db, task):
+    """True when the last start of this task was made by an answer, which starts it in the same call."""
+    answered, started = (eng.col(db, f"SELECT coalesce(max(at), 0) FROM {t} WHERE task = ? AND {c}", task)[0]
+                         for t, c in (("report", "state = 'ANSWER'"), ("log", "act = 'started'")))
+    return bool(answered) and 0 <= started - answered <= 5
+
+
 def may_clear(saved, s, now):
     """True only when this session saved a handoff, nobody asked it anything since, and it went idle soon after."""
     return bool(saved and (not saved.get("session") or saved["session"] == s.get("session"))
@@ -333,6 +340,13 @@ def of_member(db, cfg, who, s, now, tell):
         handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0])
         if idle >= REMIND and not m.get("send"):        # a new handout (also an answer) is a new line
             types(NEXT, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
+        if state == "idle" and m.get("send") and answer_started(db, mine["id"]):
+            key = f"{who} {mine['id']} {handed}"        # once per answer: no episode in it
+            if m.get("answer_send"):
+                types(NEXT, f"answer {key}", mine["id"], "its answer came and it is idle")
+            else:
+                tell("NOW", f"answered {key}", who, mine["id"],
+                     "its answer came and it is idle. It has no answer_send: tell it yourself")
         if idle >= TELL and not never:
             tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
@@ -977,15 +991,19 @@ def prepare_send(db, cfg, s, key):
     allow_shell = s["state"] == "shell" and n["key"].startswith("side ")
     if never_type(db, who, s["state"], allow_shell=allow_shell, what=what):
         return None, []
-    if n["key"].startswith("remind ") or (not n["key"].startswith("side ") and eng.running(db, who)):
+    answer = n["key"].startswith("answer ")
+    if n["key"].startswith("remind ") or (not answer and not n["key"].startswith("side ") and eng.running(db, who)):
         return None, []
     if n["task"]:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
-        if not t or t["state"] != "READY":
+        if answer and (not t or t["state"] != "RUNNING" or t["member"] != who or not m.get("answer_send")
+                       or s["state"] != "idle"):
+            return None, []
+        if not answer and (not t or t["state"] != "READY"):
             return None, []
         if n["key"].startswith("side ") and (not t["side"] or eng.side_running(db, who)):
             return None, []
-    return dict(cmd=list(m["send"]), text=line(what, who), notice=n, who=who, key=key), []
+    return dict(cmd=list(m["answer_send" if answer else "send"]), text=line(what, who), notice=n, who=who, key=key), []
 
 
 def invoke_send(cmd, text, timeout=None):

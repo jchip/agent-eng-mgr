@@ -184,7 +184,7 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
+    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "answer_send": list, "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
             if not plain.fullmatch(text):
@@ -202,6 +202,9 @@ def faults(cfg):
         words(f"members.{name}.send", m.get("send", []))
         if "send" in m and not m["send"]:
             out.append(f"members.{name}.send: must not be empty")
+        words(f"members.{name}.answer_send", m.get("answer_send", []))
+        if "answer_send" in m and not (m["answer_send"] and m.get("send")):
+            out.append(f"members.{name}.answer_send: must not be empty, and needs send")
         if m.get("group") in {*c["members"], *(o.get("name") for o in c["members"].values() if isinstance(o, dict))}:
             out.append(f"members.{name}.group: {m['group']} is also the name of a member")
         if m.get("pane") and panes.setdefault(m["pane"], name) != name:

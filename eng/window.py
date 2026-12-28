@@ -110,7 +110,7 @@ def strip_dim(row):
     return "".join(out)
 
 
-def input_line(cfg, pane):
+def input_line(cfg, pane, prompt=PROMPT):
     """The text in the input line, without any white space. '' is empty. None: no input line is to be seen, for example
     in a dialog, or while somebody scrolls. What isn't understood counts as text."""
     where = tmux(cfg, "display-message", "-p", "-t", pane, "#{cursor_y} #{pane_in_mode}")
@@ -121,15 +121,15 @@ def input_line(cfg, pane):
     y = int(where.split()[0])
     top = next((n for n in range(min(y, len(rows)) - 1, -1, -1) if rows[n].startswith(RULE)), None)
     end = next((n for n in range(y + 1, len(rows)) if rows[n].startswith(RULE)), None)
-    if top is None or end is None or not rows[top + 1].startswith(PROMPT):
+    if top is None or end is None or not rows[top + 1].startswith(prompt):
         return None
-    return "".join("".join(rows[top + 1:end])[len(PROMPT):].split())
+    return "".join("".join(rows[top + 1:end])[len(prompt):].split())
 
 
-def type_line(cfg, pane, text, before_enter=None):
+def type_line(cfg, pane, text, before_enter=None, prompt=PROMPT):
     """Types the text and Enter into an empty input line. Returns why it didn't, or None. Enter comes only when
     exactly this text stands there. If somebody typed at the same moment, all of it stays there for them to see."""
-    before = input_line(cfg, pane)
+    before = input_line(cfg, pane, prompt)
     if before is None:
         return "no input line is to be seen"
     if before:
@@ -137,7 +137,7 @@ def type_line(cfg, pane, text, before_enter=None):
     tmux(cfg, "send-keys", "-t", pane, "-l", "--", text)
     for _ in range(30):
         time.sleep(0.1)
-        if input_line(cfg, pane) == "".join(text.split()):
+        if input_line(cfg, pane, prompt) == "".join(text.split()):
             if before_enter:
                 before_enter()
             tmux(cfg, "send-keys", "-t", pane, "Enter")

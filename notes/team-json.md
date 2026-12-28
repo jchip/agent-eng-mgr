@@ -26,6 +26,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
 | `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
+| `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with the same `next` line on stdin, but it must not clear the context. `eng` uses it once per answer, only for the member whose own task got an answer, only when that member is idle. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only that fixed line into the pane of the team file, and not into a menu or a half-typed line. Without it the lead gets a NOW notice at the next round, and types the line by hand |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
 | `members.<id>.free_ok` | no | true: being free is expected (a narrow range of levels or tasks). It shows in `eng status`, and the lead is never told |
