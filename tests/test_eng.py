@@ -1,5 +1,5 @@
 """python3 -m unittest discover tests. Each test has its own folder. ROUNDS sets the rounds of the race (200)."""
-import os, re, shutil, subprocess, sys, tempfile, time, unittest
+import json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "eng"))
@@ -10,11 +10,19 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
-        shutil.copy(os.path.join(ROOT, "team.example.toml"), os.path.join(self.dir, "team.toml"))
-        os.environ["ENG_TEAM"] = os.path.join(self.dir, "team.toml")
+        self.team = self.new_team("one")
         self.file = os.path.join(self.dir, "r.md")
         with open(self.file, "w") as f:
             f.write("a report")
+
+    def new_team(self, name, **more):
+        """Makes a team's folder and settings, and goes there."""
+        os.environ["ENG_DIR"] = os.path.join(self.dir, name)
+        with open(os.path.join(ROOT, "team.example.json")) as f:
+            cfg = {**json.load(f), **more}
+        cfg["meta"]["project"] = name
+        eng.init(); eng.config(None, json.dumps(cfg))
+        return os.environ["ENG_DIR"]
 
     def add(self, title="a job", **k):
         out = eng.change("lead", None, {"kind": "read", "title": title, **k})
@@ -149,7 +157,7 @@ class Choice(Case):
     def test_hold(self):
         a = self.add(hold="the owner's yes")
         self.assertIn("no task is READY", eng.next_task("ada"))
-        self.assertIn("the owner's yes", eng.status())
+        self.assertIn("the owner's yes", eng.screen(eng.status()))
         self.edit(a, state="READY"); self.gets("ada", a)
 
 
@@ -196,7 +204,7 @@ class Machines(Case):
     def test_by_hand(self):
         a, b = self.add(), self.add(); self.gets("ada", a); self.gets("ben", b)
         eng.take("ada", "bench", a, "23:45")
-        self.assertIn("until 23:45", eng.status())
+        self.assertIn("until 23:45", eng.screen(eng.status()))
         self.no("belongs to task", eng.take, "ben", "bench", b, "23:45")
         self.no("does not run with you", eng.take, "ben", "vm-1", a, "23:45")
         self.no("the machines are", eng.take, "ben", "toaster", b, "23:45")
@@ -226,7 +234,7 @@ class Lead(Case):
         for k in ({"kind": "x"}, {"level": "x"}, {"machines": ["x"]}, {"only": ["x"]}, {"never": ["x"]}):
             self.no("unknown", self.add, **k)
         self.no("no task 99", self.add, after=[99])
-        self.assertIn("0 done", eng.status()); self.no("no task", self.task, 1)     # nothing half added
+        self.assertIn("0 done", eng.screen(eng.status())); self.no("no task", self.task, 1)     # nothing half added
 
     def test_a_running_task_is_not_given_again(self):
         a = self.add(); self.gets("ada", a)
@@ -242,10 +250,114 @@ class Lead(Case):
         self.assertIn("Task 1 (priority 1, code, medium)", run("next"))             # %1 is ada
         self.assertIn("all is green", run("show", "1"))
         run("free", "vm-1"); run("take", "vm-2", "1", "23:45")
-        self.assertIn("ada           1 a job", run("status"))
+        self.assertRegex(run("status"), r"ada +1 a job")
+        self.assertEqual(json.loads(run("status", "--json"))["members"]["ada"], [1])
         self.assertIn("NOT DONE: DONE needs --file", run("report", "1", "DONE", "x", ok=False))
         self.assertIn("NO TASK FITS", run("report", "1", "DONE", "x", "--file", self.file))
         self.assertIn("not a member", run("next", "--from", "zoe", ok=False))
+
+
+class Settings(Case):
+    def cfg(self): return eng.team()
+
+    def test_each_fault_has_its_place(self):
+        good = self.cfg()
+        def wrong(place, f, cfg=None):
+            cfg = json.loads(json.dumps(good)); f(cfg)
+            self.no(r"nothing was changed\n(.*\n)*  " + re.escape(place) + ":", eng.config, "lead", json.dumps(cfg))
+            self.assertEqual(self.cfg(), good)
+        m = lambda c: c["members"]["ada"]
+        for place, f in {
+            "meta": lambda c: c.pop("meta"), "meta.lead": lambda c: c["meta"].update(lead=[]), "meta.lead[0]": lambda c: c["meta"].update(lead=[1]),
+            "meta.project": lambda c: c["meta"].update(project=" "), "levels": lambda c: c.update(levels="low"), "colour": lambda c: c.update(colour="x"),
+            "kinds.read.level": lambda c: c["kinds"]["read"].update(level="x"), "kinds.look": lambda c: c["kinds"].pop("look"), "kinds.code.helper": lambda c: c["kinds"]["code"].pop("helper"),
+            "members.ada.levels[1]": lambda c: m(c).update(levels=["low", "x"]), "members.ada.levles": lambda c: m(c).update(levles=[]), "members.ada.first": lambda c: m(c).update(first="yes"),
+            "members.ada.group": lambda c: m(c).update(group="ben"), "members.ben.pane": lambda c: c["members"]["ben"].update(pane="%1"), "members.ada": lambda c: c["members"].update(ada=3),
+            "machines.vm-1.group": lambda c: c["machines"]["vm-1"].update(group="x"), "limits.machine_groups.vm": lambda c: c["limits"]["machine_groups"].update(vm=True),
+            "limits.running_at_most.9": lambda c: c["limits"]["running_at_most"].update({"9": 1}), "limits.running_at_most.3": lambda c: c["limits"]["running_at_most"].update({"3": -1})}.items():
+            with self.subTest(place):
+                wrong(place, f)
+        self.no("not JSON.*line 1", eng.config, "lead", "{,}")
+        self.no("team.json: must be an object", eng.config, "lead", "[]")
+
+    def test_only_the_lead_changes_them(self):
+        self.no("only lead", eng.config, "ada", json.dumps(self.cfg()))
+        self.no("only lead", eng.config, None, json.dumps(self.cfg()))
+
+    def test_new_settings_count_at_once(self):
+        a = self.add(level="medium"); self.refused("cleo", a, "level")
+        cfg = self.cfg(); cfg["members"]["cleo"]["levels"].append("medium")
+        eng.config("lead", json.dumps(cfg)); self.gets("cleo", a)
+
+    def test_running_work_stays_possible(self):
+        a = self.add(machines=["bench"]); self.gets("ada", a)
+        for part, name in (("members", "ada"), ("machines", "bench"), ("kinds", "read"), ("levels", "low")):
+            cfg = self.cfg()
+            if part == "levels":
+                cfg = json.loads(json.dumps(cfg).replace('"low"', '"easy"'))
+            else:
+                del cfg[part][name]
+            self.no(rf"{part}\.{name}: can't go, task {a}", eng.config, "lead", json.dumps(cfg))
+        self.done("ada", a)
+        b = self.add(machines=["vm-1"])                             # not started yet
+        cfg = self.cfg(); del cfg["machines"]["vm-1"]
+        self.no(rf"machines\.vm-1: can't go, task {b}", eng.config, "lead", json.dumps(cfg))
+        self.edit(b, state="DROPPED")
+        cfg = self.cfg(); del cfg["members"]["ada"], cfg["machines"]["bench"]; eng.config("lead", json.dumps(cfg))
+
+
+class Teams(Case):
+    def test_side_by_side(self):
+        a = self.add("of one", machines=["bench"]); self.gets("ada", a)
+        two = self.new_team("two")
+        b = self.add("of two", machines=["bench"]); self.assertEqual(a, b)          # same number, same names
+        self.gets("ada", b); self.done("ada", b)
+        os.environ["ENG_DIR"] = self.team
+        self.assertEqual((self.task(a)["title"], self.task(a)["state"], self.used()), ("of one", "RUNNING", {"bench": a}))
+        self.assertEqual(sorted(os.listdir(two)), [".gitignore", "eng.db", "machines.db", "team.json"])
+
+    def test_shared_machines(self):
+        a = self.new_team("a", machines_db="../shared.db"); n = self.add(machines=["bench"]); self.gets("ada", n)
+        b = self.new_team("b", machines_db="../shared.db"); own = self.add(); n2 = self.add(machines=["bench"])
+        self.assertEqual(n, own)                                    # same number in both teams
+        self.gets("ada", own)
+        self.assertIn("bench belongs to task 1 of a", eng.next_task("ben"))
+        self.no("belongs to task 1 of a", eng.take, "ada", "bench", own, "23:45")
+        self.no("belongs to task 1 of a", eng.free, "lead", "bench")
+        self.done("ada", own)                                       # ends nothing of the other team
+        self.assertIn("task 1 of a", eng.screen(eng.status()))
+        os.environ["ENG_DIR"] = a; self.done("ada", n)
+        os.environ["ENG_DIR"] = b; self.gets("ada", n2)
+
+    def test_one_lock_for_all_teams_that_share(self):
+        self.new_team("a", machines_db="../shared.db")
+        with eng.data():
+            other = sqlite3.connect(os.path.join(self.dir, "shared.db"), timeout=0)
+            self.addCleanup(other.close)
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                other.execute("BEGIN IMMEDIATE")
+
+    def test_which_team(self):
+        del os.environ["ENG_DIR"]
+        repo, tree, here = os.path.join(self.dir, "repo"), os.path.join(self.dir, "tree"), os.getcwd()
+        self.addCleanup(os.chdir, here)
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "core.hooksPath=/dev/null", *a], check=True, capture_output=True)
+        git("init", repo); git("-C", repo, "commit", "--allow-empty", "-m", "x"); git("-C", repo, "worktree", "add", tree); os.mkdir(os.path.join(repo, "sub"))
+        want = os.path.join(os.path.realpath(repo), ".temp", "eng-mgr")
+        for place in (repo, os.path.join(repo, "sub"), tree):
+            os.chdir(place); self.assertEqual(eng.folder(), want)
+        self.no("no team: .*team.json is missing", eng.next_task, "ada")
+        self.assertFalse(os.path.exists(os.path.join(repo, ".temp")))
+        os.chdir(self.dir); self.no("no git repo", eng.next_task, "ada")
+
+    def test_config_from_stdin(self):
+        with open(os.path.join(ROOT, "team.example.json")) as f:
+            text = f.read()
+        run = lambda *a, text="": subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *a, "--dir", os.path.join(self.dir, "new")], input=text, capture_output=True, text=True)
+        self.assertIn("eng init", run("config", "-", text=text).stderr)
+        self.assertIn("eng config", run("init").stdout)
+        self.assertEqual(run("config", "-", text=text).stdout, "example: 4 members, 4 machines\n")
+        self.assertEqual(json.loads(run("config").stdout), json.loads(text))
 
 
 class Race(Case):

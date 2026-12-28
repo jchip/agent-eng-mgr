@@ -1,0 +1,30 @@
+{
+ "meta": {
+  "project": "example",
+  "repo": "~/example",
+  "lead": ["lead"]
+ },
+ "levels": ["low", "medium", "high"],
+ "kinds": {
+  "code": {"level": "medium", "helper": "Opus"},
+  "design": {"level": "high", "helper": "lead"},
+  "look": {"level": "medium", "helper": "Opus"},
+  "read": {"level": "low", "helper": "Sonnet"}
+ },
+ "members": {
+  "ada": {"group": "red", "levels": ["low", "medium", "high"], "pane": "%1"},
+  "ben": {"group": "red", "levels": ["low", "medium"], "pane": "%2"},
+  "cleo": {"group": "red", "levels": ["low"], "pane": "%3"},
+  "dora": {"group": "blue", "levels": ["low", "medium", "high"], "pane": "%4", "first": true}
+ },
+ "machines": {
+  "bench": {},
+  "vm-1": {"group": "vm"},
+  "vm-2": {"group": "vm"},
+  "vm-3": {"group": "vm"}
+ },
+ "limits": {
+  "running_at_most": {"3": 2},
+  "machine_groups": {"vm": 2}
+ }
+}

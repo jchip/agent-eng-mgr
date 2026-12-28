@@ -1,7 +1,7 @@
 # Design of eng
 
 ## Shape
-One Python program, standard library only, name `eng`. Generic: nothing about one team or product in the code. Members, machines, limits and texts are in one `team.toml`. Another project needs only another file.
+One Python program, standard library only, name `eng`. Generic: nothing about one team or product in the code. Members, machines, limits and texts are in one `team.json`. Another project needs only another folder.
 
 | Command | Who | What it does |
 |---|---|---|
@@ -11,9 +11,18 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 | `eng next` | members | Next task, or the reason why there is none |
 | `eng add`, `eng edit`, `eng show` | the lead | Tasks |
 | `eng take <machine>`, `eng free <machine>` | members | Machines, with an end time |
-| `eng status` | everybody, the owner too | One screen: members, tasks, machines |
+| `eng status` | everybody, the owner too | One screen: members, tasks, machines. `--json` for programs |
+| `eng init`, `eng config` | the lead | The team's folder, and its settings as JSON |
 
-**Data:** SQLite, one file, its place is set in team.toml. It is the truth. The program can write a page for reading.
+**Data:** SQLite, one file, in the team's folder. It is the truth. The program can write a page for reading.
+
+## One program, many teams
+- One folder per team, inside the team's own repo: `team.json`, the database, the log, the status page, the lock of the loop. Nothing lies anywhere else.
+- `--dir`, then `$ENG_DIR`, then `.temp/eng-mgr` in the main checkout of the current git repo. A worktree finds the main checkout's folder. No team: `eng` says so and does nothing.
+- `eng config` checks everything first and names each fault with its place. A bad file changes nothing. The loop takes new settings at its next round.
+- Two teams never see or touch each other: own loop, own lock, own tasks. A second loop for one team refuses to start. The loop types only into the windows in its own `team.json`.
+- `machines_db` may name a database that several teams share for machines.
+- The fields: `team-json.md`.
 
 ## One round of the loop
 1. State of each member: busy, idle, waiting for an answer, dialog open, not found. Context size and cache time. Quota, where the tool shows one.
@@ -25,7 +34,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
    - A task's time is over, or a machine's time is over: tell the lead.
    - A cache is about to end on an idle member: ask for the handoff, then clear.
 3. What needs the lead goes on a list with one of two marks: NOW (red, question, dialog, member stuck, no work left) or LATER (done, status). NOW ends `eng wait` at once. LATER is collected and told every 30 minutes, or together with the next NOW.
-4. Each item for the lead names the helper it needs: a decision (the lead), a judgement (Opus), reading (Sonnet), small steps (Haiku). The kind of task sets this, by a table in team.toml.
+4. Each item for the lead names the helper it needs: a decision (the lead), a judgement (Opus), reading (Sonnet), small steps (Haiku). The kind of task sets this, by a table in team.json.
 
 ## Typing into windows
 - To Claude members it goes through the session's own message inbox if a program can use it. Find out, and say how. Otherwise typing, with all checks for a busy member, a dialog and text in the input line.

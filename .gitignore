@@ -4,4 +4,4 @@ __pycache__/
 .temp/
 *.db
 *.db-*
-team.toml
+team.json
