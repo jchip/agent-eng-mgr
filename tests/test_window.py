@@ -353,7 +353,7 @@ class Live(Windows):
         self.assertFalse(os.path.exists(os.path.join(self.dir, "ada.got")))
         with eng.data() as db:
             loop.value(db, "saved", {"ada": dict(at=time.time() - self.later, file=self.file)})
-            notices = eng.col(db, "SELECT text FROM notice WHERE text LIKE '%tmux restarted%'")
+            notices = eng.col(db, "SELECT text FROM notice WHERE member IS NULL AND text LIKE '%tmux restarted%'")
         self.assertEqual(len(notices), 1)
         self.round(200)
         time.sleep(0.4)
