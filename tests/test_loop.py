@@ -58,6 +58,13 @@ class Rules(Loop):
         got = self.round(); self.assertEqual([n[0] for n in got], ["NOW"]); self.assertIn("eng types no save: a command of its own still runs", got[0][3])
         self.now += 1600; self.set("ada", "shell", 9999); self.one(self.round(), "LATER", "ada", a, "a command of its own runs for")
 
+    def test_a_leftover_shell_hides_no_ready_task(self):
+        self.set("ada", "shell", 290); self.assertEqual(self.round(600), [])            # nothing is READY
+        a = self.add(); self.set("ada", "shell", 290); self.assertEqual(self.round(), [])
+        self.one(self.round(20), "NOW", "ada", a, "no task for 5 min")
+        self.assertEqual(self.round(3600), [])                                  # once
+        self.assertNotIn("WOULD", self.log())
+
     def test_nothing_is_typed_to_a_member_that_waits(self):
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000, cache_ends=self.now + 60)
         all_ = self.round(); got = [n for n in all_ if "eng types n" in n[3]]; self.assertEqual({n[0] for n in got}, {"NOW", "LATER"}, all_)
