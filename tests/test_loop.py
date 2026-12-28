@@ -299,6 +299,12 @@ class Program(Case):
         self.assertIn("it is so", self.start("wait", "--json", "--from", "lead").communicate(timeout=20)[0])
         with eng.data() as db: self.assertEqual(eng.col(db, "SELECT count(*) FROM notice WHERE told IS NULL"), [0])
 
+    def test_two_waits_bring_what_one_cannot_show(self):
+        for n in range(12):
+            a = self.add(); self.gets("ada", a); self.done("ada", a, "RED", f"fault number {n}")
+        out = [self.start("wait", "--from", "lead").communicate(timeout=20)[0] for _ in range(2)]
+        self.assertEqual([re.findall(r"fault number (\d+)", x) for x in out], [[str(n) for n in range(8)], [str(n) for n in range(8, 12)]])
+
     def test_wait_as_a_program(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a, "RED"); self.start("run", "--rounds", "1").communicate(timeout=20)
         out = self.start("wait", "--from", "lead").communicate(timeout=20)[0]
