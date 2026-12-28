@@ -996,7 +996,7 @@ def spans(db, cfg, now):
                 run = None
             if kind == "QUESTION" or (kind == "RED" and not is_look):
                 wait = (who, at)
-        end = min(now, t["changed"]) if t["state"] not in ("RUNNING", "WAITS", "RED") else now
+        end = min(now, t["changed"])
         if run:
             out.get(run[0], {"worked": []})["worked"].append((run[1], now if t["state"] == "RUNNING" else end))
         if wait:

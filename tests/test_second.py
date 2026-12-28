@@ -136,6 +136,16 @@ class AnswerTyped(Loop):
         self.one(got, "NOW", None, None, f"ada task {a}: idle for")
 
 
+class SecondTask(Loop):
+    def test_an_open_question_does_not_hide_the_idle_alert_of_a_second_task(self):
+        a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
+        b = self.add(only=["ada"]); self.gets("ada", b)
+        self.set("ada", "idle", loop.TELL + 60)
+        got = self.round(loop.TELL + 60)
+        self.assertTrue(any(n[0] == "NOW" and f"ada task {b}: idle for" in n[3] for n in got), got)
+        self.assertRegex(eng.status()["plain"]["ada"], rf"task {b}")
+
+
 class Bottleneck(Loop):
     def setup_team(self, priority=1):
         """ada and dora (the only members of level high) are busy. ben and cleo are free."""
@@ -263,6 +273,12 @@ class Stats(Loop):
         self.assertEqual(row["ada"][:4], ("30", "10", "10", "1"), out)
         self.assertEqual(row["ben"][:4], ("0", "0", "50", "0"), out)
         self.assertRegex(out, r"notices to the lead: 1 in 0.8 hours, 1.2 per hour")
+
+    def test_a_hold_is_not_worked_time(self):
+        a = self.add(only=["ada"]); self.gets("ada", a)
+        self.now += 10 * MIN; self.edit(a, hold="wait")
+        self.now += 50 * MIN
+        self.assertRegex(eng.stats(2), r"(?m)^ada\s+10 min\s+0 min\s+")
 
     def test_the_hours_cut_the_window(self):
         a = self.add(only=["ada"]); self.gets("ada", a)

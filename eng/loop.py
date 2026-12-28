@@ -286,7 +286,7 @@ def of_member(db, cfg, who, s, now, tell):
     if state == "busy":
         return
     m = cfg["members"][who]
-    never = never_type(db, who, state)
+    never = never_type(db, who, state, what=NEXT)
 
     def types(what, key, task, text, allow_shell=False):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
@@ -562,7 +562,7 @@ def plain(db, cfg, who, s):
         return f"waits, its window shows {state}, since {since}"
     asks = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') AND hold = '' "
                       "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY id", (who,)).fetchone()
-    if asks:
+    if asks and not (mine and mine["state"] == "RUNNING"):
         return f"waits for the lead's answer on task {asks['id']}, since {eng.hm(asks['changed'])}"
     stopped = db.execute("SELECT * FROM task WHERE member = ? AND hold <> '' ORDER BY id", (who,)).fetchone()
     if stopped:
@@ -598,7 +598,7 @@ def unblock_hint(db, cfg, free_list):
 def thin_list_info(db, cfg, states):
     """(assignable READY count, free member count) when READY < free, else None."""
     free_count = sum(1 for who, s in states.items()
-                     if not cfg["members"][who].get("out") and s["state"] in ("idle", "shell") and not eng.running(db, who))
+                     if not cfg["members"][who].get("out") and not cfg["members"][who].get("free_ok") and s["state"] in ("idle", "shell") and not eng.running(db, who))
     if not free_count:
         return None
     ready = 0
@@ -645,7 +645,6 @@ def decide_notify(db, cfg, states, now):
                          b["task"])
             if p1:
                 p1_waits.append((b, p1, now - b["at"]))
-    last = value(db, "checkin_last") or {}
     free_told = {w: at for w, at in (value(db, "free_told") or {}).items() if w in {f["who"] for f in free_list}}
     fresh = [f for f in free_list if now - free_told.get(f["who"], -FREE_AGAIN) >= FREE_AGAIN]
     cur_free = {f["who"]: f["idle"] for f in free_list}
