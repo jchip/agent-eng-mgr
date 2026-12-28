@@ -23,6 +23,7 @@ CHECKIN_LINES = 15              # at most so many lines in one consolidated chec
 QUEUE_WAIT = 300                # a lockf process without a child waits for so long
 WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
 SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in 15 min with large context
+SAME_REPORT = 300               # the same report again within so long is told once
 ROUNDS_KEEP = 2000              # lines kept in rounds.log
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
@@ -173,6 +174,7 @@ def notice(mark, key, member, task, text, helper, types=None):
 
 def of_reports(db, cfg):
     out, seen = [], set(value(db, "seen") or ())
+    told = seen | set(eng.col(db, "SELECT key FROM notice"))
     new = """SELECT report.*, kind, priority FROM report JOIN task ON task.id = task
              WHERE report.state <> 'ANSWER' AND 'report ' || report.id NOT IN (SELECT key FROM notice)
              ORDER BY report.id"""
@@ -180,6 +182,12 @@ def of_reports(db, cfg):
         key = f"report {r['id']}"
         if key in seen:
             continue
+        twins = eng.col(db, "SELECT id FROM report WHERE id < ? AND task = ? AND state = ? AND member = ? AND line = ? "
+                        "AND file = ? AND at >= ?", r["id"], r["task"], r["state"], r["member"], r["line"], r["file"],
+                        r["at"] - SAME_REPORT)
+        if any(f"report {i}" in told for i in twins):       # the same report again: stored, but told once
+            continue
+        told.add(key)
         helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
         text = f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
         mark = "NOW" if r["state"] == "QUESTION" or (r["state"] == "RED" and r["priority"] == 1) else "LATER"
