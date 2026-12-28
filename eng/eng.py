@@ -4,25 +4,27 @@
 Members:
   eng next                        starts your next task, or shows the one you have again
   eng report TASK GREEN|DONE|RED|QUESTION "LINE" [--file F]
-        GREEN: a part is good, the task goes on. DONE and RED need the file. DONE and QUESTION answer with your next task.
+        GREEN: a part is good, the task goes on. DONE and RED need the file.
+        DONE and QUESTION answer with your next task.
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng status [--json]    eng show TASK
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
-          [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO]
-          [--side] [--hold WHY]
+          [--after N,N] [--look-at N,N] [--needs-look] [--look-by WHO,WHO] [--machines M,M]
+          [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
-  eng run                         the loop, once per team, in a window of its own. It looks at every member once a minute
+  eng run                         the loop, once per team, in a window of its own. One round a minute
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
   eng mode off|dry                switches the loop. dry: it only writes to loop.log what it would do
 
 WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
 --side: a long watch that leaves its member free for other tasks.
---hold: stops the task or keeps it back, until --state READY. Its member gets it back first. To give it to another: --only.
+--hold: stops the task or keeps it back, until --state READY. Its member gets it back first.
+To give it to another: --only.
 
 --from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
 .temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
@@ -56,8 +58,10 @@ CREATE TABLE notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL N
   mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
   member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL);
 """
-MACHINE_USE = """(machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
-LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"), "machines": ("task_machine", "machine")}
+MACHINE_USE = """(
+  machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
+LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"),
+         "machines": ("task_machine", "machine")}
 NAMES = ("only", "never", "look_by")
 REPORTS = {"GREEN": None, "DONE": "DONE", "RED": "RED", "QUESTION": "WAITS"}      # report: the task's new state
 OPEN = "state NOT IN ('DONE','DROPPED')"
@@ -72,7 +76,9 @@ def folder():
     """Where the team lives. Every worktree of a repo has the folder of the main checkout."""
     if os.environ.get("ENG_DIR"):
         return os.path.realpath(os.environ["ENG_DIR"])
-    git = lambda what: subprocess.run(["git", "rev-parse", what], capture_output=True, text=True, timeout=10).stdout.strip()
+
+    def git(what):
+        return subprocess.run(["git", "rev-parse", what], capture_output=True, text=True, timeout=10).stdout.strip()
     common = git("--git-common-dir")
     if not common:
         raise No("no team: this is no git repo. Use --dir or $ENG_DIR")
@@ -99,7 +105,8 @@ def team():
 def faults(cfg):
     """Every fault of a team.json, each with its place."""
     out = []
-    names = {dict: "an object", list: "a list", str: "a text, not empty", int: "a whole number, 0 or more", bool: "true or false"}
+    names = {dict: "an object", list: "a list", str: "a text, not empty", int: "a whole number, 0 or more",
+             bool: "true or false"}
 
     def check(place, value, kind, words=None):
         """True when value is of this kind (and one of the words)."""
@@ -135,7 +142,9 @@ def faults(cfg):
 
     c = fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
                {"machines": dict, "limits": dict, "machines_db": str})
-    meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict}) if "meta" in c else {}
+    meta = {}
+    if "meta" in c:
+        meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict})
     for place, value in (("meta.lead", meta.get("lead", ["-"])), ("levels", c.get("levels", ["-"]))):
         words(place, value)
         if not value:
@@ -213,7 +222,8 @@ def init():
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, ".gitignore"), "w") as f:
         f.write("*\n")
-    return f"{'made' if new else 'it was there already:'} {d}\nNext: write a team.json (start from team.example.json) and give it: eng config FILE"
+    return f"{'made' if new else 'it was there already:'} {d}\n" \
+           "Next: write a team.json (start from team.example.json) and give it: eng config FILE"
 
 
 def config(who, text):
@@ -273,16 +283,22 @@ def data():
 
 
 def tidy(db, d):
-    """This team's folder was moved: its machines come along. Another team's folder is gone: it holds nothing any more."""
+    """This team's folder was moved: its machines come along.
+    Another team's folder is gone: it holds nothing any more."""
     before = col(db, "SELECT value FROM loop WHERE name = 'folder'")
     if before != [json.dumps(d)]:
         if before and not os.path.exists(json.loads(before[0])):
             db.execute("UPDATE machine_use SET team = ? WHERE team = ?", (d, json.loads(before[0])))
         db.execute("INSERT OR REPLACE INTO loop VALUES ('folder', ?)", (json.dumps(d),))
     for u in db.execute("SELECT * FROM machine_use WHERE team <> ?", (d,)).fetchall():
-        if not os.path.exists(u["team"]):
+        if not os.path.exists(u["team"]) and not away(u["team"]):
             db.execute("DELETE FROM machine_use WHERE machine = ?", (u["machine"],))
             note(db, "eng", None, f"freed {u['machine']}: the folder of {u['project']} is gone")
+
+
+def away(folder):
+    """The folder above it is missing too: that is a disk which isn't there now, not a team that is gone."""
+    return not os.path.exists(os.path.dirname(folder))
 
 
 def col(db, sql, *a): return [r[0] for r in db.execute(sql, a)]
@@ -331,6 +347,8 @@ def in_use(db):
     use = {}
     for r in db.execute("SELECT * FROM machine_use"):
         use[r["machine"]] = r["task"] if r["team"] == folder() else f"{r['task']} of {r['project']}"
+        if away(r["team"]):
+            use[r["machine"]] += ", its disk is away"
     return use
 
 
@@ -356,7 +374,8 @@ def hold(db, cfg, no, wants, until):
     if why:
         raise No(why)
     for m in wants:
-        db.execute("INSERT OR REPLACE INTO machine_use VALUES (?,?,?,?,?)", (m, folder(), cfg["meta"]["project"], no, until))
+        db.execute("INSERT OR REPLACE INTO machine_use VALUES (?,?,?,?,?)",
+                   (m, folder(), cfg["meta"]["project"], no, until))
 
 
 # --- who gets what
@@ -458,10 +477,12 @@ def give(db, cfg, who):
 
 def describe(db, t):
     no = t["id"]
-    linked = {k: ", ".join(map(str, col(db, f"SELECT {c} FROM {table} WHERE task = ?", no))) for k, (table, c) in LINKS.items()}
+    linked = {}
+    for k, (table, c) in LINKS.items():
+        linked[k] = ", ".join(map(str, col(db, f"SELECT {c} FROM {table} WHERE task = ?", no)))
     who = {k: ", ".join(names(db, no, k)) for k in NAMES}
-    rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]), ("After", linked["after"]),
-            ("Looks at", linked["look_at"]), ("Only", who["only"]), ("Never", who["never"]),
+    rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]),
+            ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Only", who["only"]), ("Never", who["never"]),
             ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
             ("Side task", t["side"] and "it leaves its member free for others"), ("Minutes", t["minutes"]),
             ("Not before", hm(t["not_before"])), ("Until", hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
@@ -529,11 +550,11 @@ def settle(db, cfg, t, state, line, file):
     put(db, no, state=new, note=line, due=None, hold=t["hold"] if new == "WAITS" else "")
     if state == "DONE":
         db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
-        looks = db.execute("SELECT * FROM task JOIN task_looks_at ON task = id WHERE other = ? AND state <> 'DROPPED'", (no,))
-        looks = looks.fetchall()
+        looks = db.execute("SELECT * FROM task JOIN task_looks_at ON task = id WHERE other = ? AND state <> 'DROPPED'",
+                           (no,)).fetchall()
         for look in looks:
             if look["state"] in ("RED", "DONE"):    # it judged an older state of the work
-                put(db, look["id"], state="READY", note=f"task {no} is done again: {line}" + (f" ({file})" if file else ""))
+                put(db, look["id"], state="READY", note=f"task {no} is done again: {line} ({file})")
                 out.append(f"Task {look['id']}, the second look, goes to {look['member']} again")
         if t["needs_look"] and not looks:
             kind = cfg["kinds"]["look"]
@@ -687,7 +708,8 @@ def set_lists(db, no, links, people):
         db.execute("DELETE FROM task_who WHERE task = ? AND what = ?", (no, k))
         for v in values:
             db.execute("INSERT OR IGNORE INTO task_who VALUES (?,?,?)", (no, v, k))
-    circle = """WITH RECURSIVE w(n) AS (SELECT after FROM needs WHERE task = ? UNION SELECT after FROM needs JOIN w ON task = n)
+    circle = """WITH RECURSIVE w(n) AS (
+                  SELECT after FROM needs WHERE task = ? UNION SELECT after FROM needs JOIN w ON task = n)
                 SELECT 1 FROM w WHERE n = ?"""
     if col(db, circle, no, no):
         raise No(f"task {no} would wait for itself")
@@ -700,7 +722,8 @@ def show(no):
         lines = [describe(db, t), f"State: {t['state']}" + (f" ({t['member']})" if t["member"] else "")]
         for r in db.execute("SELECT * FROM log WHERE task = ? ORDER BY id", (no,)):
             lines.append(f"{time.strftime('%m-%d %H:%M', time.localtime(r['at']))} {r['who']}: {r['act']}")
-        return "\n".join(lines + col(db, "SELECT 'File: ' || file FROM report WHERE task = ? AND file <> '' ORDER BY id", no))
+        lines += col(db, "SELECT 'File: ' || file FROM report WHERE task = ? AND file <> '' ORDER BY id", no)
+        return "\n".join(lines)
 
 
 def status():

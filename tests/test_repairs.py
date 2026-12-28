@@ -109,6 +109,13 @@ class Repairs(Case):
         shutil.rmtree(a); self.gets("ada", n)
         with eng.data() as db: self.assertIn("freed bench: the folder of a is gone", eng.col(db, "SELECT act FROM log"))
 
+    def test_a_team_whose_disk_is_away_keeps_its_machines(self):
+        a = self.new_team("disk/a", machines_db="../../s.db"); self.gets("ada", self.add(machines=["bench"]))
+        self.new_team("b", machines_db="../s.db"); n = self.add(machines=["bench"])
+        shutil.rmtree(os.path.dirname(a)); self.refused("ada", n, "its disk is away")
+        self.assertRegex(eng.screen(eng.status()), "bench .*its disk is away")
+        eng.free("lead", "bench", True); self.gets("ada", n)
+
     def test_a_moved_folder_keeps_its_machines(self):
         a = self.new_team("a"); n = self.add(machines=["bench"]); self.gets("ada", n)
         os.rename(a, a + "2"); os.environ["ENG_DIR"] = a + "2"

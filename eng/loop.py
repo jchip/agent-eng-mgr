@@ -23,7 +23,7 @@ def look(m):
 
 
 def asked(command):
-    """A member whose tool has a status command of its own. It prints: STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT, ? is unknown."""
+    """A member whose tool has a status command. It prints: STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT, ? is unknown."""
     try:
         words = subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.split()
         number = lambda n: None if words[n] == "?" else float(words[n])
@@ -47,7 +47,8 @@ def claude(pane):
     if not found:
         return dict(state="gone", since=None, used=0)
     s = max(found, key=lambda s: s.get("statusUpdatedAt", 0))
-    out = dict(state=s.get("status", "unknown"), since=s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None, used=0)
+    since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
+    out = dict(state=s.get("status", "unknown"), since=since, used=0)
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         out.update(last_step(file), wrote=os.path.getmtime(file))
     return out
@@ -76,61 +77,100 @@ def last_step(file):
 
 
 # --- the rules
+def mins(seconds): return f"{seconds / 60:.0f} min"
+
+
 def judge(db, cfg, states, now):
-    """All that is to be done now: (key, mark, member, task, text, helper). The mark is ACT, NOW or LATER. A key counts once."""
-    helper = lambda t: cfg["kinds"].get(t["kind"], {}).get("helper", "lead")
-    mins = lambda s: f"{s / 60:.0f} min"
-    for r in db.execute("SELECT * FROM report WHERE state <> 'ANSWER' AND 'report ' || id NOT IN (SELECT key FROM notice) ORDER BY id").fetchall():
-        t = eng.get(db, r["task"])
-        yield (f"report {r['id']}", "NOW" if r["state"] in ("RED", "QUESTION") else "LATER", r["member"], t["id"], f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else ""),
-               "lead" if r["state"] == "QUESTION" else helper(t))
-    for t in db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND due < ?", (now,)).fetchall():
-        yield f"over {t['id']} {t['due']}", "LATER", t["member"], t["id"], f"its time ended at {eng.hm(t['due'])}", "lead"
-    for u in db.execute("SELECT * FROM machine_use WHERE team = ?", (eng.folder(),)).fetchall():
-        t = eng.get(db, u["task"])
-        if u["until"] < now if u["until"] else t["state"] != "RUNNING":
-            waits = eng.col(db, "SELECT id FROM task JOIN task_machine ON task = id WHERE state = 'READY' AND machine = ?", u["machine"])
-            mark = "NOW" if waits else "LATER"
-            yield (f"machine {u['machine']} {t['id']} {t['state']} {u['until']} {mark}", mark, t["member"], t["id"], f"{t['state']} and still holds {u['machine']}, " +
-                   (f"its time ended at {eng.hm(u['until'])}" if u["until"] else "with no end time") + (f". Task {', '.join(map(str, waits))} waits for it" if waits else ""), "lead")
+    """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
+    out = []
+
+    def tell(mark, key, member, task, text, helper="lead"):
+        helper = "" if mark == "ACT" else helper
+        out.append(dict(mark=mark, key=key, member=member, task=task, text=text, helper=helper))
+    of_reports(db, cfg, tell)
+    of_time(db, now, tell)
     for who, s in states.items():
-        if cfg["members"][who].get("out"):
+        if not cfg["members"][who].get("out"):
+            of_member(db, cfg, who, s, now, tell)
+    return out
+
+
+def of_reports(db, cfg, tell):
+    new = """SELECT report.*, kind FROM report JOIN task ON task.id = task
+             WHERE report.state <> 'ANSWER' AND 'report ' || report.id NOT IN (SELECT key FROM notice)
+             ORDER BY report.id"""
+    for r in db.execute(new).fetchall():
+        helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
+        text = f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
+        mark = "NOW" if r["state"] in ("RED", "QUESTION") else "LATER"
+        tell(mark, f"report {r['id']}", r["member"], r["task"], text, helper)
+
+
+def of_time(db, now, tell):
+    for t in db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND due < ?", (now,)).fetchall():
+        tell("LATER", f"over {t['id']} {t['due']}", t["member"], t["id"], f"its time ended at {eng.hm(t['due'])}")
+    for u in db.execute("SELECT * FROM machine_use WHERE team = ?", (eng.folder(),)).fetchall():
+        t, until = eng.get(db, u["task"]), u["until"]
+        if until and until >= now or not until and t["state"] == "RUNNING":
             continue
-        idle, state = now - s["since"], s["state"]
-        episode = f"{who} {int(s['since'])}"
-        if state not in ("idle", "shell", "busy"):              # shell: idle, but a command of its own runs in the background
-            if idle >= REMIND:
-                yield f"{state} {episode}", "NOW", who, None, f"{state} for {mins(idle)}. Look at its window, a question may be open", "lead"
-            continue
-        if state == "busy" and now - s.get("wrote", now) >= STUCK:
-            yield f"stuck {who} {int(s['wrote'])}", "NOW", who, None, f"busy, but nothing written for {mins(now - s['wrote'])}", "lead"
-        if s.get("quota") is not None and s["quota"] < QUOTA:
-            yield f"quota {who} {int(now // 18000)}", "LATER", who, None, f"{s['quota']:.0f} % of its quota is left", "lead"
-        if state != "idle":
-            continue
-        limit = cfg["members"][who].get("context")
-        ends = s.get("cache_ends", 0) - now
-        if s["used"] >= WORTH and 0 < ends <= CACHE_ENDS:
-            yield f"clear {episode}", "ACT", who, None, f"{CLEAR}: its cache ends in {mins(ends)} with {s['used'] // 1000}k context", ""
-        elif limit and s["used"] >= limit and idle >= REMIND:
-            yield f"clear {episode}", "ACT", who, None, f"{CLEAR}: idle with {s['used'] // 1000}k context, its limit is {limit // 1000}k", ""
-        mine = eng.running(db, who)
-        if mine:
-            idle = min(idle, now - mine["changed"])             # it may have got the task just now
-            if idle >= REMIND:
-                yield f"remind {episode} {mine['id']}", "ACT", who, mine["id"], f"{NEXT}: idle for {mins(idle)} with a task", ""
-            if idle >= TELL:
-                yield f"idle {episode} {mine['id']}", "NOW", who, mine["id"], f"idle for {mins(idle)} with a task, and no report", "lead"
-        elif idle >= REMIND:
-            t, why = eng.pick(db, cfg, who)
-            if t:
-                yield f"next {episode} {t['id']}", "ACT", who, t["id"], f"{NEXT}: idle for {mins(idle)}, this task fits", ""
-            else:
-                yield f"no work {episode}", "NOW", who, None, f"idle for {mins(idle)}, no task fits. It can do {', '.join(cfg['members'][who]['levels'])}. {len(why)} are READY", "lead"
+        text = f"{t['state']} and still holds {u['machine']}, "
+        text += f"its time ended at {eng.hm(until)}" if until else "with no end time"
+        waits = eng.col(db, "SELECT id FROM task JOIN task_machine ON task = id WHERE state = 'READY' AND machine = ?",
+                        u["machine"])
+        if waits:
+            text += f". Task {', '.join(map(str, waits))} waits for it"
+        mark = "NOW" if waits else "LATER"
+        tell(mark, f"machine {u['machine']} {t['id']} {t['state']} {until} {mark}", t["member"], t["id"], text)
+
+
+def of_member(db, cfg, who, s, now, tell):
+    idle, state, used = now - s["since"], s["state"], s["used"]
+    episode = f"{who} {int(s['since'])}"
+    if state not in ("idle", "shell", "busy"):          # shell: idle, but a command of its own runs in the background
+        if idle >= REMIND:
+            tell("NOW", f"{state} {episode}", who, None,
+                 f"{state} for {mins(idle)}. Look at its window, a question may be open")
+        return
+    if state == "busy" and now - s.get("wrote", now) >= STUCK:
+        tell("NOW", f"stuck {who} {int(s['wrote'])}", who, None,
+             f"busy, but nothing written for {mins(now - s['wrote'])}")
+    if s.get("quota") is not None and s["quota"] < QUOTA:
+        tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
+    if state != "idle":
+        return
+    limit, ends = cfg["members"][who].get("context"), s.get("cache_ends", 0) - now
+    if used >= WORTH and 0 < ends <= CACHE_ENDS:
+        why = f"its cache ends in {mins(ends)} with {used // 1000}k context"
+        tell("ACT", f"clear {episode}", who, None, f"{CLEAR}: {why}")
+    elif limit and used >= limit and idle >= REMIND:
+        tell("ACT", f"clear {episode}", who, None,
+             f"{CLEAR}: idle with {used // 1000}k context, its limit is {limit // 1000}k")
+    mine = eng.running(db, who)
+    if mine:
+        idle = min(idle, now - mine["changed"])         # it may have got the task just now
+        if idle >= REMIND:
+            tell("ACT", f"remind {episode} {mine['id']}", who, mine["id"], f"{NEXT}: idle for {mins(idle)} with a task")
+        if idle >= TELL:
+            tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
+                 f"idle for {mins(idle)} with a task, and no report")
+    elif idle >= REMIND:
+        t, why = eng.pick(db, cfg, who)
+        if t:
+            tell("ACT", f"next {episode} {t['id']}", who, t["id"], f"{NEXT}: idle for {mins(idle)}, this task fits")
+        else:
+            can = ", ".join(cfg["members"][who]["levels"])
+            tell("NOW", f"no work {episode}", who, None,
+                 f"idle for {mins(idle)}, no task fits. It can do {can}. {len(why)} are READY")
 
 
 def line_of(n):
-    return " ".join(str(x) for x in (n["mark"], n["member"] or "", f"task {n['task']}:" if n["task"] else "", n["text"], f"[{n['helper']}]" if n["helper"] else "") if x)
+    task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
+    return " ".join(x for x in (n["mark"], n["member"], task, n["text"], helper) if x)
+
+
+def log(at, text):
+    with open(os.path.join(eng.folder(), "loop.log"), "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%m-%d %H:%M:%S', time.localtime(at))} {text}\n")
 
 
 # --- one round
@@ -156,13 +196,14 @@ def one_round():
                 old = before.get(who, {})
                 s["since"] = old["since"] if old.get("state") == s["state"] else now
         value(db, "states", states)
-        for key, mark, member, task, text, helper in list(judge(db, cfg, states, now)):
-            if db.execute("INSERT OR IGNORE INTO notice (key, at, mark, member, task, text, helper) VALUES (?,?,?,?,?,?,?)", (key, now, mark, member, task, text, helper)).rowcount:
-                new.append(dict(mark=mark, member=member, task=task, text=text, helper=helper))
+        for n in judge(db, cfg, states, now):
+            add = """INSERT OR IGNORE INTO notice (at, mark, key, member, task, text, helper)
+                     VALUES (:at, :mark, :key, :member, :task, :text, :helper)"""
+            if db.execute(add, {"at": now, **n}).rowcount:
+                new.append(n)
         value(db, "beat", now)
-    with open(os.path.join(eng.folder(), "loop.log"), "a", encoding="utf-8") as f:
-        for n in new:
-            f.write(time.strftime("%m-%d %H:%M:%S ", time.localtime(now)) + line_of(n).replace("ACT", "WOULD type to", 1) + "\n")
+    for n in new:
+        log(now, line_of(n).replace("ACT", "WOULD type to", 1))
 
 
 def run(rounds=None, every=EVERY):
@@ -182,8 +223,7 @@ def run(rounds=None, every=EVERY):
             except Exception as e:
                 text = f"{type(e).__name__}: {e}"
                 print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)
-                with open(os.path.join(eng.folder(), "loop.log"), "a", encoding="utf-8") as f:
-                    f.write(time.strftime("%m-%d %H:%M:%S ") + f"FAILED {text}\n")
+                log(time.time(), f"FAILED {text}")
 
 
 def mode(who, new):
@@ -198,18 +238,21 @@ def mode(who, new):
 def wait(who, hours=10, every=5):
     """What the lead must know, as soon as there is something. [notices], each is told once."""
     eng.lead_only(eng.team(), who, "wait")              # what is told once isn't told again
-    end = time.time() + hours * 3600
     began = time.time()
+    problem = dict(mark="NOW", member=None, task=None, helper="lead",
+                   text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
+    untold = "told IS NULL AND mark <> 'ACT'"
     while True:
         now = time.time()
         with eng.data() as db:
-            new = [dict(r) for r in db.execute("SELECT * FROM notice WHERE told IS NULL AND mark <> 'ACT' ORDER BY mark = 'LATER', id")]
+            new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {untold} ORDER BY mark = 'LATER', id")]
             if new and (new[0]["mark"] == "NOW" or min(n["at"] for n in new) <= now - LATER):
-                db.execute("UPDATE notice SET told = ? WHERE told IS NULL AND mark <> 'ACT'", (now,))
+                db.execute(f"UPDATE notice SET told = ? WHERE {untold}", (now,))
                 return new
-            if now - max(value(db, "beat") or 0, began - DEAD + 10 * every) > DEAD:       # a loop that starts now gets a moment
-                return [dict(mark="NOW", member=None, task=None, text="the loop doesn't run, or its rounds fail: eng run, and see loop.log", helper="lead")]
-        if now >= end:
+            beat = value(db, "beat") or 0
+        if now - max(beat, began - DEAD + 10 * every) > DEAD:       # a loop that starts now gets a moment
+            return [problem]
+        if now >= began + hours * 3600:
             return [dict(mark="LATER", member=None, task=None, text=f"nothing in {hours} hours", helper="")]
         time.sleep(every)
 

@@ -8,8 +8,9 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 | `eng run` | once, own tmux window | The loop. One round every 60 seconds |
 | `eng wait` | the lead, in the background | Ends when the lead is needed and prints why, in a few lines |
 | `eng report <task> <state> "<line>" --file F` | members | Sets the task, then answers with the member's next task |
-| `eng next` | members | Next task, or the reason why there is none |
-| `eng add`, `eng edit`, `eng show` | the lead | Tasks |
+| `eng next` | members | Starts the next task, shows the running one again, or says why there is none |
+| `eng add`, `eng edit`, `eng answer`, `eng show` | the lead | Tasks |
+| `eng mode off`, `eng mode dry` | the lead | The switch of the loop |
 | `eng take <machine>`, `eng free <machine>` | members | Machines, with an end time |
 | `eng status` | everybody, the owner too | One screen: members, tasks, machines. `--json` for programs |
 | `eng init`, `eng config` | the lead | The team's folder, and its settings as JSON |
@@ -24,14 +25,25 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - `machines_db` may name a database that several teams share for machines.
 - The fields: `team-json.md`.
 
+## Rules of a task
+- **After means accepted.** `--after N` waits until N is done and every second look at it too. `--look-at N` waits for the work itself.
+- **A red look** brings the work back to its writer. When it is done again, the same reviewer looks again. All that waits for it stays closed.
+- **Nobody looks at own work,** and who looked at a work never gets that work.
+- **A task that comes back is kept for its member** and comes first at their next `eng next`: after an answer, a hold, a red look. The lead gives it to another with `--only`.
+- **An answer** starts the task again at once when its member is free and its machine is too.
+- **A hold on a running task** is a stop. `eng next` tells the member, and gives another task.
+- **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long.
+- **A team whose folder is gone** holds no machine. When the folder above is missing too, its disk is away, and the machine stays taken. `eng free --force` is the lead's way out.
+
 ## One round of the loop
 1. State of each member: busy, idle, waiting for an answer, dialog open, not found. Context size and cache time. Quota, where the tool shows one.
 2. Simple decisions by rule:
    - A member is idle and has a task: remind it once after 2 minutes, tell the lead after 5.
    - A member is idle without a task and a task fits: the program tells it with one fixed line, "Run: eng next". No fitting task: tell the lead which kind is missing.
-   - A member waits for an answer: its question goes to the lead, and it is offered another task.
+   - A member asks: its question goes to the lead, and it is offered another task.
+   - A member's window waits, or it has no session, or it is busy and writes nothing for 25 minutes: tell the lead.
    - A task is done and needs a look: the look task is made. The writer never gets it.
-   - A task's time is over, or a machine's time is over: tell the lead.
+   - A task's time is over, or a machine is held too long: tell the lead. NOW when another task waits for the machine.
    - A cache is about to end on an idle member: ask for the handoff, then clear.
 3. What needs the lead goes on a list with one of two marks: NOW (red, question, dialog, member stuck, no work left) or LATER (done, status). NOW ends `eng wait` at once. LATER is collected and told every 30 minutes, or together with the next NOW.
 4. Each item for the lead names the helper it needs: a decision (the lead), a judgement (Opus), reading (Sonnet), small steps (Haiku). The kind of task sets this, by a table in team.json.
