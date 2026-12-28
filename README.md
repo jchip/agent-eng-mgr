@@ -14,6 +14,7 @@ alias eng="python3 ~/agent-eng-mgr/eng/eng.py"
 eng init                                      # makes .temp/eng-mgr in the main checkout
 eng config my-team.json                       # start from team.example.json
 eng run                                       # the loop, in a window of its own. Dry: it only writes what it would do
+eng mode live --from lead                     # now it types into the members' windows. The way back: eng mode dry
 
 eng add "Repair the parser" --kind code --needs-look --from lead
 eng next --from ada                           # starts the task
@@ -26,4 +27,4 @@ eng wait --from lead                          # ends when the lead is needed
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.
 
-Status: being built. Tasks, reports, machines, status, `eng wait` and the loop in dry mode are there. It types into no window yet.
+Status: being built. All commands are there, also typing into tmux windows. No real team runs on it yet.

@@ -10,7 +10,10 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 | `eng report <task> <state> "<line>" --file F` | members | Sets the task, then answers with the member's next task |
 | `eng next` | members | Starts the next task, shows the running one again, or says why there is none |
 | `eng add`, `eng edit`, `eng answer`, `eng show` | the lead | Tasks |
-| `eng mode off`, `eng mode dry` | the lead | The switch of the loop |
+| `eng mode live`, `dry`, `off` | the lead | The switch of the loop. Live types, dry only says what it would type |
+| `eng out <member> ["why"]` | the lead | The quick stop for one member. Without the why it is back |
+| `eng save --file F` | members | The handoff, before a clear |
+| `eng team plan`, `apply`, `back` | the lead | New names, windows and members |
 | `eng take <machine>`, `eng free <machine>` | members | Machines, with an end time |
 | `eng status` | everybody, the owner too | One screen: members, tasks, machines. `--json` for programs |
 | `eng init`, `eng config` | the lead | The team's folder, and its settings as JSON |
@@ -21,7 +24,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - One folder per team, inside the team's own repo: `team.json`, the database, the log, the status page, the lock of the loop. Nothing lies anywhere else.
 - `--dir`, then `$ENG_DIR`, then `.temp/eng-mgr` in the main checkout of the current git repo. A worktree finds the main checkout's folder. No team: `eng` says so and does nothing.
 - `eng config` checks everything first and names each fault with its place. A bad file changes nothing. The loop takes new settings at its next round.
-- Two teams never see or touch each other: own loop, own lock, own tasks. A second loop for one team refuses to start. The loop types only into the windows in its own `team.json`.
+- Two teams never see or touch each other: own loop, own lock, own tasks. A second loop for one team refuses to start, and a loop ends when its lock was replaced. The loop types only into the windows in its own `team.json`.
 - `machines_db` may name a database that several teams share for machines.
 - The fields: `team-json.md`.
 
@@ -36,28 +39,44 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - **Side tasks** are named in every `eng next`, so that a cleared member knows them.
 - **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long.
 - **A team whose folder isn't there** keeps its machines: it may be moved, or its disk is away. `eng status` shows it, and `eng free --force` is the lead's way out.
-- **Shown first, then marked.** `eng wait` marks only what it has printed. More than nine: it shows eight, and the next `eng wait` the rest. A line may come twice, but none is lost. In dry mode the lead also gets what the loop would type.
+- **Shown first, then marked.** `eng wait` marks only what it has printed. More than nine: it shows eight, and the next `eng wait` the rest. A line may come twice, but none is lost. Red and questions come before what the loop would type. A new `eng wait` takes over, and the old one ends without marking anything. In dry mode the lead also gets what the loop would type.
 - **A dead loop** is named by `eng status`, `eng next` and `eng wait`.
 - **A question is never lost.** `eng wait` reads the reports itself, also when no loop runs, and returns at once for all that the lead hasn't seen.
 
 ## One round of the loop
 1. State of each member: busy, idle, waiting for an answer, dialog open, not found. Context size and cache time. Quota, where the tool shows one.
 2. Simple decisions by rule:
-   - A member is idle and has a task: remind it once after 2 minutes, tell the lead after 5.
+   - A member is idle and has a task: remind it once after 2 minutes, tell the lead after 5. One line for each task and member: the next time it tells the lead instead. Only a clear makes it new.
+   - A member with a stopped task, with a question or a red that has no answer, or with a command of its own still running gets nothing typed. The lead hears why.
    - A member is idle without a task and a task fits: the program tells it with one fixed line, "Run: eng next". No fitting task: tell the lead which kind is missing.
    - A member asks: its question goes to the lead, and it is offered another task.
    - A member's window waits, or it has no session, or it is busy and writes nothing for 25 minutes: tell the lead.
    - A task is done and needs a look: the look task is made. The writer never gets it.
    - A task's time is over, or a machine is held too long: tell the lead. NOW when another task waits for the machine.
-   - A cache is about to end on an idle member: ask for the handoff, then clear.
+   - A cache is about to end on an idle member, or its context is over its limit: ask for the handoff. When it has saved one and nobody asked it anything since: clear. Its next `eng next` names the handoff.
+   - The computer slept or its clock was set: the time before doesn't count as silence. `eng wait` measures with a clock that nobody sets.
 3. What needs the lead goes on a list with one of two marks: NOW (red, question, dialog, member stuck, no work left) or LATER (done, status). NOW ends `eng wait` at once. LATER is collected and told every 30 minutes, or together with the next NOW.
 4. Each item for the lead names the helper it needs: a decision (the lead), a judgement (Opus), reading (Sonnet), small steps (Haiku). The kind of task sets this, by a table in team.json.
 
 ## Typing into windows
-- To Claude members it goes through the session's own message inbox if a program can use it. Find out, and say how. Otherwise typing, with all checks for a busy member, a dialog and text in the input line.
-- It types only from a fixed list in the code: `/compact`, `/clear`, "Run: eng next", and a line that names a job file. Never free text. In a window everything typed looks like the owner's words, so a program must never be able to write a sentence there, above all not a yes.
-- The lead may ask for `/compact` or `/clear` in its own window: `eng self compact`. It is done only when the lead is idle, its input line is empty, and for a clear a fresh handoff file exists.
-- It never answers a dialog and never types into a window with text in the input line.
+- **All that is ever typed:** `/clear`, `/rename <name>`, "Run: <the whole command of eng next>" and "Run: <the whole command of eng save>". One function makes these lines, from a member's id and name. Both can have only letters, digits and `._-`. In a window everything typed looks like the owner's words, so no text of a task, a report or the lead ever gets there.
+- The command is whole, with paths and the member's id, because a cleared session doesn't know what `eng` is.
+- **Whose window:** the session's program must be a child of the pane's first program, on the team's own tmux server (`meta.tmux`). Pane numbers of two servers can be the same. `$TMUX` doesn't count.
+- **Before typing** it looks again: still idle, the same session, no act since. The input line must be there and empty. A grey hint is empty. A dialog, a scrolled window or a text of somebody: nothing is typed, and the lead hears it after 5 minutes.
+- **Enter comes only when exactly the typed line stands there.** If somebody typed at the same moment, all of it stays there for them to see.
+- It types while it holds the database's lock and reads the switch and the settings under it. So nothing comes after `eng mode dry` or `eng out` has answered.
+- Typed, and nothing came of it for 5 minutes: the lead hears it.
+- Only Claude Code gets typed lines. For a member with a `state` command the lead hears what it should get.
+
+## New names and members
+- **A member is not its name.** Its key in `team.json` is a fixed id. Tasks, reports, stops and messages hang on the id. A new name moves nothing.
+- **An old name stays known.** When two members had a name, the pane that a report comes from decides. Without a pane `eng` asks: it doesn't guess.
+- `eng team plan FILE` says what would change. `eng team apply FILE` does it, or refuses with every reason and changes nothing. `eng config` can't change names or windows.
+- **Windows** move by their ids, first to free numbers. The window that somebody looks at stays selected. A number that another window has is refused.
+- **`/rename`** is typed by a live loop, with all the checks above. The session's own file says which name it has. Until that is the new one, `eng status` shows both. So a second plan, or the way back, needs no memory of the first.
+- **Each member hears** its new name and the lead's once, with its next `eng next` or `eng report`.
+- **A member that leaves:** its open tasks go to READY for anybody, or to the member that `hands` names. A stop stays a stop. While it holds a machine, the plan is refused. Its session stays open.
+- `eng team back` brings the team before the last apply. Who is out stays out. Tasks that were handed on stay where they are.
 
 ## Never
 No approval, no judging of a red, no push, no merge, no release, no deleting. It stops nothing that it didn't start. It has an off switch, a dry mode that only says what it would do, and a log line for each act with its reason.

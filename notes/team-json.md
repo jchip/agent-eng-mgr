@@ -11,17 +11,21 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `meta.lead` | yes | Names that may add tasks, edit them and change the settings |
 | `meta.repo` | no | The repo, for people who read the file |
 | `meta.lead_panes.<name>` | no | The tmux pane of a lead, so that the lead's commands need no `--from` |
+| `meta.tmux` | no | The team's tmux server: a name (`tmux -L`) or the path of its socket. Without it: the default server |
 | `levels` | yes | How hard a task can be, easy ones first |
 | `kinds.<name>.level` | yes | The level of a task of this kind, when the lead gives none |
 | `kinds.<name>.helper` | yes | Who judges its result: the lead or a model. `eng wait` names it |
 | `kinds.look` | yes | `eng` makes second looks of this kind |
-| `members.<name>.group` | yes | A group name. `--only` and `--never` take members and groups |
-| `members.<name>.levels` | yes | The levels this member can do |
-| `members.<name>.pane` | no | Its tmux pane. `eng` knows by it who is asking |
-| `members.<name>.first` | no | true: when others could do a task too, they leave it to this member |
-| `members.<name>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
-| `members.<name>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
-| `members.<name>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
+| `members.<id>` | yes | A fixed id, like `m1`. It never changes and nobody else gets it. Everything in the database hangs on it |
+| `members.<id>.name` | yes | Today's name. It changes only with `eng team apply` |
+| `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
+| `members.<id>.levels` | yes | The levels this member can do |
+| `members.<id>.pane` | no | Its tmux pane, like `%7`. `eng` knows by it who is asking, and types there |
+| `members.<id>.window` | no | The number its tmux window should have. `eng team apply` moves it there |
+| `members.<id>.first` | no | true: when others could do a task too, they leave it to this member |
+| `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
+| `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
+| `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |
@@ -29,5 +33,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 
 New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `machines_db` can't change while a machine is in use.
 The loop takes new settings at its next round.
+
+The file for `eng team plan` and `eng team apply` is a whole `team.json`: take `eng config`, change it, keep the ids. It can have one more field, `hands`: `{"m3": "m1"}` gives the open tasks of m3, which leaves, to m1.
 
 A Claude Code member needs only its `pane`. The loop reads the session's own files: its state, the size of its context, the end of its cache. A member without `pane` and `state` is not watched.
