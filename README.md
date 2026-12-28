@@ -18,12 +18,15 @@ eng mode live --from lead                     # now it types into the members' w
 
 eng add "Repair the parser" --kind code --needs-look --from lead
 eng next --from ada                           # starts the task
+eng next --task 7 --from ada                  # exactly task 7, if ada may have it now, else an error that says why not
 eng report 1 QUESTION "Keep the old format?" --from ada
 eng answer 1 "Yes, for one release" --from lead
 eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
-eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada
+eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context is over its limit
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
+eng status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
 eng status --last 5                           # prints the last 5 minutes from rounds.log
+eng stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only
 ```
 `eng --help` lists all commands. `--from` is only needed when the tmux pane isn't in `team.json`.
 
@@ -36,6 +39,10 @@ The program eng hands out the tasks of this team's lead.
 - Report with the command that the task names.
 - A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
 ```
+
+A second look has the level of the work it looks at. `eng add ... --needs-look --look-level L` sets another one.
+
+The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
 
 ## More
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.

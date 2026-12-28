@@ -15,7 +15,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `levels` | yes | How hard a task can be, easy ones first |
 | `kinds.<name>.level` | yes | The level of a task of this kind, when the lead gives none |
 | `kinds.<name>.helper` | yes | Who judges its result: the lead or a model. `eng wait` names it |
-| `kinds.look` | yes | `eng` makes second looks of this kind |
+| `kinds.look` | yes | `eng` makes second looks of this kind. Their level is the level of the work, or its `--look-level` |
 | `members.<id>` | yes | A fixed id, like `m1`. It never changes and nobody else gets it. Everything in the database hangs on it |
 | `members.<id>.name` | yes | Today's name. It changes only with `eng team apply` |
 | `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
