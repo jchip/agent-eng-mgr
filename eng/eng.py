@@ -693,8 +693,6 @@ def report(who, no, state, line, file=""):
         more = (who in cfg["members"]
                 and (state == "DONE" or (state == "QUESTION" and not ended)
                      or (state == "RED" and is_look and not ended and not t["hold"])))
-        big = more and over_limit(db, cfg, who)         # no gap, unless its context must be cleared first
-        more = more and not big
         if ended:                                   # an addition, or the same report again
             out[0] += f". It stays {t['state']}"
         elif t["hold"]:                             # only the lead ends a stop
@@ -703,16 +701,18 @@ def report(who, no, state, line, file=""):
             out += [] if more else [stopped(t)]
         elif state != "GREEN":
             out += settle(db, cfg, t, state, line, file)
-        out += [give(db, cfg, who)] if more else messages(db, who)
+        big = more and over_limit(db, cfg, who)         # no gap, unless its context must be cleared first
+        out += [give(db, cfg, who)] if more and not big else messages(db, who)
         out += [big] if big else []
     return "\n".join(out)
 
 
 def over_limit(db, cfg, who):
-    """A line when this member's context is over its limit, so eng clears it before the next task. Else None."""
+    """A line when this member's context is over its limit, so eng clears it before the next task. Else None.
+    A member that waits for an answer is never cleared, so it goes on at once."""
     limit = cfg["members"][who].get("context")
     used = (loop.value(db, "states") or {}).get(who, {}).get("used", 0)
-    if limit and used >= limit:
+    if limit and used >= limit and not loop.never_type(db, who, "idle"):
         return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. eng clears it first, then eng next gives the next task"
     return None
 

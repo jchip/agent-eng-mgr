@@ -1,8 +1,9 @@
 """Second round of repairs (902): no gap, bottleneck, one told report, look level, plain status, stats, next --task."""
-import json, re, time, unittest
+import json, os, re, time, unittest
 
 from test_eng import Case, eng
 from test_loop import Loop
+from test_send import SendLoop
 import loop
 
 MIN = 60
@@ -36,6 +37,13 @@ class NoGap(Case):
         self.assertIn(f"YOUR TASK\nTask {b} ", eng.next_task("ada"))            # after the clear it asks
 
 
+    def test_no_clear_is_promised_to_a_member_that_waits(self):
+        self.members("ada", context=100_000)
+        a, b, c = self.add(), self.add(), self.add(); self.gets("ada", a); self.states("ada", 150_000)
+        self.assertIn(f"YOUR TASK\nTask {b} ", eng.report("ada", a, "QUESTION", "which?"))
+        self.assertIn(f"YOUR TASK\nTask {c} ", self.done("ada", b))              # task a still waits, so eng clears nothing
+
+
 class WaitsForAnswer(Loop):
     def test_the_next_line_is_typed_to_a_member_with_an_open_question_only(self):
         a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
@@ -55,6 +63,20 @@ class WaitsForAnswer(Loop):
         got = self.round()
         self.assertTrue(any("eng types no save" in n[3] for n in got), got)
         self.assertFalse(any(n[0] == "ACT" and "eng save" in n[3] for n in got), got)
+
+
+class WaitsWithSend(SendLoop):
+    """The send command of a member may clear its context first (agy does), so a member that waits never gets it."""
+    def test_nothing_is_sent_to_a_member_with_an_open_question(self):
+        hit = os.path.join(self.dir, "hit")
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[self.script("snd.sh", f"cat >> {hit}; echo started")])
+        a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
+        self.edit(a, only=["ada"]); b = self.add(only=["ada"]); loop.mode("lead", "live")
+        for _ in range(6): self.round(130)
+        self.assertFalse(os.path.exists(hit))
+        self.edit(a, state="DROPPED"); self.round(10); self.round(130)          # the control: it waits no more
+        self.assertEqual(self.read_text(hit).splitlines(), [loop.line("next", "ada")])
+        self.assertEqual(self.task(b)["state"], "READY")
 
 
 class FreeOnce(Loop):
@@ -208,6 +230,18 @@ class OneReport(Loop):
         self.round(); self.assertEqual(len(self.told("GREEN: step one")), 2)
         self.now += 60; self.done("ada", a, "GREEN", "step two")                # another line is another report
         self.round(); self.assertEqual(len(self.told("GREEN: step two")), 1)
+
+
+    def test_the_same_words_after_an_answer_are_told_again(self):
+        for state in ("QUESTION", "RED"):
+            a = self.add(only=["ada"]); self.gets("ada", a); text = f"{state} same words"
+            for _ in range(2):
+                eng.report("ada", a, state, text, self.file); self.round(60)
+                eng.answer("lead", a, "try again"); self.now += 30
+            with eng.data() as db:
+                told = eng.col(db, "SELECT text FROM notice WHERE types IS NULL") + [b["text"] for b in loop.value(db, "batch") or []]
+            self.assertEqual(sum(t.count(text) for t in told), 2, told)
+            self.edit(a, state="DROPPED")
 
 
 class LookLevel(Case):

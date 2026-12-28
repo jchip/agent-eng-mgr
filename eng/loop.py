@@ -185,10 +185,11 @@ def of_reports(db, cfg):
         key = f"report {r['id']}"
         if key in seen:
             continue
-        twins = eng.col(db, "SELECT id FROM report WHERE id < ? AND task = ? AND state = ? AND member = ? AND line = ? "
-                        "AND file = ? AND at >= ?", r["id"], r["task"], r["state"], r["member"], r["line"], r["file"],
-                        r["at"] - SAME_REPORT)
-        if any(f"report {i}" in told for i in twins):       # the same report again: stored, but told once
+        twins = eng.col(db, "SELECT id FROM report AS old WHERE id < ? AND task = ? AND state = ? AND member = ? AND line = ? "
+                        "AND file = ? AND at >= ? AND NOT EXISTS (SELECT 1 FROM log WHERE task = old.task "
+                        "AND act = 'started' AND at > old.at AND at <= ?)", r["id"], r["task"], r["state"], r["member"],
+                        r["line"], r["file"], r["at"] - SAME_REPORT, r["at"])
+        if any(f"report {i}" in told for i in twins):       # the same report again, and no new start between: told once
             continue
         told.add(key)
         helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
@@ -245,14 +246,16 @@ def of_bottleneck(db, cfg, states, now, tell):
 
 def never_type(db, who, state, allow_shell=False, what=None):
     """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
-    does not keep the next line from a member: eng next then gives a second task."""
+    does not keep the next line from a member: eng next then gives a second task. Not with a send command: that
+    may clear the context first."""
+    typed_next = what == NEXT and not eng.team()["members"].get(who, {}).get("send")
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
     waits = db.execute(
         "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
         "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) "
         "AND NOT (? AND state = 'WAITS' AND hold = '') ORDER BY hold = '', id",
-        (who, what == NEXT)).fetchone()
+        (who, typed_next)).fetchone()
     if waits:
         return f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"
     mine = eng.running(db, who)
