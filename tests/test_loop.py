@@ -64,6 +64,19 @@ class Rules(Loop):
         for n in got: self.assertIn(f"task {a} waits for the lead's answer", n[3])
         self.assertNotIn("WOULD", self.log())
 
+    def test_nothing_is_typed_to_a_member_with_a_stop_or_done_report(self):
+        a = self.add(); self.gets("ada", a); self.edit(a, hold="wait for lead"); self.add(); self.set("ada", ago=400)
+        got = self.round(); self.assertEqual([n[0] for n in got], ["LATER"]); self.assertIn(f"task {a} is stopped", got[0][3])
+        self.assertNotIn("WOULD", self.log())
+        b = self.add(only=["ben"]); self.gets("ben", b)
+        with eng.data() as db: eng.store(db, b, "DONE", "ben", "all done", self.file)
+        self.set("ben", ago=400); got = self.round(400)
+        self.assertEqual([n[0] for n in got if n[1] == "ben"], ["LATER", "LATER"], got)
+        self.assertIn(f"task {b} already has a DONE report", str(got))
+        self.assertNotIn("and no report", str(got)); self.assertNotIn("WOULD", self.log())
+        self.edit(b, state="WAITS"); self.edit(b, state="READY"); self.gets("ben", b); self.set("ben", ago=400)
+        got = self.round(400); self.assertIn("ACT", [n[0] for n in got if n[1] == "ben"])
+
     def test_one_odd_member_hides_nobody(self):
         self.add(); real = loop.claude
         with mock.patch("loop.claude", side_effect=KeyError("sessionId")): self.assertEqual(REAL_LOOK({"pane": "%7"}, None)["state"], "unreadable")
@@ -281,7 +294,27 @@ class Sources(Case):
     def test_an_odd_session_file_hides_nobody(self):
         self.session(os.getpid()); self.session(os.getppid(), pane="%8", statusUpdatedAt="x"); self.session(1, pane="%9")
         with open(os.path.join(self.dir, ".claude/sessions/2.json"), "w") as f: f.write("[1]")
+        with open(os.path.join(self.dir, ".claude/sessions/3.json"), "w") as f: json.dump({"pid": 3, "status": "idle"}, f)
+        self.at[3] = ("%10", 1)
+        self.session(4, pane="%11", status=None, statusUpdatedAt=None)
         self.assertEqual(loop.claude("%7", self.seat)["state"], "idle")
+        self.assertEqual(REAL_LOOK({"pane": "%8"}, self.seat)["state"], "unreadable")
+        self.assertEqual(REAL_LOOK({"pane": "%10"}, self.seat)["state"], "gone")
+        self.assertEqual(REAL_LOOK({"pane": "%11"}, self.seat)["state"], "unknown")
+        self.assertEqual(REAL_LOOK({"state": [sys.executable, "-c", "print('idle 1e309 ?')"]}, None)["state"], "unreadable")
+
+    def test_one_odd_session_file_does_not_fail_one_round(self):
+        self.add()
+        self.session(os.getpid(), pane="%1", statusUpdatedAt=int((time.time() - 200) * 1000))
+        self.session(os.getppid(), pane="%2", statusUpdatedAt="not-a-number")
+        self.session(4, pane="%3", status=None, statusUpdatedAt=None)
+        with mock.patch("window.seats", lambda cfg: self.seat):
+            loop.one_round()
+        screen = eng.screen(eng.status())
+        self.assertIn("unknown", screen)
+        with eng.data() as db:
+            got = eng.col(db, "SELECT member || ':' || mark FROM notice")
+        self.assertIn("ada:ACT", got)
 
     def test_a_status_command(self):
         say = lambda s: loop.look({"state": [sys.executable, "-c", f"print({s!r})"], "pane": "%7"}, None)

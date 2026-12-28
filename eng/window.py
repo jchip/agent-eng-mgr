@@ -1,7 +1,7 @@
 """The members' tmux windows: whose window a program runs in, what stands in the input line, and typing one line."""
 import os, re, subprocess, time
 
-RULE, PROMPT = "─", "❯"        # Claude Code draws its input line between two rules, behind this prompt
+RULE, PROMPT = "─" * 10, "❯"        # Claude Code draws its input line between two rules, behind this prompt
 
 
 def tmux(cfg, *words):
@@ -86,7 +86,7 @@ def input_line(cfg, pane):
     screen = tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
     if not where or screen is None or where.split()[1] != "0":
         return None
-    rows = [re.sub(r"\x1b\[2m.*?(\x1b\[0m|$)", "", row) for row in screen.split("\n")]        # dim: only a hint
+    rows = [re.sub(r"\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m.*?(\x1b\[(?:0|22)?m|$)", "", row) for row in screen.split("\n")]        # dim: only a hint
     rows = [re.sub(r"\x1b\[[0-9;]*m", "", row) for row in rows]
     y = int(where.split()[0])
     top = next((n for n in range(min(y, len(rows)) - 1, -1, -1) if rows[n].startswith(RULE)), None)

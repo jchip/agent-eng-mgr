@@ -33,9 +33,12 @@ class One(Case):
 
     def test_marks_nothing_after_a_takeover(self):
         with eng.data() as db: loop.value(db, "waiter", "somebody"); loop.keep(db, [loop.notice("NOW", "k", "ada", None, "x", "lead")], time.time())
-        with eng.data() as db: ids = eng.col(db, "SELECT id FROM notice")
-        loop.told(ids)
+        with eng.data() as db: notices = [dict(r) for r in db.execute("SELECT * FROM notice")]
+        loop.told(notices)
         with eng.data() as db: self.assertEqual(eng.col(db, "SELECT count(*) FROM notice WHERE told IS NULL"), [1])
+        with eng.data() as db: loop.value(db, "waiter", loop.ME)
+        loop.told(notices)
+        with eng.data() as db: self.assertEqual(eng.col(db, "SELECT count(*) FROM notice WHERE told IS NULL"), [0])
 
     def test_a_loop_whose_lock_is_another_file_ends(self):
         for change in ("remove", "move"):

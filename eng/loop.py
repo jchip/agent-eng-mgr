@@ -14,22 +14,31 @@ CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so 
 QUOTA = 5                       # percent
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
+ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
+PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
 def line(what, who):
     """All that is ever typed. A member may know nothing any more, so the command is whole."""
+    if what not in ALLOWED:
+        raise ValueError(f"eng never types: {what}")
     if what == CLEAR:
         return "/clear"
     if what == RENAME:
-        return "/rename " + eng.team()["members"][who]["name"]
+        name = eng.team()["members"][who]["name"]
+        if not PLAIN.fullmatch(name):
+            raise ValueError(f"bad name: {name}")
+        return "/rename " + name
+    if not PLAIN.fullmatch(who):
+        raise ValueError(f"bad member: {who}")
     return "Run: " + eng.command(what, who)
 
 
 # --- the state of a member: {state, since, used, left, wrote, quota}. since is None when the source doesn't know it
 def look(m, seat):
-    if m.get("state"):
-        return asked(m["state"])
     try:
+        if m.get("state"):
+            return asked(m["state"])
         return claude(m["pane"], seat) if m.get("pane") else None
     except Exception:                                   # files of another program, in any shape: it hides nobody else
         return dict(state="unreadable", since=None, used=0)
@@ -54,14 +63,16 @@ def claude(pane, seat):
                 s = json.load(f)
             at, steps = seat(s["pid"])
             if at == pane:
-                found.append((-steps, s.get("statusUpdatedAt", 0), s["sessionId"], s))
+                found.append((-steps, s.get("statusUpdatedAt") or 0, s["sessionId"], s))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     if not found:
         return dict(state="gone", since=None, used=0)
     s = max(found, key=lambda f: f[:3])[3]
     since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
-    out = dict(state=s.get("status", "unknown"), since=since, used=0, session=s["sessionId"], name=s.get("name"))
+    state = s.get("status") if isinstance(s.get("status"), str) and s.get("status") else "unknown"
+    name = s.get("name") if isinstance(s.get("name"), str) else None
+    out = dict(state=state, since=since, used=0, session=s["sessionId"], name=name)
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         out.update(last_step(file), wrote=os.path.getmtime(file))
     return out
@@ -148,6 +159,23 @@ def of_time(db, now, tell):
         tell(mark, f"machine {u['machine']} {t['id']} {t['state']} {until} {mark}", t["member"], t["id"], text)
 
 
+def never_type(db, who, state):
+    """Why nothing may be typed to this member now, or None."""
+    if state == "shell":
+        return "a command of its own still runs"
+    waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
+                       (who,)).fetchone()
+    if waits:
+        return f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"
+    mine = eng.running(db, who)
+    if mine:
+        started = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0]
+        if eng.col(db, "SELECT 1 FROM report WHERE task = ? AND member = ? AND state = 'DONE' AND at >= ?",
+                   mine["id"], who, started):
+            return f"task {mine['id']} already has a DONE report"
+    return None
+
+
 def of_member(db, cfg, who, s, now, tell):
     idle, state, used = now - s["since"], s["state"], s["used"]
     episode = f"{who} {int(s['since'])} {s.get('session', '')}"         # a clear changes only the session
@@ -163,10 +191,7 @@ def of_member(db, cfg, who, s, now, tell):
         tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
     if state == "busy":
         return
-    waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id",
-                       (who,)).fetchone()
-    never = ("a command of its own still runs" if state == "shell" else waits and
-             (f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"))
+    never = never_type(db, who, state)
 
     def types(what, key, task, text):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
@@ -186,7 +211,7 @@ def of_member(db, cfg, who, s, now, tell):
         types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
     shuffled, name = value(db, "shuffled"), cfg["members"][who]["name"]
     if shuffled and "session" in s and s.get("name") != name:
-        types(RENAME, f"rename {int(shuffled * 1000)} {who}", None,
+        types(RENAME, f"rename {int(shuffled * 1000)} {who} {s['session']}", None,
               f"its session is called {s.get('name') or 'nothing'}")
     mine = eng.running(db, who)
     if state == "shell":
@@ -198,7 +223,7 @@ def of_member(db, cfg, who, s, now, tell):
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
         if idle >= REMIND:
             types(NEXT, f"remind {episode} {mine['id']}", mine["id"], f"idle for {mins(idle)} with a task")
-        if idle >= TELL:
+        if idle >= TELL and not never:
             tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
     elif idle >= REMIND:
@@ -302,9 +327,20 @@ def act(db, cfg, seat, s, key):
                      who, what, n["task"], cleared)[0]
     if before and what != RENAME:                       # each apply renames once
         return trouble(f"not typed again, it came at {eng.hm(before)}")
+    if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
+        return trouble("path has unsupported characters")
     again = look(m, seat)
-    if [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")] or again["since"] != s["since"]:
+    if (not again.get("session") or [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")]
+            or again["since"] != s["since"]):
         return []                                       # it does something now
+    if never_type(db, who, again["state"]):
+        return []
+    if what == NEXT and n["task"]:
+        t = db.execute("SELECT state, member FROM task WHERE id = ?", (n["task"],)).fetchone()
+        if n["key"].startswith("remind ") and (not t or t["state"] != "RUNNING" or t["member"] != who):
+            return []
+        if n["key"].startswith("next ") and (not t or t["state"] != "READY" or eng.running(db, who)):
+            return []
     why = window.type_line(cfg, m["pane"], line(what, who))
     if why:
         return trouble(f"can't type: {why}") if now - n["at"] >= TELL else []

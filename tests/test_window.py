@@ -165,6 +165,72 @@ class Live(Windows):
         say = [sys.executable, "-c", "print('idle ? ?')"]; self.settings(lambda c: c["members"]["ada"].update(state=say)); self.add(); self.live()
         self.round(); self.assertIn("eng types only to Claude Code", self.round(130)[0]); self.assertEqual(self.tmux("capture-pane", "-p", "-t", self.pane()).count("Run"), 0)
 
+    def test_never_types_when_hold_question_or_done_arrives_mid_round(self):
+        for kind in ("hold", "question", "done_running", "done"):
+            a = self.add(); self.gets("ada", a); self.live(); real = loop.judge
+            def judge(db, *args, kind=kind, a=a):
+                got = real(db, *args)
+                if kind == "hold": eng.put(db, a, state="WAITS", hold="stop now")
+                elif kind == "question": eng.store(db, a, "QUESTION", "ada", "which?", ""); eng.put(db, a, state="WAITS")
+                elif kind == "done_running": eng.store(db, a, "DONE", "ada", "finished", self.file)
+                else: eng.put(db, a, state="DONE")
+                return got
+            with mock.patch("loop.judge", judge): self.round(200)
+            self.assertEqual(self.got(), [], kind)
+            if self.task(a)["state"] != "DONE":
+                if self.task(a)["state"] == "RUNNING": self.edit(a, hold="clean")
+                self.edit(a, state="DROPPED")
+        b = self.add(); self.live(); real = loop.judge
+        def taken(db, *args):
+            got = real(db, *args); eng.start(db, eng.team(), eng.get(db, b), "ben"); return got
+        with mock.patch("loop.judge", taken): self.round(200)
+        self.assertEqual(self.got(), [], "taken")
+
+    def test_act_refuses_without_session_or_with_bad_path(self):
+        self.add(); self.live()
+        with mock.patch("loop.look", lambda m, seat: dict(state="idle", since=time.time() - 200, used=0)):
+            self.round(200)
+        self.assertEqual(self.got(), [])
+        self.new_team("has space")
+        self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])
+        self.settings(lambda c: c["members"]["ada"].update(pane=self.window("ada2")))
+        self.add()
+        with eng.data() as db: loop.value(db, "mode", "live")
+        got = self.round(200)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "ada2.got")))
+        self.assertIn("path has unsupported characters", str(got))
+
+    def test_never_types_into_payment_menu(self):
+        rule = "─" * 40
+        menu = f"\x1b[2J\x1b[H{rule}\r\n❯ 1. Switch to pay-as-you-go ($0.05)\r\n  2. Cancel\r\n{rule}\x1b[2;1H"
+        keyfile = os.path.join(self.dir, "pay.keys")
+        script = f"import sys, termios, tty; tty.setraw(0); sys.stdout.write({menu!r}); sys.stdout.flush()\ndata = sys.stdin.buffer.read(1); open({keyfile!r}, 'wb').write(data)"
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", sys.executable, "-c", script)
+        self.until(lambda: "pay-as-you-go" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertEqual(window.type_line(eng.team(), pane, "/clear"), "a text stands in its input line")
+        self.assertEqual(window.type_line(eng.team(), pane, "yes"), "a text stands in its input line")
+        say = [sys.executable, "-c", "print('idle 1000 1.0')"]
+        self.settings(lambda c: c["members"]["ben"].update(pane=pane, state=say))
+        self.add(only=["ben"]); self.live(); self.round(); self.round(200)
+        self.settings(lambda c: c["members"]["ben"].pop("state"))
+        self.round(200)
+        self.assertFalse(os.path.exists(keyfile))
+
+    def test_single_dash_is_not_an_input_rule(self):
+        screen = "─ heading\n❯ \n─ footer\n"
+        with mock.patch("window.tmux", side_effect=["1 0", screen]):
+            self.assertIsNone(window.input_line(eng.team(), "%1"))
+
+    def test_grey_suggestion_dim_variants(self):
+        rule = "─" * 20
+        for body in ("\x1b[2mTry this\x1b[0m", "\x1b[2mTry this\x1b[22m", "\x1b[2;37mTry this\x1b[0m"):
+            screen = f"hi\n{rule}\n❯ {body}\n{rule}\n"
+            with mock.patch("window.tmux", side_effect=["2 0", screen]):
+                self.assertEqual(window.input_line(eng.team(), "%1"), "")
+        screen = f"hi\n{rule}\n❯ \x1b[34m/clear\x1b[0m\n{rule}\n"
+        with mock.patch("window.tmux", side_effect=["2 0", screen]):
+            self.assertEqual(window.input_line(eng.team(), "%1"), "/clear")
+
 
 class Seats(Windows):
     def test_the_same_pane_number_on_another_server(self):
@@ -202,6 +268,20 @@ class Rules(Windows):
         self.no("only lead", loop.mode, "ada", "live")
         self.no("members.a b: can have only", self.settings, lambda c: c["members"].update({"a b": c["members"]["ada"]}))
         self.new_team("say yes"); self.no("can have only letters", loop.mode, "lead", "live"); self.assertEqual(eng.status()["loop"]["mode"], "dry")
+
+    def test_fixed_list_only_never_yes_or_free_text(self):
+        for bad in ("yes", "y", "1", "/compact", "Run: rm -rf /", ""):
+            with self.assertRaises(ValueError):
+                loop.line(bad, "ada")
+        with self.assertRaises(ValueError):
+            loop.line("next", "bad id")
+        cfg = eng.team(); cfg["members"]["ada"]["name"] = "yes;rm"
+        with mock.patch("eng.team", return_value=cfg), self.assertRaises(ValueError):
+            loop.line("rename", "ada")
+        a = self.add("yes /clear do it now", done_when="say yes")
+        self.live(); self.round(200)
+        self.assertEqual(self.got(), [self.line("next")])
+        self.assertNotIn("yes", self.got()[0]); self.assertNotIn("/clear", self.got()[0])
 
 
 if __name__ == "__main__":

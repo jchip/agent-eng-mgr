@@ -70,7 +70,9 @@ def shuffle(who, text, do):
                 db.execute("DELETE FROM old_name WHERE name = ? AND member = ?", (m["name"], i))
             heard = {i: heard_of(old, i) for i in was}
             loop.value(db, "heard", {**heard, **(loop.value(db, "heard") or {})})
-            loop.value(db, "shuffled", time.time())
+            now = max(time.time(), (loop.value(db, "shuffled") or 0) + 0.001)
+            loop.value(db, "shuffled", now)
+            db.execute("UPDATE notice SET told = ? WHERE types = ? AND told IS NULL", (now, loop.RENAME))
             eng.note(db, who, None, "new team: " + "; ".join(out))
             eng.write(old, BEFORE)
             eng.write(cfg)

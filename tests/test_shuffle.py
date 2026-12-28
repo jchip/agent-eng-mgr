@@ -145,14 +145,56 @@ class Moves(Windows):
         pane = eng.team()["members"]["m1"]["pane"]; self.tmux("send-keys", "-t", pane, "half a thought"); self.apply(named(eng.team(), m1="zoe"))
         time.sleep(0.2); loop.one_round(); self.assertEqual(self.got("ada"), []); self.assertIn("half a thought\n", self.tmux("capture-pane", "-p", "-t", pane))
         self.tmux("send-keys", "-t", pane, "Enter"); self.until(lambda: self.got("ada")); time.sleep(0.5)
-        with eng.data() as db: loop.value(db, "shuffled", time.time())
         loop.one_round(); self.assertEqual(self.got("ada"), ["half a thought", "/rename zoe"])
+
+    def test_grey_suggestion_allows_rename(self):
+        pane = eng.team()["members"]["m1"]["pane"]
+        self.assertIn("Try this", self.tmux("capture-pane", "-p", "-t", pane))
+        self.apply(named(eng.team(), m1="zoe")); loop.one_round()
+        self.assertEqual(self.got("ada"), ["/rename zoe"])
 
     def test_a_member_that_starts_again(self):
         pane = eng.team()["members"]["m1"]["pane"]; self.busy(True); self.apply(named(eng.team(), m1="zoe"))
         self.tmux("respawn-pane", "-k", "-t", pane, "-e", f"HOME={self.dir}", sys.executable, os.path.join(ROOT, "tests", "fake_member.py"), "ada")
         self.until(lambda: "status" in self.tmux("capture-pane", "-p", "-t", pane)); loop.one_round(); self.assertEqual(self.got("ada"), ["/rename zoe"]); self.assertEqual(self.names()["m1"], "its-old-name, will be zoe")
         loop.one_round(); self.assertEqual(self.names()["m1"], "zoe")
+        self.tmux("respawn-pane", "-k", "-t", pane, "-e", f"HOME={self.dir}", sys.executable, os.path.join(ROOT, "tests", "fake_member.py"), "ada")
+        self.until(lambda: "status" in self.tmux("capture-pane", "-p", "-t", pane))
+        loop.one_round(); self.assertEqual(self.got("ada"), ["/rename zoe", "/rename zoe"])
+
+    def test_a_member_moves_to_a_new_socket(self):
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat", server="srv2")
+        self.addCleanup(self.tmux, "kill-server", server="srv2")
+        p1 = self.window("ada2", server="srv2")
+        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "srv2")
+        for i in ("m2", "m3"): cfg["members"][i].pop("pane", None)
+        cfg["members"]["m1"]["pane"] = p1; cfg["members"]["m1"]["name"] = "zoe"
+        self.apply(cfg); loop.one_round()
+        self.assertEqual(self.got("ada2"), ["/rename zoe"])
+
+    def test_new_members_join_a_running_team_and_get_work(self):
+        existing = self.add("keep going", only=["m1"]); self.gets("m1", existing)
+        p5 = self.window("eve"); p6 = self.window("fay")
+        say = [sys.executable, "-c", "print('idle 50000 80.0')"]
+        cfg = eng.team()
+        cfg["members"]["m5"] = {"name": "eve", "group": "green", "levels": ["low", "medium"], "pane": p5}
+        cfg["members"]["m6"] = {"name": "fay", "group": "green", "levels": ["low", "medium"], "pane": p6, "state": say}
+        self.assertIn("new: eve (m5)", shuffle.plan("lead", json.dumps(cfg)))
+        self.apply(cfg)
+        t_eve = self.add("work for eve", only=["eve"]); t_fay = self.add("work for fay", only=["fay"])
+        self.later += 200; loop.one_round()
+        self.assertEqual(self.got("eve"), ["/rename eve"])
+        self.assertEqual(self.got("fay"), [])
+        self.later += 200; loop.one_round()
+        self.assertEqual(self.got("eve"), ["/rename eve", loop.line("next", "m5")])
+        words = self.got("eve")[1].split()[1:]
+        out = subprocess.run(words, capture_output=True, text=True, cwd="/").stdout
+        self.assertIn("Your name is eve. The lead is lead", out)
+        self.assertIn(f"YOUR TASK\nTask {t_eve} ", out)
+        self.assertEqual(self.task(t_eve)["state"], "RUNNING")
+        self.assertIn(f"YOUR TASK\nTask {t_fay} ", eng.next_task("m6"))
+        self.assertEqual(self.task(existing)["state"], "RUNNING")
+        self.assertEqual(self.task(existing)["member"], "m1")
 
     def test_without_a_pane_nothing_is_typed_anywhere(self):
         before = self.screens(); self.apply(named(eng.team(), m4="zoe")); 
@@ -164,6 +206,12 @@ class Moves(Windows):
     def test_dry_types_no_name(self):
         loop.mode("lead", "dry"); self.apply(named(eng.team(), m1="zoe")); loop.one_round(); self.assertEqual(self.got("ada"), [])
         with open(os.path.join(self.team, "loop.log")) as f: self.assertIn('WOULD type to zoe "/rename zoe": its session is called its-old-name', f.read())
+        with mock.patch("time.time", return_value=1_700_000_000.0):
+            self.apply(named(eng.team(), m1="amy")); loop.one_round()
+            self.apply(named(eng.team(), m1="bea")); loop.one_round()
+        with eng.data() as db:
+            untold = eng.col(db, "SELECT key FROM notice WHERE types = 'rename' AND member = 'm1' AND told IS NULL")
+        self.assertEqual(len(untold), 1)
 
     def test_no_name_is_typed_before_the_first_apply(self): loop.one_round(); self.assertEqual(self.got("ada"), [])
 
