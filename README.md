@@ -20,8 +20,9 @@ eng add "Repair the parser" --kind code --needs-look --from lead
 eng next --from ada                           # starts the task
 eng report 1 QUESTION "Keep the old format?" --from ada
 eng answer 1 "Yes, for one release" --from lead
+eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
 eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada
-eng wait --from lead                          # ends when the lead is needed
+eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
 ```
 `eng --help` lists all commands. `--from` is only needed when the tmux pane isn't in `team.json`.
 

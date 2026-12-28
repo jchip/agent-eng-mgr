@@ -27,12 +27,14 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
+| `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |
 | `machines_db` | no | A database that several teams share for `take` and `free`, seen from the team's folder. All of them must use the same machine names. Each team's own limits count the machines of all |
+| `queues` | no | Optional list of path patterns for `lockf` lock files. The loop watches for processes waiting on them without a child |
 
-New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `machines_db` can't change while a machine is in use.
+New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `eng team apply` may drop a member named only in `--never` of open tasks (the name is removed there). `machines_db` can't change while a machine is in use.
 The loop takes new settings at its next round.
 
 The file for `eng team plan` and `eng team apply` is a whole `team.json`: take `eng config`, change it, keep the ids. It can have one more field, `hands`: `{"m3": "m1"}` gives the open tasks of m3, which leaves, to m1.
