@@ -251,6 +251,14 @@ class Repairs(Case):
         with open(os.path.join(self.team, "eng.db"), "w") as f: f.write("no database at all" * 99)
         self.assertIn("database", run("status"))
 
+    def test_an_older_database_is_brought_up_and_keeps_its_tasks(self):
+        a = self.add("old work"); self.gets("ada", a)
+        db = sqlite3.connect(os.path.join(self.team, "eng.db")); tables = "SELECT name, sql FROM sqlite_master ORDER BY name"
+        new = db.execute(tables).fetchall(); db.execute("DROP TABLE message"); db.execute("PRAGMA user_version = 1"); db.commit(); db.close()
+        self.assertIn("old work", eng.next_task("ada")); self.edit(a, state="DROPPED"); self.assertIn("was dropped", eng.next_task("ada"))
+        db = sqlite3.connect(os.path.join(self.team, "eng.db")); self.addCleanup(db.close)
+        self.assertEqual((db.execute(tables).fetchall(), db.execute("PRAGMA user_version").fetchone()[0]), (new, eng.VERSION))
+
     def test_a_locked_database(self):
         self.add(); other = sqlite3.connect(os.path.join(self.team, "eng.db")); self.addCleanup(other.close); other.execute("BEGIN IMMEDIATE")
         with mock.patch("eng.PATIENCE", 0.1), self.assertRaises(SystemExit) as e: eng.main(["status"])

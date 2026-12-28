@@ -31,7 +31,7 @@ To give it to another: --only.
 import argparse, json, os, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
-VERSION = 2             # of the tables. Change it with them
+VERSION = 2             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
 CREATE TABLE task (
@@ -59,6 +59,9 @@ CREATE TABLE notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL N
   mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
   member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL);
 """
+UPGRADE = {             # from this version to the next one
+    1: ["CREATE TABLE message (id INTEGER PRIMARY KEY, member TEXT NOT NULL, text TEXT NOT NULL)"],
+}
 MACHINE_USE = """(
   machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
 LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"),
@@ -271,7 +274,13 @@ def data():
             for one in SCHEMA.split(";")[:-1]:
                 db.execute(one)
             db.execute(f"PRAGMA main.user_version = {VERSION}")
-        elif version != VERSION:
+            version = VERSION
+        while version in UPGRADE:
+            for one in UPGRADE[version]:
+                db.execute(one)
+            version += 1
+            db.execute(f"PRAGMA main.user_version = {version}")
+        if version != VERSION:
             raise No(f"{d}/eng.db has version {version}, this eng needs {VERSION}")
         tidy(db, d)
         yield db
