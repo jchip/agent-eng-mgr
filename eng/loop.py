@@ -180,6 +180,12 @@ def never_type(db, who, state):
     return None
 
 
+def may_clear(saved, s, now):
+    """True only when this session saved a handoff, nobody asked it anything since, and it went idle soon after."""
+    return bool(saved and (not saved.get("session") or saved["session"] == s.get("session"))
+                and saved["at"] > s.get("asked", now) and s["since"] <= saved["at"] + SETTLE)
+
+
 def of_member(db, cfg, who, s, now, tell):
     idle, state, used = now - s["since"], s["state"], s["used"]
     episode = f"{who} {int(s['since'])} {s.get('session', '')}"         # a clear changes only the session
@@ -207,7 +213,7 @@ def of_member(db, cfg, who, s, now, tell):
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {never}")
     limit, ends = cfg["members"][who].get("context"), s.get("cache_ends", 0) - now
     saved = (value(db, "saved") or {}).get(who)
-    if saved and saved["at"] > s.get("asked", now) and s["since"] <= saved["at"] + SETTLE:
+    if may_clear(saved, s, now):
         types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
     elif used >= WORTH and 0 < ends <= CACHE_ENDS:
         types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
@@ -355,15 +361,18 @@ def act(db, cfg, seat, s, key):
     srv, want = window.server(cfg), value(db, "tmux")
     if not srv or srv != want:
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
-    again = look(m, seat)
+    again = look(m, window.seats(cfg))
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")]
             or again["since"] != s["since"]):
         return []                                       # it does something now
-    others = {o["name"] for i, o in cfg["members"].items() if i != who} | {i for i in cfg["members"] if i != who}
+    others = ({o["name"] for i, o in cfg["members"].items() if i != who}
+              | {i for i in cfg["members"] if i != who} | set(cfg["meta"].get("lead", [])))
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
     if never_type(db, who, again["state"]):
+        return []
+    if what == CLEAR and not may_clear((value(db, "saved") or {}).get(who), again, now):
         return []
     if what == NEXT and n["task"]:
         t = db.execute("SELECT state, member FROM task WHERE id = ?", (n["task"],)).fetchone()
@@ -405,9 +414,12 @@ def save(who, file):
     _, file = eng.checked("-", file)
     if time.time() - os.path.getmtime(file) > LATER:
         raise eng.No(f"this file is older than {mins(LATER)}. Write down where you are now")
+    m = cfg["members"][who]
+    cur = claude(m["pane"], window.seats(cfg)) if m.get("pane") and not m.get("state") else {}
+    entry = dict(at=time.time(), file=file, **({"session": cur["session"]} if cur.get("session") else {}))
     with eng.data() as db:
         mine = eng.running(db, who)
-        value(db, "saved", {**(value(db, "saved") or {}), who: dict(at=time.time(), file=file)})
+        value(db, "saved", {**(value(db, "saved") or {}), who: entry})
         eng.note(db, who, mine and mine["id"], f"saved: {file}")
     return "saved. End your turn now. If anybody asks you something before the clear, save again"
 

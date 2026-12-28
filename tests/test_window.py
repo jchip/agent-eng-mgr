@@ -388,6 +388,45 @@ class Live(Windows):
         self.assertEqual(self.got(), [])
         self.assertIn("ben's session", got[0])
 
+    def test_lead_named_session_in_pane_is_refused(self):
+        self.add(only=["ada"]); self.live()
+        p, s = self.sess()
+        s["name"] = "lead"
+        with open(p, "w") as h: json.dump(s, h)
+        got = self.round(200)
+        self.assertEqual(self.got(), [])
+        self.assertIn("lead's session", got[0])
+
+    def test_saved_handoff_never_clears_a_different_resumed_session(self):
+        self.live()
+        self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got()
+        time.sleep(1.1); loop.save("ada", self.file)
+        # Before eng clears S1, an older session S0 (asked earlier) is resumed in the pane.
+        p, s = self.sess()
+        old_id = "resumed-session-0"
+        iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600))
+        with open(os.path.join(self.dir, f".claude/projects/x/{old_id}.jsonl"), "w") as f:
+            f.write(json.dumps(dict(type="user", timestamp=iso, message=dict(content="old task"))) + "\n")
+            f.write(json.dumps(dict(type="assistant", timestamp=iso, message=dict(content=[], usage=dict(input_tokens=5)))) + "\n")
+        s["sessionId"] = old_id; s["statusUpdatedAt"] = int(time.time() * 1000)
+        with open(p, "w") as h: json.dump(s, h)
+        self.round(10); time.sleep(0.3)
+        self.assertEqual(self.got(), ["work"])
+
+    def test_clear_rechecks_saved_and_asked_in_act(self):
+        self.live()
+        self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got()
+        time.sleep(1.1); loop.save("ada", self.file)
+        real = loop.judge
+        def judge_then_drop_saved(db, *args):
+            out = real(db, *args)
+            loop.value(db, "saved", {})
+            return out
+        with mock.patch("loop.judge", judge_then_drop_saved):
+            self.round(5)
+        time.sleep(0.3)
+        self.assertEqual(self.got(), ["work"])
+
 
 class Seats(Windows):
     def test_the_same_pane_number_on_another_server(self):
