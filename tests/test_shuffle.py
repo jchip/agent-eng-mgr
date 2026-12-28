@@ -74,6 +74,25 @@ class Team(Case):
         t = self.task(b); self.assertEqual((t["state"], t["note"], t["member"]), ("READY", "cleo left.", None))
         self.no("m3 is not a member", self.eng, "next", "--from", "cleo"); self.assertEqual(self.task(c)["state"], "READY")
 
+    def test_who_leaves_only_in_never_is_dropped_and_taken_out(self):
+        a = self.add(never=["cleo"])
+        b = self.add(); self.eng("next", "--from", "cleo")
+        eng.free_task("m3", b, "cannot do")
+        new = self.cfg(); del new["members"]["m3"]
+        plan_out = shuffle.plan("lead", json.dumps(new))
+        self.assertIn("PLAN, nothing was changed", plan_out)
+        with eng.data() as db:
+            self.assertIn("m3", eng.names(db, a, "never"))                      # plan changed nothing
+        out = self.apply(new)
+        self.assertIn("DONE.", out)
+        self.assertNotIn("m3", self.cfg()["members"])
+        with eng.data() as db:
+            self.assertNotIn("m3", eng.names(db, a, "never"))
+            self.assertNotIn("m3", eng.names(db, b, "never"))
+        # A member named in --only is still refused without hands
+        c = self.add(only=["ben"]); new2 = self.cfg(); del new2["members"]["m2"]
+        self.no(f"members.m2: can't go, task {c} names it", self.apply, new2)
+
     def test_who_leaves_hands_its_tasks_on(self):
         a = self.add(only=["cleo"]); self.eng("next", "--from", "cleo"); hard = self.add(level="high", kind="design"); cfg = self.cfg(); del cfg["members"]["m3"]; cfg["hands"] = {"m3": "m2"}
         with eng.data() as db: eng.put(db, hard, member="m3", state="READY")

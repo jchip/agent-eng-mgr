@@ -102,6 +102,11 @@ def leaves(db, cfg, i, name, to, wrong):
     if to:
         db.execute("INSERT OR IGNORE INTO task_who SELECT task, ?, what FROM task_who WHERE who = ?", (to, i))
         db.execute("DELETE FROM task_who WHERE who = ?", (i,))
+    else:
+        nevers = eng.col(db, f"SELECT task FROM task_who JOIN task ON task = id WHERE who = ? AND what = 'never' AND {eng.OPEN} ORDER BY task", i)
+        if nevers:
+            db.execute(f"DELETE FROM task_who WHERE who = ? AND what = 'never' AND task IN (SELECT id FROM task WHERE {eng.OPEN})", (i,))
+            out.append(f"{name} taken out of --never on task {', '.join(map(str, nevers))}")
     for t in db.execute(f"SELECT * FROM task WHERE member = ? AND {eng.OPEN} ORDER BY id", (i,)).fetchall():
         if eng.held(db, t["id"]):
             wrong.append(f"task {t['id']} of {name} holds {', '.join(eng.held(db, t['id']))}: first eng free --force")
