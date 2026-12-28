@@ -76,6 +76,7 @@ class Rules(Loop):
             self.one(self.round(20), "NOW", "ada", None, state); self.assertEqual(self.round(600), [])
 
     def test_stuck(self):
+        self.set("ada", "shell", 9999, wrote=self.now - 9999); self.assertEqual(self.round(), [])
         self.set("ada", "busy", 9999, wrote=self.now - 1490); self.assertEqual(self.round(), [])
         self.one(self.round(20), "NOW", "ada", None, "nothing written for 25 min"); self.assertEqual(self.round(60), [])
 
@@ -114,6 +115,11 @@ class Rules(Loop):
         cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); self.add()
         self.assertIn("its limit is 150k", self.round(70)[0][3])                                    # the settings count at the next round
 
+    def test_a_machine_of_another_team(self):
+        self.new_team("a", machines_db="../s.db"); a = self.add(machines=["bench"], minutes=10); self.gets("ada", a)
+        self.new_team("b", machines_db="../s.db"); self.add(hold="x")                  # it has the same number
+        self.assertEqual(self.round(700), [])
+
     def test_quota(self):
         self.set("ada", "busy", quota=5.0); self.assertEqual(self.round(), [])
         self.set("ada", "busy", quota=4.0); self.one(self.round(), "LATER", "ada", None, "4 % of its quota"); self.assertEqual(self.round(1), [])
@@ -130,6 +136,7 @@ class Rules(Loop):
     def test_off(self):
         self.no("only lead", loop.mode, "ada", "off")
         self.set("ada", ago=999); loop.mode("lead", "off"); self.assertEqual(self.round(), [])
+        self.assertEqual(eng.status()["loop"]["beat"], self.now)                        # off is not dead
         self.assertIn("loop off", eng.screen(eng.status())); loop.mode("lead", "dry"); self.assertEqual(len(self.round()), 1)
 
 
@@ -158,7 +165,8 @@ class Wait(Loop):
 
     def test_a_dead_loop(self):
         self.beats = False
-        self.assertIn("the loop doesn't run", loop.wait("lead")[0]["text"]); self.assertLessEqual(self.slept, 190)
+        self.assertIn("the loop doesn't run", loop.wait("lead")[0]["text"]); self.assertTrue(30 <= self.slept <= 190)
+        self.now += 9999; self.slept = 0; loop.wait("lead"); self.assertGreaterEqual(self.slept, 30)     # it may just be starting
 
     def test_only_the_lead(self): self.no("only lead", loop.wait, "ada")
 
@@ -182,7 +190,7 @@ class Sources(Case):
     def test_claude(self):
         gone = subprocess.Popen(["true"]); gone.wait()
         self.session(gone.pid, statusUpdatedAt=9000); self.assertEqual(loop.claude("%7")["state"], "gone")
-        self.session(os.getpid()); self.session(os.getppid(), pane="%77", status="busy")
+        self.session(os.getpid()); self.session(os.getppid(), pane="%17", status="busy", statusUpdatedAt=9000)
         self.assertEqual({k: loop.claude("%7")[k] for k in ("state", "since", "used")}, dict(state="idle", since=5, used=0))
         step = lambda used, **k: json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00.000Z", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": used, "cache_creation": {}}}, **k})
         with open(os.path.join(self.dir, f".claude/projects/x/s{os.getpid()}.jsonl"), "w") as f:

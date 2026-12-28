@@ -26,6 +26,11 @@ class Repairs(Case):
         self.gets("ben", look)                                      # the same reviewer looks again, no second look task
         self.done("ben", look); self.gets("dora", join)
 
+    def test_work_opened_again_is_looked_at_again(self):
+        a = self.add(needs_look=True, only=["ada"]); self.gets("ada", a); self.done("ada", a); self.gets("ben", a + 1); self.done("ben", a + 1)
+        self.edit(a, state="READY"); self.gets("ada", a); self.done("ada", a)
+        self.assertEqual((self.task(a + 1)["state"], self.task(a + 1)["member"]), ("READY", "ben"))
+
     def test_a_red_look_waits_for_a_busy_writer(self):
         a = self.add(needs_look=True, priority=1, only=["ada"], look_by=["ben"]); b = self.add(only=["ada"])
         self.gets("ada", a); self.assertIn(f"Task {b} ", self.done("ada", a))
@@ -81,6 +86,12 @@ class Repairs(Case):
         a = self.add(); self.gets("ada", a); self.edit(a, hold="x"); self.edit(a, only=["ben"], state="READY")
         self.refused("ada", a, "somebody else"); self.gets("ben", a)
 
+    def test_a_stop_without_other_work(self):
+        a = self.add(); self.gets("ada", a); self.edit(a, hold="wait"); self.assertRegex(eng.next_task("ada"), "STOPPED(.*\n)NO TASK FITS")
+        eng.report("ada", a, "QUESTION", "why?"); self.assertEqual(self.task(a)["hold"], "wait")       # it stays stopped
+        self.no("nobody waits", eng.answer, "lead", a, "so"); self.edit(a, state="READY")
+        self.no("was not started", self.done, "ada", a)
+
     def test_no_hold_on_an_ended_task(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a)
         self.no("DONE", self.edit, a, hold="x")
@@ -102,6 +113,20 @@ class Repairs(Case):
         a = self.new_team("a"); n = self.add(machines=["bench"]); self.gets("ada", n)
         os.rename(a, a + "2"); os.environ["ENG_DIR"] = a + "2"
         self.assertEqual(self.used(), {"bench": n}); self.done("ada", n); self.assertEqual(self.used(), {})
+
+    def test_a_copied_folder_leaves_the_machines_alone(self):
+        a = self.new_team("a", machines_db="../s.db"); n = self.add(machines=["bench"]); self.gets("ada", n)
+        shutil.copytree(a, a + "2"); os.environ["ENG_DIR"] = a + "2"; self.refused("ben", self.add(machines=["bench"]), "bench belongs to")
+        os.environ["ENG_DIR"] = a; self.assertEqual(eng.status()["machines"]["bench"]["task"], n)
+
+    def test_machines_of_a_task_that_does_not_run(self):
+        a = self.add(); self.edit(a, machines=["bench"]); self.assertEqual(self.used(), {})
+        self.gets("ada", a); self.edit(a, hold="x")
+        self.no("still holds bench", self.edit, a, state="READY", only=["ben"])                        # ada's things may still run there
+
+    def test_a_machine_taken_by_hand_stays_in_the_settings(self):
+        a = self.add(); self.gets("ada", a); eng.take("ada", "bench", a, "23:45")
+        self.no("machines.bench: can't go, it is in use", self.settings, lambda c: c["machines"].pop("bench"))
 
     def test_machines_of_a_running_task(self):
         a = self.add(machines=["vm-1"]); self.gets("ada", a); b = self.add(machines=["bench"]); self.gets("ben", b)
@@ -166,6 +191,7 @@ class Repairs(Case):
         self.settings(lambda c: c["meta"].update(lead_panes={"lead": "%9"}))
         with mock.patch.dict(os.environ, TMUX_PANE="%9"): self.assertEqual(eng.me(None), "lead")
         self.no("meta.lead_panes.ada", self.settings, lambda c: c["meta"].update(lead_panes={"ada": "%8"}))
+        self.no(r"members.ada.state\[1\]", self.settings, lambda c: c["members"]["ada"].update(state=["x", 3]))
         self.no("members.ada.pane", self.settings, lambda c: c["members"]["ada"].update(pane="%9"))
 
     def test_show_has_every_flag(self):
