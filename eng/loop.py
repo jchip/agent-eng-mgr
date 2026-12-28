@@ -327,10 +327,11 @@ def of_member(db, cfg, who, s, now, tell):
         return
     if mine:
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
-        if idle >= REMIND and not m.get("send"):
-            types(NEXT, f"remind {episode} {mine['id']}", mine["id"], f"idle for {mins(idle)} with a task")
+        handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0])
+        if idle >= REMIND and not m.get("send"):        # a new handout (also an answer) is a new line
+            types(NEXT, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
         if idle >= TELL and not never:
-            tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
+            tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
     elif idle >= REMIND:
         t, _ = eng.pick(db, cfg, who)

@@ -107,6 +107,35 @@ class FreeOnce(Loop):
         self.assertIn(f"unblock task {a}", " ".join(got))
 
 
+class AnswerTyped(Loop):
+    """Finding 15: an answer to a RED or a QUESTION is a new handout for an idle member."""
+    def go(self, state):
+        a = self.add(only=["ada"]); self.gets("ada", a); self.set("ada", "idle", 3600)
+        self.one(self.round(130), "ACT", "ada", a, "Run: eng next")                # the first handout
+        eng.report("ada", a, state, "it is wrong", self.file if state == "RED" else "")
+        self.round(60)                                                          # the lead hears of it
+        eng.answer("lead", a, "try C")
+        self.assertEqual(self.task(a)["state"], "RUNNING")
+        return a
+
+    def test_an_answer_to_a_red_is_typed_once_to_the_idle_member(self):
+        a = self.go("RED")
+        self.one(self.round(130), "ACT", "ada", a, "Run: eng next")
+        self.assertEqual(self.round(60), [])                                    # once, not twice
+        self.assertEqual(self.log().count(f"WOULD type to ada task {a}"), 2)
+
+    def test_an_answer_to_a_question_is_typed_once_to_the_idle_member(self):
+        a = self.go("QUESTION")
+        self.one(self.round(130), "ACT", "ada", a, "Run: eng next")
+        self.assertEqual(self.round(60), [])
+
+    def test_idle_with_a_task_is_told_only_when_the_line_did_not_help(self):
+        a = self.go("RED")
+        self.round(130)
+        got = self.round(loop.TELL)
+        self.one(got, "NOW", None, None, f"ada task {a}: idle for")
+
+
 class Bottleneck(Loop):
     def setup_team(self, priority=1):
         """ada and dora (the only members of level high) are busy. ben and cleo are free."""
