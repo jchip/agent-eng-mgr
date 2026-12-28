@@ -105,7 +105,8 @@ class Repairs(Case):
         self.done("ada", a); self.assertEqual(self.task(a)["state"], "DONE")
 
     def test_the_member_hears_that_its_task_is_dropped(self):
-        a, b = self.add(), self.add(); self.gets("ada", a); self.edit(a, state="DROPPED")
+        a, b = self.add(), self.add(only=["ada"]); self.edit(b, hold="later"); self.gets("ada", a); self.edit(a, state="DROPPED"); self.edit(b, state="READY")
+        self.assertNotIn("STOPPED", eng.next_task("ben"))
         self.assertRegex(eng.next_task("ada"), rf"STOPPED: task {a} was dropped(.*\n)+Task {b} ")
         self.assertNotIn("STOPPED", eng.next_task("ada"))                       # once is enough
 

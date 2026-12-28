@@ -171,6 +171,9 @@ class Wait(Loop):
         self.beat = later; new = loop.wait("lead")
         self.assertEqual([n["text"] for n in new], [f"GREEN: part two ({self.file})"]); self.assertAlmostEqual(self.slept, 1800, delta=10)
 
+    def test_the_end_of_the_wait(self):
+        self.assertIn("nothing in 1 hours", loop.wait("lead", hours=1)[0]["text"]); self.assertAlmostEqual(self.slept, 3600, delta=10)
+
     def test_an_act_wakes_nobody(self):
         self.add(); self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", 1, "fits")
         self.assertIn("nothing in", loop.wait("lead", hours=1)[0]["text"])
