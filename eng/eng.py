@@ -184,7 +184,7 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "context": int, "window": int, "waits_ok": bool}
+    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
             if not plain.fullmatch(text):

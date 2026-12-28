@@ -107,7 +107,7 @@ class Checkin(Loop):
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
         self.assertIn("cleo", got[0][3])
-        self.assertIn(f"unblock task {a}", got[0][3])
+        self.assertNotIn("unblock", got[0][3])                                  # a runs: nobody can speed it up
 
     def test_out_member_is_left_alone(self):
         cfg = eng.team(); cfg["members"]["cleo"]["out"] = "away"; eng.config("lead", json.dumps(cfg))
@@ -115,24 +115,21 @@ class Checkin(Loop):
         self.set("cleo", "idle", loop.FREE_WAIT + 600)
         self.assertEqual(self.round(), [])
 
-    def test_nothing_changed_skips_until_doubled_or_changed(self):
-        self.add(level="high", only=["ada"])
+    def test_a_free_member_is_told_once_until_another_is_free(self):
+        self.add(level="high", only=["ada"], priority=3)
         self.advance_past_lead_quiet()
         self.set("cleo", "idle", loop.FREE_WAIT)
         got = self.round()
         self.assertEqual(len(got), 1, got)
-        # Same state 5 min later: nothing changed -> skip
+        # Same state 5 min later and 10 min later: told already -> skip. It is no longer told when its wait doubles.
         self.assertEqual(self.round(300), [])
-        self.assertIn("nothing changed", self.log())
-        # Wait became twice as long (20 min >= 2 * 10 min) -> notify again
-        got = self.round(300)
-        self.assertEqual(len(got), 1, got)
-        self.assertIn("cleo", got[0][3])
-        # Another member becomes free -> changed -> notify
+        self.assertIn("was told less than", self.log())
+        self.assertEqual(self.round(600), [])
+        # Another member becomes free -> notify, with that member only
         self.set("dora", "idle", loop.FREE_WAIT)
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
-        self.assertIn("dora", got[0][3])
+        self.assertIn("dora", got[0][3]); self.assertNotIn("cleo", got[0][3])
 
     def test_p1_waiting_result_flushes_at_10_min(self):
         a = self.add(priority=2); b = self.add(priority=1, after=[a], only=["ben"])

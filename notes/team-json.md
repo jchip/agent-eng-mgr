@@ -28,6 +28,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
+| `members.<id>.free_ok` | no | true: being free is expected (a narrow range of levels or tasks). It shows in `eng status`, and the lead is never told |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |

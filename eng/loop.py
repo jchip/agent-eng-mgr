@@ -11,6 +11,7 @@ SETTLE = 300                    # after eng save, the turn must end within so lo
 STUCK = 1500                    # busy, but nothing written for so long
 LATER = 1800                    # what can wait is told after so long (oldest batch item)
 FREE_WAIT = 600                 # a free member waited so long and only the lead can give it work
+FREE_AGAIN = 3600               # a free member that was told to the lead is told again after so long
 P1_WAIT = 600                   # a finished result that a priority 1 task waits for is so old
 UNBLOCK_SOON = 900              # a task or look becomes free for a member within so long
 SOON = 180                      # another running task is due within so long: wait for it once
@@ -503,7 +504,7 @@ def free_members_info(db, cfg, states, now):
     free, skipped = [], []
     for who, s in states.items():
         m = cfg["members"][who]
-        if m.get("out") or s["state"] not in ("idle", "shell") or eng.running(db, who):
+        if m.get("out") or m.get("free_ok") or s["state"] not in ("idle", "shell") or eng.running(db, who):
             continue
         t, why = eng.pick(db, cfg, who)
         allow_shell = s["state"] == "shell" and not m.get("state") and now - s["since"] >= TELL
@@ -584,7 +585,7 @@ def unblock_hint(db, cfg, free_list):
                           WHERE {eng.OPEN} GROUP BY after ORDER BY c DESC, after""").fetchall()
     for r in rows:
         t = eng.get(db, r["after"])
-        if t["state"] not in ("DONE", "DROPPED"):
+        if t["state"] in ("WAITS", "RED"):                  # only a task that waits for the lead: a running one can't be sped up
             return f"unblock task {t['id']} ({r['c']} wait)"
     if free_list:
         levels = cfg["levels"]
@@ -644,26 +645,26 @@ def decide_notify(db, cfg, states, now):
             if p1:
                 p1_waits.append((b, p1, now - b["at"]))
     last = value(db, "checkin_last") or {}
+    free_told = {w: at for w, at in (value(db, "free_told") or {}).items() if w in {f["who"] for f in free_list}}
+    fresh = [f for f in free_list if now - free_told.get(f["who"], -FREE_AGAIN) >= FREE_AGAIN]
     cur_free = {f["who"]: f["idle"] for f in free_list}
     cur_ready = eng.col(db, "SELECT id FROM task WHERE state = 'READY' ORDER BY id")
     cur_done = eng.col(db, "SELECT id FROM task WHERE state = 'DONE' ORDER BY id")
     snapshot = dict(at=now, free=cur_free, ready=cur_ready, done=cur_done)
-    prev_free = last.get("free", {})
-    changed = (not last or set(cur_free) != set(prev_free) or cur_ready != last.get("ready")
-               or cur_done != last.get("done")
-               or any(idle >= 2 * max(prev_free.get(w, 0), FREE_WAIT) for w, idle in cur_free.items()))
+    if free_told != (value(db, "free_told") or {}):
+        value(db, "free_told", free_told)                   # a member that was not free for a round is new again
     ages = [now - b["at"] for b in batch] + [f["idle"] for f in free_list]
     oldest = max(ages) if ages else 0
     count = len(batch) + len(free_list) + (1 if thin else 0)
     base = dict(notify=False, reason=None, skip_reason=None, wait_key=None, urgent=urgent,
-                collected=collected, free=free_list, thin=thin, oldest=oldest, count=count, snapshot=snapshot)
+                collected=collected, free=[f for f in fresh if f["idle"] >= FREE_WAIT], told=free_told, thin=thin, oldest=oldest, count=count, snapshot=snapshot)
     if urgent:
         return {**base, "notify": True, "reason": urgent[0]["text"]}
-    long_free = [f for f in free_list if f["idle"] >= FREE_WAIT]
+    long_free = [f for f in fresh if f["idle"] >= FREE_WAIT]
     old_p1 = [x for x in p1_waits if x[2] >= P1_WAIT]
     oldest_collected = max((now - b["at"] for b in collected), default=0)
     trigger = None
-    if long_free and changed:
+    if long_free:
         trigger = f"free member ({', '.join(eng.called(cfg, f['who']) for f in long_free)})"
     elif old_p1:
         trigger = f"priority 1 task {old_p1[0][1][0]} waits for result ({mins(old_p1[0][2])})"
@@ -672,8 +673,8 @@ def decide_notify(db, cfg, states, now):
     if not trigger:
         if free_skipped:
             skip = f"{eng.called(cfg, free_skipped[0][0])} has {free_skipped[0][1]}"
-        elif long_free and not changed:
-            skip = "nothing changed since last check-in"
+        elif free_list and not fresh:
+            skip = f"free member {eng.called(cfg, free_list[0]['who'])} was told less than {mins(FREE_AGAIN)} ago"
         elif free_list:
             skip = f"free member {eng.called(cfg, free_list[0]['who'])} under {mins(FREE_WAIT)}"
         elif collected:
@@ -709,7 +710,7 @@ def format_checkin(db, cfg, d, now):
     hint = unblock_hint(db, cfg, d["free"])
     if hint and d["free"]:
         give.append(hint)
-    if d["thin"]:
+    if d["thin"] and d["free"]:
         give.append(f"thin list: {d['thin'][0]} READY for {d['thin'][1]} free")
     know = [item_line(b) for b in d["collected"] if not b["text"].startswith("RED:")]
     since = (value(db, "checkin_last") or {}).get("at", 0)
@@ -745,6 +746,7 @@ def checkin(db, cfg, states, now):
     seq = (value(db, "checkin_seq") or 0) + 1
     value(db, "checkin_seq", seq)
     value(db, "batch", [])
+    value(db, "free_told", {**d["told"], **{f["who"]: now for f in d["free"]}})
     value(db, "checkin_skip", "")
     value(db, "checkin_last", d["snapshot"])
     log(now, f"BATCH {d['count']} items, oldest {mins(d['oldest'])}, reason: {d['reason']}")

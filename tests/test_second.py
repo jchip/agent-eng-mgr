@@ -57,6 +57,56 @@ class WaitsForAnswer(Loop):
         self.assertFalse(any(n[0] == "ACT" and "eng save" in n[3] for n in got), got)
 
 
+class FreeOnce(Loop):
+    """Finding 14: a free member is told once, then again after 60 minutes or when another one is free."""
+    def setUp(self):
+        super().setUp()
+        self.add(level="high", only=["ada"], priority=3)                        # nothing for the members below
+        self.now += loop.LEAD_QUIET + 10
+
+    def texts(self, found): return [n[3] for n in found if n[0] == "NOW"]
+
+    def test_the_same_free_member_is_told_once_and_again_after_60_minutes(self):
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        first = self.texts(self.round()); self.assertEqual(len(first), 1, first); self.assertIn("cleo", first[0])
+        told = []
+        for _ in range(11):                                                     # 55 minutes
+            told += self.texts(self.round(300))
+        self.assertEqual(told, [])
+        again = self.texts(self.round(600)); self.assertEqual(len(again), 1, again); self.assertIn("cleo", again[0])
+
+    def test_a_new_free_member_is_told_alone(self):
+        self.set("cleo", "idle", loop.FREE_WAIT + 60); self.round()
+        self.set("dora", "idle", loop.FREE_WAIT + 10)
+        got = self.texts(self.round(300)); self.assertEqual(len(got), 1, got)
+        self.assertIn("dora", got[0]); self.assertNotIn("cleo", got[0])
+
+    def test_a_member_that_is_free_on_purpose_is_never_told(self):
+        cfg = eng.team(); cfg["members"]["cleo"]["free_ok"] = True; eng.config("lead", json.dumps(cfg))
+        self.set("cleo", "idle", loop.FREE_WAIT + 600)
+        self.assertEqual(self.round(), []); self.assertEqual(self.round(3600), [])
+        self.assertRegex(eng.status()["plain"]["cleo"], r"^free since")
+        cfg["members"]["cleo"]["free_ok"] = "yes"
+        self.no("free_ok", eng.config, "lead", json.dumps(cfg))
+
+    def test_a_free_member_is_told_again_when_it_was_busy_between(self):
+        self.set("cleo", "idle", loop.FREE_WAIT + 60); self.round()
+        self.set("cleo", "busy", 0, wrote=self.now); self.round(60)
+        self.set("cleo", "idle", loop.FREE_WAIT + 5); got = self.texts(self.round(loop.FREE_WAIT + 60))
+        self.assertEqual(len(got), 1, got)
+
+    def test_unblock_names_only_a_task_that_waits_for_the_lead(self):
+        a = self.add(only=["ben"], level="medium"); self.gets("ben", a)
+        self.add(level="low", after=[a]); self.now += loop.LEAD_QUIET + 10
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        got = self.texts(self.round()); self.assertEqual(len(got), 1, got)
+        self.assertNotIn("unblock", got[0])                                     # a RUNS: nobody can speed it up
+        eng.report("ben", a, "QUESTION", "which?")
+        self.set("cleo", "idle", loop.FREE_WAIT + 4000)
+        got = self.texts(self.round(3700)); self.assertTrue(got, got)
+        self.assertIn(f"unblock task {a}", " ".join(got))
+
+
 class Bottleneck(Loop):
     def setup_team(self, priority=1):
         """ada and dora (the only members of level high) are busy. ben and cleo are free."""
