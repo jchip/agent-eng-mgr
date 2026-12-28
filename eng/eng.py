@@ -9,10 +9,13 @@
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--after N,N] [--machines M,M]
           [--only WHO,WHO] [--never WHO,WHO] [--look-at N,N] [--needs-look] [--lead-decides] [--side] [--minutes N] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
-
-WHO is a member or a group. --side: a long watch that leaves its member free for other tasks. --hold: not handed out until --state READY.
   eng init                       makes the team's folder
   eng config [FILE]              the lead gives the settings as JSON (- is stdin). Without FILE: prints them
+  eng run                        the loop, once per team, in a window of its own. It looks at every member once a minute
+  eng wait [--json]              the lead's: ends when the lead is needed, and says why in ten lines at most
+  eng mode off|dry               the lead's switch for the loop. dry: it only writes to loop.log what it would do
+
+WHO is a member or a group. --side: a long watch that leaves its member free for other tasks. --hold: not handed out until --state READY.
 
 --from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else .temp/eng-mgr
 in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
@@ -35,6 +38,9 @@ CREATE TABLE IF NOT EXISTS worked_on (task INTEGER NOT NULL REFERENCES task, mem
 CREATE TABLE IF NOT EXISTS report (id INTEGER PRIMARY KEY, at REAL NOT NULL, task INTEGER NOT NULL REFERENCES task, state TEXT NOT NULL,
   member TEXT NOT NULL, line TEXT NOT NULL, file TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, task INTEGER, act TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS loop (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL NOT NULL, mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
+  member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL);
 """
 MACHINE_USE = "(machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"
 LISTS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"), "machines": ("task_machine", "machine")}
@@ -108,9 +114,11 @@ def faults(cfg):
     if "kinds" in c and "look" not in c["kinds"]:
         out.append("kinds.look: is missing. eng makes tasks of this kind")
     panes = {}
-    for name, m in each("members", c.get("members", {}), {"group": str, "levels": list}, {"pane": str, "first": bool}).items():
+    for name, m in each("members", c.get("members", {}), {"group": str, "levels": list}, {"pane": str, "first": bool, "state": list, "context": int}).items():
         for n, x in enumerate(m.get("levels", [])):
             check(f"members.{name}.levels[{n}]", x, str, levels)
+        for n, x in enumerate(m.get("state", [])):
+            check(f"members.{name}.state[{n}]", x, str)
         if m.get("group") in c["members"]:
             out.append(f"members.{name}.group: {m['group']} is also the name of a member")
         if m.get("pane") and panes.setdefault(m["pane"], name) != name:
@@ -184,7 +192,7 @@ def data():
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")       # locks both files
         db.execute("CREATE TABLE IF NOT EXISTS use.machine_use " + MACHINE_USE)
-        if not db.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'log'").fetchone():
+        if not db.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'notice'").fetchone():
             for one in SCHEMA.split(";")[:-1]:
                 db.execute(one)
         yield db
@@ -274,20 +282,25 @@ def misfit(db, cfg, t, who):
     return None
 
 
+def pick(db, cfg, who):
+    """(the best task that fits this member or None, the reasons against the others)"""
+    fits, why = [], []
+    for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
+        reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
+        why.append(f"  {t['id']}: {reason}") if reason else fits.append(t)
+    first = [n for n, m in cfg["members"].items() if m.get("first")]
+    leave = lambda t: who not in first and any(misfit(db, cfg, t, n) is None for n in first)
+    return min(fits, key=lambda t: (t["priority"], leave(t), -cfg["levels"].index(t["level"]), t["id"]), default=None), why
+
+
 def give(db, cfg, who):
     """The best task that fits starts for this member. The answer to print."""
     mine = col(db, "SELECT id FROM task WHERE state = 'RUNNING' AND member = ? AND NOT side", who)
     if mine:
         return f"NO NEW TASK: task {mine[0]} is still yours. Report it first"
-    fits, why = [], []
-    for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
-        reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
-        why.append(f"  {t['id']}: {reason}") if reason else fits.append(t)
-    if not fits:
+    t, why = pick(db, cfg, who)
+    if not t:
         return "NO TASK FITS\n" + ("\n".join(why) or "  no task is READY")
-    first = [n for n, m in cfg["members"].items() if m.get("first")]
-    leave = lambda t: who not in first and any(misfit(db, cfg, t, n) is None for n in first)
-    t = min(fits, key=lambda t: (t["priority"], leave(t), -cfg["levels"].index(t["level"]), t["id"]))
     now = time.time()
     due = now + t["minutes"] * 60 if t["minutes"] else None
     db.execute("UPDATE task SET state = 'RUNNING', member = ?, due = ?, changed = ? WHERE id = ?", (who, due, now, t["id"]))
@@ -460,14 +473,17 @@ def status():
         for t in db.execute("SELECT * FROM task WHERE state NOT IN ('DONE','DROPPED') ORDER BY state, side, priority, id").fetchall():
             tasks.append({**dict(t), "why": (blocked(db, cfg, t) if t["state"] == "READY" else t["note"]) or ""})
         use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
-        return {"project": cfg["meta"]["project"], "members": {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}, "tasks": tasks,
+        loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
+        return {"project": cfg["meta"]["project"], "loop": {"mode": loop.get("mode", "dry"), "beat": loop.get("beat")}, "states": loop.get("states", {}), "members": {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}, "tasks": tasks,
                 "ended": dict(db.execute("SELECT state, count(*) FROM task WHERE state IN ('DONE','DROPPED') GROUP BY state").fetchall()),
                 "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
 
 
 def screen(s):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
-    out = [s["project"], "MEMBERS"] + [f"  {w:<18}{'; '.join(title[n] for n in has) or '-'}" for w, has in s["members"].items()] + ["TASKS"]
+    look = lambda w: f"{s['states'][w]['state']:<8}{s['states'][w]['used'] // 1000:>4}k  " if w in s["states"] else ""
+    out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}", "MEMBERS"]
+    out += [f"  {w:<18}{look(w)}{'; '.join(title[n] for n in has) or '-'}" for w, has in s["members"].items()] + ["TASKS"]
     out += [f"  {t['state']:<6}{t['id']:>5} P{t['priority']} {t['title'][:60]}" + (f" ({t['why'][:80]})" if t["why"] else "") for t in s["tasks"] if t["state"] != "RUNNING"]
     out += [f"  {s['ended'].get('DONE', 0)} done, {s['ended'].get('DROPPED', 0)} dropped", "MACHINES"]
     return "\n".join(out + [f"  {m:<18}" + (f"task {u['task']}" + (f" until {hm(u['until'])}" if u["until"] else "") if u["task"] else "free") for m, u in s["machines"].items()])
@@ -484,7 +500,7 @@ def me(given):
 def main(argv):
     p = argparse.ArgumentParser(prog="eng", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    cmds = {c: sub.add_parser(c) for c in ("next", "report", "take", "free", "status", "show", "add", "edit", "init", "config")}
+    cmds = {c: sub.add_parser(c) for c in ("next", "report", "take", "free", "status", "show", "add", "edit", "init", "config", "run", "wait", "mode")}
     for c in cmds.values():
         c.add_argument("--from", dest="who")
         c.add_argument("--dir")
@@ -493,7 +509,10 @@ def main(argv):
     cmds["report"].add_argument("state"); cmds["report"].add_argument("line"); cmds["report"].add_argument("--file", default="")
     cmds["take"].add_argument("machine"); cmds["take"].add_argument("task", type=int); cmds["take"].add_argument("until")
     cmds["free"].add_argument("machine")
-    cmds["status"].add_argument("--json", action="store_true")
+    for c in ("status", "wait"):
+        cmds[c].add_argument("--json", action="store_true")
+    cmds["run"].add_argument("--rounds", type=int)
+    cmds["mode"].add_argument("mode", choices=("off", "dry"))
     cmds["config"].add_argument("file", nargs="?")
     cmds["add"].add_argument("title")
     cmds["edit"].add_argument("--title", default=argparse.SUPPRESS)
@@ -512,6 +531,7 @@ def main(argv):
     cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")
     if where:
         os.environ["ENG_DIR"] = where
+    import loop
     try:
         if cmd == "init": return print(init())
         if cmd == "config" and not a["file"]: return print(json.dumps(team(), indent=1, ensure_ascii=False))
@@ -520,7 +540,12 @@ def main(argv):
                 return print(config(who, f.read()))
         if cmd == "status": return print(json.dumps(status(), indent=1, ensure_ascii=False) if a["json"] else screen(status()))
         if cmd == "show": return print(show(a["task"]))
+        if cmd == "run": return loop.run(a["rounds"])
         who = me(who)
+        if cmd == "mode": return print(loop.mode(who, a["mode"]))
+        if cmd == "wait":
+            new = loop.wait(who)
+            return print(json.dumps(new, indent=1, ensure_ascii=False) if a["json"] else loop.short(new))
         print(next_task(who) if cmd == "next" else report(who, a["task"], a["state"], a["line"], a["file"]) if cmd == "report" else
               take(who, a["machine"], a["task"], a["until"]) if cmd == "take" else free(who, a["machine"]) if cmd == "free" else
               change(who, a.pop("task", None), a))
@@ -529,4 +554,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    import eng          # the loop imports this module too: there must be only one of it
+    eng.main(sys.argv[1:])

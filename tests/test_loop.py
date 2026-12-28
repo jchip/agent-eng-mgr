@@ -1,0 +1,238 @@
+"""The loop. Most tests give it the members' states. Sources reads them from files of the real shape, but not from a real session."""
+import json, os, re, subprocess, sys, time, unittest
+from unittest import mock
+
+from test_eng import ROOT, Case, eng
+import loop
+
+MIN = 60
+
+
+class Loop(Case):
+    def setUp(self):
+        super().setUp()
+        self.now, self.states = time.time(), {}
+        for what, new in ((("loop.look",), lambda m: self.states.get(m["pane"])), (("time.time",), lambda: self.now)):
+            p = mock.patch(*what, new); p.start(); self.addCleanup(p.stop)
+
+    def set(self, who, state="idle", ago=0, **more):
+        """The member is in this state since so many seconds."""
+        self.states[eng.team()["members"][who]["pane"]] = dict(state=state, since=self.now - ago, used=more.pop("used", 0), **more)
+
+    def round(self, later=0):
+        """One round, so many seconds later. Its new notices, without the task's and the member's details."""
+        self.now += later
+        with eng.data() as db:
+            last = eng.col(db, "SELECT coalesce(max(id), 0) FROM notice")[0]
+        loop.one_round()
+        with eng.data() as db:
+            return [(n["mark"], n["member"], n["task"], n["text"]) for n in db.execute("SELECT * FROM notice WHERE id > ? ORDER BY id", (last,))]
+
+    def one(self, got, mark, who, task, text):
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(got[0][:3], (mark, who, task)); self.assertIn(text, got[0][3])
+
+    def log(self):
+        with open(os.path.join(self.team, "loop.log")) as f:
+            return f.read()
+
+
+class Rules(Loop):
+    def test_idle_with_a_task(self):
+        a = self.add(); self.gets("ada", a); self.set("ada", ago=3600)          # idle for an hour, but the task is new
+        self.assertEqual(self.round(110), [])
+        self.one(self.round(20), "ACT", "ada", a, "Run: eng next")
+        self.assertEqual(self.round(60), [])                                    # once
+        self.one(self.round(120), "NOW", "ada", a, "idle for 5 min with a task")
+        self.assertEqual(self.round(3600), [])
+        self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", a, "Run: eng next")      # idle again, so again
+        self.assertIn(f"WOULD type to ada task {a}: \"Run: eng next\"", self.log())
+
+    def test_busy_or_with_a_running_command_is_left_alone(self):
+        a = self.add(); self.gets("ada", a)
+        for state in ("busy", "shell"):
+            self.set("ada", state, 9999, wrote=self.now, used=900000, cache_ends=self.now + 60); self.assertEqual(self.round(), [])
+
+    def test_idle_without_a_task(self):
+        a = self.add(); self.set("ada", ago=110); self.assertEqual(self.round(), [])
+        self.one(self.round(20), "ACT", "ada", a, "this task fits")
+        self.assertEqual(self.task(a)["state"], "READY")                        # dry: nothing is given
+        self.assertEqual(self.round(600), [])
+        self.edit(a, state="DROPPED"); b = self.add()
+        self.one(self.round(), "ACT", "ada", b, "this task fits")
+
+    def test_a_side_task_is_no_task(self):
+        a = self.add(side=True); self.gets("ada", a); b = self.add(); self.set("ada", ago=300)
+        self.one(self.round(130), "ACT", "ada", b, "this task fits")
+
+    def test_nothing_fits(self):
+        self.add(level="high"); self.set("cleo", ago=130)
+        self.one(self.round(), "NOW", "cleo", None, "no task fits. It can do low. 1 are READY")
+        self.assertEqual(self.round(600), [])
+
+    def test_a_dialog_or_no_session(self):
+        for state in ("waiting", "gone", "unreadable"):
+            self.set("ada", state, 110); self.assertEqual(self.round(), [])
+            self.one(self.round(20), "NOW", "ada", None, state); self.assertEqual(self.round(600), [])
+
+    def test_stuck(self):
+        self.set("ada", "busy", 9999, wrote=self.now - 1490); self.assertEqual(self.round(), [])
+        self.one(self.round(20), "NOW", "ada", None, "nothing written for 25 min"); self.assertEqual(self.round(60), [])
+
+    def test_reports(self):
+        a = self.add(kind="code"); self.gets("ada", a)
+        for state, mark, helper in (("GREEN", "LATER", "Opus"), ("QUESTION", "NOW", "lead"), ("RED", "NOW", "Opus"), ("DONE", "LATER", "Opus")):
+            self.done("ada", a, state)
+            self.one(self.round(), mark, "ada", a, f"{state}: it is so ({self.file})")
+            self.assertRegex(self.log(), rf"{mark} ada task {a}: {state}.*\[{helper}\]\n$")
+        b = self.add(lead_decides=True); self.gets("ada", b); self.done("ada", b); self.round()
+        self.assertTrue(self.log().endswith("[lead]\n"))
+
+    def test_time_is_over(self):
+        a = self.add(minutes=10); self.gets("ada", a)
+        self.assertEqual(self.round(590), []); self.one(self.round(20), "LATER", "ada", a, "its time ended"); self.assertEqual(self.round(600), [])
+
+    def test_a_machine_held_too_long(self):
+        a = self.add(machines=["bench"], minutes=10); self.gets("ada", a); self.done("ada", a, "RED"); self.round()
+        self.assertEqual(self.round(500), [])
+        self.one(self.round(110), "LATER", "ada", a, "RED and still holds bench, its time ended")
+        b = self.add(machines=["bench"])
+        self.one(self.round(), "NOW", "ada", a, f"Task {b} waits for it"); self.assertEqual(self.round(600), [])
+        eng.free("ada", "bench"); self.assertEqual(self.round(), [])
+
+    def test_a_machine_without_an_end_time(self):
+        a = self.add(machines=["bench"]); self.gets("ada", a); self.assertEqual(self.round(9999), [])
+        eng.report("ada", a, "QUESTION", "A or B?")
+        self.assertIn("WAITS and still holds bench, with no end time", self.round()[1][3])
+
+    def test_clear(self):
+        hold = lambda **k: self.set("ada", "idle", 60, **k)
+        hold(used=100_000, cache_ends=self.now + 610); self.assertEqual(self.round(), [])
+        self.one(self.round(20), "ACT", "ada", None, "/clear after a handoff: its cache ends in 10 min with 100k"); self.assertEqual(self.round(5), [])
+        hold(used=99_000, cache_ends=self.now + 100); self.assertEqual(self.round(), [])            # not worth it
+        hold(used=200_000, cache_ends=self.now - 1); self.assertEqual(self.round(), [])             # too late
+        cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); self.add()
+        self.assertIn("its limit is 150k", self.round(70)[0][3])                                    # the settings count at the next round
+
+    def test_quota(self):
+        self.set("ada", "busy", quota=5.0); self.assertEqual(self.round(), [])
+        self.set("ada", "busy", quota=4.0); self.one(self.round(), "LATER", "ada", None, "4 % of its quota"); self.assertEqual(self.round(1), [])
+
+    def test_since_is_kept_when_the_source_doesnt_know_it(self):
+        self.states["%1"] = dict(state="idle", since=None, used=0); self.assertEqual(self.round(), [])
+        self.states["%1"] = dict(state="idle", since=None, used=0); self.one(self.round(130), "NOW", "ada", None, "idle for 2 min")
+        self.states["%1"] = dict(state="gone", since=None, used=0); self.assertEqual(self.round(), [])
+
+    def test_off(self):
+        self.no("only the lead", loop.mode, "ada", "off")
+        self.set("ada", ago=999); loop.mode("lead", "off"); self.assertEqual(self.round(), [])
+        self.assertIn("loop off", eng.screen(eng.status())); loop.mode("lead", "dry"); self.assertEqual(len(self.round()), 1)
+
+
+class Wait(Loop):
+    def setUp(self):
+        super().setUp()
+        def sleep(s): self.now += s; self.slept += s; self.beats and self.beat()
+        self.slept, self.beats = 0, True
+        p = mock.patch("time.sleep", sleep); p.start(); self.addCleanup(p.stop); self.beat()
+
+    def beat(self):
+        with eng.data() as db: loop.value(db, "beat", self.now)
+
+    def test_now_brings_the_rest_along_and_each_once(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN"); self.round(); self.done("ada", a, "RED"); self.round()
+        self.assertEqual([n["mark"] for n in loop.wait("lead")], ["NOW", "LATER"]); self.assertEqual(self.slept, 0)
+        self.assertIn("nothing in 1 hours", loop.wait("lead", hours=1)[0]["text"])
+
+    def test_later_after_half_an_hour(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN"); self.round()
+        self.assertEqual(len(loop.wait("lead")), 1); self.assertAlmostEqual(self.slept, 1800, delta=5)
+
+    def test_an_act_wakes_nobody(self):
+        self.add(); self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", 1, "fits")
+        self.assertIn("nothing in", loop.wait("lead", hours=1)[0]["text"])
+
+    def test_a_dead_loop(self):
+        self.beats = False
+        self.assertIn("the loop doesn't run", loop.wait("lead")[0]["text"]); self.assertLessEqual(self.slept, 190)
+
+    def test_only_the_lead(self): self.no("only the lead", loop.wait, "ada")
+
+    def test_ten_lines(self):
+        for n in (1, 9, 10, 40):
+            text = loop.short([dict(mark="NOW", member="ada", task=i, text="x" * 900, helper="lead") for i in range(n)]).split("\n")
+            self.assertLessEqual(len(text), 10); self.assertIn("loop.log", text[-1]); self.assertLess(max(map(len, text)), 400)
+        self.assertIn("and 32 more", text[-2])
+
+
+class Sources(Case):
+    def session(self, pid, pane="%7", **more):
+        for d in ("sessions", "projects/x"): os.makedirs(os.path.join(self.dir, ".claude", d), exist_ok=True)
+        with open(os.path.join(self.dir, ".claude/sessions", f"{pid}.json"), "w") as f:
+            json.dump({"pid": pid, "sessionId": f"s{pid}", "tmux": f"0:@3.{pane}", "status": "idle", "statusUpdatedAt": 5000, **more}, f)
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
+
+    def test_claude(self):
+        gone = subprocess.Popen(["true"]); gone.wait()
+        self.session(gone.pid, statusUpdatedAt=9000); self.assertEqual(loop.claude("%7")["state"], "gone")
+        self.session(os.getpid()); self.session(os.getppid(), pane="%77", status="busy")
+        self.assertEqual({k: loop.claude("%7")[k] for k in ("state", "since", "used")}, dict(state="idle", since=5, used=0))
+        step = lambda used, **k: json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00.000Z", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": used, "cache_creation": {}}}, **k})
+        with open(os.path.join(self.dir, f".claude/projects/x/s{os.getpid()}.jsonl"), "w") as f:
+            f.write("\n".join([step(5), step(1000), step(7, isSidechain=True), '{"usage": 3}', '{"usage"', ""]))
+        got = loop.claude("%7"); self.assertEqual((got["used"], got["cache_ends"]), (1001, 1767225600 + 3600)); self.assertAlmostEqual(got["wrote"], time.time(), delta=60)
+
+    def test_a_status_command(self):
+        say = lambda s: loop.look({"state": [sys.executable, "-c", f"print({s!r})"], "pane": "%7"})
+        self.assertEqual(say("busy 1200 45.5"), dict(state="busy", since=None, used=1200, quota=45.5))
+        self.assertEqual(say("idle ? ?"), dict(state="idle", since=None, used=0, quota=None))
+        for bad in ("", "idle", "idle x y"): self.assertEqual(say(bad)["state"], "unreadable")
+        self.assertEqual(loop.look({"state": ["/no/such/program"]})["state"], "unreadable")
+        self.assertIsNone(loop.look({"group": "red"}))              # nothing to look at
+
+
+class Program(Case):
+    def start(self, *a, **k):
+        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *a], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "HOME": self.dir, **k})
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.communicate()))
+        return p
+
+    def until(self, f):
+        end = time.time() + 20
+        while not f():
+            self.assertLess(time.time(), end, "nothing came"); time.sleep(0.05)
+
+    def beat(self): return eng.status()["loop"]["beat"]
+
+    def test_one_loop_per_team(self):
+        first = self.start("run"); self.until(self.beat)
+        out = self.start("run", "--rounds", "1").communicate(timeout=20); self.assertIn("NOT DONE: the loop of this team runs already", out[1])
+        self.new_team("two"); other = self.start("run", "--rounds", "1"); other.communicate(timeout=20); self.assertEqual(other.returncode, 0)
+        os.environ["ENG_DIR"] = self.team; first.kill(); first.wait()
+        again = self.start("run", "--rounds", "1"); again.communicate(timeout=20); self.assertEqual(again.returncode, 0)     # a killed loop leaves no lock
+
+    def test_a_failed_round_is_written_down_and_the_next_comes(self):
+        real, n = loop.one_round, []
+        def flaky():
+            n.append(1)
+            if len(n) == 1: raise ValueError("oh")
+            real()
+        with mock.patch("loop.one_round", flaky), mock.patch("builtins.print"): loop.run(2, 0)
+        with open(os.path.join(self.team, "loop.log")) as f: self.assertIn("FAILED ValueError: oh", f.read())
+        self.assertTrue(self.beat())
+
+    def test_wait_as_a_program(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "RED"); self.start("run", "--rounds", "1").communicate(timeout=20)
+        out = self.start("wait", "--from", "lead").communicate(timeout=20)[0]
+        self.assertRegex(out, rf"^NOW ada task {a}: RED: it is so \(.*\) \[Sonnet\]\n")
+
+    def test_a_database_of_step_1(self):
+        with eng.data() as db: db.execute("DROP TABLE notice"); db.execute("DROP TABLE loop")
+        self.start("run", "--rounds", "1").communicate(timeout=20); self.assertTrue(self.beat())
+
+
+if __name__ == "__main__":
+    unittest.main()
