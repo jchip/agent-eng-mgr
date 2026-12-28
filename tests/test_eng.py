@@ -149,6 +149,24 @@ class Choice(Case):
         self.gets("ada", b)
         self.assertEqual(self.task(c)["state"], "READY")
 
+    def test_a_side_task_starts_beside_a_running_task(self):
+        a = self.add(); self.gets("ada", a)
+        s = self.add("first watch", side=True); t = self.add("second watch", side=True); b = self.add()
+        out = eng.next_task("ada")
+        self.assertIn(f"Task {a} ", out); self.assertIn(f"Task {s} ", out)
+        self.assertEqual([self.task(n)["state"] for n in (a, s, t, b)], ["RUNNING", "RUNNING", "READY", "READY"])
+        eng.next_task("ada"); self.assertEqual([self.task(n)["state"] for n in (t, b)], ["READY", "READY"])
+
+    def test_one_side_task_at_a_time(self):
+        a = self.add(side=True); self.gets("ada", a); b = self.add(side=True)
+        self.assertIn("one side task at a time", eng.next_task("ada"))
+        self.assertEqual(self.task(b)["state"], "READY")
+
+    def test_an_answer_starts_no_second_side_task(self):
+        a = self.add(side=True); self.gets("ada", a); eng.report("ada", a, "QUESTION", "?")
+        b = self.add(side=True); self.gets("ada", b)
+        self.assertIn("comes first", eng.answer("lead", a, "B")); self.assertEqual(self.task(a)["state"], "READY")
+
     def test_running_at_most(self):
         for who in ("ada", "ben"):
             self.gets(who, self.add(priority=3))

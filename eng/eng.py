@@ -29,7 +29,7 @@ The lead:
                                   dry: it only says what it would type
 
 WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
---side: a long watch that leaves its member free for other tasks.
+--side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.
 --hold: stops the task or keeps it back, until --state READY. Its member gets it back first.
 To give it to another: --only.
 
@@ -509,11 +509,13 @@ def misfit(db, cfg, t, who):
     return not_for(db, cfg, t, who)
 
 
-def pick(db, cfg, who):
+def pick(db, cfg, who, side_only=False):
     """(the best task that fits this member or None, the reasons against the others)"""
-    fits, why = [], []
+    fits, why, aside = [], [], side_running(db, who)
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
         reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
+        if not reason and t["side"] and aside:
+            reason = "one side task at a time"
         if reason:
             why.append(f"  {t['id']}: {reason}")
         else:
@@ -523,11 +525,15 @@ def pick(db, cfg, who):
     def order(t):
         leave = who not in first and any(misfit(db, cfg, t, n) is None for n in first)
         return t["member"] != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"]
-    return min(fits, key=order, default=None), why
+    return min((t for t in fits if t["side"] or not side_only), key=order, default=None), why
 
 
 def running(db, who):
     return db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND member = ? AND NOT side", (who,)).fetchone()
+
+
+def side_running(db, who):
+    return db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND member = ? AND side", (who,)).fetchone()
 
 
 def start(db, cfg, t, who):
@@ -560,16 +566,25 @@ def give(db, cfg, who):
     out += [f"waiting for the lead's answer on task {n}" for n in col(db, waits, who)]
     out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
             db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND side AND member = ? ORDER BY id", (who,))]
-    t = running(db, who)
-    if not t:
+    t, side = running(db, who), None
+    if t:                                               # a side task may start beside it
+        side = pick(db, cfg, who, side_only=True)[0]
+    else:
         t, why = pick(db, cfg, who)
         if not t:
             return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
         start(db, cfg, t, who)
-    rep = f"{command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>"
-    if t["job"]:
-        out.insert(0, f"Read {t['job']} and report with: {rep}")
-    out += ["YOUR TASK", describe(db, get(db, t["id"])), f"Report: {rep}"]
+
+    def told(t, head):
+        rep = f"{command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>"
+        if t["job"]:
+            out.insert(0, f"Read {t['job']} and report with: {rep}")
+        out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
+
+    told(t, "YOUR TASK")
+    if side:
+        start(db, cfg, side, who)
+        told(side, "ALSO YOURS, A SIDE TASK")
     return "\n".join(out)
 
 
@@ -737,7 +752,8 @@ def answer(who, no, text, file=""):
         store(db, no, "ANSWER", who, text, file)
         put(db, no, state="READY", note="")
         away = cfg["members"][t["member"]].get("out")
-        if not away and (t["side"] or not running(db, t["member"])) and not blocked(db, cfg, get(db, no)):
+        busy = side_running if t["side"] else running
+        if not away and not busy(db, t["member"]) and not blocked(db, cfg, get(db, no)):
             start(db, cfg, t, t["member"])
             return f"stored. Task {no} runs again with {called(cfg, t['member'])}"
         return f"stored. Task {no} comes first at {called(cfg, t['member'])}'s next: eng next"
