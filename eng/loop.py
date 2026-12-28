@@ -342,10 +342,12 @@ def act(db, cfg, seat, s, key):
         return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else []
     if m.get("state"):
         return trouble("eng types only to Claude Code")
-    # One line for a member and a task. Only a clear makes it new: the member knows nothing any more.
+    # One line for a member and a task. A clear or a new answer to that task makes it new.
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
+    answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
+                       n["task"])[0] if n["task"] else 0
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
-                     who, what, n["task"], cleared)[0]
+                     who, what, n["task"], max(cleared, answered))[0]
     if before and what != RENAME:                       # each apply renames once
         return trouble(f"not typed again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):

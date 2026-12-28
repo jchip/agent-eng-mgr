@@ -187,6 +187,13 @@ class Live(Windows):
         self.assertEqual(self.round(1000), []); self.assertEqual(len(self.got()), 1)
         self.done("ada", a); self.add(); self.round(200); self.assertEqual(len(self.got()), 2)       # another task
 
+    def test_an_answered_question_wakes_the_member_once(self):
+        a = self.add(); self.live(); self.round(200); self.assertEqual(len(self.got()), 1)
+        eng.next_task("ada"); eng.report("ada", a, "QUESTION", "A or B?"); eng.answer("lead", a, "A")
+        self.round(130); self.assertEqual(len(self.got()), 2)
+        self.assertIn("not typed again", str(self.round(130)))
+        self.round(400); self.assertEqual(len(self.got()), 2)
+
     def test_out_holds_against_a_line_that_is_about_to_be_typed(self):
         self.add(); self.live(); real = loop.judge
         def judge(db, *a):

@@ -46,7 +46,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 ## One round of the loop
 1. State of each member: busy, idle, waiting for an answer, dialog open, not found. Context size and cache time. Quota, where the tool shows one.
 2. Simple decisions by rule:
-   - A member is idle and has a task: remind it once after 2 minutes, tell the lead after 5. One line for each task and member: the next time it tells the lead instead. Only a clear makes it new.
+   - A member is idle and has a task: remind it once after 2 minutes, tell the lead after 5. One line for each task and member: the next time it tells the lead instead. Only a clear or an answer makes it new.
    - A member with a stopped task, with a question or a red that has no answer, or with a command of its own still running gets nothing typed. The lead hears why.
    - A member is idle without a task and a task fits: the program tells it with one fixed line, "Run: eng next". No fitting task: tell the lead which kind is missing.
    - A member asks: its question goes to the lead, and it is offered another task.
