@@ -130,6 +130,21 @@ class Live(Windows):
         self.round(605)
         self.assertEqual(self.got(), ["work"])
 
+    def test_saved_handoff_is_used_up_on_clear(self):
+        self.live(); self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got()
+        old = self.sess()[1]["sessionId"]
+        time.sleep(1.1); loop.save("ada", self.file)
+        with eng.data() as db:
+            loop.value(db, "saved", {**(loop.value(db, "saved") or {}), "ben": dict(at=time.time(), file=self.file)})
+        self.round(); self.assertEqual(self.got(), ["work", "/clear"])
+        with eng.data() as db:
+            saved = loop.value(db, "saved") or {}
+        self.assertNotIn("ada", saved); self.assertIn("ben", saved)
+        p, s = self.sess(); s["sessionId"] = old; s["statusUpdatedAt"] = int((time.time() + 1) * 1000)
+        with open(p, "w") as h: json.dump(s, h)
+        self.round(5)
+        self.assertEqual(self.got(), ["work", "/clear"])
+
     def test_after_a_clear_the_same_task_is_typed_again(self):
         a = self.add(); self.gets("ada", a); self.live(); self.later = 5000; self.round(); self.assertEqual(self.got(), [self.line("next")]); time.sleep(0.1)
         with eng.data() as db: loop.value(db, "saved", {"ada": dict(at=time.time() - self.later, file=self.file)})

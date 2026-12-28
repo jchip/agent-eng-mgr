@@ -375,8 +375,10 @@ def act(db, cfg, seat, s, key):
     n["typed"] = time.time()
     db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
     if what == CLEAR:
-        file = value(db, "saved")[who]["file"]
-        eng.message(db, who, f"Your context was cleared. Read your handoff first: {file}")
+        saved = dict(value(db, "saved") or {})
+        entry = saved.pop(who, None)
+        value(db, "saved", saved)
+        eng.message(db, who, f"Your context was cleared. Read your handoff first: {entry['file']}")
     log(n["typed"], line_of(n))
     return []
 
