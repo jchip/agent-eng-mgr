@@ -130,7 +130,7 @@ class FreeOnce(Loop):
 
 
 class AnswerTyped(Loop):
-    """Finding 15: an answer to a RED or a QUESTION is a new handout for an idle member."""
+    """Finding 15, for members without a send command only (not agy members): an answer is a new handout."""
     def go(self, state):
         a = self.add(only=["ada"]); self.gets("ada", a); self.set("ada", "idle", 3600)
         self.one(self.round(130), "ACT", "ada", a, "Run: eng next")                # the first handout
