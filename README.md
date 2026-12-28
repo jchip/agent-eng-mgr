@@ -21,6 +21,7 @@ eng next --from ada                           # starts the task
 eng next --task 7 --from ada                  # exactly task 7, if ada may have it now, else an error that says why not
 eng report 1 QUESTION "Keep the old format?" --from ada
 eng answer 1 "Yes, for one release" --from lead
+eng until 1 --file run.log --match "DONE" --by 14:00 --from ada  # wait for plain text in a local log, eng types next when it happens
 eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
 eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context is over its limit
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)

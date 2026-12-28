@@ -9,6 +9,8 @@ Members:
         DONE and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
+  eng until TASK --file LOG --match TEXT --by HH:MM
+                                  wait for plain text in a local log (one or more --match), until HH:MM
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng free TASK "WHY"             hands a running task back: READY again, never for you
   eng status [--json] [--last N]    eng show TASK
@@ -572,6 +574,8 @@ def present(db, who, t, head, out):
     if t["job"]:
         out.insert(0, f"Read {t['job']} and report with: {rep}")
     out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
+    if t["kind"] in ("run", "steps"):
+        out.append(f"Waiting for a log? {command('until', who)} {t['id']} --file <log> --match <text> --by HH:MM")
 
 
 def ask(db, cfg, who, no, mine):
@@ -589,6 +593,29 @@ def ask(db, cfg, who, no, mine):
     return None
 
 
+def consume_untils(db, who, shown_ids):
+    """Lines for ended waits on this member's tasks, removing them so each is printed once."""
+    untils = dict(loop.value(db, "untils") or {})
+    lines, changed = [], False
+    for key in list(untils):
+        u = untils[key]
+        if u["member"] != who or not u.get("ended"):
+            continue
+        no = u["task"]
+        if shown_ids is not None and no not in shown_ids:
+            continue
+        if u["ended"] == "matched":
+            lines.append(f"WAIT ENDED: task {no} matched {u['matched']!r} in {u['file']}")
+            lines.append(f"Line: {u['line']}")
+        else:
+            lines.append(f"WAIT ENDED: task {no} timed out at {hm(u['by'])} ({u['file']})")
+        untils.pop(key)
+        changed = True
+    if changed:
+        loop.value(db, "untils", untils)
+    return lines
+
+
 def give(db, cfg, who, only=None):
     """The task this member has, or the best one that fits, which starts. The answer to print.
     With only: exactly this task, or an error that says why not."""
@@ -603,6 +630,7 @@ def give(db, cfg, who, only=None):
     if only is not None:
         want = get(db, only)
         if want["state"] == "RUNNING" and want["member"] == who:        # it is yours: shown again
+            out += consume_untils(db, who, {only})
             present(db, who, want, "ALSO YOURS, A SIDE TASK" if want["side"] else "YOUR TASK", out)
             return "\n".join(out)
         why = ask(db, cfg, who, only, t)
@@ -616,9 +644,11 @@ def give(db, cfg, who, only=None):
     else:
         t, why = pick(db, cfg, who)
         if not t:
+            out += consume_untils(db, who, None)
             return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
         start(db, cfg, t, who)
 
+    out += consume_untils(db, who, None)
     present(db, who, t, "YOUR TASK", out)
     if side:
         start(db, cfg, side, who)
@@ -723,6 +753,7 @@ def over_limit(db, cfg, who):
 def settle(db, cfg, t, state, line, file):
     """What DONE, RED and QUESTION change. Lines for the member."""
     no, out = t["id"], []
+    drop_until(db, no)
     new = "RED" if t["state"] == "RED" and state == "QUESTION" else REPORTS[state]
     put(db, no, state=new, note=line, due=None)
     if state == "DONE":
@@ -757,6 +788,40 @@ def settle(db, cfg, t, state, line, file):
 
 
 def still(cfg, who): return who if who in cfg["members"] else None
+
+
+def drop_until(db, no):
+    untils = dict(loop.value(db, "untils") or {})
+    if untils.pop(str(no), None) is not None:
+        loop.value(db, "untils", untils)
+
+
+def until(who, no, file, matches, by):
+    """Records a local log wait for a running task. The loop watches only new bytes at the end."""
+    cfg = team()
+    if who not in cfg["members"]:
+        raise No(f"{who} is not a member in team.json")
+    if not file or not file.strip():
+        raise No("--file must not be empty")
+    if not matches or any(not m for m in matches):
+        raise No("--match must not be empty")
+    path = os.path.abspath(os.path.expanduser(file))
+    end = clock(by)
+    try:
+        pos = os.path.getsize(path) if os.path.isfile(path) else 0
+    except OSError:
+        pos = 0
+    with data() as db:
+        t = get(db, no)
+        if t["member"] != who or t["state"] != "RUNNING":
+            raise No(f"task {no} does not run with you")
+        now = time.time()
+        untils = dict(loop.value(db, "untils") or {})
+        untils[str(no)] = dict(id=int(now * 1000), task=no, member=who, file=path, matches=list(matches),
+                               by=end, pos=pos, at=now, ended=None, ended_at=None, matched=None, line=None)
+        loop.value(db, "untils", untils)
+        note(db, who, no, f"waits for {path} until {hm(end)}")
+    return f"watching {path} for {', '.join(matches)} until {hm(end)}"
 
 
 def take(who, machine, no, until):
@@ -803,6 +868,7 @@ def free_task(who, no, why):
         if held(db, no):
             raise No(f"it still holds {', '.join(held(db, no))}: eng free")
         put(db, no, state="READY", member=None, due=None, note=f"{called(cfg, who)} handed it back: {why}")
+        drop_until(db, no)
         db.execute("INSERT OR IGNORE INTO task_who VALUES (?,?,?)", (no, who, "never"))
         at = time.time()
         lid = db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)",
@@ -1117,6 +1183,10 @@ def parser():
     add("show", "task")
     add("init")
     add("take", "machine", "task", "until")
+    c = add("until", "task")
+    c.add_argument("--file", required=True)
+    c.add_argument("--match", action="append", required=True)
+    c.add_argument("--by", required=True)
     add("report", "task", "state", "line").add_argument("--file", default="")
     add("answer", "task", "line").add_argument("--file", default="")
     add("out", "member").add_argument("why", nargs="?", default="")
@@ -1191,6 +1261,8 @@ def do(cmd, who, a):
             return getattr(shuffle, a["what"])(who, f.read())
     if cmd == "take":
         return take(who, a["machine"], a["task"], a["until"])
+    if cmd == "until":
+        return until(who, a["task"], a["file"], a["match"], a["by"])
     if cmd == "free":
         if a["why"] is not None:
             if a["force"]:
