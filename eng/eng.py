@@ -16,6 +16,7 @@ The lead:
           [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
+  eng out MEMBER ["WHY"]          stops everything new for one member, at once. Without WHY: it is back
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
   eng run                         the loop, once per team, in a window of its own. One round a minute
@@ -256,12 +257,32 @@ def config(who, text):
             wrong = missed(db, team(), cfg)
     if wrong:
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
-    with open(file + ".new", "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=1, ensure_ascii=False)
-    os.replace(file + ".new", file)
+    write(cfg)
     with data() as db:
         note(db, who or "lead", None, "new settings")
     return f"{cfg['meta']['project']}: {len(cfg['members'])} members, {len(cfg.get('machines', {}))} machines"
+
+
+def write(cfg):
+    file = os.path.join(folder(), "team.json")
+    with open(file + ".new", "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=1, ensure_ascii=False)
+    os.replace(file + ".new", file)
+
+
+def out(who, member, why):
+    """The quick stop for one member. The loop types only with the same lock, so nothing comes after this returns."""
+    lead_only(team(), who, "take a member out")
+    with data() as db:
+        cfg = team()
+        if member not in cfg["members"]:
+            raise No(f"{member} is not a member in team.json")
+        cfg["members"][member].pop("out", None)
+        if why:
+            cfg["members"][member]["out"] = why
+        write(cfg)
+        note(db, who, None, f"{member} is {'out: ' + why if why else 'back'}")
+    return f"{member} is out: it gets no task and no typed line. Back: eng out {member}" if why else f"{member} is back"
 
 
 # --- the data
@@ -872,6 +893,7 @@ def parser():
     add("take", "machine", "task", "until")
     add("report", "task", "state", "line").add_argument("--file", default="")
     add("answer", "task", "line").add_argument("--file", default="")
+    add("out", "member").add_argument("why", nargs="?", default="")
     add("save").add_argument("--file", default="")
     add("free", "machine").add_argument("--force", action="store_true")
     add("config").add_argument("file", nargs="?")
@@ -926,6 +948,8 @@ def do(cmd, who, a):
         return take(who, a["machine"], a["task"], a["until"])
     if cmd == "free":
         return free(who, a["machine"], a["force"])
+    if cmd == "out":
+        return out(who, a["member"], a["why"].strip())
     if cmd == "save":
         return loop.save(who, a["file"])
     if cmd == "mode":

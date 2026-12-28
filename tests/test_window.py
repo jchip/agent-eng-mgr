@@ -15,6 +15,7 @@ class Windows(Case):
         self.later = 0; real = time.time
         p = mock.patch("time.time", lambda: real() + self.later); p.start(); self.addCleanup(p.stop)
         self.addCleanup(self.tmux, "kill-server"); self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])          # they could be a test's own numbers
         self.settings(lambda c: c["members"]["ada"].update(pane=self.window("ada")))
 
     def tmux(self, *a, server="own"):
@@ -58,15 +59,24 @@ class Windows(Case):
 
 class Live(Windows):
     def test_next(self):
-        a = self.add(); self.assertIn("It types to ada. Not found: ben, cleo, dora. The way back: eng mode dry", self.live())
+        a = self.add(); self.assertIn("It types to ada. The way back: eng mode dry", self.live())
         self.round(60); self.assertEqual(self.got(), [])
         self.round(70); self.assertEqual(self.got(), [self.line("next")]); self.assertRegex(self.log(), f'TYPED to ada task {a}: "Run: python3 .* next --dir .* --from ada": idle for 2 min')
-        self.assertNotIn("WOULD", self.log()); self.assertEqual([n["text"] for n in loop.wait("lead") if n["types"]], [])
+        self.assertNotIn("WOULD", self.log()); self.assertEqual([n["text"] for n in loop.wait("lead", hours=0) if n["types"]], [])
         words = self.got()[0].split()[1:]; out = subprocess.run(words, capture_output=True, text=True, cwd="/").stdout       # what it typed works anywhere
         self.assertIn(f"YOUR TASK\nTask {a} ", out)
 
     def log(self):
         with open(os.path.join(self.team, "loop.log")) as f: return f.read()
+
+    def test_dry_never_calls_tmux_to_change_anything(self):
+        self.settings(lambda c: c["members"]["ada"].update(context=1000)); self.add(); real, calls = window.tmux, []
+        def tmux(cfg, *words): calls.append(words[0]); return real(cfg, *words)
+        with mock.patch("window.tmux", tmux):
+            loop.save("ada", self.file); self.round(200); self.round(200)
+            self.assertLessEqual(set(calls), {"list-panes"}); self.assertIn("WOULD type to ada", self.log())
+            self.live(); self.round(200)
+        self.assertIn("send-keys", calls)                                                  # the control
 
     def test_dry_and_off_type_nothing_and_the_way_back_is_one_command(self):
         self.add(); self.round(200); self.assertEqual(self.got(), []); self.assertIn("WOULD type to ada", self.log())
@@ -124,13 +134,21 @@ class Live(Windows):
         self.assertEqual(self.round(290), []); self.assertRegex(self.round(20)[0], f"^typed at .*, and nothing came of it. It should get \"Run: ")
         self.assertEqual(self.round(300), []); self.assertEqual(self.task(a)["state"], "READY")
 
-    def test_three_times_and_no_more(self):
+    def test_one_line_for_a_task_and_no_second(self):
         a = self.add(); self.gets("ada", a); self.live(); self.later = 5000
-        for n in (1, 2, 3):
-            self.assertNotIn("typed 3 times", str(self.round())); self.assertEqual(len(self.got()), n); self.later += 1000
-        self.assertIn("typed 3 times, and it did nothing with eng since", str(self.round())); self.assertEqual(len(self.got()), 3)
-        self.assertNotIn("typed 3 times", str(self.round(1000)))
-        self.done("ada", a, "GREEN"); self.round(200); self.assertEqual(len(self.got()), 4)
+        time.sleep(1.1); self.round(); self.assertEqual(len(self.got()), 1)                # idle again a second later: another episode
+        self.assertIn("not typed again, it came at", str(self.round(1000)))
+        self.assertEqual(self.round(1000), []); self.assertEqual(len(self.got()), 1)
+        self.done("ada", a); self.add(); self.round(200); self.assertEqual(len(self.got()), 2)       # another task
+
+    def test_out_holds_against_a_line_that_is_about_to_be_typed(self):
+        self.add(); self.live(); real = loop.judge
+        def judge(db, *a):
+            got = real(db, *a); cfg = eng.team(); cfg["members"]["ada"]["out"] = "stop"; eng.write(cfg); return got
+        with mock.patch("loop.judge", judge): self.round(200)
+        self.assertEqual(self.got(), []); self.assertIn("is back", eng.out("lead", "ada", "")); self.round(); self.assertEqual(self.got(), [self.line("next")])
+        self.no("only lead", eng.out, "ada", "ada", "why"); self.no("not a member", eng.out, "lead", "zoe", "why")
+        self.assertIn("is out", eng.out("lead", "ada", "rests")); self.assertEqual(eng.team()["members"]["ada"]["out"], "rests")
 
     def test_a_member_that_began_to_work_meanwhile(self):
         self.add(); self.live(); real = loop.judge

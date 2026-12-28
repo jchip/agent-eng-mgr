@@ -4,6 +4,7 @@ from unittest import mock
 
 from test_eng import ROOT, Case, eng
 import loop
+REAL_LOOK = loop.look
 
 MIN = 60
 
@@ -48,10 +49,25 @@ class Rules(Loop):
         self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", a, "Run: eng next")      # idle again, so again
         self.assertIn(f"WOULD type to ada task {a}: \"{loop.line('next', 'ada')}\": idle for", self.log())
 
-    def test_busy_or_with_a_running_command_is_left_alone(self):
+    def test_busy_is_left_alone(self):
         a = self.add(); self.gets("ada", a)
-        for state in ("busy", "shell"):
-            self.set("ada", state, 9999, wrote=self.now, used=900000, cache_ends=self.now + 60); self.assertEqual(self.round(), [])
+        self.set("ada", "busy", 9999, wrote=self.now, used=900000, cache_ends=self.now + 60); self.assertEqual(self.round(), [])
+
+    def test_a_running_command_of_its_own(self):
+        a = self.add(); self.gets("ada", a); self.set("ada", "shell", 9999, used=900000, cache_ends=self.now + 60)
+        got = self.round(); self.assertEqual([n[0] for n in got], ["NOW"]); self.assertIn("eng types no save: a command of its own still runs", got[0][3])
+        self.now += 1600; self.set("ada", "shell", 9999); self.one(self.round(), "LATER", "ada", a, "a command of its own runs for")
+
+    def test_nothing_is_typed_to_a_member_that_waits(self):
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000, cache_ends=self.now + 60)
+        all_ = self.round(); got = [n for n in all_ if "eng types n" in n[3]]; self.assertEqual({n[0] for n in got}, {"NOW", "LATER"}, all_)
+        for n in got: self.assertIn(f"task {a} waits for the lead's answer", n[3])
+        self.assertNotIn("WOULD", self.log())
+
+    def test_one_odd_member_hides_nobody(self):
+        self.add(); real = loop.claude
+        with mock.patch("loop.claude", side_effect=KeyError("sessionId")): self.assertEqual(REAL_LOOK({"pane": "%7"}, None)["state"], "unreadable")
+        self.set("ben", "unreadable"); self.set("ada", ago=130); self.assertIn("ACT", [n[0] for n in self.round() if n[1] == "ada"])
 
     def test_idle_without_a_task(self):
         a = self.add(); self.set("ada", ago=110); self.assertEqual(self.round(), [])
@@ -84,7 +100,7 @@ class Rules(Loop):
         self.set("ada", "busy", 60, wrote=self.now); self.assertEqual(self.round(), [])
         self.assertEqual(self.round(7200), []); self.assertEqual(self.round(60), [])        # it slept for two hours too
         for _ in range(24): self.assertEqual(self.round(59), [])
-        self.one(self.round(59), "NOW", "ada", None, "nothing written for 25 min")
+        self.one(self.round(59), "NOW", "ada", None, "nothing written for 26 min")
 
     def test_reports(self):
         a = self.add(kind="code"); self.gets("ada", a)

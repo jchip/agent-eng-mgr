@@ -66,7 +66,7 @@ class Repairs(Case):
     # 3
     def test_next_prints_the_running_task_again(self):
         a = self.add(done_when="all is green"); first = eng.next_task("ada")
-        self.assertEqual(eng.next_task("ada"), first); self.assertIn("all is green", first); self.assertIn(f"report {a} DONE", first)
+        self.assertEqual(eng.next_task("ada"), first); self.assertIn("all is green", first); self.assertRegex(first, f"Report: .*report .*{a} ")
 
     # 4
     def test_a_stop(self):

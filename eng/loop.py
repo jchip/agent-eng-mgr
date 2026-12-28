@@ -1,6 +1,6 @@
 """The loop of eng: looks at every member once a minute, reminds it, has it cleared, and tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types, and only what line() makes."""
-import fcntl, glob, json, os, re, subprocess, time
+import fcntl, glob, json, os, re, subprocess, time, uuid
 from datetime import datetime
 
 import eng, window
@@ -12,7 +12,7 @@ LATER = 1800                    # what can wait is told after so long
 DEAD = 180                      # no good round for so long: the loop doesn't run
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
 QUOTA = 5                       # percent
-TRIES = 3                       # the same line to a member that does nothing with eng in between
+ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR = "next", "save", "clear"
 
 
@@ -27,7 +27,10 @@ def line(what, who):
 def look(m, seat):
     if m.get("state"):
         return asked(m["state"])
-    return claude(m["pane"], seat) if m.get("pane") else None
+    try:
+        return claude(m["pane"], seat) if m.get("pane") else None
+    except Exception:                                   # files of another program, in any shape: it hides nobody else
+        return dict(state="unreadable", since=None, used=0)
 
 
 def asked(command):
@@ -154,29 +157,45 @@ def of_member(db, cfg, who, s, now, tell):
         tell("NOW", f"stuck {who} {int(s['wrote'])}", who, None, f"busy, but nothing written for {mins(quiet)}")
     if s.get("quota") is not None and s["quota"] < QUOTA:
         tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
-    if state != "idle":
+    if state == "busy":
         return
+    waits = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') ORDER BY hold = '', id", (who,)).fetchone()
+    never = ("a command of its own still runs" if state == "shell" else waits and
+             (f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"))
+
+    def types(what, key, task, text):
+        """Types it, or says why not: to a member in one of these states nothing is ever typed."""
+        if not never:
+            tell("ACT", key, who, task, text, what)
+        elif what == NEXT:
+            tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {never}")
+        else:
+            tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {never}")
     limit, ends = cfg["members"][who].get("context"), s.get("cache_ends", 0) - now
     saved = (value(db, "saved") or {}).get(who)
     if saved and saved["at"] > s.get("asked", now):         # it saved, and nobody asked it anything since
-        tell("ACT", f"clear {episode}", who, None, f"its handoff is saved: {saved['file']}", CLEAR)
+        types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
     elif used >= WORTH and 0 < ends <= CACHE_ENDS:
-        tell("ACT", f"save {episode}", who, None, f"its cache ends in {mins(ends)} with {used // 1000}k context", SAVE)
+        types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
     elif limit and used >= limit and idle >= REMIND:
-        tell("ACT", f"save {episode}", who, None,
-             f"idle with {used // 1000}k context, its limit is {limit // 1000}k", SAVE)
+        types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
     mine = eng.running(db, who)
+    if state == "shell":
+        if mine and min(idle, now - mine["changed"]) >= STUCK:
+            tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
+                 f"a command of its own runs for {mins(idle)}, and it does nothing else")
+        return
     if mine:
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
         if idle >= REMIND:
-            tell("ACT", f"remind {episode} {mine['id']}", who, mine["id"], f"idle for {mins(idle)} with a task", NEXT)
+            types(NEXT, f"remind {episode} {mine['id']}", mine["id"], f"idle for {mins(idle)} with a task")
         if idle >= TELL:
             tell("NOW", f"idle {episode} {mine['id']}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
     elif idle >= REMIND:
         t, why = eng.pick(db, cfg, who)
         if t:
-            tell("ACT", f"next {episode} {t['id']}", who, t["id"], f"idle for {mins(idle)}, this task fits", NEXT)
+            types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
         else:
             can = ", ".join(cfg["members"][who]["levels"])
             tell("NOW", f"no work {episode}", who, None,
@@ -243,7 +262,9 @@ def one_round():
         with eng.data() as db:                          # it holds the lock while it types: after a switch nothing comes
             if value(db, "mode") != "live":
                 return
-            keep(db, act(db, cfg, seat, states[who], n["key"]), now)
+            cfg = eng.team()                            # as it is now: eng out waits for the same lock
+            if who in cfg["members"] and not cfg["members"][who].get("out"):
+                keep(db, act(db, cfg, seat, states[who], n["key"]), now)
 
 
 # --- typing
@@ -252,16 +273,19 @@ def act(db, cfg, seat, s, key):
     n, now = dict(db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()), time.time()
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
 
-    def trouble(why, key=key):
+    def trouble(why):
         text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
         return [notice("NOW", f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
         return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else []
     if m.get("state"):
         return trouble("eng types only to Claude Code")
-    last = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE who = ?", who)[0]
-    if eng.col(db, "SELECT count(*) FROM notice WHERE member = ? AND types = ? AND typed > ?", who, what, last)[0] >= TRIES:
-        return trouble(f"typed {TRIES} times, and it did nothing with eng since", f"{who} {what} {last}")
+    # One line for a member and a task. Only a clear makes it new: the member knows nothing any more.
+    cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
+    before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
+                     who, what, n["task"], cleared)[0]
+    if before:
+        return trouble(f"not typed again, it came at {eng.hm(before)}")
     again = look(m, seat)
     if [again.get(k) for k in ("state", "session")] != ["idle", s.get("session")] or again["since"] != s["since"]:
         return []                                       # it does something now
@@ -309,15 +333,26 @@ def run(rounds=None, every=EVERY):
         while rounds is None or n < rounds:
             time.sleep(every if n else 0)
             n += 1
+            if os.path.isdir(eng.folder()) and not same(lock):
+                raise eng.No("loop.lock is another file now, so a second loop could run. This one ends")
             try:
                 one_round()
             except Exception as e:
                 text = f"{type(e).__name__}: {e}"
-                print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)
-                try:
-                    log(time.time(), f"FAILED {text}")
-                except (OSError, eng.No):           # the folder is away, or the disk is full
-                    pass
+                for say in (lambda: log(time.time(), f"FAILED {text}"),
+                            lambda: print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)):
+                    try:
+                        say()
+                    except (OSError, eng.No):       # the folder is away, the disk is full, nobody reads
+                        pass
+
+
+def same(lock):
+    """The lock's path still is the file that this loop holds."""
+    try:
+        return os.path.samestat(os.fstat(lock.fileno()), os.stat(lock.name))
+    except FileNotFoundError:
+        return False
 
 
 def mode(who, new):
@@ -347,6 +382,8 @@ def wait(who, hours=10, every=5):
     A dry loop types nothing, so the lead gets that too."""
     cfg = eng.team()
     eng.lead_only(cfg, who, "wait")                     # what is told once isn't told again
+    with eng.data() as db:
+        value(db, "waiter", ME)
     now, first = time.time(), True
     began = moved = time.monotonic()                    # this clock stands still in sleep, and nobody sets it
     seen = None
@@ -354,9 +391,11 @@ def wait(who, hours=10, every=5):
                    text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
     while True:
         with eng.data() as db:
+            if value(db, "waiter") != ME:
+                raise eng.No("another eng wait of this team has taken over")
             keep(db, of_reports(db, cfg), now)
             mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
-            new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', id")]
+            new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', mark = 'ACT', id")]
             if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
                 return new
             beat = value(db, "beat") or 0
@@ -375,8 +414,10 @@ def wait(who, hours=10, every=5):
 
 
 def told(notices):
-    """The lead has seen these. Only after they were printed: better twice than never."""
+    """The lead has seen these. Only after they were printed, and not when a newer wait took over: better twice than never."""
     with eng.data() as db:
+        if value(db, "waiter") != ME:
+            return
         for n in notices:
             db.execute("UPDATE notice SET told = ? WHERE id = ?", (time.time(), n.get("id")))
 
