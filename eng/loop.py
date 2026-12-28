@@ -23,6 +23,7 @@ CHECKIN_LINES = 15              # at most so many lines in one consolidated chec
 QUEUE_WAIT = 300                # a lockf process without a child waits for so long
 WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
 SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in 15 min with large context
+BOTTLE = 900                    # a READY task of priority 1 or 2 that only busy members may take, for so long
 SAME_REPORT = 300               # the same report again within so long is told once
 ROUNDS_KEEP = 2000              # lines kept in rounds.log
 ME = uuid.uuid4().hex           # this program, among several eng wait
@@ -162,6 +163,7 @@ def judge(db, cfg, states, now):
     def tell(mark, key, member, task, text, types=None):
         out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
+    of_bottleneck(db, cfg, states, now, tell)
     for who, s in states.items():
         if not cfg["members"][who].get("out"):
             of_member(db, cfg, who, s, now, tell)
@@ -210,6 +212,34 @@ def of_time(db, now, tell):
             text += f". Task {', '.join(map(str, waits))} waits for it"
         mark = "NOW" if waits else "LATER"
         tell(mark, f"machine {u['machine']} {t['id']} {t['state']} {until} {mark}", t["member"], t["id"], text)
+
+
+def of_bottleneck(db, cfg, states, now, tell):
+    """A READY task of priority 1 or 2 that only busy members may take, for BOTTLE seconds or more, with what would free it."""
+    free = {w for w, s in states.items() if s["state"] in ("idle", "shell") and not eng.running(db, w)}
+    since, seen = dict(value(db, "bottle") or {}), {}
+    for t in db.execute("SELECT * FROM task WHERE state = 'READY' AND priority <= 2 ORDER BY id").fetchall():
+        machines = eng.col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"])
+        taken = eng.no_machine(db, cfg, t["id"], machines)
+        if eng.blocked(db, cfg, t) not in (None, taken):         # it waits for work, a time or a limit: not for members
+            continue
+        fits = [w for w, m in cfg["members"].items() if not m.get("out") and eng.misfit(db, cfg, t, w) is None]
+        if not fits or free & set(fits):
+            continue
+        seen[str(t["id"])] = since.get(str(t["id"]), now)
+        if now - seen[str(t["id"])] < BOTTLE:
+            continue
+        others = [w for w in free if w not in fits and not cfg["members"][w].get("out")]
+        by_level = [eng.called(cfg, w) for w in others if (eng.misfit(db, cfg, t, w) or "").startswith("its level is")]
+        by_name = [eng.called(cfg, w) for w in others if eng.called(cfg, w) not in by_level]
+        help = ([f"level {t['level']} for {', '.join(by_level)}"] if by_level else []) \
+            + ([f"another member: {', '.join(by_name)}"] if by_name else []) + ([f"a machine ({taken})"] if taken else [])
+        help = help or [f"another member of level {t['level']}"]
+        tell("LATER", f"bottleneck {t['id']} {int(seen[str(t['id'])])}", None, t["id"],
+             f"bottleneck: task {t['id']} (P{t['priority']}) waits {mins(now - seen[str(t['id'])])}, "
+             f"only busy members may take it ({', '.join(eng.called(cfg, w) for w in fits)}). "
+             f"What would free it: {' or '.join(help)}")
+    value(db, "bottle", seen)
 
 
 def never_type(db, who, state, allow_shell=False):

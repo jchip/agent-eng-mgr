@@ -65,6 +65,12 @@ class Bottleneck(Loop):
         self.assertTrue(got, "no bottleneck")
         self.assertIn("busy", got[0]); self.assertIn("level", got[0]); self.assertIn("ben", got[0])
 
+    def test_a_taken_machine_is_named(self):
+        self.setup_team()
+        self.edit(self.t, machines=["bench"]); h = self.add(machines=["bench"], only=["cleo"]); self.gets("cleo", h)
+        got = self.seen(self.run_rounds(17))
+        self.assertTrue(got, "no bottleneck"); self.assertIn(f"a machine (bench belongs to task {h})", got[0])
+
     def test_priority_3_is_no_bottleneck(self):
         self.setup_team(priority=3)
         self.assertEqual(self.seen(self.run_rounds(20)), [])
