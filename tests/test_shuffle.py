@@ -198,7 +198,7 @@ class Moves(Windows):
 
     def test_without_a_pane_nothing_is_typed_anywhere(self):
         before = self.screens(); self.apply(named(eng.team(), m4="zoe")); 
-        with mock.patch("window.type_line", side_effect=lambda cfg, pane, text: self.typed.append((pane, text))): self.typed = []; loop.one_round()
+        with mock.patch("window.type_line", side_effect=lambda cfg, pane, text, **k: self.typed.append((pane, text))): self.typed = []; loop.one_round()
         self.assertEqual({p for p, _ in self.typed}, {m["pane"] for m in eng.team()["members"].values() if m.get("pane")}); self.assertNotIn("/rename zoe", [t for _, t in self.typed]); self.assertEqual(self.screens(), before)
 
     def screens(self): return [self.tmux("capture-pane", "-p", "-t", p) for p in self.tmux("list-panes", "-a", "-F", "#{pane_id}").split()]

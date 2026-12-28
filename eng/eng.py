@@ -355,7 +355,8 @@ def data():
             raise No(f"{d}/eng.db has version {version}, this eng needs {VERSION}")
         tidy(db, d)
         yield db
-        db.execute("COMMIT")
+        if db.in_transaction:
+            db.execute("COMMIT")
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")

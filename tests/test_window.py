@@ -194,6 +194,49 @@ class Live(Windows):
         self.assertIn("not typed again", str(self.round(130)))
         self.round(400); self.assertEqual(len(self.got()), 2)
 
+    def test_log_failure_after_typing_does_not_repeat_line(self):
+        a = self.add(); self.gets("ada", a); self.live(); real = loop.log
+        def bad(at, text):
+            if text.startswith("TYPED"): raise OSError("No space left on device")
+            real(at, text)
+        self.later = 5000
+        with mock.patch("loop.log", bad):
+            for _ in range(3):
+                try: self.round(200)
+                except OSError: pass
+                self.got()
+        self.assertEqual(len(self.got()), 1)
+
+    def test_clear_commits_handoff_before_enter_and_survives_log_failure(self):
+        import sqlite3
+        self.live(); self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got()
+        time.sleep(1.1); loop.save("ada", self.file)
+        seen_at_enter, real_tmux, real_log = [], window.tmux, loop.log
+        def watch_tmux(cfg, *words):
+            if words[:1] == ("send-keys",) and words[-1] == "Enter":
+                db = sqlite3.connect(os.path.join(self.team, "eng.db"), timeout=0.5)
+                try:
+                    seen_at_enter.append((
+                        db.execute("SELECT count(*) FROM notice WHERE types = 'clear' AND typed IS NOT NULL").fetchone()[0],
+                        db.execute("SELECT text FROM message WHERE member = 'ada'").fetchall(),
+                    ))
+                finally:
+                    db.close()
+            return real_tmux(cfg, *words)
+        def bad_log(at, text):
+            if text.startswith("TYPED"): raise OSError("No space left on device")
+            real_log(at, text)
+        with mock.patch("window.tmux", watch_tmux), mock.patch("loop.log", bad_log):
+            with self.assertRaises(OSError):
+                self.round()
+        self.assertEqual(self.got(), ["work", "/clear"])
+        self.assertEqual(len(seen_at_enter), 1)
+        self.assertEqual(seen_at_enter[0][0], 1)
+        self.assertIn(self.file, str(seen_at_enter[0][1]))
+        self.assertIn(f"Your context was cleared. Read your handoff first: {self.file}", eng.next_task("ada"))
+        with eng.data() as db:
+            self.assertNotIn("ada", loop.value(db, "saved") or {})
+
     def test_out_holds_against_a_line_that_is_about_to_be_typed(self):
         self.add(); self.live(); real = loop.judge
         def judge(db, *a):

@@ -126,7 +126,7 @@ def input_line(cfg, pane):
     return "".join("".join(rows[top + 1:end])[len(PROMPT):].split())
 
 
-def type_line(cfg, pane, text):
+def type_line(cfg, pane, text, before_enter=None):
     """Types the text and Enter into an empty input line. Returns why it didn't, or None. Enter comes only when
     exactly this text stands there. If somebody typed at the same moment, all of it stays there for them to see."""
     before = input_line(cfg, pane)
@@ -138,6 +138,8 @@ def type_line(cfg, pane, text):
     for _ in range(30):
         time.sleep(0.1)
         if input_line(cfg, pane) == "".join(text.split()):
+            if before_enter:
+                before_enter()
             tmux(cfg, "send-keys", "-t", pane, "Enter")
             return None
     return "the typed line doesn't stand there as it should"

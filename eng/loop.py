@@ -371,16 +371,23 @@ def act(db, cfg, seat, s, key):
             return []
         if n["key"].startswith("next ") and (not t or t["state"] != "READY" or eng.running(db, who)):
             return []
-    why = window.type_line(cfg, m["pane"], line(what, who))
+    recorded = []
+
+    def record():
+        n["typed"] = time.time()
+        db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
+        if what == CLEAR:
+            saved = dict(value(db, "saved") or {})
+            entry = saved.pop(who, None)
+            value(db, "saved", saved)
+            eng.message(db, who, f"Your context was cleared. Read your handoff first: {entry['file']}")
+        db.execute("COMMIT")
+        recorded.append(True)
+    why = window.type_line(cfg, m["pane"], line(what, who), before_enter=record)
     if why:
         return trouble(f"can't type: {why}") if now - n["at"] >= TELL else []
-    n["typed"] = time.time()
-    db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
-    if what == CLEAR:
-        saved = dict(value(db, "saved") or {})
-        entry = saved.pop(who, None)
-        value(db, "saved", saved)
-        eng.message(db, who, f"Your context was cleared. Read your handoff first: {entry['file']}")
+    if not recorded:
+        record()
     log(n["typed"], line_of(n))
     return []
 

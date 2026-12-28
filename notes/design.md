@@ -63,7 +63,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - The command is whole, with paths and the member's id, because a cleared session doesn't know what `eng` is.
 - **Whose window:** the session's program must be a child of the pane's first program, on the team's own tmux server (`meta.tmux`). Pane numbers of two servers can be the same. `$TMUX` doesn't count. `eng` also keeps the tmux server's pid and start time: if tmux restarts, it types nothing until the lead confirms the panes with `eng config` or `eng team apply`. It also refuses a pane whose session is named after another member.
 - **Before typing** it looks again: still idle, the same session, no act since. The input line must be there and empty. A grey hint is empty. A dialog, a scrolled window or a text of somebody: nothing is typed, and the lead hears it after 5 minutes.
-- **Enter comes only when exactly the typed line stands there.** If somebody typed at the same moment, all of it stays there for them to see.
+- **Enter comes only when exactly the typed line stands there.** If somebody typed at the same moment, all of it stays there for them to see. Right before Enter, `eng` commits the typed mark (and for `/clear`, uses up the saved handoff and stores the handoff note) to the database, so a crash or full disk afterwards never repeats the line or loses the note.
 - It types while it holds the database's lock and reads the switch and the settings under it. So nothing comes after `eng mode dry` or `eng out` has answered.
 - Typed, and nothing came of it for 5 minutes: the lead hears it.
 - Only Claude Code gets typed lines. For a member with a `state` command the lead hears what it should get.
