@@ -827,6 +827,7 @@ def answer(who, no, text, file=""):
         busy = side_running if t["side"] else running
         if not away and not busy(db, t["member"]) and not blocked(db, cfg, get(db, no)):
             start(db, cfg, t, t["member"])
+            note(db, t["member"], no, "answer started")
             return f"stored. Task {no} runs again with {called(cfg, t['member'])}"
         return f"stored. Task {no} comes first at {called(cfg, t['member'])}'s next: eng next"
 

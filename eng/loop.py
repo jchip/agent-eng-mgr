@@ -244,11 +244,11 @@ def of_bottleneck(db, cfg, states, now, tell):
     value(db, "bottle", seen)
 
 
-def never_type(db, who, state, allow_shell=False, what=None):
+def never_type(db, who, state, allow_shell=False, what=None, answer=False):
     """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
     does not keep the next line from a member: eng next then gives a second task. Not with a send command: that
-    may clear the context first."""
-    typed_next = what == NEXT and not eng.team()["members"].get(who, {}).get("send")
+    may clear the context first. An answer line never clears."""
+    typed_next = what == NEXT and (answer or not eng.team()["members"].get(who, {}).get("send"))
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
     waits = db.execute(
@@ -267,11 +267,11 @@ def never_type(db, who, state, allow_shell=False, what=None):
     return None
 
 
-def answer_started(db, task):
-    """True when the last start of this task was made by an answer, which starts it in the same call."""
-    answered, started = (eng.col(db, f"SELECT coalesce(max(at), 0) FROM {t} WHERE task = ? AND {c}", task)[0]
-                         for t, c in (("report", "state = 'ANSWER'"), ("log", "act = 'started'")))
-    return bool(answered) and 0 <= started - answered <= 5
+def answer_started(db, task, who):
+    """True when the last start of this task was made by an answer (eng.answer marks it), and for this member."""
+    last = db.execute("SELECT who, act FROM log WHERE task = ? AND act IN ('started', 'answer started') "
+                      "ORDER BY id DESC LIMIT 1", (task,)).fetchone()
+    return bool(last and last["act"] == "answer started" and last["who"] == who)
 
 
 def may_clear(saved, s, now):
@@ -300,7 +300,7 @@ def of_member(db, cfg, who, s, now, tell):
 
     def types(what, key, task, text, allow_shell=False):
         """Types it, or says why not: to a member in one of these states nothing is ever typed."""
-        why_no = never_type(db, who, state, allow_shell=allow_shell, what=what)
+        why_no = never_type(db, who, state, allow_shell=allow_shell, what=what, answer=key.startswith("answer "))
         if not why_no:
             if m.get("state") and (what != NEXT or not m.get("send")):
                 tell("NOW", f"not typed {key}", who, task,
@@ -340,7 +340,7 @@ def of_member(db, cfg, who, s, now, tell):
         handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0])
         if idle >= REMIND and not m.get("send"):        # a new handout (also an answer) is a new line
             types(NEXT, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
-        if state == "idle" and m.get("send") and answer_started(db, mine["id"]):
+        if state == "idle" and m.get("send") and answer_started(db, mine["id"], who):
             key = f"{who} {mine['id']} {handed}"        # once per answer: no episode in it
             if m.get("answer_send"):
                 types(NEXT, f"answer {key}", mine["id"], "its answer came and it is idle")
@@ -972,6 +972,8 @@ def prepare_send(db, cfg, s, key):
         text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
         return None, [notice("NOW", f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
+        if n["key"].startswith("answer "):               # the idle alert of of_member covers a member that does nothing
+            return None, []
         return trouble(f"sent at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else (None, [])
     if eng.col(db, "SELECT 1 FROM notice WHERE key = ?", f"not typed {key}"):
         return None, []
@@ -989,7 +991,7 @@ def prepare_send(db, cfg, s, key):
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and n["key"].startswith("side ")
-    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what):
+    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer ")):
         return None, []
     answer = n["key"].startswith("answer ")
     if n["key"].startswith("remind ") or (not answer and not n["key"].startswith("side ") and eng.running(db, who)):
@@ -1095,7 +1097,7 @@ def act(db, cfg, seat, s, key):
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if never_type(db, who, again["state"], allow_shell=free_shell, what=what):
+    if never_type(db, who, again["state"], allow_shell=free_shell, what=what, answer=n["key"].startswith("answer ")):
         return []
     if what == CLEAR and not may_clear((value(db, "saved") or {}).get(who), again, now):
         return []
