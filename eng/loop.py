@@ -39,10 +39,10 @@ def claude(pane):
         try:
             with open(file, encoding="utf-8") as f:
                 s = json.load(f)
-            if s.get("tmux", "").endswith("." + pane):
+            if (s["tmux"] or "").endswith("." + pane):
                 os.kill(s["pid"], 0)            # only asks if it lives
                 found.append(s)
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     if not found:
         return dict(state="gone", since=None, used=0)
@@ -169,7 +169,8 @@ def of_member(db, cfg, who, s, now, tell):
 
 def line_of(n):
     task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
-    return " ".join(x for x in (n["mark"], n["member"], task, n["text"], helper) if x)
+    mark = n["mark"].replace("ACT", "WOULD type to")
+    return " ".join(x for x in (mark, n["member"], task, n["text"], helper) if x)
 
 
 def log(at, text):
@@ -192,7 +193,7 @@ def keep(db, notices, now):
              VALUES (:at, :mark, :key, :member, :task, :text, :helper)"""
     for n in notices:
         if db.execute(add, {"at": now, **n}).rowcount:
-            log(now, line_of(n).replace("ACT", "WOULD type to", 1))
+            log(now, line_of(n))
 
 
 def one_round():
@@ -230,7 +231,10 @@ def run(rounds=None, every=EVERY):
             except Exception as e:
                 text = f"{type(e).__name__}: {e}"
                 print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)
-                log(time.time(), f"FAILED {text}")
+                try:
+                    log(time.time(), f"FAILED {text}")
+                except (OSError, eng.No):           # the folder is away, or the disk is full
+                    pass
 
 
 def mode(who, new):
@@ -243,21 +247,20 @@ def mode(who, new):
 
 # --- the lead waits
 def wait(who, hours=10, every=5):
-    """What the lead must know: [notices], each is told once. What came before comes at once, then what is NOW.
-    The rest is collected for half an hour. Reports come also when no loop runs."""
+    """What the lead must know: [notices]. They come again until they are told(). What came before comes at once,
+    then all but LATER, which is collected for half an hour. Reports come also when no loop runs.
+    A dry loop types nothing, so the lead gets that too."""
     cfg = eng.team()
     eng.lead_only(cfg, who, "wait")                     # what is told once isn't told again
     began = now = time.time()
     first = True
     problem = dict(mark="NOW", member=None, task=None, helper="lead",
                    text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
-    untold = "told IS NULL AND mark <> 'ACT'"
     while True:
         with eng.data() as db:
             keep(db, of_reports(db, cfg), now)
-            new = [dict(r) for r in db.execute(f"SELECT * FROM notice WHERE {untold} ORDER BY mark = 'LATER', id")]
-            if new and (first or new[0]["mark"] == "NOW" or min(n["at"] for n in new) <= now - LATER):
-                db.execute(f"UPDATE notice SET told = ? WHERE {untold}", (now,))
+            new = [dict(r) for r in db.execute("SELECT * FROM notice WHERE told IS NULL ORDER BY mark = 'LATER', id")]
+            if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
                 return new
             beat = value(db, "beat") or 0
         if now - max(beat, began - DEAD + 10 * every) > DEAD:       # a loop that starts now gets a moment
@@ -268,9 +271,25 @@ def wait(who, hours=10, every=5):
         now, first = time.time(), False
 
 
+def told(notices):
+    """The lead has seen these. Only after they were printed: better twice than never."""
+    with eng.data() as db:
+        for n in notices:
+            db.execute("UPDATE notice SET told = ? WHERE id = ?", (time.time(), n.get("id")))
+
+
 def short(notices):
-    """At most ten lines."""
-    lines = [line_of(n)[:300] for n in notices]
-    if len(lines) > 9:
-        lines = lines[:8] + [f"and {len(lines) - 8} more"]
-    return "\n".join(lines + [f"All: {os.path.join(eng.folder(), 'loop.log')}"])
+    """(at most ten lines, the notices in them)"""
+    shown = notices if len(notices) < 10 else notices[:8]
+    lines = [line_of(n) for n in shown]
+    if shown != notices:
+        lines.append(f"and {len(notices) - 8} more: eng wait again")
+    return "\n".join(lines + [f"All: {os.path.join(eng.folder(), 'loop.log')}"]), shown
+
+
+def dead(db):
+    """A line for all when the loop had rounds and has none now."""
+    beat = value(db, "beat")
+    if not beat or value(db, "mode") == "off" or time.time() - beat <= DEAD:
+        return []
+    return [f"WARNING: no round of the loop for {mins(time.time() - beat)}. The lead starts it: eng run"]

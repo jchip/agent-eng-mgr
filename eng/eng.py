@@ -31,6 +31,8 @@ To give it to another: --only.
 import argparse, json, os, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
+import loop
+
 VERSION = 2             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
 SCHEMA = """
@@ -479,7 +481,7 @@ def stopped(t): return f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with 
 
 def give(db, cfg, who):
     """The task this member has, or the best one that fits, which starts. The answer to print."""
-    out = messages(db, who)
+    out = loop.dead(db) + messages(db, who)
     out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
     waits = "SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? ORDER BY id"
     out += [f"waiting for the lead's answer on task {n}" for n in col(db, waits, who)]
@@ -703,6 +705,8 @@ def change(who, no, opts):
         if len(only) == 1 and only[0] in cfg["members"] and names(db, no, "look_by") == only:
             raise No(f"nobody can look: {only[0]} does the work")
         now = get(db, no)
+        if now["state"] == "RUNNING" and people and not_for(db, cfg, now, now["member"]):
+            raise No(f"it runs with {now['member']}. First --hold WHY")
         if now["state"] == "READY" and now["member"]:           # it goes back to its member, if that may still have it
             if now["member"] not in cfg["members"] or not_for(db, cfg, now, now["member"]):
                 if held(db, no):
@@ -784,18 +788,22 @@ def status():
                 why = blocked(db, cfg, t) or (f"goes back to {t['member']}" if t["member"] else "")
             tasks.append({**dict(t), "why": why})
         use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
-        loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
+        of_loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
+        dead = loop.dead(db)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
-    return {"project": cfg["meta"]["project"], "loop": {"mode": loop.get("mode", "dry"), "beat": loop.get("beat")},
-            "states": loop.get("states", {}), "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
+    return {"project": cfg["meta"]["project"], "dead": dead,
+            "loop": {"mode": of_loop.get("mode", "dry"), "beat": of_loop.get("beat")},
+            "states": of_loop.get("states", {}),
+            "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
             "members": has, "tasks": tasks, "ended": ended,
             "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
 
 
 def screen(s):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
-    out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}", "MEMBERS"]
+    out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}"]
+    out += s["dead"] + ["MEMBERS"]
     for who, has in s["members"].items():
         seen = s["states"].get(who)
         look = f"{seen['state']:<8}{seen['used'] // 1000:>4}k  " if seen else ""
@@ -881,7 +889,6 @@ def parser():
 
 def do(cmd, who, a):
     """Does one command. What it returns is printed."""
-    import loop
     if cmd == "init":
         return init()
     if cmd == "show":
@@ -912,7 +919,9 @@ def do(cmd, who, a):
         return loop.mode(who, a["mode"])
     if cmd == "wait":
         new = loop.wait(who)
-        return as_json(new) if a["json"] else loop.short(new)
+        text, shown = (as_json(new), new) if a["json"] else loop.short(new)
+        print(text, flush=True)
+        return loop.told(shown)
     return change(who, a.pop("task", None), a)          # add and edit
 
 

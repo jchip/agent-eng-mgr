@@ -36,6 +36,8 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - **Side tasks** are named in every `eng next`, so that a cleared member knows them.
 - **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long.
 - **A team whose folder isn't there** keeps its machines: it may be moved, or its disk is away. `eng status` shows it, and `eng free --force` is the lead's way out.
+- **Shown first, then marked.** `eng wait` marks only what it has printed. More than nine: it shows eight, and the next `eng wait` the rest. A line may come twice, but none is lost. In dry mode the lead also gets what the loop would type.
+- **A dead loop** is named by `eng status`, `eng next` and `eng wait`.
 - **A question is never lost.** `eng wait` reads the reports itself, also when no loop runs, and returns at once for all that the lead hasn't seen.
 
 ## One round of the loop

@@ -150,46 +150,73 @@ class Wait(Loop):
     def beat(self):
         with eng.data() as db: loop.value(db, "beat", self.now)
 
+    def waits(self, *a, **k):
+        """The lead waits, and has seen all."""
+        new = loop.wait(*a, **k); loop.told(new)
+        return new
+
+    def test_only_what_was_shown_is_told(self):
+        for n in range(20):
+            a = self.add(); self.gets("ada", a); self.done("ada", a, "RED", f"fault number {n}")
+        seen = []
+        for more in (12, 4, 0):
+            text, shown = loop.short(loop.wait("lead")); loop.told(shown); seen += re.findall(r"fault number (\d+)", text)
+            self.assertEqual(len(re.findall("and (\\d+) more", text)), bool(more)); self.assertLessEqual(text.count("\n"), 9)
+            if more: self.assertIn(f"and {more} more", text)
+        self.assertEqual(seen, [str(n) for n in range(20)])
+
+    def test_what_nobody_saw_comes_again(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "RED")
+        self.assertEqual(len(loop.wait("lead")), 1); self.assertEqual(len(self.waits("lead")), 1); self.assertEqual(self.slept, 0)
+
     def test_now_brings_the_rest_along_and_each_once(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN"); self.round(); self.done("ada", a, "RED"); self.round()
-        self.assertEqual([n["mark"] for n in loop.wait("lead")], ["NOW", "LATER"]); self.assertEqual(self.slept, 0)
-        self.assertIn("nothing in 1 hours", loop.wait("lead", hours=1)[0]["text"])
+        self.assertEqual([n["mark"] for n in self.waits("lead")], ["NOW", "LATER"]); self.assertEqual(self.slept, 0)
+        self.assertIn("nothing in 1 hours", self.waits("lead", hours=1)[0]["text"])
 
     def test_a_question_from_before_needs_no_loop(self):
         self.beats = False; a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
-        new = loop.wait("lead"); self.assertEqual((self.slept, len(new), new[0]["mark"], new[0]["task"]), (0, 1, "NOW", a))
+        new = self.waits("lead"); self.assertEqual((self.slept, len(new), new[0]["mark"], new[0]["task"]), (0, 1, "NOW", a))
         self.assertIn("A or B?", new[0]["text"])
         with open(os.path.join(self.team, "loop.log")) as f: self.assertIn("A or B?", f.read())
         self.assertEqual(self.round(), []); self.beats = True; self.beat()                    # and only once, also with the loop
-        self.assertIn("nothing in", loop.wait("lead", hours=1)[0]["text"])
+        self.assertIn("nothing in", self.waits("lead", hours=1)[0]["text"])
 
     def test_what_came_before_comes_at_once_the_rest_after_half_an_hour(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a, "GREEN", "part one"); self.round()
-        self.assertIn("part one", loop.wait("lead")[0]["text"]); self.assertEqual(self.slept, 0)
+        self.assertIn("part one", self.waits("lead")[0]["text"]); self.assertEqual(self.slept, 0)
         beat, sent = self.beat, []
         def later(): beat(); sent or (sent.append(1), self.done("ada", a, "GREEN", "part two"))
-        self.beat = later; new = loop.wait("lead")
+        self.beat = later; new = self.waits("lead")
         self.assertEqual([n["text"] for n in new], [f"GREEN: part two ({self.file})"]); self.assertAlmostEqual(self.slept, 1800, delta=10)
 
     def test_the_end_of_the_wait(self):
-        self.assertIn("nothing in 1 hours", loop.wait("lead", hours=1)[0]["text"]); self.assertAlmostEqual(self.slept, 3600, delta=10)
+        self.assertIn("nothing in 1 hours", self.waits("lead", hours=1)[0]["text"]); self.assertAlmostEqual(self.slept, 3600, delta=10)
 
-    def test_an_act_wakes_nobody(self):
+    def test_a_dry_loop_tells_the_lead_what_it_would_type(self):
         self.add(); self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", 1, "fits")
-        self.assertIn("nothing in", loop.wait("lead", hours=1)[0]["text"])
+        text = loop.short(self.waits("lead"))[0]; self.assertEqual(self.slept, 0); self.assertRegex(text, '^WOULD type to ada task 1: "Run: eng next"')
+        self.assertIn("nothing in", self.waits("lead", hours=1)[0]["text"])
 
     def test_a_dead_loop(self):
         self.beats = False
-        self.assertIn("the loop doesn't run", loop.wait("lead")[0]["text"]); self.assertTrue(30 <= self.slept <= 190)
-        self.now += 9999; self.slept = 0; loop.wait("lead"); self.assertGreaterEqual(self.slept, 30)     # it may just be starting
+        self.assertIn("the loop doesn't run", self.waits("lead")[0]["text"]); self.assertTrue(30 <= self.slept <= 190)
+        self.now += 9999; self.slept = 0; self.waits("lead"); self.assertGreaterEqual(self.slept, 30)     # it may just be starting
 
     def test_only_the_lead(self): self.no("only lead", loop.wait, "ada")
 
     def test_ten_lines(self):
         for n in (1, 9, 10, 40):
-            text = loop.short([dict(mark="NOW", member="ada", task=i, text="x" * 900, helper="lead") for i in range(n)]).split("\n")
-            self.assertLessEqual(len(text), 10); self.assertIn("loop.log", text[-1]); self.assertLess(max(map(len, text)), 400)
+            text = loop.short([dict(mark="NOW", member="ada", task=i, text="x" * 700 + "?", helper="lead") for i in range(n)])[0].split("\n")
+            self.assertLessEqual(len(text), 10); self.assertIn("loop.log", text[-1]); self.assertIn("x" * 700 + "?", text[0])
         self.assertIn("and 32 more", text[-2])
+
+    def test_status_and_next_say_that_the_loop_is_dead(self):
+        says = "no round of the loop for 60 min"
+        self.now += 3600; self.assertIn(says, eng.screen(eng.status())); self.assertIn(says, eng.next_task("ada"))
+        loop.mode("lead", "off"); self.assertNotIn("no round", eng.screen(eng.status())); self.assertNotIn("no round", eng.next_task("ada"))
+        loop.mode("lead", "dry"); self.beat(); self.assertNotIn("no round", eng.screen(eng.status()))
+        self.new_team("fresh"); self.assertNotIn("no round", eng.next_task("ada"))                     # it never had a loop
 
 
 class Sources(Case):
@@ -211,6 +238,11 @@ class Sources(Case):
         with open(os.path.join(self.dir, f".claude/projects/x/s{os.getpid()}.jsonl"), "w") as f:
             f.write("\n".join([step(5), step(1000), step(7, isSidechain=True), '{"usage": 3}', '{"usage"', ""]))
         got = loop.claude("%7"); self.assertEqual((got["used"], got["cache_ends"]), (1001, 1767225600 + 3600)); self.assertAlmostEqual(got["wrote"], time.time(), delta=60)
+
+    def test_an_odd_session_file_hides_nobody(self):
+        self.session(os.getpid()); self.session(os.getppid(), pane="%8", tmux=None); self.session(1, pane="%9")
+        with open(os.path.join(self.dir, ".claude/sessions/2.json"), "w") as f: f.write("[1]")
+        self.assertEqual(loop.claude("%7")["state"], "idle")
 
     def test_a_status_command(self):
         say = lambda s: loop.look({"state": [sys.executable, "-c", f"print({s!r})"], "pane": "%7"})
@@ -250,6 +282,22 @@ class Program(Case):
         with mock.patch("loop.one_round", flaky), mock.patch("builtins.print"): loop.run(2, 0)
         with open(os.path.join(self.team, "loop.log")) as f: self.assertIn("FAILED ValueError: oh", f.read())
         self.assertTrue(self.beat())
+
+    def test_a_folder_that_is_away_for_a_moment(self):
+        real, n = loop.one_round, []
+        def away():
+            n.append(1)
+            if len(n) == 2: os.rename(self.team + ".away", self.team)
+            real()
+            if len(n) == 1: os.rename(self.team, self.team + ".away"); raise OSError("oh")
+        with mock.patch("loop.one_round", away), mock.patch("builtins.print"): loop.run(2, 0)
+        self.assertEqual(len(n), 2)
+
+    def test_a_wait_that_nobody_reads_loses_nothing(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a, "RED")
+        old = self.start("wait", "--from", "lead"); old.stdout.close(); old.stdout = None; old.wait(20); self.assertNotEqual(old.returncode, 0)
+        self.assertIn("it is so", self.start("wait", "--json", "--from", "lead").communicate(timeout=20)[0])
+        with eng.data() as db: self.assertEqual(eng.col(db, "SELECT count(*) FROM notice WHERE told IS NULL"), [0])
 
     def test_wait_as_a_program(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a, "RED"); self.start("run", "--rounds", "1").communicate(timeout=20)

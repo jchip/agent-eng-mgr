@@ -173,6 +173,11 @@ class Repairs(Case):
             r = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *args], capture_output=True, text=True, timeout=30)
             self.assertNotEqual(r.returncode, 0); self.assertNotIn("Traceback", r.stderr)
 
+    def test_a_running_task_is_not_given_away_silently(self):
+        a = self.add(); self.gets("ada", a)
+        self.no("runs with ada. First --hold", self.edit, a, only=["ben"]); self.no("runs with ada", self.edit, a, never=["ada"])
+        self.edit(a, only=["ada", "ben"]); self.assertEqual(self.task(a)["state"], "RUNNING")
+
     def test_no_hold_on_an_ended_task(self):
         a = self.add(); self.gets("ada", a); self.done("ada", a)
         self.no("DONE", self.edit, a, hold="x")
