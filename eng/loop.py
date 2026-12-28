@@ -30,8 +30,8 @@ ROUNDS_KEEP = 2000              # lines kept in rounds.log
 LOG_CHUNK = 1 << 20             # 1 MiB per read when scanning a log for eng until
 LOG_TAIL = 65536                # max partial-line carry across chunks or rounds
 ME = uuid.uuid4().hex           # this program, among several eng wait
-NEXT, SAVE, CLEAR, RENAME = "next", "save", "clear", "rename"
-ALLOWED = (NEXT, SAVE, CLEAR, RENAME)
+NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact"
+ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT)
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
@@ -41,6 +41,8 @@ def line(what, who):
         raise ValueError(f"eng never types: {what}")
     if what == CLEAR:
         return "/clear"
+    if what == COMPACT:
+        return "/compact"
     if what == RENAME:
         name = eng.team()["members"][who]["name"]
         if not PLAIN.fullmatch(name):
@@ -95,6 +97,19 @@ def claude(pane, seat):
     return out
 
 
+def _is_compact_user(r, content):
+    """True when a transcript user entry comes from /compact rather than a real prompt."""
+    if r.get("isCompactSummary"):
+        return True
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and content[0].get("type") == "text":
+        content = content[0].get("text")
+    if isinstance(content, str):
+        s = content.strip()
+        return (s == "/compact" or "<command-name>/compact</command-name>" in s
+                or s.startswith("<local-command-stdout>"))
+    return False
+
+
 def last_step(file):
     """The context and the end of the cache after the last answer of the model, and when somebody last asked it.
     Only the end of the file is read. If nobody asked in it, its first time counts: it was before that."""
@@ -106,24 +121,33 @@ def last_step(file):
     for text in reversed(lines):
         try:
             r = json.loads(text)
+            if r.get("isSidechain") or r.get("isMeta"):
+                continue
+            if r.get("type") == "system" and r.get("subtype") == "compact_boundary":
+                if "used" not in out:
+                    post = (r.get("compactMetadata") or {}).get("postTokens")
+                    out["used"] = int(post) if isinstance(post, (int, float)) and not isinstance(post, bool) else 0
+                continue
             at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
             if "used" in out and asked_found and at < cutoff - SPIN_TURN:
                 break
-            if r.get("isSidechain") or r.get("isMeta"):
-                continue
             if (r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)
                     and r["attachment"].get("type") == "queued_command"):
+                if str(r["attachment"].get("prompt") or "").strip() == "/compact":
+                    continue
                 events.append((at, "ask"))
                 if not asked_found:
                     out["asked"], asked_found = at, True
                 continue
             said = r["message"]
-            if r["type"] == "user" and not any(
-                    p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
-                events.append((at, "ask"))
-                if not asked_found:
-                    out["asked"], asked_found = at, True
-                continue
+            if r["type"] == "user":
+                if _is_compact_user(r, said.get("content")):
+                    continue
+                if not any(p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
+                    events.append((at, "ask"))
+                    if not asked_found:
+                        out["asked"], asked_found = at, True
+                    continue
             if not asked_found:
                 out["asked"] = at
             if r["type"] != "assistant" or said.get("model") == "<synthetic>":
@@ -249,7 +273,9 @@ def of_bottleneck(db, cfg, states, now, tell):
 def never_type(db, who, state, allow_shell=False, what=None, answer=False):
     """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
     does not keep the next line from a member: eng next then gives a second task. Not with a send command: that
-    may clear the context first. An answer line never clears."""
+    may clear the context first. An answer line never clears. /compact never starts or continues work."""
+    if what == COMPACT:
+        return None
     typed_next = what == NEXT and (answer or not eng.team()["members"].get(who, {}).get("send"))
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
@@ -305,30 +331,46 @@ def of_member(db, cfg, who, s, now, tell):
     never = never_type(db, who, state, what=NEXT)
 
     def types(what, key, task, text, allow_shell=False):
-        """Types it, or says why not: to a member in one of these states nothing is ever typed."""
+        """Types it, or says why not: to a member in one of these states nothing is ever typed. Returns True if ACT."""
         why_no = never_type(db, who, state, allow_shell=allow_shell, what=what, answer=key.startswith("answer "))
         if not why_no:
             if m.get("state") and (what != NEXT or not m.get("send")):
                 tell("NOW", f"not typed {key}", who, task,
                      f"eng types only to Claude Code. It should get \"{line(what, who)}\": {text}")
-            else:
-                tell("ACT", key, who, task, text, what)
+                return False
+            tell("ACT", key, who, task, text, what)
+            return True
         elif what in (NEXT, RENAME):
             tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {why_no}")
         else:
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {why_no}")
+        return False
     untils = value(db, "untils") or {}
     mine = eng.running(db, who)
     mine_u = untils.get(str(mine["id"])) if mine else None
+    waits_task = db.execute(
+        "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
+        "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY hold = '', id",
+        (who,)).fetchone()
+    has_task = mine or waits_task
+    until_ended = any(u["member"] == who and u.get("ended") for u in untils.values())
+    clearing = compacting = False
     if not m.get("state"):
         limit, ends = m.get("context"), s.get("cache_ends", 0) - now
         saved = (value(db, "saved") or {}).get(who)
+        ready = None if (has_task or state != "idle" or idle < REMIND or m.get("send")) else eng.pick(db, cfg, who)[0]
+        ckey = f"compact {who} {int(s.get('cache_ends', 0))} {s.get('session', '')}"
         if may_clear(saved, s, now):
-            types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
-        elif not mine_u and used >= WORTH and 0 < ends <= CACHE_ENDS:
-            types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
+            clearing = types(CLEAR, f"clear {episode}", None, f"its handoff is saved: {saved['file']}")
+        elif has_task and used >= WORTH and 0 < ends <= CACHE_ENDS:
+            if not m.get("send") and not until_ended and not eng.col(db, "SELECT 1 FROM notice WHERE key = ? AND typed IS NOT NULL", ckey):
+                compacting = types(COMPACT, ckey, has_task["id"], f"its cache ends in {mins(ends)} with {used // 1000}k context")
+        elif not has_task and used >= WORTH and 0 < ends <= CACHE_ENDS:
+            clearing = types(SAVE, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context")
         elif not mine_u and limit and used >= limit and idle >= REMIND:
-            types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
+            clearing = types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, its limit is {limit // 1000}k")
+        elif ready and used >= WORTH and not eng.continues_work(db, ready, who):
+            clearing = types(SAVE, f"save {episode}", None, f"idle with {used // 1000}k context, task {ready['id']} is new work")
         shuffled, name = value(db, "shuffled"), m["name"]
         if shuffled and "session" in s and s.get("name") != name:
             types(RENAME, f"rename {int(shuffled * 1000)} {who} {s['session']}", None,
@@ -373,7 +415,7 @@ def of_member(db, cfg, who, s, now, tell):
             return
         idle = min(idle, now - mine["changed"])         # it may have got the task just now
         handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0])
-        if idle >= REMIND and not m.get("send"):        # a new handout (also an answer) is a new line
+        if idle >= REMIND and not m.get("send") and not (clearing or compacting):        # a new handout (also an answer) is a new line
             types(NEXT, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
         if state == "idle" and m.get("send") and answer_started(db, mine["id"], who):
             key = f"{who} {mine['id']} {handed}"        # once per answer: no episode in it
@@ -385,7 +427,7 @@ def of_member(db, cfg, who, s, now, tell):
         if idle >= TELL and not never:
             tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
-    elif idle >= REMIND:
+    elif idle >= REMIND and not (clearing or compacting):
         t, _ = eng.pick(db, cfg, who)
         if t:
             types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
@@ -1182,6 +1224,8 @@ def act(db, cfg, seat, s, key):
         text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
         return [notice("NOW", f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
+        if what == COMPACT:
+            return []
         return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else []
     if m.get("state"):
         return trouble("eng types only to Claude Code")
@@ -1195,18 +1239,20 @@ def act(db, cfg, seat, s, key):
     until_at = u["ended_at"] if (n["key"].startswith("until ") and u and u.get("ended_at")) else 0
     before = eng.col(db, "SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? AND typed > ?",
                      who, what, n["task"], max(cleared, answered, returned, until_at))[0]
-    if before and what != RENAME:                       # each apply renames once
+    if before and what not in (RENAME, COMPACT):         # each apply renames once; compact is keyed per cache period
         return trouble(f"not typed again, it came at {eng.hm(before)}")
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
     srv, want = window.server(cfg), value(db, "tmux")
     if not srv or srv != want:
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
-    free_shell = (what == NEXT and s.get("state") == "shell"
-                  and ((n["key"].startswith("next ") and not eng.running(db, who) and now - s["since"] >= TELL)
-                       or n["key"].startswith(("side ", "until "))))
+    allow_shell = (s.get("state") == "shell"
+                   and (what == COMPACT
+                        or (what == NEXT
+                            and ((n["key"].startswith("next ") and not eng.running(db, who) and now - s["since"] >= TELL)
+                                 or n["key"].startswith(("side ", "until "))))))
     again = look(m, window.seats(cfg))
-    want_state = "shell" if free_shell else "idle"
+    want_state = "shell" if allow_shell else "idle"
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != [want_state, s.get("session")]
             or again["since"] != s["since"]):
         return []                                       # it does something now
@@ -1215,9 +1261,11 @@ def act(db, cfg, seat, s, key):
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if never_type(db, who, again["state"], allow_shell=free_shell, what=what, answer=n["key"].startswith("answer ")):
+    if never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer ")):
         return []
     if what == CLEAR and not may_clear((value(db, "saved") or {}).get(who), again, now):
+        return []
+    if what == COMPACT and not (again["used"] >= WORTH and 0 < again.get("cache_ends", 0) - now <= CACHE_ENDS):
         return []
     if what == NEXT and n["task"]:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()

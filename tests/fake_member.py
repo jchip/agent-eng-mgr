@@ -77,10 +77,29 @@ while True:
         else:
             if text.startswith("/rename "): keep(name=text.split()[1])
             elif text == "/clear": keep(sessionId=str(uuid.uuid4()))
+            elif text == "/compact":
+                try:
+                    with open(os.path.join(base, "sessions", f"{os.getpid()}.json")) as sf:
+                        prev = json.load(sf).get("status", s["status"])
+                except (OSError, ValueError):
+                    prev = s["status"]
+                keep(status="busy", statusUpdatedAt=int(time.time() * 1000))
+                now = time.time(); at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03}Z"
+                with open(os.path.join(base, "projects/x", s["sessionId"] + ".jsonl"), "a") as f:
+                    f.write(json.dumps({"type": "system", "subtype": "compact_boundary", "timestamp": at,
+                                        "compactMetadata": {"trigger": "manual", "preTokens": 200_000, "postTokens": 20_000}}) + "\n")
+                    f.write(json.dumps({"type": "user", "isCompactSummary": True, "timestamp": at,
+                                        "message": {"content": "This session is being continued from a previous conversation."}}) + "\n")
+                    f.write(json.dumps({"type": "user", "timestamp": at,
+                                        "message": {"content": "<command-name>/compact</command-name>\n<command-message>compact</command-message>"}}) + "\n")
+                    f.write(json.dumps({"type": "user", "timestamp": at,
+                                        "message": {"content": "<local-command-stdout>Compacted</local-command-stdout>"}}) + "\n")
+                time.sleep(0.1)
+                keep(status=prev, statusUpdatedAt=int(time.time() * 1000))
             else: keep(status="busy", statusUpdatedAt=int(time.time() * 1000))
             if text[0] != "/" or text == "/clear": record("user", text)
             if text[0] != "/":
-                record("assistant", [], usage={"input_tokens": 200_000}); time.sleep(0.3)
+                record("assistant", [], usage={"input_tokens": int(os.environ.get("CLAUDE_TOKENS", "200000"))}); time.sleep(0.3)
                 keep(status="idle", statusUpdatedAt=int(time.time() * 1000))
         text = ""
     draw()

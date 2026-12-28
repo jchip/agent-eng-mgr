@@ -55,7 +55,8 @@ class Rules(Loop):
 
     def test_a_running_command_of_its_own(self):
         a = self.add(); self.gets("ada", a); self.set("ada", "shell", 9999, used=900000, cache_ends=self.now + 60)
-        got = self.round(); self.assertEqual([n[0] for n in got], ["NOW"]); self.assertIn("eng types no save: a command of its own still runs", got[0][3])
+        got = self.round(); self.one(got, "ACT", "ada", a, "Run: eng compact")
+        self.assertIn('WOULD type to ada task 1: "/compact"', self.log())
         self.now += 1600; self.set("ada", "shell", 9999); self.assertEqual(self.round(), [])
         self.one(self.round(loop.LATER), "NOW", None, None, f"ada task {a}: a command of its own runs for")
 
@@ -76,7 +77,8 @@ class Rules(Loop):
         self.assertIn(("ACT", "ben", b), [n[:3] for n in got], got)
 
     def test_nothing_is_typed_to_a_member_that_waits(self):
-        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000, cache_ends=self.now + 60)
+        cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg))
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000)
         got = self.round()
         self.assertEqual(sorted(n[0] for n in got), ["ACT", "NOW"], got)         # the next line yes, the save never
         self.assertTrue(any(f"eng types no save: task {a} waits for the lead's answer" in n[3] for n in got), got)
