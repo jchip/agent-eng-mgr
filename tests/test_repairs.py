@@ -1,0 +1,187 @@
+"""What two first users found: looks, answers, stops, machines, names, ordinary errors."""
+import json, os, shutil, sqlite3, subprocess, sys, time, unittest
+from unittest import mock
+
+from test_eng import ROOT, Case, eng
+
+
+class Repairs(Case):
+    def red(self, who, no, line="it is wrong"):
+        return self.done(who, no, "RED", line)
+
+    def settings(self, f):
+        cfg = eng.team()
+        f(cfg)
+        return eng.config("lead", json.dumps(cfg))
+
+    # 1
+    def test_after_means_accepted(self):
+        a = self.add(needs_look=True); join = self.add(after=[a], only=["dora"])
+        self.gets("ada", a); self.done("ada", a); look = join + 1
+        self.refused("dora", join, f"waits for task {look}")
+        self.gets("ben", look); self.refused("dora", join, "waits for task")
+        self.red("ben", look); self.refused("dora", join, "waits for task")
+        self.assertIn("it is wrong", eng.next_task("ada")); self.assertEqual(self.task(a)["member"], "ada")
+        self.done("ada", a)
+        self.gets("ben", look)                                      # the same reviewer looks again, no second look task
+        self.done("ben", look); self.gets("dora", join)
+
+    def test_a_red_look_waits_for_a_busy_writer(self):
+        a = self.add(needs_look=True); b = self.add(only=["ada"])
+        self.gets("ada", a); self.assertIn(f"Task {b} ", self.done("ada", a))
+        self.gets("ben", b + 1); self.red("ben", b + 1)
+        self.assertEqual(self.task(a)["state"], "READY")
+        self.assertIn("belongs to ada", eng.next_task("cleo"))
+        self.assertIn(f"Task {a} ", self.done("ada", b))
+
+    # 2
+    def test_answer(self):
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
+        self.no("only lead", eng.answer, "ada", a, "B")
+        self.no("empty", eng.answer, "lead", a, " ")
+        eng.answer("lead", a, "take B", self.file)
+        self.assertEqual((self.task(a)["state"], self.task(a)["member"]), ("RUNNING", "ada"))
+        for text in (eng.next_task("ada"), eng.show(a)):
+            self.assertRegex(text, r"Question: A or B\?\nAnswer: take B \(.*r\.md\)")
+        self.no("nobody waits", eng.answer, "lead", a, "again")
+        self.done("ada", a)
+
+    def test_answer_while_the_member_does_something_else(self):
+        a, b = self.add(), self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
+        eng.answer("lead", a, "B")
+        self.assertIn(f"Task {b} ", eng.next_task("ada")); self.assertIn("belongs to ada", eng.next_task("ben"))
+        self.assertIn(f"Task {a} ", self.done("ada", b))
+
+    def test_answer_when_the_machine_is_gone(self):
+        a = self.add(machines=["bench"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "?"); eng.free("ada", "bench")
+        b = self.add(machines=["bench"]); self.gets("ben", b); eng.answer("lead", a, "go on")
+        self.refused("ada", a, f"bench belongs to task {b}"); self.done("ben", b); self.gets("ada", a)
+        self.assertEqual(self.used(), {"bench": a})
+
+    # 3
+    def test_next_prints_the_running_task_again(self):
+        a = self.add(done_when="all is green"); first = eng.next_task("ada")
+        self.assertEqual(eng.next_task("ada"), first); self.assertIn("all is green", first); self.assertIn(f"report {a} DONE", first)
+
+    # 4
+    def test_a_stop(self):
+        a = self.add(machines=["bench"]); b = self.add(); self.gets("ada", a)
+        self.edit(a, hold="the bench is needed")
+        out = eng.next_task("ada")
+        self.assertIn(f"STOPPED: task {a}: the bench is needed", out); self.assertIn(f"Task {b} ", out)
+        self.assertIn("STOPPED", eng.next_task("ada"))
+        self.assertEqual(self.used(), {"bench": a})
+        self.edit(a, state="READY"); c = self.add(priority=1)
+        self.assertIn("belongs to ada", eng.next_task("ben"))
+        self.assertIn(f"Task {a} ", self.done("ada", b))           # first, before the more urgent one
+        self.assertIn("the bench is needed", eng.show(a)); self.assertEqual(self.task(c)["member"], "ben")
+
+    def test_the_lead_can_give_it_to_another(self):
+        a = self.add(); self.gets("ada", a); self.edit(a, hold="x"); self.edit(a, only=["ben"], state="READY")
+        self.refused("ada", a, "somebody else"); self.gets("ben", a)
+
+    def test_no_hold_on_an_ended_task(self):
+        a = self.add(); self.gets("ada", a); self.done("ada", a)
+        self.no("DONE", self.edit, a, hold="x")
+
+    # 5
+    def test_force(self):
+        a = self.new_team("a", machines_db="../s.db"); n = self.add(machines=["bench"]); self.gets("ada", n)
+        self.new_team("b", machines_db="../s.db")
+        self.no("belongs to", eng.free, "lead", "bench"); self.no("only lead", eng.free, "ada", "bench", True)
+        eng.free("lead", "bench", True); self.gets("ada", self.add(machines=["bench"]))
+
+    def test_a_team_that_is_gone_holds_nothing(self):
+        a = self.new_team("a", machines_db="../s.db"); self.gets("ada", self.add(machines=["bench"]))
+        self.new_team("b", machines_db="../s.db"); n = self.add(machines=["bench"]); self.refused("ada", n, "belongs to")
+        shutil.rmtree(a); self.gets("ada", n)
+        with eng.data() as db: self.assertIn("freed bench: the folder of a is gone", eng.col(db, "SELECT act FROM log"))
+
+    def test_a_moved_folder_keeps_its_machines(self):
+        a = self.new_team("a"); n = self.add(machines=["bench"]); self.gets("ada", n)
+        os.rename(a, a + "2"); os.environ["ENG_DIR"] = a + "2"
+        self.assertEqual(self.used(), {"bench": n}); self.done("ada", n); self.assertEqual(self.used(), {})
+
+    def test_machines_of_a_running_task(self):
+        a = self.add(machines=["vm-1"]); self.gets("ada", a); b = self.add(machines=["bench"]); self.gets("ben", b)
+        self.no("bench belongs", self.edit, a, machines=["bench"]); self.assertEqual(self.used(), {"vm-1": a, "bench": b})
+        self.edit(a, machines=["vm-2"]); self.assertEqual(self.used(), {"vm-2": a, "bench": b})
+        self.no("machines_db: can't change", self.settings, lambda c: c.update(machines_db="../s.db"))
+
+    # 6
+    def test_drop(self):
+        a = self.add(); b = self.add(after=[a]); self.no(f"task {b} waits for it", self.edit, a, state="DROPPED")
+        self.edit(b, after=[]); self.edit(a, state="DROPPED")
+
+    def test_names_in_only_and_never(self):
+        self.add(only=["cleo"]); n = self.add(never=["blue"])
+        self.no("members.cleo: can't go", self.settings, lambda c: c["members"].pop("cleo"))
+        self.no("members.blue: can't go", self.settings, lambda c: c["members"].pop("dora"))
+        self.edit(n, never=[]); self.settings(lambda c: c["members"].pop("dora"))
+
+    # 7
+    def test_a_look_comes_after_the_work_and_never_becomes_it(self):
+        a = self.add(); b = self.add(kind="look", look_at=[a], priority=1)
+        self.refused("ben", b, f"waits for task {a}") if self.task(a)["member"] else None
+        self.edit(a, hold="x"); self.refused("ben", b, f"waits for task {a}")
+        self.no("wait for itself", self.edit, a, after=[b])
+        self.edit(a, state="READY"); self.gets("ada", a); self.done("ada", a); self.gets("ben", b); self.red("ben", b)
+        self.edit(a, state="READY", only=["red"]); self.assertIn("you looked at it", eng.next_task("ben"))
+
+    # 8
+    def test_no_traceback(self):
+        def run(*a):
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *a], capture_output=True, text=True, timeout=60)
+            self.assertRegex(r.stderr, r"\ANOT DONE: [^\n]*\n(  [^\n]*\n)*\Z"); return r.stderr
+        file = os.path.join(self.team, "team.json")
+        with open(file) as f: good = f.read()
+        for bad, says in (("{,", "team.json"), (good.replace('"look"', '"lok"'), "kinds.look"), ("[]", "an object")):
+            with open(file, "w") as f: f.write(bad)
+            self.assertIn(says, run("next", "--from", "ada"))
+        with open(file, "w") as f: f.write(good)
+        with eng.data() as db: db.execute("PRAGMA user_version = 99")
+        self.assertIn("version", run("status"))
+        with open(os.path.join(self.team, "eng.db"), "w") as f: f.write("no database at all" * 99)
+        self.assertIn("database", run("status"))
+
+    def test_a_locked_database(self):
+        self.add(); other = sqlite3.connect(os.path.join(self.team, "eng.db")); self.addCleanup(other.close); other.execute("BEGIN IMMEDIATE")
+        with mock.patch("eng.PATIENCE", 0.1), self.assertRaises(SystemExit) as e: eng.main(["status"])
+        self.assertIn("NOT DONE: the database", str(e.exception))
+
+    # small
+    def test_look_by(self):
+        a = self.add(look_by=["cleo"], level="high"); self.gets("ada", a); self.done("ada", a)
+        self.refused("ben", a + 1, "somebody else"); self.gets("cleo", a + 1)
+
+    def test_not_before(self):
+        now = time.time(); a = self.add(not_before=time.strftime("%H:%M", time.localtime(now + 3600)))
+        self.refused("ada", a, "not before")
+        with mock.patch("time.time", lambda: now + 3700): self.gets("ada", a)
+
+    def test_out(self):
+        a = self.add(); self.settings(lambda c: c["members"]["ada"].update(out="no quota")); self.refused("ada", a, "you are out: no quota")
+
+    def test_the_leads_pane(self):
+        self.settings(lambda c: c["meta"].update(lead_panes={"lead": "%9"}))
+        with mock.patch.dict(os.environ, TMUX_PANE="%9"): self.assertEqual(eng.me(None), "lead")
+        self.no("meta.lead_panes.ada", self.settings, lambda c: c["meta"].update(lead_panes={"ada": "%8"}))
+        self.no("members.ada.pane", self.settings, lambda c: c["members"]["ada"].update(pane="%9"))
+
+    def test_show_has_every_flag(self):
+        a = self.add(needs_look=True, look_by=["cleo"], side=True, minutes=30, never=["blue"])
+        for word in ("Needs a look: by cleo", "Side task", "Minutes: 30", "Never: blue"): self.assertIn(word, eng.show(a))
+
+    def test_nonsense_is_refused(self):
+        self.no("minutes", self.add, minutes=0); self.no("title", self.add, title=" ")
+
+    def test_done_twice_prints_the_next_task(self):
+        a, b = self.add(), self.add(); self.gets("ada", a); self.done("ada", a); self.assertIn(f"Task {b} ", self.done("ada", a))
+
+    def test_a_question_on_a_red_stays_red(self):
+        a = self.add(); self.gets("ada", a); self.red("ada", a); eng.report("ada", a, "QUESTION", "and now?")
+        self.assertEqual(self.task(a)["state"], "RED"); eng.answer("lead", a, "try C"); self.assertEqual(self.task(a)["state"], "RUNNING")
+
+
+if __name__ == "__main__":
+    unittest.main()
