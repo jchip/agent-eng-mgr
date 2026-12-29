@@ -25,6 +25,9 @@ SEND_TIMEOUT = 30               # seconds to wait for a member's send command
 CHECK_EVERY = 60                # default seconds between runs of a project check
 CHECK_TIMEOUT = 10              # default seconds to wait for a project check
 CHECK_TTL = 300                 # a check's last good busy answer counts for at most 5 minutes
+CHECK_REPEAT = 1200             # unchanged project check line repeats every 20 minutes
+TIMER_MIN = 300                 # waits of 5 minutes or shorter stay untouched
+PREPARE_DEFAULT = 5             # default minutes before a timed task to prepare a member
 CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
 QUEUE_WAIT = 300                # a lockf process without a child waits for so long
 WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
@@ -36,7 +39,8 @@ LOG_CHUNK = 1 << 20             # 1 MiB per read when scanning a log for eng unt
 LOG_TAIL = 65536                # max partial-line carry across chunks or rounds
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact"
-ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT)
+STOP, LATER_CMD, END_WAIT, RESTART = "stop", "later", "end-wait", "restart"
+ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT, STOP, LATER_CMD, END_WAIT)
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
@@ -196,8 +200,11 @@ def judge(db, cfg, states, now):
         out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
     of_bottleneck(db, cfg, states, now, tell)
+    prepare_timed(db, cfg, states, now, tell)
     for who, s in states.items():
-        if not cfg["members"][who].get("out"):
+        if cfg["members"][who].get("out"):
+            of_out_member(db, cfg, who, s, now, tell)
+        else:
             of_member(db, cfg, who, s, now, tell)
     return out
 
@@ -339,8 +346,124 @@ def can_type_ctx(m):
 
 
 def uses_send(m, what):
-    """True when eng delivers this action through the member's send/answer_send command rather than act()."""
-    return bool(m.get("send") and (what == NEXT or (m.get("answer_send") and what in (SAVE, CLEAR))))
+    """True when eng delivers this action through the member's send/answer_send/restart command rather than act()."""
+    if what == RESTART:
+        return bool(m.get("restart"))
+    return bool(m.get("send") and (what == NEXT or (m.get("answer_send") and what in (SAVE, CLEAR, STOP, LATER_CMD, END_WAIT))))
+
+
+def external_clear_blocked(m, s):
+    """True when an external member still has a timer or running command, so /clear must not run."""
+    return bool(m.get("state") and (s.get("state") == "shell" or s.get("timer_end") is not None))
+
+
+def _blocked_except_time(db, cfg, t):
+    """True when READY task t is blocked by anything other than not_before."""
+    looks_at = eng.col(db, "SELECT other FROM task_looks_at WHERE task = ?", t["id"])
+    for n in eng.col(db, "SELECT after FROM needs WHERE task = ?", t["id"]):
+        if eng.get(db, n)["state"] != "DONE":
+            return True
+        if n not in looks_at and eng.col(db, f"SELECT 1 FROM task JOIN task_looks_at ON task = id WHERE other = ? AND {eng.OPEN}", n):
+            return True
+    if eng.no_machine(db, cfg, t["id"], eng.col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"])):
+        return True
+    most = cfg.get("limits", {}).get("running_at_most", {}).get(str(t["priority"]))
+    if most is not None:
+        running = eng.col(db, "SELECT count(*) FROM task WHERE state = 'RUNNING' AND priority = ?", t["priority"])[0]
+        if running >= most:
+            return True
+    return False
+
+
+def prepare_timed(db, cfg, states, now, tell):
+    """1b: 2-5 min before a timed READY task, reserve a fitting member (prefer previous/free, else lowest-cost busy)."""
+    prep_sec = cfg.get("limits", {}).get("prepare_minutes", PREPARE_DEFAULT) * 60
+    orig = value(db, "reservations") or {}
+    res = {k: dict(v) for k, v in orig.items()}
+    # Drop stale reservations.
+    for tid_s in list(res):
+        r = res[tid_s]
+        who = r.get("member")
+        row = db.execute("SELECT * FROM task WHERE id = ?", (int(tid_s),)).fetchone()
+        m = cfg["members"].get(who)
+        s = states.get(who)
+        if (not row or row["state"] != "READY" or not row["not_before"]
+                or row["not_before"] > now + prep_sec
+                or not m or m.get("out")
+                or (s and s.get("state") in ("gone", "unreadable"))
+                or eng.misfit(db, cfg, row, who) is not None):
+            res.pop(tid_s, None)
+        else:
+            r["not_before"] = row["not_before"]
+    # Find timed READY tasks within prepare window.
+    timed = db.execute(
+        "SELECT * FROM task WHERE state = 'READY' AND NOT side AND not_before IS NOT NULL AND not_before <= ? "
+        "ORDER BY priority, not_before, id", (now + prep_sec,)).fetchall()
+    deferred = value(db, "deferred") or {}
+    for t in timed:
+        tid_s = str(t["id"])
+        if _blocked_except_time(db, cfg, t):
+            continue
+        if tid_s not in res:
+            taken_members = {r["member"] for r in res.values()}
+            eligible = [
+                w for w, m in cfg["members"].items()
+                if not m.get("out") and w not in taken_members
+                and (w not in states or states[w].get("state") not in ("gone", "unreadable"))
+                and eng.misfit(db, cfg, t, w) is None
+            ]
+            prefer = (deferred.get(tid_s) or {}).get("prefer")
+            free_cands = [w for w in eligible if eng.running(db, w) is None]
+            chosen = None
+            if prefer in free_cands:
+                chosen = prefer
+            elif free_cands:
+                chosen = min(free_cands, key=lambda w: (not cfg["members"][w].get("first"), w))
+            else:
+                busy_cands = [
+                    w for w in eligible
+                    if (mine := eng.running(db, w)) is not None and mine["priority"] > t["priority"]
+                ]
+                if busy_cands:
+                    def busy_score(w):
+                        mine = eng.running(db, w)
+                        started = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0]
+                        has_rep = any(
+                            r["file"] and os.path.isfile(r["file"]) and os.path.getsize(r["file"]) > 0
+                            for r in db.execute("SELECT file FROM report WHERE task = ? AND at >= ?", (mine["id"], started)).fetchall()
+                        )
+                        rem = (mine["due"] - now) if mine["due"] else float("inf")
+                        return (not has_rep, rem, -mine["priority"], w)
+                    chosen = min(busy_cands, key=busy_score)
+            if chosen:
+                res[tid_s] = {"member": chosen, "not_before": t["not_before"], "at": now,
+                              "asked_at": None, "warned_late": False}
+    # Notify reserved busy members (once, at next idle turn end) and warn lead at <= 1 min.
+    for tid_s, r in sorted(res.items(), key=lambda kv: int(kv[0])):
+        who = r["member"]
+        m = cfg["members"][who]
+        s = states.get(who)
+        mine = eng.running(db, who)
+        if not mine or mine["id"] == int(tid_s):
+            continue
+        if s and s["state"] == "idle" and not r.get("asked_at"):
+            stop_key = f"stop {who} {tid_s}"
+            why_no = never_type(db, who, s["state"], what=STOP)
+            if not why_no:
+                if m.get("state") and not uses_send(m, STOP):
+                    tell("NOW", f"not typed {stop_key}", who, mine["id"],
+                         f"eng types only to Claude Code. It should get \"{line(STOP, who)}\": timed task {tid_s} due at {eng.hm(r['not_before'])}")
+                else:
+                    tell("ACT", stop_key, who, mine["id"],
+                         f"timed task {tid_s} due at {eng.hm(r['not_before'])}, bring task {mine['id']} to a safe stop", STOP)
+                r["asked_at"] = now
+        if r["not_before"] - now <= 60 and not r.get("warned_late"):
+            state_desc = s["state"] if s else "unknown"
+            tell("NOW", f"timed-late {tid_s} {who}", who, int(tid_s),
+                 f"timed task {tid_s} due at {eng.hm(r['not_before'])}: {eng.called(cfg, who)} is still {state_desc} on task {mine['id']}")
+            r["warned_late"] = True
+    if res != orig:
+        value(db, "reservations", res)
 
 
 def direct_clear_report(db, who, s, now):
@@ -452,6 +575,75 @@ def may_clear(saved, s, now, db=None, who=None):
     return os.path.isfile(path) and st.st_size > 0 and saved["at"] - st.st_mtime <= LATER
 
 
+def _emit_clear(db, cfg, who, s, episode, reason, direct, tell, types_fn):
+    """Emits CLEAR, or for an external member with an active timer/command: RESTART, END_WAIT (once), or NOW notice."""
+    m = cfg["members"][who]
+    if external_clear_blocked(m, s):
+        if m.get("restart"):
+            key = f"restart-direct {episode}" if direct else f"restart {episode}"
+            tell("ACT", key, who, None, f"restart to clear ({reason})", RESTART)
+            return True
+        ew_key = f"end-wait {episode}"
+        asked_ew = bool(eng.col(db, "SELECT 1 FROM notice WHERE key = ? AND typed IS NOT NULL", ew_key))
+        if m.get("answer_send") and not asked_ew:
+            return types_fn(END_WAIT, ew_key, None, "end timer or running command before clear", allow_shell=True)
+        tell("NOW", f"clear-blocked {episode}", who, None,
+             f"cannot clear {eng.called(cfg, who)}: timer or running command is still active")
+        return True
+    key = f"clear-direct {episode}" if direct else f"clear {episode}"
+    return types_fn(CLEAR, key, None, reason)
+
+
+def of_out_member(db, cfg, who, s, now, tell):
+    """5: a member marked out still gets saved (if needed) and cleared once, unless --keep-context."""
+    m = cfg["members"][who]
+    out_keep = set(value(db, "out_keep") or [])
+    if who in out_keep:
+        return
+    out_clear = dict(value(db, "out_clear") or {})
+    entry = out_clear.get(who)
+    if entry and entry.get("done"):
+        return
+    state, used = s["state"], s["used"]
+    if state not in ("idle", "shell") or not can_type_ctx(m):
+        return
+    episode = f"{who} {int(s['since'])} {s.get('session', '')}"
+
+    def types(what, key, task, text, allow_shell=False):
+        why_no = never_type(db, who, state, allow_shell=allow_shell, what=what)
+        if not why_no:
+            if m.get("state") and not uses_send(m, what):
+                tell("NOW", f"not typed {key}", who, task,
+                     f"eng types only to Claude Code. It should get \"{line(what, who)}\": {text}")
+                return False
+            tell("ACT", key, who, task, text, what)
+            return True
+        tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {why_no}")
+        return False
+
+    saved = (value(db, "saved") or {}).get(who)
+    bad_save = save_problem(db, who, saved, s, now)
+    if bad_save:
+        tell("NOW", f"save-bad {who} {int(saved['at'])}", who, None, f"cannot clear: {bad_save}")
+        return
+    if may_clear(saved, s, now, db, who):
+        _emit_clear(db, cfg, who, s, episode, f"after save: handoff saved {saved['file']}", False, tell, types)
+        return
+    grp_limit = group_idle_limit(cfg, who)
+    if used < grp_limit:
+        if entry:
+            out_clear[who] = {**entry, "done": True}
+            value(db, "out_clear", out_clear)
+        return
+    if state != "idle":
+        return
+    rep_file = direct_clear_report(db, who, s, now)
+    if rep_file:
+        _emit_clear(db, cfg, who, s, episode, f"no save, report is there (out with {used // 1000}k context)", True, tell, types)
+    else:
+        types(SAVE, f"save-out {episode}", None, f"out with {used // 1000}k context (save first)")
+
+
 def of_member(db, cfg, who, s, now, tell):
     idle, state, used = now - s["since"], s["state"], s["used"]
     episode = f"{who} {int(s['since'])} {s.get('session', '')}"         # a clear changes only the session
@@ -499,6 +691,26 @@ def of_member(db, cfg, who, s, now, tell):
     has_task = mine or waits_task
     until_ended = any(u["member"] == who and u.get("ended") for u in untils.values())
     clearing = compacting = False
+    timer_end = s.get("timer_end")
+    # 2: member sleeping on its own timer (> 5 min away) on a running task
+    if mine and timer_end and timer_end - now > TIMER_MIN and state in ("idle", "shell"):
+        saved = (value(db, "saved") or {}).get(who)
+        if may_clear(saved, s, now, db, who):
+            eng.drop_until(db, mine["id"])
+            db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (mine["id"], eng.folder()))
+            eng.put(db, mine["id"], state="READY", member=None, due=None, not_before=timer_end)
+            deferred = dict(value(db, "deferred") or {})
+            deferred[str(mine["id"])] = {"file": saved["file"], "prefer": who, "at": now}
+            value(db, "deferred", deferred)
+            saved_all = dict(value(db, "saved") or {})
+            saved_all[who] = {**saved, "deferred_task": mine["id"]}
+            value(db, "saved", saved_all)
+            eng.note(db, "eng", mine["id"], f"later until {eng.hm(timer_end)}: {saved['file']}")
+            mine = None
+            has_task = waits_task
+        else:
+            types(LATER_CMD, f"ask-later {who} {mine['id']} {int(timer_end // 60)}", mine["id"],
+                  f"sleeps on a timer until {eng.hm(timer_end)}, use eng later", allow_shell=True)
     if can_type_ctx(m):
         limit, grp_limit = m.get("context"), group_idle_limit(cfg, who)
         ttl, ends = group_cache_ttl(cfg, who), cache_left(cfg, who, s, now)
@@ -511,7 +723,7 @@ def of_member(db, cfg, who, s, now, tell):
         def clear_or_save(reason, force_save=False):
             rep_file = None if force_save else direct_clear_report(db, who, s, now)
             if rep_file:
-                return types(CLEAR, f"clear-direct {episode}", None, f"no save, report is there ({reason})")
+                return _emit_clear(db, cfg, who, s, episode, f"no save, report is there ({reason})", True, tell, types)
             return types(SAVE, f"save {episode}", None, f"{reason} (save first)")
 
         bad_save = save_problem(db, who, saved, s, now)
@@ -519,7 +731,7 @@ def of_member(db, cfg, who, s, now, tell):
             tell("NOW", f"save-bad {who} {int(saved['at'])}", who, None, f"cannot clear: {bad_save}")
             clearing = True
         elif may_clear(saved, s, now, db, who):
-            clearing = types(CLEAR, f"clear {episode}", None, f"after save: handoff saved {saved['file']}")
+            clearing = _emit_clear(db, cfg, who, s, episode, f"after save: handoff saved {saved['file']}", False, tell, types)
         elif not m.get("state") and has_task and used >= WORTH and ends is not None and 0 < ends <= CACHE_ENDS:
             if not m.get("send") and not until_ended and not eng.col(db, "SELECT 1 FROM notice WHERE key = ? AND typed IS NOT NULL", ckey):
                 compacting = types(COMPACT, ckey, has_task["id"], f"its cache ends in {mins(ends)} with {used // 1000}k context")
@@ -546,7 +758,7 @@ def of_member(db, cfg, who, s, now, tell):
                 if why_now:
                     rep_file = direct_clear_report(db, who, s, now)
                     if rep_file:
-                        clearing = types(CLEAR, f"clear-direct {episode}", None, f"no save, report is there ({why_now})")
+                        clearing = _emit_clear(db, cfg, who, s, episode, f"no save, report is there ({why_now})", True, tell, types)
                     elif ends is None or ends > 0:
                         clearing = types(SAVE, f"save {episode}", None, f"{why_now} (save first)")
         elif not m.get("state") and not has_task and state == "shell" and used >= WORTH and ends is not None and 0 < ends <= CACHE_ENDS:
@@ -612,10 +824,15 @@ def of_member(db, cfg, who, s, now, tell):
         if idle >= TELL and not never:
             tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
-    elif idle >= REMIND and not (clearing or compacting):
-        t, _ = eng.pick(db, cfg, who)
-        if t:
-            types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
+    elif not (clearing or compacting):
+        res_due = any(
+            r.get("member") == who and (r.get("not_before") or 0) <= now
+            for r in (value(db, "reservations") or {}).values()
+        )
+        if idle >= REMIND or res_due:
+            t, _ = eng.pick(db, cfg, who)
+            if t:
+                types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
 
 
 # --- jam detection: lockf queues, mostly-waiting members, short-turn spinning
@@ -685,8 +902,14 @@ def of_jams(db, cfg, states, seat, now):
         if m.get("out"):
             continue
         mine = eng.running(db, who)
-        waiting_until = bool(mine and untils.get(str(mine["id"])))
-        h = (hist.get(who) or []) + [1 if (mine and not waiting_until and s["state"] != "busy") else 0]
+        waiting_known = bool(
+            mine and (
+                untils.get(str(mine["id"]))
+                or (mine["not_before"] and mine["not_before"] > now)
+                or (s.get("timer_end") and s["timer_end"] > now)
+            )
+        )
+        h = (hist.get(who) or []) + [1 if (mine and not waiting_known and s["state"] != "busy") else 0]
         h = h[-WAIT_ROUNDS:]
         hist[who] = h
         if mine and len(h) == WAIT_ROUNDS and sum(h) >= WAIT_MOSTLY:
@@ -1461,8 +1684,14 @@ def one_round():
     seat = window.seats(cfg)
     srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
     states = {who: s for who, m in cfg["members"].items() if (s := look(m, seat))}      # slow, so outside of the lock
-    scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
     now = time.time()
+    for who, s in states.items():
+        m = cfg["members"][who]
+        if "timer_end" not in s and m.get("pane") and s.get("state") in ("idle", "shell"):
+            timer_end = window.screen_timer(cfg, m["pane"], now)
+            if timer_end is not None:
+                s["timer_end"] = timer_end
+    scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
     checks = cfg.get("checks", [])
     check_results = []
     if checks:
@@ -1520,7 +1749,8 @@ def one_round():
                 if value(db, "mode") != "live":
                     break
                 cur = eng.team()
-                if who in cur["members"] and not cur["members"][who].get("out"):
+                is_out = bool(cur["members"].get(who, {}).get("out"))
+                if who in cur["members"] and (not is_out or n["types"] in (SAVE, CLEAR, END_WAIT, RESTART)):
                     job, notices = prepare_send(db, cur, states[who], n["key"])
                     keep(db, notices, now)
                     if job:
@@ -1547,7 +1777,8 @@ def one_round():
                     if value(db, "mode") != "live":
                         break
                     cur = eng.team()                        # as it is now: eng out waits for the same lock
-                    if who not in cur["members"] or cur["members"][who].get("out"):
+                    is_out = bool(cur["members"].get(who, {}).get("out"))
+                    if who not in cur["members"] or (is_out and n["types"] not in (SAVE, CLEAR, END_WAIT)):
                         break
                     was_typed = eng.col(db, "SELECT typed FROM notice WHERE key = ?", n["key"])[0]
                     keep(db, act(db, cur, seat, states[who], n["key"]), now)
@@ -1571,7 +1802,8 @@ def prepare_send(db, cfg, s, key):
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
 
     def trouble(why, tkey=None):
-        text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
+        cmd_desc = " ".join(m["restart"]) if what == RESTART else line(what, who)
+        text = f"{why}. It should get \"{cmd_desc}\": {n['text']}"
         return None, [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
         if n["key"].startswith(("answer ", "remind ")):  # the idle alert of of_member covers a member that does nothing
@@ -1581,7 +1813,21 @@ def prepare_send(db, cfg, s, key):
         return None, []
     if not uses_send(m, what):
         return trouble("eng types only to Claude Code")
-    cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
+    if what == RESTART:
+        if s["state"] not in ("idle", "shell"):
+            return None, []
+        if n["key"].startswith("restart-direct "):
+            rep_file = direct_clear_report(db, who, s, now)
+            if not rep_file:
+                return None, []
+            clear_info = ("report", rep_file)
+        else:
+            saved = (value(db, "saved") or {}).get(who)
+            if not may_clear(saved, s, now, db, who):
+                return None, []
+            clear_info = ("handoff", saved["file"])
+        return dict(cmd=list(m["restart"]), text="", notice=n, who=who, key=key, clear_info=clear_info), []
+    cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types IN (?, ?)", who, CLEAR, RESTART)[0]
     answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
                        n["task"])[0] if n["task"] else 0
     returned = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
@@ -1596,16 +1842,18 @@ def prepare_send(db, cfg, s, key):
         return trouble(f"not sent again, it came at {eng.hm(before)}", tkey=tkey)
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
-    allow_shell = s["state"] == "shell" and n["key"].startswith("side ")
+    allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (LATER_CMD, END_WAIT))
     if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer ")):
         return None, []
-    no_clear = n["key"].startswith(("answer ", "until ", "remind ")) or what in (SAVE, CLEAR)
-    if no_clear and (not m.get("answer_send") or s["state"] != "idle"):
+    no_clear = n["key"].startswith(("answer ", "until ", "remind ")) or what in (SAVE, CLEAR, STOP, LATER_CMD, END_WAIT)
+    if no_clear and (not m.get("answer_send") or (s["state"] != "idle" and not allow_shell)):
         return None, []
     if not no_clear and not n["key"].startswith("side ") and eng.running(db, who):
         return None, []
     clear_info = None
     if what == CLEAR:
+        if external_clear_blocked(m, s):
+            return None, []
         if n["key"].startswith("clear-direct "):
             rep_file = direct_clear_report(db, who, s, now)
             if not rep_file:
@@ -1805,21 +2053,27 @@ def apply_checks(db, cfg, results, now):
             st["ok_at"] = now
             st["busy"] = busy
             st["err_seq"] = None
-            tell_active = st.setdefault("tell_active", {})
-            cur_keys = set()
+            tell_lines = st.setdefault("tell_lines", {})
+            pending_texts = {b["text"] for b in (value(db, "batch") or [])}
+            cur_keys, cur_texts = set(), set()
             for item in tell:
-                k = item["key"]
+                k, text = item["key"], item["text"]
                 if k in cur_keys:
                     continue
                 cur_keys.add(k)
-                if k not in tell_active:
+                cur_texts.add(text)
+                full_text = f"check {name}: {text}"
+                prev = tell_lines.get(text)
+                if (prev is None or now - prev >= CHECK_REPEAT) and full_text not in pending_texts:
                     st["seq"] = st.get("seq", 0) + 1
-                    tell_active[k] = st["seq"]
-                ep = tell_active[k]
-                mark = "NOW" if item["now"] else "LATER"
-                notices.append(notice(mark, f"check-tell {name} {ep} {k}", None, None,
-                                      f"check {name}: {item['text']}", "lead"))
-            st["tell_active"] = {k: v for k, v in tell_active.items() if k in cur_keys}
+                    ep = st["seq"]
+                    mark = "NOW" if item["now"] else "LATER"
+                    notices.append(notice(mark, f"check-tell {name} {ep} {k}", None, None,
+                                          full_text, "lead"))
+                    tell_lines[text] = now
+                    pending_texts.add(full_text)
+            st["tell_lines"] = {t: at for t, at in tell_lines.items() if t in cur_texts or now - at < CHECK_REPEAT}
+            st["tell_active"] = {k: v for k, v in st.get("tell_active", {}).items() if k in cur_keys}
     use = eng.in_use(db)
     unheld_tasks = [t for t in db.execute("SELECT * FROM task WHERE state = 'RUNNING' ORDER BY id").fetchall()
                     if not eng.held(db, t["id"])]
@@ -1869,12 +2123,18 @@ def run_send(job, now, typed_acts=None):
         if ok:
             n["typed"] = time.time()
             db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
-            if n["types"] == CLEAR:
+            if n["types"] in (CLEAR, RESTART):
                 saved = dict(value(db, "saved") or {})
                 entry = saved.pop(job["who"], None)
                 value(db, "saved", saved)
+                out_clear = dict(value(db, "out_clear") or {})
+                if job["who"] in out_clear or eng.team()["members"].get(job["who"], {}).get("out"):
+                    out_clear[job["who"]] = {**(out_clear.get(job["who"]) or {}), "done": True}
+                    value(db, "out_clear", out_clear)
                 kind, path = job["clear_info"] or (None, None)
-                if kind == "report" and path:
+                if entry and entry.get("deferred_task"):
+                    eng.message(db, job["who"], "Your context was cleared.")
+                elif kind == "report" and path:
                     eng.message(db, job["who"], f"Your context was cleared. Your last report: {path}")
                 elif entry or path:
                     eng.message(db, job["who"], f"Your context was cleared. Read your handoff first: {(entry or {}).get('file') or path}")
@@ -1927,7 +2187,7 @@ def act(db, cfg, seat, s, key):
     if not srv or srv != want:
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
     allow_shell = (s.get("state") == "shell"
-                   and (what == COMPACT
+                   and (what in (COMPACT, LATER_CMD, END_WAIT)
                         or (what == NEXT
                             and ((n["key"].startswith("next ") and not eng.running(db, who) and now - s["since"] >= TELL)
                                  or n["key"].startswith(("side ", "until "))))))
@@ -1953,13 +2213,13 @@ def act(db, cfg, seat, s, key):
             return []
     if what == COMPACT and not (again["used"] >= WORTH and 0 < again.get("cache_ends", 0) - now <= CACHE_ENDS):
         return []
-    if what == NEXT and n["task"]:
+    if what in (NEXT, STOP, LATER_CMD) and n["task"]:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
-        if n["key"].startswith(("remind ", "until ")) and (not t or t["state"] != "RUNNING" or t["member"] != who):
+        if (what in (STOP, LATER_CMD) or n["key"].startswith(("remind ", "until "))) and (not t or t["state"] != "RUNNING" or t["member"] != who):
             return []
-        if n["key"].startswith("next ") and (not t or t["state"] != "READY" or eng.running(db, who)):
+        if what == NEXT and n["key"].startswith("next ") and (not t or t["state"] != "READY" or eng.running(db, who)):
             return []
-        if n["key"].startswith("side ") and (not t or t["state"] != "READY" or not t["side"] or eng.side_running(db, who)):
+        if what == NEXT and n["key"].startswith("side ") and (not t or t["state"] != "READY" or not t["side"] or eng.side_running(db, who)):
             return []
     recorded = []
 
@@ -1970,7 +2230,13 @@ def act(db, cfg, seat, s, key):
             saved = dict(value(db, "saved") or {})
             entry = saved.pop(who, None)
             value(db, "saved", saved)
-            if direct_file:
+            out_clear = dict(value(db, "out_clear") or {})
+            if who in out_clear or eng.team()["members"].get(who, {}).get("out"):
+                out_clear[who] = {**(out_clear.get(who) or {}), "done": True}
+                value(db, "out_clear", out_clear)
+            if entry and entry.get("deferred_task"):
+                eng.message(db, who, "Your context was cleared.")
+            elif direct_file:
                 eng.message(db, who, f"Your context was cleared. Your last report: {direct_file}")
             elif entry:
                 eng.message(db, who, f"Your context was cleared. Read your handoff first: {entry['file']}")

@@ -223,9 +223,11 @@ class ChecksLoop(Loop):
         self.assertIn("check alerts: disk 90% full", got[0][3])
         self.assertEqual(got[0][3].count("disk 90% full"), 1)
 
-        # Key stays present across next rounds -> not told again even after another LATER.
+        # Key stays present across next rounds -> not told again within 20 min, then repeats once after 20 min (1037).
         self.assertEqual(self.round(60), [])
-        self.assertEqual(self.round(loop.LATER), [])
+        got_repeat = self.round(loop.LATER)
+        self.assertEqual(len(got_repeat), 1, got_repeat)
+        self.assertEqual(got_repeat[0][3].count("disk 90% full"), 1)
 
         # Key disappears.
         self.set_ctrl(ctrl, {"mode": "ok", "out": {"tell": []}})

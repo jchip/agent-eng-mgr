@@ -9,6 +9,8 @@ Members:
         RED --keep: reports RED to the lead at once, and keeps the task and its machines.
         A look task takes GO or NOGO, not DONE. DONE, GO, NOGO and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
+  eng later [TASK HH:MM|now --file F]
+                                  saves your state and hands the clock to eng; eng clears you and gives TASK back at HH:MM
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng until TASK --file LOG --match TEXT --by HH:MM
                                   wait for plain text in a local log (one or more --match), until HH:MM
@@ -18,11 +20,12 @@ Members:
   eng stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
-          [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO] [--look-level L] [--machines M,M]
-          [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
+          [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
+          [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
-  eng out MEMBER ["WHY"]          stops everything new for one member, at once. Without WHY: it is back
+  eng out MEMBER ["WHY"] [--keep-context]
+                                  stops everything new for one member, at once. Without WHY: it is back
   eng idle-ok MEMBER --until HH:MM "WHY"
                                   marks a member idle on purpose (at most 45 min). --off ends it
   eng team plan FILE              what a new team would change: names, windows, who comes and leaves, whose tasks move.
@@ -228,7 +231,8 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "answer_send": list, "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
+    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
+           "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
             if not plain.fullmatch(text):
@@ -249,6 +253,9 @@ def faults(cfg):
         words(f"members.{name}.answer_send", m.get("answer_send", []))
         if "answer_send" in m and not (m["answer_send"] and m.get("send")):
             out.append(f"members.{name}.answer_send: must not be empty, and needs send")
+        words(f"members.{name}.restart", m.get("restart", []))
+        if "restart" in m and not m["restart"]:
+            out.append(f"members.{name}.restart: must not be empty")
         if m.get("group") in {*c["members"], *(o.get("name") for o in c["members"].values() if isinstance(o, dict))}:
             out.append(f"members.{name}.group: {m['group']} is also the name of a member")
         if m.get("pane") and panes.setdefault(m["pane"], name) != name:
@@ -256,6 +263,7 @@ def faults(cfg):
     limits = fields("limits", c.get("limits", {}), {},
                     {"running_at_most": dict, "machine_groups": dict,
                      "free_wait_minutes": int, "free_again_minutes": int,
+                     "prepare_minutes": int,
                      "cache_minutes": dict, "idle_context": dict})
     for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context"):
         for k, v in limits.get(part, {}).items():
@@ -267,6 +275,8 @@ def faults(cfg):
     for part in ("free_wait_minutes", "free_again_minutes"):
         if part in limits and limits[part] < 1:
             out.append(f"limits.{part}: must be 1 or more")
+    if "prepare_minutes" in limits and not 2 <= limits["prepare_minutes"] <= 5:
+        out.append("limits.prepare_minutes: must be 2 to 5")
     for name, m in each("machines", c.get("machines", {}), {}, {"group": str}).items():
         if "group" in m:
             check(f"machines.{name}.group", m["group"], str, list(limits.get("machine_groups", {})))
@@ -374,7 +384,7 @@ def write(cfg, file="team.json"):
     os.replace(file + ".new", file)
 
 
-def out(who, member, why):
+def out(who, member, why, keep_context=False):
     """The quick stop for one member. The loop types only with the same lock, so nothing comes after this returns."""
     lead_only(team(), who, "take a member out")
     ids = {m["name"]: i for i, m in team()["members"].items()}
@@ -384,8 +394,21 @@ def out(who, member, why):
         if member not in cfg["members"]:
             raise No(f"{member} is not a member in team.json")
         cfg["members"][member].pop("out", None)
+        out_clear = dict(loop.value(db, "out_clear") or {})
+        out_keep = set(loop.value(db, "out_keep") or [])
         if why:
             cfg["members"][member]["out"] = why
+            if keep_context:
+                out_clear.pop(member, None)
+                out_keep.add(member)
+            else:
+                out_keep.discard(member)
+                out_clear[member] = {"at": time.time(), "done": False}
+        else:
+            out_clear.pop(member, None)
+            out_keep.discard(member)
+        loop.value(db, "out_clear", out_clear)
+        loop.value(db, "out_keep", sorted(out_keep))
         write(cfg)
         member = called(cfg, member)
         note(db, who, None, f"{member} is {'out: ' + why if why else 'back'}")
@@ -520,6 +543,21 @@ def clock(text):
     return at if at > now else time.mktime((*day[:2], day[2] + 1, h, m, 0, 0, 0, -1))
 
 
+def quiet_window(text):
+    """Validates HH:MM-HH:MM for --quiet, or empty string to clear."""
+    if not text:
+        return ""
+    parts = text.split("-")
+    if len(parts) != 2:
+        raise No(f"not a quiet window (use HH:MM-HH:MM): {text}")
+    for part in parts:
+        try:
+            time.strptime(part, "%H:%M")
+        except ValueError:
+            raise No(f"not a quiet window (use HH:MM-HH:MM): {text}") from None
+    return f"{parts[0]}-{parts[1]}"
+
+
 # --- machines
 def in_use(db):
     """{machine: task number, or "7 of <project>" when another team has it}"""
@@ -615,10 +653,25 @@ def misfit(db, cfg, t, who):
 def pick(db, cfg, who, side_only=False):
     """(the best task that fits this member or None, the reasons against the others)"""
     fits, why, aside = [], [], side_running(db, who)
+    reservations = loop.value(db, "reservations") or {}
+    deferred = loop.value(db, "deferred") or {}
+    my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
+    now = time.time()
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
         reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
         if not reason and t["side"] and aside:
             reason = "one side task at a time"
+        if not reason and not t["side"]:
+            if my_res is not None and t["id"] != my_res:
+                r = reservations.get(str(my_res), {})
+                reason = f"reserved for task {my_res} at {hm(r.get('not_before'))}"
+            elif str(t["id"]) in reservations:
+                r = reservations[str(t["id"])]
+                holder = r.get("member")
+                if holder and holder != who:
+                    # Keep a reserved timed task for its reserved member while it is free (or before its time)
+                    if (r.get("not_before") or 0) > now or running(db, holder) is None:
+                        reason = f"reserved for {called(cfg, holder)}"
         if reason:
             why.append(f"  {t['id']}: {reason}")
         else:
@@ -626,8 +679,9 @@ def pick(db, cfg, who, side_only=False):
     first = [n for n, m in cfg["members"].items() if m.get("first")]
 
     def order(t):
+        prefer = (deferred.get(str(t["id"])) or {}).get("prefer")
         leave = who not in first and any(misfit(db, cfg, t, n) is None for n in first)
-        return t["member"] != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"]
+        return t["member"] != who, prefer != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"]
     return min((t for t in fits if t["side"] or not side_only), key=order, default=None), why
 
 
@@ -669,6 +723,13 @@ def start(db, cfg, t, who):
     db.execute("INSERT OR IGNORE INTO worked_on VALUES (?,?)", (t["id"], who))
     hold(db, cfg, t["id"], col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]), due)
     loop.clear_idle_ok(db, who)
+    res = dict(loop.value(db, "reservations") or {})
+    if res.pop(str(t["id"]), None) is not None:
+        loop.value(db, "reservations", res)
+    deferred = dict(loop.value(db, "deferred") or {})
+    if str(t["id"]) in deferred and deferred[str(t["id"])].get("prefer"):
+        deferred[str(t["id"])] = {**deferred[str(t["id"])], "prefer": None}
+        loop.value(db, "deferred", deferred)
     note(db, who, t["id"], "started")
 
 
@@ -698,6 +759,16 @@ def present(db, who, t, head, out):
     if t["job"]:
         out.insert(0, f"Read {t['job']} and report with: {rep}")
     out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}", "Start now, don't ask first."])
+    state_file = ((loop.value(db, "deferred") or {}).get(str(t["id"])) or {}).get("file")
+    if state_file:
+        out.append(f"Continue from state file: {state_file}")
+    quiet = (loop.value(db, "task_quiet") or {}).get(str(t["id"]))
+    if quiet:
+        end_hm = quiet.split("-", 1)[1]
+        out.append(
+            f"Quiet time {quiet}: don't run builds or tests then. "
+            f"To wait until after it, save your state and run: {command('later', who)} {t['id']} {end_hm} --file <state file>"
+        )
     if not look:
         out.append(f"RED and going on? {command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
     if t["kind"] in ("run", "steps"):
@@ -794,13 +865,16 @@ def describe(db, t):
         linked[k] = ", ".join(map(str, col(db, f"SELECT {c} FROM {table} WHERE task = ?", no)))
     cfg = team()
     who = {k: ", ".join(called(cfg, w) for w in names(db, no, k)) for k in NAMES}
+    quiet = (loop.value(db, "task_quiet") or {}).get(str(no))
+    state_file = ((loop.value(db, "deferred") or {}).get(str(no)) or {}).get("file")
     rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]),
             ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Continues", t["continues"]),
             ("Only", who["only"]), ("Never", who["never"]),
             ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
             ("Look level", t["look_level"]),
             ("Side task", t["side"] and "it leaves its member free for others"), ("Minutes", t["minutes"]),
-            ("Not before", hm(t["not_before"])), ("Until", hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
+            ("Not before", hm(t["not_before"])), ("Quiet", quiet), ("State file", state_file),
+            ("Until", hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
     for r in db.execute("SELECT * FROM report WHERE task = ? AND state IN ('QUESTION','ANSWER') ORDER BY id", (no,)):
         rows.append((r["state"].capitalize(), r["line"] + (f" ({r['file']})" if r["file"] else "")))
     head = f"Task {no} (priority {t['priority']}, {t['kind']}, {t['level']}): {t['title']}"
@@ -908,6 +982,10 @@ def settle(db, cfg, t, state, line, file):
     put(db, no, state=new, note=line, due=None)
     if state in ("DONE", "GO"):
         db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
+        for key in ("deferred", "reservations", "task_quiet"):
+            d = dict(loop.value(db, key) or {})
+            if d.pop(str(no), None) is not None:
+                loop.value(db, key, d)
         looks = db.execute("SELECT * FROM task JOIN task_looks_at ON task = id WHERE other = ? AND state <> 'DROPPED'",
                            (no,)).fetchall()
         for look in looks:
@@ -945,6 +1023,85 @@ def drop_until(db, no):
     untils = dict(loop.value(db, "untils") or {})
     if untils.pop(str(no), None) is not None:
         loop.value(db, "untils", untils)
+
+
+def later(who, no=None, when=None, file=""):
+    """Hands the clock for a running task to eng: checks state file, returns task to READY, schedules context clear."""
+    cfg = team()
+    if who not in cfg["members"]:
+        raise No(f"{who} is not a member in team.json")
+    if no is None:
+        with data() as db:
+            mine = running(db, who)
+        if not mine:
+            return "You have no running task to defer."
+        return (
+            f"Don't sleep on a long timer for task {mine['id']}.\n"
+            f"Save your state to a file and run:\n"
+            f"  {command('later', who)} {mine['id']} HH:MM --file <state file>\n"
+            "Then cancel any running timer and end your turn. eng keeps the clock, clears your context, and gives the task back at HH:MM."
+        )
+    if not when:
+        raise No("eng later TASK HH:MM|now --file STATE needs a time (HH:MM or now)")
+    if not file:
+        raise No("eng later needs --file STATE")
+    _, file = checked("-", file)
+    now = time.time()
+    if now - os.path.getmtime(file) > loop.LATER:
+        raise No(f"this file is older than {loop.mins(loop.LATER)}. Write down where you are now")
+    not_before = None if when.lower() == "now" else clock(when)
+    m = cfg["members"][who]
+    cur = loop.claude(m["pane"], loop.window.seats(cfg)) if m.get("pane") and not m.get("state") else {}
+    entry = dict(at=now, file=file, deferred_task=no, **({"session": cur["session"]} if cur.get("session") else {}))
+    with data() as db:
+        t = get(db, no)
+        if t["state"] != "RUNNING" or t["member"] != who:
+            raise No(f"task {no} does not run with {called(cfg, who)}")
+        drop_until(db, no)
+        db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
+        put(db, no, state="READY", member=None, due=None, not_before=not_before)
+        deferred = dict(loop.value(db, "deferred") or {})
+        deferred[str(no)] = {"file": file, "prefer": who, "at": now}
+        loop.value(db, "deferred", deferred)
+        loop.value(db, "saved", {**(loop.value(db, "saved") or {}), who: entry})
+        when_label = hm(not_before) if not_before else "now"
+        note(db, who, no, f"later until {when_label}: {file}")
+    if not_before:
+        return f"deferred task {no} until {hm(not_before)}. State saved ({file}). End your turn now; your context will be cleared"
+    return f"returned task {no} to READY. State saved ({file}). End your turn now; your context will be cleared"
+
+
+def stop_msg(who):
+    """Fixed instructions printed when a reserved busy member runs `eng stop`."""
+    cfg = team()
+    if who not in cfg["members"]:
+        raise No(f"{who} is not a member in team.json")
+    with data() as db:
+        reservations = loop.value(db, "reservations") or {}
+        res = next(((int(tid), r) for tid, r in reservations.items() if r.get("member") == who), None)
+        mine = running(db, who)
+    if not res:
+        return "No timed task is reserved for you right now."
+    tid, r = res
+    due_hm = hm(r.get("not_before")) or "soon"
+    if mine:
+        return (
+            f"A timed task ({tid}) is due at {due_hm}. Bring task {mine['id']} to a safe stop, "
+            f"save your state with:\n  {command('later', who)} {mine['id']} now --file <state file>\n"
+            "or report if you are done."
+        )
+    return f"A timed task ({tid}) is due at {due_hm}. Stay ready for it."
+
+
+def end_wait_msg(who):
+    """Fixed instructions printed when an external member still has a timer or background command before /clear."""
+    cfg = team()
+    if who not in cfg["members"]:
+        raise No(f"{who} is not a member in team.json")
+    return (
+        "Your context needs to be cleared, but a timer or background command is still running. "
+        "Cancel any timer and wait for or stop your background command, then end your turn."
+    )
 
 
 def until(who, no, file, matches, by):
@@ -1068,6 +1225,7 @@ def change(who, no, opts):
         raise No("--minutes must be 1 or more")
     if opts.get("not_before"):
         opts["not_before"] = clock(opts["not_before"])
+    quiet = quiet_window(opts.pop("quiet")) if "quiet" in opts else None
     if people.get("look_by"):
         opts["needs_look"] = True
     if opts.get("hold"):
@@ -1081,13 +1239,26 @@ def change(who, no, opts):
             t, act = None, "added"
             no = insert(db, **opts)
         else:
-            t, act = get(db, no), "edited: " + ", ".join([*opts, *links, *people])
+            t, act = get(db, no), "edited: " + ", ".join([*opts, *links, *people, *(["quiet"] if quiet is not None else [])])
             if "state" in opts:
                 new_state(db, who, t, opts)
             if people.get("look_by"):
                 for n in col(db, "SELECT task FROM task_looks_at WHERE other = ?", no):
                     raise No(f"task {n} is its look: eng edit {n} --only")
-            put(db, no, **opts)
+            if opts:
+                put(db, no, **opts)
+        if quiet is not None:
+            qmap = dict(loop.value(db, "task_quiet") or {})
+            if quiet:
+                qmap[str(no)] = quiet
+            else:
+                qmap.pop(str(no), None)
+            loop.value(db, "task_quiet", qmap)
+        if opts.get("state") == "DROPPED":
+            for key in ("deferred", "reservations", "task_quiet"):
+                d = dict(loop.value(db, key) or {})
+                if d.pop(str(no), None) is not None:
+                    loop.value(db, key, d)
         set_lists(db, no, links, people)
         if t and t["state"] == "RUNNING" and "machines" in links:
             for m in set(held(db, no)) - set(links["machines"]):
@@ -1368,12 +1539,20 @@ def parser():
     c.add_argument("--file", default="")
     c.add_argument("--keep", action="store_true")
     add("answer", "task", "line").add_argument("--file", default="")
-    add("out", "member").add_argument("why", nargs="?", default="")
+    c = add("out", "member")
+    c.add_argument("why", nargs="?", default="")
+    c.add_argument("--keep-context", action="store_true")
     c = add("idle-ok", "member")
     c.add_argument("--until", dest="until", default=None)
     c.add_argument("--off", action="store_true")
     c.add_argument("why", nargs="?", default="")
     add("save").add_argument("--file", default="")
+    c = add("later")
+    c.add_argument("task", nargs="?", type=whole, default=None)
+    c.add_argument("when", nargs="?", default=None)
+    c.add_argument("--file", default="")
+    add("stop")
+    add("end-wait")
     c = add("free", "what")
     c.add_argument("why", nargs="?")
     c.add_argument("--force", action="store_true")
@@ -1395,7 +1574,7 @@ def parser():
         opt("--priority", type=int, choices=(1, 2, 3))
         opt("--minutes", type=whole)
         opt("--continues", type=whole)
-        for n in ("--level", "--look-level", "--job", "--done-when", "--hold", "--not-before"):
+        for n in ("--level", "--look-level", "--job", "--done-when", "--hold", "--not-before", "--quiet"):
             opt(n)
         for n in ("--after", "--look-at"):
             opt(n, type=numbers)
@@ -1461,11 +1640,17 @@ def do(cmd, who, a):
             raise No('eng free TASK "WHY" needs a reason')
         return free(who, a["what"], a["force"])
     if cmd == "out":
-        return out(who, a["member"], a["why"].strip())
+        return out(who, a["member"], a["why"].strip(), keep_context=a["keep_context"])
     if cmd == "idle-ok":
         return idle_ok(who, a["member"], a["until"], a["why"], a["off"])
     if cmd == "save":
         return loop.save(who, a["file"])
+    if cmd == "later":
+        return later(who, a["task"], a["when"], a["file"])
+    if cmd == "stop":
+        return stop_msg(who)
+    if cmd == "end-wait":
+        return end_wait_msg(who)
     if cmd == "mode":
         return loop.mode(who, a["mode"])
     if cmd == "wait":
@@ -1481,8 +1666,8 @@ def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
 
 def main(argv):
     p = parser()
-    if argv and argv[0] == "idle-ok" and "-h" not in argv and "--help" not in argv:
-        a = {"cmd": "idle-ok", **vars(p.subcommands["idle-ok"].parse_intermixed_args(argv[1:]))}
+    if argv and argv[0] in ("idle-ok", "out", "later") and "-h" not in argv and "--help" not in argv:
+        a = {"cmd": argv[0], **vars(p.subcommands[argv[0]].parse_intermixed_args(argv[1:]))}
     else:
         a = vars(p.parse_args(argv))
     cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")

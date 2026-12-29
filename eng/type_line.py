@@ -23,15 +23,18 @@ cfg = eng.team()
 m = cfg["members"].get(a.who) or stop(4, f"{a.who} is not a member")
 pane = m.get("pane") or stop(4, f"{a.who} has no pane in the team file")
 text = sys.stdin.read().strip()
-allowed = {loop.line(what, a.who) for what in (loop.NEXT, loop.SAVE, loop.CLEAR)}
+allowed = {loop.line(what, a.who) for what in (loop.NEXT, loop.SAVE, loop.CLEAR, loop.STOP, loop.LATER_CMD, loop.END_WAIT)}
 if text not in allowed:
     stop(6, "not the fixed next line")
+allow_shell_text = text in (loop.line(loop.LATER_CMD, a.who), loop.line(loop.END_WAIT, a.who))
 if m.get("state"):
     s = loop.asked(m["state"])
-    if s["state"] != "idle":
+    if s["state"] != "idle" and not (allow_shell_text and s["state"] == "shell"):
         stop(2, f"busy: {s['state']}")
     if s.get("quota") is not None and s["quota"] < 1:
         stop(3, "no quota")
+if text == loop.line(loop.CLEAR, a.who) and m.get("state") and window.screen_timer(cfg, pane) is not None:
+    stop(2, "timer running")
 why = window.type_line(cfg, pane, text, prompt=a.prompt or window.PROMPT)
 if why:
     stop(2, why)

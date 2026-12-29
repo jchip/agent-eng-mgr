@@ -143,3 +143,45 @@ def type_line(cfg, pane, text, before_enter=None, prompt=PROMPT):
             tmux(cfg, "send-keys", "-t", pane, "Enter")
             return None
     return "the typed line doesn't stand there as it should"
+
+
+_TIMER_RE = re.compile(
+    r"(?:\[(\d{2}):(\d{2}):(\d{2})\]\s+)?((?:\d+\s*h\s*)?(?:\d+\s*m\s*)?(?:\d+\s*s\s*)?)timer\s+running\b",
+    re.IGNORECASE,
+)
+
+
+def parse_timer_line(text, now=None):
+    """If the bottom of a screen shows a running timer line, returns its estimated end unix timestamp, else None."""
+    if not text:
+        return None
+    now = time.time() if now is None else now
+    rows = [r.strip() for r in text.splitlines() if r.strip()][-12:]
+    for row in reversed(rows):
+        m = _TIMER_RE.search(row)
+        if not m:
+            continue
+        dur_text = m.group(4) or ""
+        h = int(x.group(1)) if (x := re.search(r"(\d+)\s*h", dur_text, re.I)) else 0
+        mn = int(x.group(1)) if (x := re.search(r"(\d+)\s*m", dur_text, re.I)) else 0
+        sec = int(x.group(1)) if (x := re.search(r"(\d+)\s*s", dur_text, re.I)) else 0
+        dur = h * 3600 + mn * 60 + sec
+        if dur <= 0:
+            continue
+        if m.group(1) is not None:
+            day = time.localtime(now)
+            start = time.mktime((*day[:3], int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, 0, -1))
+            if start > now + 60:
+                start -= 86400
+            end = start + dur
+            return end if end > now else None
+        return now + dur
+    return None
+
+
+def screen_timer(cfg, pane, now=None):
+    """Reads the pane and returns parse_timer_line(), or None."""
+    if not pane:
+        return None
+    text = tmux(cfg, "capture-pane", "-p", "-t", pane)
+    return parse_timer_line(text, now)
