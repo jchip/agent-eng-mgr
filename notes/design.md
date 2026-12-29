@@ -30,7 +30,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 
 ## Rules of a task
 - **After means accepted.** `--after N` waits until N is done and every second look at it too. `--look-at N` waits for the work itself.
-- **A red look** brings the work back to its writer. When it is done again, the same reviewer looks again. All that waits for it stays closed.
+- **A look reports GO or NOGO, not DONE.** `NOGO` (or `RED`) brings the work back to its writer and frees the reviewer at once. When the work is done again, the same reviewer looks again. All that waits for the look or its work stays closed.
 - **Nobody looks at own work,** and who looked at a work never gets that work.
 - **A task that comes back is kept for its member** and comes first at their next `eng next`: after an answer, a hold, a red look. The lead gives it to another with `--only`.
 - **An answer** starts the task again at once when its member is free and its machine is too.

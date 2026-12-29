@@ -219,8 +219,9 @@ def of_reports(db, cfg):
             continue
         told.add(key)
         helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
-        text = f"{r['state']}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
-        mark = "NOW" if r["state"] == "QUESTION" or (r["state"] == "RED" and r["priority"] == 1) else "LATER"
+        label = "NO GO" if r["state"] == "NOGO" else r["state"]
+        text = f"{label}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
+        mark = "NOW" if r["state"] == "QUESTION" or (r["state"] in ("RED", "NOGO") and r["priority"] == 1) else "LATER"
         out.append(notice(mark, key, r["member"], r["task"], text, helper))
     return out
 
@@ -281,7 +282,7 @@ def never_type(db, who, state, allow_shell=False, what=None, answer=False):
         return "a command of its own still runs"
     waits = db.execute(
         "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
-        "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) "
+        f"AND NOT (state = 'RED' AND {eng.LOOK}) "
         "AND NOT (? AND state = 'WAITS' AND hold = '') ORDER BY hold = '', id",
         (who, typed_next)).fetchone()
     if waits:
@@ -289,9 +290,10 @@ def never_type(db, who, state, allow_shell=False, what=None, answer=False):
     mine = eng.running(db, who)
     if mine:
         started = eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", mine["id"])[0]
-        if eng.col(db, "SELECT 1 FROM report WHERE task = ? AND member = ? AND state = 'DONE' AND at >= ?",
-                   mine["id"], who, started):
-            return f"task {mine['id']} already has a DONE report"
+        done_rep = eng.col(db, "SELECT state FROM report WHERE task = ? AND member = ? AND state IN ('DONE','GO') AND at >= ? LIMIT 1",
+                           mine["id"], who, started)
+        if done_rep:
+            return f"task {mine['id']} already has a {done_rep[0]} report"
     return None
 
 
@@ -350,7 +352,7 @@ def of_member(db, cfg, who, s, now, tell):
     mine_u = untils.get(str(mine["id"])) if mine else None
     waits_task = db.execute(
         "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
-        "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY hold = '', id",
+        f"AND NOT (state = 'RED' AND {eng.LOOK}) ORDER BY hold = '', id",
         (who,)).fetchone()
     has_task = mine or waits_task
     until_ended = any(u["member"] == who and u.get("ended") for u in untils.values())
@@ -612,7 +614,7 @@ def free_members_info(db, cfg, states, now):
             continue
         waits = db.execute(
             "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
-            "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY hold = '', id",
+            f"AND NOT (state = 'RED' AND {eng.LOOK}) ORDER BY hold = '', id",
             (who,)).fetchone()
         if waits:
             if waits["hold"]:
@@ -656,7 +658,7 @@ def plain(db, cfg, who, s):
     if state not in (None, "idle", "shell"):
         return f"waits, its window shows {state}, since {since}"
     asks = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') AND hold = '' "
-                      "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY id", (who,)).fetchone()
+                      f"AND NOT (state = 'RED' AND {eng.LOOK}) ORDER BY id", (who,)).fetchone()
     if asks and not (mine and mine["state"] == "RUNNING"):
         return f"waits for the lead's answer on task {asks['id']}, since {eng.hm(asks['changed'])}"
     stopped = db.execute("SELECT * FROM task WHERE member = ? AND hold <> '' ORDER BY id", (who,)).fetchone()
@@ -739,7 +741,7 @@ def decide_notify(db, cfg, states, now):
     thin = thin_list_info(db, cfg, states)
     p1_waits = []
     for b in collected:
-        if b["task"] and b["text"].startswith(("DONE:", "RED:")):
+        if b["task"] and b["text"].startswith(("DONE:", "GO:", "RED:", "NO GO:")):
             p1 = eng.col(db, "SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND priority = 1 AND state IN ('READY','WAITS','RED')",
                          b["task"])
             if p1:
@@ -803,7 +805,7 @@ def format_checkin(db, cfg, d, now):
         task = f"task {b['task']}:" if b["task"] else ""
         return " ".join(x for x in (who, task, b["text"]) if x)
 
-    decide = [item_line(b) for b in d["urgent"]] + [item_line(b) for b in d["collected"] if b["text"].startswith("RED:")]
+    decide = [item_line(b) for b in d["urgent"]] + [item_line(b) for b in d["collected"] if b["text"].startswith(("RED:", "NO GO:"))]
     give = [f"{eng.called(cfg, f['who'])} free {mins(f['idle'])} ({f['why']}, levels: {', '.join(f['levels'])})"
             for f in d["free"]]
     hint = unblock_hint(db, cfg, d["free"])
@@ -811,7 +813,7 @@ def format_checkin(db, cfg, d, now):
         give.append(hint)
     if d["thin"] and d["free"]:
         give.append(f"thin list: {d['thin'][0]} READY for {d['thin'][1]} free")
-    know = [item_line(b) for b in d["collected"] if not b["text"].startswith("RED:")]
+    know = [item_line(b) for b in d["collected"] if not b["text"].startswith(("RED:", "NO GO:"))]
     since = (value(db, "checkin_last") or {}).get("at", 0)
     done_self = db.execute("SELECT types, count(*) FROM notice WHERE typed > ? AND types IS NOT NULL GROUP BY types ORDER BY types",
                            (since,)).fetchall()

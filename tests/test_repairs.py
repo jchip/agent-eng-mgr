@@ -24,10 +24,10 @@ class Repairs(Case):
         self.assertIn("it is wrong", eng.next_task("ada")); self.assertEqual(self.task(a)["member"], "ada")
         self.done("ada", a)
         self.gets("ben", look)                                      # the same reviewer looks again, no second look task
-        self.done("ben", look); self.gets("dora", join)
+        self.done("ben", look, "GO"); self.gets("dora", join)
 
     def test_work_opened_again_is_looked_at_again(self):
-        a = self.add(needs_look=True, only=["ada"]); self.gets("ada", a); self.done("ada", a); self.gets("ben", a + 1); self.done("ben", a + 1)
+        a = self.add(needs_look=True, only=["ada"]); self.gets("ada", a); self.done("ada", a); self.gets("ben", a + 1); self.done("ben", a + 1, "GO")
         self.edit(a, state="READY"); self.gets("ada", a); self.done("ada", a)
         self.assertEqual((self.task(a + 1)["state"], self.task(a + 1)["member"]), ("READY", "ben"))
 
@@ -166,7 +166,7 @@ class Repairs(Case):
     def test_work_of_a_member_that_is_gone_comes_back_for_anybody(self):
         a = self.add(needs_look=True); self.gets("ada", a); self.done("ada", a); self.gets("ben", a + 1)
         self.settings(lambda c: c["members"].pop("ada")); self.red("ben", a + 1); self.gets("cleo", a)
-        self.done("cleo", a); self.gets("ben", a + 1); self.done("ben", a + 1); self.edit(a, state="READY")
+        self.done("cleo", a); self.gets("ben", a + 1); self.done("ben", a + 1, "GO"); self.edit(a, state="READY")
         self.settings(lambda c: c["members"].pop("ben")); self.gets("cleo", a); self.done("cleo", a); self.assertIsNone(self.task(a + 1)["member"])
 
     def test_a_look_that_nobody_can_take(self):
