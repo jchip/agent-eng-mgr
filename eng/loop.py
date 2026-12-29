@@ -219,9 +219,9 @@ def of_reports(db, cfg):
             continue
         told.add(key)
         helper = "lead" if r["state"] == "QUESTION" else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
-        label = "NO GO" if r["state"] == "NOGO" else r["state"]
+        label = {"NOGO": "NO GO", "RED_KEEP": "RED (going on)"}.get(r["state"], r["state"])
         text = f"{label}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
-        mark = "NOW" if r["state"] == "QUESTION" or (r["state"] in ("RED", "NOGO") and r["priority"] == 1) else "LATER"
+        mark = "NOW" if r["state"] in ("QUESTION", "RED_KEEP") or (r["state"] in ("RED", "NOGO") and r["priority"] == 1) else "LATER"
         out.append(notice(mark, key, r["member"], r["task"], text, helper))
     return out
 
@@ -805,7 +805,7 @@ def format_checkin(db, cfg, d, now):
         task = f"task {b['task']}:" if b["task"] else ""
         return " ".join(x for x in (who, task, b["text"]) if x)
 
-    decide = [item_line(b) for b in d["urgent"]] + [item_line(b) for b in d["collected"] if b["text"].startswith(("RED:", "NO GO:"))]
+    decide = [item_line(b) for b in d["urgent"]] + [item_line(b) for b in d["collected"] if b["text"].startswith(("RED:", "RED (", "NO GO:"))]
     give = [f"{eng.called(cfg, f['who'])} free {mins(f['idle'])} ({f['why']}, levels: {', '.join(f['levels'])})"
             for f in d["free"]]
     hint = unblock_hint(db, cfg, d["free"])
@@ -813,7 +813,7 @@ def format_checkin(db, cfg, d, now):
         give.append(hint)
     if d["thin"] and d["free"]:
         give.append(f"thin list: {d['thin'][0]} READY for {d['thin'][1]} free")
-    know = [item_line(b) for b in d["collected"] if not b["text"].startswith(("RED:", "NO GO:"))]
+    know = [item_line(b) for b in d["collected"] if not b["text"].startswith(("RED:", "RED (", "NO GO:"))]
     since = (value(db, "checkin_last") or {}).get("at", 0)
     done_self = db.execute("SELECT types, count(*) FROM notice WHERE typed > ? AND types IS NOT NULL GROUP BY types ORDER BY types",
                            (since,)).fetchall()

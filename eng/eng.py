@@ -4,8 +4,9 @@
 Members:
   eng next [--task N]             starts your next task, or shows the one you have again.
                                   --task: exactly this task, if you may have it now, else an error that says why not
-  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F]
+  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep]
         GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
+        RED --keep: reports RED to the lead at once, and keeps the task and its machines.
         A look task takes GO or NOGO, not DONE. DONE, GO, NOGO and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
@@ -556,7 +557,7 @@ def last_task(db, who):
         "WHERE log.who = ? AND NOT task.side "
         "AND (log.act IN ('started', 'answer started') "
         "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GO:%' OR log.act LIKE 'GREEN:%' "
-        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'NOGO:%' OR log.act LIKE 'QUESTION:%') "
+        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'RED (%' OR log.act LIKE 'NOGO:%' OR log.act LIKE 'QUESTION:%') "
         "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
     return row[0] if row else None
 
@@ -600,11 +601,14 @@ def is_look(db, t):
 
 def present(db, who, t, head, out):
     """Adds the lines that tell a member its task."""
-    word = "GO|NOGO" if is_look(db, t) else "DONE"
+    look = is_look(db, t)
+    word = "GO|NOGO" if look else "DONE"
     rep = f"{command('report', who)} {t['id']} {word} \"<one line>\" --file <report file>"
     if t["job"]:
         out.insert(0, f"Read {t['job']} and report with: {rep}")
     out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
+    if not look:
+        out.append(f"RED and going on? {command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
     if t["kind"] in ("run", "steps"):
         out.append(f"Waiting for a log? {command('until', who)} {t['id']} --file <log> --match <text> --by HH:MM")
 
@@ -735,13 +739,16 @@ def checked(line, file):
 def store(db, no, state, who, line, file):
     db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)",
                (time.time(), no, state, who, line, file))
-    note(db, who, no, f"{state}: {line}")
+    label = "RED (going on)" if state == "RED_KEEP" else state
+    note(db, who, no, f"{label}: {line}")
 
 
-def report(who, no, state, line, file=""):
+def report(who, no, state, line, file="", keep=False):
     cfg = team()
     if state not in REPORTS:
         raise No(f"the state is one of {', '.join(REPORTS)}")
+    if keep and state != "RED":
+        raise No("--keep is only for RED")
     line, file = checked(line, file)
     with data() as db:
         t = get(db, no)
@@ -750,16 +757,20 @@ def report(who, no, state, line, file=""):
             raise No("a look task takes GO or NOGO, not DONE")
         if not look and state in ("GO", "NOGO"):
             raise No(f"{state} is only for a look task")
+        if keep and look:
+            raise No("--keep is not for a look task")
         if state in ("DONE", "RED", "GO", "NOGO") and not file:
             raise No(f"{state} needs --file with a report")
         if t["member"] not in (None, who):
             raise No(f"task {no} belongs to {called(cfg, t['member'])}")
         if t["state"] == "READY" or not t["member"]:
             raise No(f"task {no} was not started: eng next")
-        store(db, no, state, who, line, file)
-        out = [f"stored: task {no} {state}"]
         ended = t["state"] in ("DONE", "DROPPED")
-        more = (who in cfg["members"]
+        if keep and not ended and not t["hold"] and t["state"] != "RUNNING":
+            raise No(f"task {no} is {t['state']}, not RUNNING")
+        store(db, no, "RED_KEEP" if keep else state, who, line, file)
+        out = [f"stored: task {no} {'RED (going on)' if keep else state}"]
+        more = (not keep and who in cfg["members"]
                 and (state in ("DONE", "GO") or (state == "QUESTION" and not ended)
                      or (state in ("RED", "NOGO") and look and not ended and not t["hold"])))
         if ended:                                   # an addition, or the same report again
@@ -768,6 +779,11 @@ def report(who, no, state, line, file=""):
             if state != "GREEN":
                 put(db, no, note=line)
             out += [] if more else [stopped(t)]
+        elif keep:
+            put(db, no, note=line)
+            machines = held(db, no)
+            have = f" with {', '.join(machines)}" if machines else ""
+            out.append(f"Task {no} keeps running{have} until you report again or run eng free")
         elif state != "GREEN":
             out += settle(db, cfg, t, state, line, file)
         big = more and over_limit(db, cfg, who)         # no gap, unless its context must be cleared first
@@ -1236,7 +1252,9 @@ def parser():
     c.add_argument("--file", required=True)
     c.add_argument("--match", action="append", required=True)
     c.add_argument("--by", required=True)
-    add("report", "task", "state", "line").add_argument("--file", default="")
+    c = add("report", "task", "state", "line")
+    c.add_argument("--file", default="")
+    c.add_argument("--keep", action="store_true")
     add("answer", "task", "line").add_argument("--file", default="")
     add("out", "member").add_argument("why", nargs="?", default="")
     add("save").add_argument("--file", default="")
@@ -1299,7 +1317,7 @@ def do(cmd, who, a):
     if cmd == "next":
         return next_task(who, a["task"])
     if cmd == "report":
-        return report(who, a["task"], a["state"], a["line"], a["file"])
+        return report(who, a["task"], a["state"], a["line"], a["file"], a["keep"])
     if cmd == "answer":
         return answer(who, a["task"], a["line"], a["file"])
     if cmd == "team":
