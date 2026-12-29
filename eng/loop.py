@@ -1688,7 +1688,7 @@ def one_round():
     now = time.time()
     for who, s in states.items():
         m = cfg["members"][who]
-        if "timer_end" not in s and m.get("pane") and s.get("state") in ("idle", "shell"):
+        if "timer_end" not in s and m.get("pane") and (s.get("state") == "shell" or (m.get("state") and s.get("state") == "idle")):
             timer_end = window.screen_timer(cfg, m["pane"], now)
             if timer_end is not None:
                 s["timer_end"] = timer_end
