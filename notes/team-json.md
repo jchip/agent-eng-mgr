@@ -26,11 +26,13 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
 | `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
-| `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with the same `next` line on stdin, but it must not clear the context. `eng` uses it once per answer, only for the member whose own task got an answer, only when that member is idle. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only that fixed line into the pane of the team file, and not into a menu or a half-typed line. Without it the lead gets a NOW notice at the next round, and types the line by hand |
+| `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with a fixed line on stdin (`next`, `save`, `/clear`), without clearing first on `next`. `eng` uses it for answers, ended `until` waits, 2-minute reminders with a running task, and idle context saves/clears. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only those fixed lines into the pane of the team file, and not into a menu or a half-typed line. Without it the lead gets a NOW notice on answers and ended waits, and types the line by hand |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
 | `limits.free_wait_minutes` | no | Minutes a free member waits before the first notice to the lead (default 5) |
 | `limits.free_again_minutes` | no | Minutes between repeat notices while a member stays free (default 20) |
+| `limits.cache_minutes.<group>` | no | Minutes until the prompt cache of this group ends. Groups under 10 minutes clear in the first free round |
+| `limits.idle_context.<group>` | no | Context token limit for clearing an idle member of this group (default 50000) |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |

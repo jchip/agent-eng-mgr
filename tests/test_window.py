@@ -345,7 +345,7 @@ class Live(Windows):
         self.add(only=["ada"]); self.live()
         self.tmux("kill-server"); time.sleep(0.3)
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
-        nb, na = self.window("ben"), self.window("ada")
+        nb, na = self.window("ben", "-e", "CLAUDE_TOKENS=1000"), self.window("ada")
         self.tmux("send-keys", "-t", nb, "bens work", "Enter")
         self.until(lambda: os.path.exists(os.path.join(self.dir, "ben.got")) and loop.look({"pane": nb}, window.seats(eng.team()))["state"] == "idle")
         self.round(200)

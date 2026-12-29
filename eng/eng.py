@@ -240,12 +240,15 @@ def faults(cfg):
             out.append(f"members.{name}.pane: {panes[m['pane']]} has it too")
     limits = fields("limits", c.get("limits", {}), {},
                     {"running_at_most": dict, "machine_groups": dict,
-                     "free_wait_minutes": int, "free_again_minutes": int})
-    for part in ("running_at_most", "machine_groups"):
+                     "free_wait_minutes": int, "free_again_minutes": int,
+                     "cache_minutes": dict, "idle_context": dict})
+    for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context"):
         for k, v in limits.get(part, {}).items():
-            check(f"limits.{part}.{k}", v, int)
-            if part == "running_at_most" and k not in ("1", "2", "3"):
-                out.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
+            if check(f"limits.{part}.{k}", v, int):
+                if part == "running_at_most" and k not in ("1", "2", "3"):
+                    out.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
+                if part in ("cache_minutes", "idle_context") and v < 1:
+                    out.append(f"limits.{part}.{k}: must be 1 or more")
     for part in ("free_wait_minutes", "free_again_minutes"):
         if part in limits and limits[part] < 1:
             out.append(f"limits.{part}: must be 1 or more")
@@ -625,7 +628,8 @@ def last_task(db, who):
         "WHERE log.who = ? AND NOT task.side "
         "AND (log.act IN ('started', 'answer started') "
         "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GO:%' OR log.act LIKE 'GREEN:%' "
-        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'RED (%' OR log.act LIKE 'NOGO:%' OR log.act LIKE 'QUESTION:%') "
+        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'RED (%' OR log.act LIKE 'NOGO:%' "
+        "     OR log.act LIKE 'QUESTION:%' OR log.act LIKE 'handed back:%') "
         "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
     return row[0] if row else None
 
@@ -675,7 +679,7 @@ def present(db, who, t, head, out):
     rep = f"{command('report', who)} {t['id']} {word} \"<one line>\" --file <report file>"
     if t["job"]:
         out.insert(0, f"Read {t['job']} and report with: {rep}")
-    out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
+    out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}", "Start now, don't ask first."])
     if not look:
         out.append(f"RED and going on? {command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
     if t["kind"] in ("run", "steps"):

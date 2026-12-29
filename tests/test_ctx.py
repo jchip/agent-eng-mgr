@@ -399,13 +399,13 @@ class Part2CleanContext(FakeLive):
         self.assertIn("NO TASK FITS", out)
         self.assertNotIn("clears it first", out)
 
-        # Idle at 150k with 20 min of cache left and nothing READY: nothing typed.
-        self.set("ada", "idle", 600, used=150_000, cache_ends=self.now + 20 * MIN)
+        # Idle at 150k for 5 min (< 10 min) with 20 min of cache left and nothing READY: nothing typed yet.
+        self.set("ada", "idle", 5 * MIN, used=150_000, cache_ends=self.now + 20 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), [])
 
-        # Once within CACHE_ENDS (9 min): save is typed as before.
-        self.round(11 * MIN)
+        # At 10 min idle (while cache is still warm): save is typed.
+        self.round(5 * MIN)
         self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
 
     def test_send_or_state_member_not_cleared_at_worth(self):

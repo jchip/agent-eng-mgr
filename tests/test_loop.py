@@ -181,7 +181,7 @@ class Rules(Loop):
         hold = lambda **k: self.set("ada", "idle", 60, **k)
         hold(used=100_000, cache_ends=self.now + 610); self.assertEqual(self.round(), [])
         self.one(self.round(20), "ACT", "ada", None, "Run: eng save: its cache ends in 10 min with 100k"); self.assertEqual(self.round(5), [])
-        hold(used=99_000, cache_ends=self.now + 100); self.assertEqual(self.round(), [])            # not worth it
+        hold(used=49_000, cache_ends=self.now + 100); self.assertEqual(self.round(), [])            # under default 50k limit
         hold(used=200_000, cache_ends=self.now - 1); self.assertEqual(self.round(), [])             # too late
         cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); self.add()
         self.assertIn("its limit is 150k", self.round(70)[0][3])                                    # the settings count at the next round
