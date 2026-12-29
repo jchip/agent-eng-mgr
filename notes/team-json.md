@@ -38,6 +38,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |
 | `machines_db` | no | A database that several teams share for `take` and `free`, seen from the team's folder. All of them must use the same machine names. Each team's own limits count the machines of all |
 | `queues` | no | Optional list of path patterns for `lockf` lock files. The loop watches for processes waiting on them without a child |
+| `checks` | no | Optional list of project checks: `{"name", "run": ["cmd", "arg"], "every": 60, "timeout": 10}`. `eng` runs each due check without a shell, passes state JSON on stdin, and reads `{"busy", "tell"}` JSON from stdout |
 
 New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `eng team apply` may drop a member named only in `--never` of open tasks (the name is removed there). `machines_db` can't change while a machine is in use.
 The loop takes new settings at its next round.

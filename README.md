@@ -51,6 +51,29 @@ The same report twice within 5 minutes is stored and told to the lead once. A pr
 
 `eng` keeps contexts fresh while caches are still warm. When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once. When a free member has no fitting READY task and its context is over its group's limit (`limits.idle_context`, default 50k), `eng` clears it in the next round if `idle-ok` is set or its group's `limits.cache_minutes` is under 10, and after 10 minutes free otherwise (always before its cache ends). If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears. When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` runs at once and the next task names that report; otherwise `eng` asks for `eng save` first. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
 
+## Project checks
+A project can plug its own check scripts into `team.json` under `checks`:
+```json
+"checks": [
+  {"name": "bench-check", "run": ["python3", "scripts/check_bench.py"], "every": 60, "timeout": 10}
+]
+```
+The loop runs each due check directly with its argument list (never through a shell). It sends JSON on stdin with `project`, `now`, `members` (`id`, `name`, `state`, `task`) and `resources` (`name`, `held_by_task`, `member`). The script prints JSON on stdout with optional `busy` (`{resource: reason}`) and `tell` (`[{"key", "text", "now"}]`). Checks only report: `eng` keeps busy resources from being handed out (for at most 5 minutes from the last good answer), shows the reason in `status`, and forwards `tell` notices to the lead. It never types check text into a window and never frees or takes a task.
+```python
+#!/usr/bin/env python3
+import json, os, sys
+
+data = json.load(sys.stdin)
+busy, tell = {}, []
+for r in data["resources"]:
+    lock = f"/tmp/lab-{r['name']}.busy"
+    if os.path.exists(lock):
+        busy[r["name"]] = "external run active"
+        if r["held_by_task"] is None:
+            tell.append({"key": f"unheld-{r['name']}", "text": f"{r['name']} is active outside eng", "now": True})
+print(json.dumps({"busy": busy, "tell": tell}))
+```
+
 ## More
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.
