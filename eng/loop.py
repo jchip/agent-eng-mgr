@@ -14,6 +14,7 @@ FREE_WAIT = 300                 # a free member waited so long and only the lead
 FREE_AGAIN = 1200               # a free member that was told to the lead is told again after so long (20 min default)
 P1_WAIT = 600                   # a finished result that a priority 1 task waits for is so old
 UNBLOCK_SOON = 900              # a task or look becomes free for a member within so long
+ONLY_SOON = 1200                # 20 min: skip idle-ok task hint if an --only member is free or gets free within this
 SOON = 180                      # another running task is due within so long: wait for it once
 LEAD_QUIET = 180                # the lead added or edited tasks within so long: wait one round
 DEAD = 180                      # no good round for so long: the loop doesn't run
@@ -192,7 +193,6 @@ def judge(db, cfg, states, now):
         out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
     of_bottleneck(db, cfg, states, now, tell)
-    of_idle_ok_tasks(db, cfg, states, now, tell)
     for who, s in states.items():
         if not cfg["members"][who].get("out"):
             of_member(db, cfg, who, s, now, tell)
@@ -830,59 +830,140 @@ def busy_with_work(db, who):
         eng.folder(), who))
 
 
-def actionable_tasks(db, cfg, members):
-    """Open WAITS, held, or --only tasks that at least one member in members could do by level.
+def waits_for_task(db, t):
+    """True when task t waits on an unfinished dependency or an open look on an --after dependency."""
+    looks_at = eng.col(db, "SELECT other FROM task_looks_at WHERE task = ?", t["id"])
+    for n in eng.col(db, "SELECT after FROM needs WHERE task = ?", t["id"]):
+        if eng.get(db, n)["state"] != "DONE":
+            return True
+        if n not in looks_at and eng.col(
+            db, f"SELECT 1 FROM task JOIN task_looks_at ON task = id WHERE other = ? AND {eng.OPEN} LIMIT 1", n
+        ):
+            return True
+    return False
+
+
+def deferred_tasks_summary(db, now):
+    """Short summary like '27 on hold, 3 later' for open tasks on hold, before not_before, or waiting on another task."""
+    on_hold = later = 0
+    for t in db.execute("SELECT * FROM task WHERE state IN ('WAITS', 'READY')").fetchall():
+        if t["hold"]:
+            on_hold += 1
+        elif (t["not_before"] and now < t["not_before"]) or waits_for_task(db, t):
+            later += 1
+    parts = []
+    if on_hold:
+        parts.append(f"{on_hold} on hold")
+    if later:
+        parts.append(f"{later} later")
+    return ", ".join(parts)
+
+
+def actionable_tasks(db, cfg, members, now=None):
+    """Open unheld tasks not before their time and not waiting on another task that a member in members could
+    start now or after one lead act (--only, level, or answering WAITS).
     Returns [(task, matching_members, why)] ordered by priority, id."""
     if not members:
         return []
+    now = time.time() if now is None else now
     out = []
     seen = "SELECT 1 FROM worked_on JOIN task_looks_at ON {} = worked_on.task WHERE {} = ? AND member = ?"
     for t in db.execute("SELECT * FROM task WHERE state IN ('WAITS', 'READY') ORDER BY priority, id").fetchall():
-        only = eng.names(db, t["id"], "only")
-        if t["state"] == "READY" and not only:
+        if t["hold"]:
             continue
+        if (t["not_before"] and now < t["not_before"]) or waits_for_task(db, t):
+            continue
+        only = eng.names(db, t["id"], "only")
         never = set(eng.names(db, t["id"], "never"))
+        level_only = t["state"] == "READY" and not only and not t["member"]
         fit = []
         for w in members:
             m = cfg["members"][w]
             mine = {w, m["group"]}
-            if t["level"] not in m["levels"]:
-                continue
             if mine & never:
-                continue
-            if t["state"] == "READY" and (mine & set(only)):
                 continue
             if eng.col(db, seen.format("other", "task_looks_at.task"), t["id"], w):
                 continue
             if eng.col(db, seen.format("task_looks_at.task", "other"), t["id"], w):
                 continue
+            if level_only:
+                if t["level"] in m["levels"]:
+                    continue
+            else:
+                if t["level"] not in m["levels"]:
+                    continue
+                if t["state"] == "READY" and only and (mine & set(only)):
+                    continue
+                if t["state"] == "READY" and not only and t["member"] == w:
+                    continue
             fit.append(w)
         if not fit:
             continue
-        if t["hold"]:
-            why = f"held: {t['hold']}"
-        elif t["state"] == "WAITS":
+        if t["state"] == "WAITS":
             why = f"WAITS: {t['note']}" if t["note"] else "WAITS for answer"
-        else:
+        elif level_only:
+            blk = eng.blocked(db, cfg, t)
+            why = f"level {t['level']}" + (f", {blk}" if blk else "")
+        elif only:
             who_s = ", ".join(eng.called(cfg, w) for w in only)
             blk = eng.blocked(db, cfg, t)
             why = f"only {who_s}" + (f", {blk}" if blk else "")
+        else:
+            blk = eng.blocked(db, cfg, t)
+            why = f"belongs to {eng.called(cfg, t['member'])}" + (f", {blk}" if blk else "")
         out.append((t, fit, why))
     return out
 
 
-def of_idle_ok_tasks(db, cfg, states, now, tell):
-    """For free idle-ok members, tells the lead at once (once per task) about WAITS/held/--only tasks they could do by level."""
+def member_free_within(db, states, who, now, horizon=ONLY_SOON):
+    """True when who is free now or its running task is due within horizon seconds."""
+    s = states.get(who)
+    mine = eng.running(db, who)
+    if mine:
+        return bool(mine["due"] and now < mine["due"] <= now + horizon)
+    if busy_with_work(db, who):
+        return False
+    if db.execute(
+        "SELECT 1 FROM task WHERE member = ? AND state IN ('WAITS','RED') "
+        f"AND NOT (state = 'RED' AND {eng.LOOK}) LIMIT 1", (who,)
+    ).fetchone():
+        return False
+    return s is None or s["state"] in ("idle", "shell")
+
+
+def of_idle_ok_tasks(db, cfg, states, now):
+    """Ride-along lines for free idle-ok members about actionable tasks whose --only members are not free
+    and will not get free within ONLY_SOON. Never NOW and never triggers a notice by itself."""
     idle_ok, _ = idle_ok_state(db, cfg, now)
     free_ok = [w for w in idle_ok
                if w in states and not cfg["members"][w].get("out")
                and states[w]["state"] in ("idle", "shell") and not busy_with_work(db, w)]
     if not free_ok:
-        return
-    for t, fit, why in actionable_tasks(db, cfg, free_ok):
+        return []
+    lines = []
+    for t, fit, why in actionable_tasks(db, cfg, free_ok, now):
+        only = eng.names(db, t["id"], "only")
+        if only:
+            only_members = [
+                w for w, m in cfg["members"].items()
+                if not m.get("out") and {w, m["group"]} & set(only)
+                and eng.misfit(db, cfg, t, w) is None
+            ]
+            if any(member_free_within(db, states, w, now) for w in only_members):
+                continue
+        elif t["state"] == "READY" and t["member"]:
+            if not cfg["members"].get(t["member"], {}).get("out") and member_free_within(db, states, t["member"], now):
+                continue
+        elif t["state"] == "READY":
+            fits_level = [
+                w for w, m in cfg["members"].items()
+                if not m.get("out") and w not in idle_ok and eng.misfit(db, cfg, t, w) is None
+            ]
+            if any(member_free_within(db, states, w, now) for w in fits_level):
+                continue
         names = ", ".join(eng.called(cfg, w) for w in fit)
-        tell("NOW", f"idle_ok_task {t['id']}", None, t["id"],
-             f"idle-ok {names} could do task {t['id']} (P{t['priority']}, {t['level']}): {t['title'][:50]} ({why})")
+        lines.append(f"idle-ok {names} could do task {t['id']} (P{t['priority']}, {t['level']}): {t['title'][:50]} ({why})")
+    return lines
 
 
 def free_members_info(db, cfg, states, now):
@@ -1078,6 +1159,7 @@ def decide_notify(db, cfg, states, now):
     expired_told = [f["who"] for f in free_out if f["who"] in still_expired]
     base = dict(notify=False, reason=None, skip_reason=None, wait_key=None, urgent=urgent,
                 collected=collected, free=free_out, told=free_told, idle_ok=idle_ok, expired_told=expired_told,
+                idle_ok_tasks=of_idle_ok_tasks(db, cfg, states, now),
                 thin=thin, oldest=oldest, count=count, snapshot=snapshot)
     if urgent:
         return {**base, "notify": True, "reason": urgent[0]["text"]}
@@ -1129,8 +1211,13 @@ def format_checkin(db, cfg, d, now):
     give = [f"{eng.called(cfg, f['who'])} free {mins(f['idle'])} ({f['why']}, levels: {', '.join(f['levels'])})"
             for f in d["free"]]
     if d["free"]:
-        for t, _, why in actionable_tasks(db, cfg, [f["who"] for f in d["free"]])[:5]:
+        for t, _, why in actionable_tasks(db, cfg, [f["who"] for f in d["free"]], now)[:5]:
             give.append(f"task {t['id']} (P{t['priority']}, {t['level']}): {t['title'][:50]} ({why})")
+        deferred = deferred_tasks_summary(db, now)
+        if deferred:
+            give.append(deferred)
+    for hint_line in d.get("idle_ok_tasks", [])[:5]:
+        give.append(hint_line)
     hint = unblock_hint(db, cfg, d["free"])
     if hint and d["free"]:
         give.append(hint)

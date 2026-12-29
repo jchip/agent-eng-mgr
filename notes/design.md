@@ -49,7 +49,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 2. Simple decisions by rule:
    - A member is idle and has a task (no background command, no `until`, no open QUESTION): remind it once with `next` after 2 minutes, tell the lead after 5. One line for each task and member: the next time it tells the lead instead. Only a clear or an answer makes it new.
    - A member with a stopped task, with a question or a red that has no answer, or with a command of its own still running gets nothing typed. The lead hears why.
-   - A member is idle without a task and a task fits: the program tells it with one fixed line, "Run: eng next". No fitting task: tell the lead which kind is missing.
+   - A member is idle without a task and a task fits: the program tells it with one fixed line, "Run: eng next". No fitting task: tell the lead which kind is missing, listing only tasks a free member could start now or after one act of the lead (`--only`, level, or answering WAITS); tasks on hold, before their time or waiting for another task are only counted in one short line. For an `idle-ok` member, "idle-ok X could do task N" is never NOW and never wakes the lead by itself; it only rides along in the next notice when no member in `--only` is free or gets free within 20 minutes.
    - A member asks: its question goes to the lead, and it is offered another task.
    - A member's window waits, or it has no session, or it is busy and writes nothing for 25 minutes: tell the lead.
    - A task is done and needs a look: the look task is made. The writer never gets it.

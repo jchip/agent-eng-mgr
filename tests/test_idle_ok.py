@@ -137,7 +137,7 @@ class IdleOkLoop(Loop):
         self.assertEqual(self.log().count("WARNING: free_ok (cleo) is removed"), 1)
 
     def test_all_free_members_in_one_notice_with_up_to_5_actionable_tasks(self):
-        # Create 6 actionable low/medium tasks + 1 high-only task (cleo is low; ben is low/medium) + 1 running task.
+        # Create held + later + 6 actionable low tasks + 1 high-only task + 1 running task.
         held_t = self.add("held low job", level="low", priority=1, hold="owner check")
         waits_t = self.add("waits low job", level="low", priority=1, only=["ada"])
         self.gets("ada", waits_t); eng.report("ada", waits_t, "QUESTION", "which format?")
@@ -146,6 +146,7 @@ class IdleOkLoop(Loop):
         high_only = self.add("high only job", level="high", priority=1, only=["ada"])
         running_t = self.add("running job", level="low", priority=1, only=["dora"])
         self.gets("dora", running_t)
+        later_t = self.add("waits dep job", level="low", priority=1, only=["ada"], after=[running_t])
         self.now += loop.LEAD_QUIET + 10
 
         # ben free 7 min, cleo free 2 min (just turned free shortly before) -> ONE notice with both!
@@ -156,12 +157,15 @@ class IdleOkLoop(Loop):
         text = got[0][3]
         self.assertIn("ben free 7 min", text)
         self.assertIn("cleo free 2 min", text)
-        self.assertIn(f"task {held_t}", text); self.assertIn("held: owner check", text)
+        # Held and dep-blocked tasks are NOT listed as actionable; counted in one short line instead.
+        self.assertNotIn(f"task {held_t}", text)
+        self.assertNotIn(f"task {later_t}", text)
+        self.assertIn("1 on hold, 1 later", text)
         self.assertIn(f"task {waits_t}", text); self.assertIn("WAITS: which format?", text)
         self.assertIn(f"task {only_tasks[0]}", text); self.assertIn("only ada", text)
-        # Capped at 5 actionable tasks: 1 held + 1 WAITS + first 3 only_tasks = 5; last 2 only_tasks omitted.
-        self.assertIn(f"task {only_tasks[2]}", text)
-        self.assertNotIn(f"task {only_tasks[3]}", text)
+        # Capped at 5 actionable tasks: 1 WAITS + first 4 only_tasks = 5; 5th only_task omitted.
+        self.assertIn(f"task {only_tasks[3]}", text)
+        self.assertNotIn(f"task {only_tasks[4]}", text)
         self.assertNotIn(f"task {high_only}", text)                             # neither ben nor cleo has level high
         self.assertNotIn(f"task {running_t}", text)                             # running task is not listed
 
@@ -222,30 +226,33 @@ class IdleOkLoop(Loop):
             rf"idle-ok/out: cleo idle-ok since \d\d:\d\d until {until} \(waiting for build\); ben out \(on break\)",
         )
 
-    def test_ready_task_ends_idle_ok_and_waits_or_only_task_notifies_once_at_once(self):
-        until = self.hhmm_at(30 * 60)
+    def test_ready_task_ends_idle_ok_and_idle_ok_hint_only_rides_along(self):
+        until = self.hhmm_at(45 * 60)
         eng.idle_ok("lead", "cleo", until, "waiting")
         self.set("cleo", "idle", loop.REMIND + 60)
+
+        # ada is busy on a long task (> 20 min remaining even after LATER)
+        busy_ada = self.add("ada long work", level="high", only=["ada"], minutes=60)
+        self.gets("ada", busy_ada)
+        self.set("ada", "busy", 0, wrote=self.now)
 
         # High-level --only task cannot be done by cleo (low only) -> no alert.
         self.add("high only", level="high", only=["ada"])
         self.assertEqual(self.round(), [])
 
-        # Low-level --only task CAN be done by cleo by level -> NOW alert at once, once per task.
+        # Low-level --only task and held task NEVER send a notice by themselves (not NOW, not after LATER).
         t_only = self.add("low only", level="low", only=["ada"])
-        got1 = self.round(60)
-        self.assertEqual(len(got1), 1, got1)
-        self.assertIn(f"task {t_only}", got1[0][3])
-        self.assertIn("only ada", got1[0][3])
-        self.assertEqual(self.round(60), [])                                    # once per task
-
-        # Low-level held WAITS task -> NOW alert at once, once per task.
         t_held = self.add("low held", level="low", hold="review")
-        got2 = self.round(60)
-        self.assertEqual(len(got2), 1, got2)
-        self.assertIn(f"task {t_held}", got2[0][3])
-        self.assertIn("held: review", got2[0][3])
-        self.assertEqual(self.round(60), [])                                    # once per task
+        self.assertEqual(self.round(60), [])
+        self.assertEqual(self.round(loop.LATER), [])
+
+        # When an unrelated notice goes out anyway, t_only rides along and held task is excluded.
+        q = self.add("q", only=["ben"]); self.gets("ben", q)
+        eng.report("ben", q, "QUESTION", "ship now?")
+        got = self.round(60)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn(f"idle-ok cleo could do task {t_only}", got[0][3])
+        self.assertNotIn(f"task {t_held}", got[0][3])
 
         # Fitting READY task goes to cleo as always and ends the idle-ok mark.
         t_ready = self.add("for cleo", level="low")
@@ -302,17 +309,23 @@ class IdleOkLoop(Loop):
         self.now += loop.LEAD_QUIET + 10
         self.round(loop.LATER)                                                  # flush batch so it starts empty
 
-        # Mark cleo idle-ok: none of the 4 forbidden tasks may trigger a NOW interrupt.
+        # Mark cleo idle-ok while ada is busy > 20 min: none of the 4 forbidden tasks rides along.
+        busy_ada = self.add("ada long", level="high", only=["ada"], minutes=40)
+        eng.next_task("ada", busy_ada)
+        self.set("ada", "busy", 0, wrote=self.now)
         until = self.hhmm_at(30 * 60)
         eng.idle_ok("lead", "cleo", until, "waiting")
         self.set("cleo", "idle", 10 * 60)
         self.assertEqual(self.round(60), [])
 
-        # Control: a task cleo CAN do by level without --never or look conflict triggers NOW at once.
+        # Control: t_ok does not wake the lead alone, but rides along in the next notice while forbidden tasks stay omitted.
         t_ok = self.add("for ada ok for cleo", level="low", only=["ada"])
+        self.assertEqual(self.round(60), [])
+        q = self.add("q", only=["ben"]); self.gets("ben", q)
+        eng.report("ben", q, "QUESTION", "need answer?")
         got_ok = self.round(60)
         self.assertEqual(len(got_ok), 1, got_ok)
-        self.assertIn(f"task {t_ok}", got_ok[0][3])
+        self.assertIn(f"idle-ok cleo could do task {t_ok}", got_ok[0][3])
         for bad in (l1, w2, t_never_direct, t_never_group):
             self.assertNotIn(f"task {bad}", got_ok[0][3])
 

@@ -518,6 +518,125 @@ class Req7RemindAndStartNow(IdleCtxBase):
         self.assertEqual(self.typed_to("cleo"), [])
 
 
+class Req8And9ActionableAndIdleOkHints(IdleCtxBase):
+    def test_8_free_notice_and_idle_ok_skip_hold_not_before_dep_and_show_counts(self):
+        run_t = self.add("running dep", level="high", only=["ada"], minutes=40)
+        self.gets("ada", run_t)
+        self.set("ada", "busy", 0, wrote=self.now)
+
+        # Work waiting on an open look -> task depending on it waits for another task
+        done_w = self.add("needs look work", level="medium", only=["ben"], needs_look=True, look_by=["dora"])
+        self.gets("ben", done_w)
+        self.done("ben", done_w)
+        self.round()
+
+        # 3 tasks on hold, 1 before its time, 1 waiting on running dep, 1 waiting on open look
+        holds = [self.add(f"held {i}", level="low", hold="later") for i in range(3)]
+        t_time = self.add("future job", level="low", only=["ada"], not_before=self.hhmm_at(60 * MIN))
+        t_dep = self.add("after running", level="low", only=["ada"], after=[run_t])
+        t_lookdep = self.add("after look", level="low", only=["ada"], after=[done_w])
+
+        # 2 actionable tasks: one --only ada (low), one no --only (level high, blocked only by level for cleo)
+        t_only = self.add("only ada low", level="low", only=["ada"])
+        t_level = self.add("high no only", level="high")
+
+        # Keep ben and dora busy > 20 min so only cleo is free
+        b_run = self.add("ben busy", level="medium", only=["ben"], minutes=40)
+        eng.next_task("ben", b_run); self.set("ben", "busy", 0, wrote=self.now)
+        d_run = self.add("dora busy", level="high", only=["dora"], minutes=40)
+        eng.next_task("dora", d_run); self.set("dora", "busy", 0, wrote=self.now)
+
+        self.now += loop.LEAD_QUIET + 10
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.round()
+        notes = [n["text"] for n in self.lead_notices() if "cleo free" in n["text"]]
+        self.assertEqual(len(notes), 1, self.lead_notices())
+        text = notes[0]
+        self.assertIn(f"task {t_only}", text)
+        self.assertIn(f"task {t_level}", text)
+        self.assertIn("3 on hold, 3 later", text)
+        for bad in (*holds, t_time, t_dep, t_lookdep):
+            self.assertNotIn(f"task {bad}", text)
+
+        # Same filter applies to of_idle_ok_tasks (shared via actionable_tasks)
+        eng.idle_ok("lead", "cleo", self.hhmm_at(30 * MIN), "waiting")
+        with eng.data() as db:
+            hints = "\n".join(loop.of_idle_ok_tasks(db, eng.team(), loop.value(db, "states"), self.now))
+        self.assertIn(f"task {t_only}", hints)
+        self.assertIn(f"task {t_level}", hints)
+        for bad in (*holds, t_time, t_dep, t_lookdep):
+            self.assertNotIn(f"task {bad}", hints)
+
+    def test_9_idle_ok_hint_never_wakes_lead_and_skips_free_or_20m_only_members(self):
+        # dora is in group blue; ada, ben, cleo are in group red.
+        eng.idle_ok("lead", "dora", self.hhmm_at(45 * MIN), "waiting")
+        self.set("dora", "idle", 10 * MIN)
+
+        # ada is FREE -> t_free must NOT appear even in a ride-along notice
+        self.set("ada", "idle", 60)
+        t_free = self.add("for free ada", level="low", only=["ada"])
+
+        # ben is BUSY on a task due in 15 min (<= 20 min) -> t_soon must NOT appear
+        b_short = self.add("ben 15m", level="medium", only=["ben"], minutes=15)
+        eng.next_task("ben", b_short)
+        self.set("ben", "busy", 0, wrote=self.now)
+        t_soon = self.add("for soon ben", level="low", only=["ben"])
+
+        # cleo is BUSY on a task due in 40 min (> 20 min) -> t_long qualifies to ride along
+        c_long = self.add("cleo 40m", level="low", only=["cleo"], minutes=40)
+        eng.next_task("cleo", c_long)
+        self.set("cleo", "busy", 0, wrote=self.now)
+        t_long = self.add("for busy cleo", level="low", only=["cleo"])
+
+        # Group --only red: ada (in red) is free, so group task must NOT appear
+        t_grp = self.add("for group red", level="low", only=["red"])
+
+        # Alone, idle-ok hints NEVER wake the lead
+        self.now += loop.LEAD_QUIET + 10
+        self.round()
+        self.assertEqual(self.lead_notices(), [])
+
+        # Check ride-along on an unrelated QUESTION notice from cleo (keeping ben due in 15m and ada free)
+        q_task = self.add("side q", level="low", only=["cleo"], side=True)
+        eng.next_task("cleo", q_task)
+        eng.report("cleo", q_task, "QUESTION", "which way?")
+        self.round()
+        notes = [n["text"] for n in self.lead_notices() if "which way?" in n["text"]]
+        self.assertEqual(len(notes), 1, self.lead_notices())
+        self.assertIn(f"idle-ok dora could do task {t_long}", notes[0])
+        self.assertNotIn(f"task {t_free}", notes[0])
+        self.assertNotIn(f"task {t_soon}", notes[0])
+        self.assertNotIn(f"task {t_grp}", notes[0])
+
+        # Pushing ben's due past 20 min makes t_soon eligible to ride along
+        with eng.data() as db:
+            eng.put(db, b_short, due=self.now + 25 * MIN)
+            hints_25 = "\n".join(loop.of_idle_ok_tasks(db, eng.team(), loop.value(db, "states"), self.now))
+        self.assertIn(f"task {t_soon}", hints_25)
+
+        # Put ada busy > 20 min too (so t_grp also qualifies), and advance past LATER (30 min):
+        # idle-ok hints STILL never send a notice by themselves!
+        a_long = self.add("ada 60m", level="high", only=["ada"], minutes=60)
+        eng.next_task("ada", a_long)
+        self.set("ada", "busy", 0, wrote=self.now)
+        self.set("ben", "busy", 0, wrote=self.now)
+        self.set("cleo", "busy", 0, wrote=self.now)
+        with eng.data() as db:
+            eng.put(db, b_short, due=self.now + 60 * MIN)
+            eng.put(db, c_long, due=self.now + 60 * MIN)
+            hints_grp = "\n".join(loop.of_idle_ok_tasks(db, eng.team(), loop.value(db, "states"), self.now))
+        self.assertIn(f"task {t_grp}", hints_grp)
+        eng.idle_ok("lead", "dora", self.hhmm_at(45 * MIN), "still waiting")
+        before_count = len(self.lead_notices())
+        for _ in range(3):
+            self.now += 11 * MIN
+            self.set("ada", "busy", 0, wrote=self.now)
+            self.set("ben", "busy", 0, wrote=self.now)
+            self.set("cleo", "busy", 0, wrote=self.now)
+            self.round()
+        self.assertEqual(len(self.lead_notices()), before_count, self.lead_notices()[before_count:])
+
+
 class EndToEndTmuxIdleCtx(test_send.SendStandIn):
     """Real fake_member.py in tmux for Claude Code and external (answer_send/type_line.py) members."""
     test_external_standin_full_lifecycle_ready_start_done_next = None
