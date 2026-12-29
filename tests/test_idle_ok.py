@@ -254,6 +254,77 @@ class IdleOkLoop(Loop):
         self.gets("cleo", t_ready)
         self.assertNotIn("cleo", eng.status()["idle_ok"])
 
+    def test_staggered_free_members_consolidate_and_refresh_timer(self):
+        self.add(level="high", only=["ada"], priority=3)
+        self.now += loop.LEAD_QUIET + 10
+
+        # t=5m: ben hits FREE_WAIT (5 min) and is told.
+        self.set("ben", "idle", 5 * 60)
+        got1 = self.round()
+        self.assertEqual(len(got1), 1, got1)
+        self.assertIn("ben free 5 min", got1[0][3])
+
+        # t=15m: cleo hits FREE_WAIT (5 min) while ben has been free 15 min -> ONE notice with both.
+        self.now += 10 * 60
+        self.set("cleo", "idle", 5 * 60)
+        got2 = self.round()
+        self.assertEqual(len(got2), 1, got2)
+        self.assertIn("ben free 15 min", got2[0][3])
+        self.assertIn("cleo free 5 min", got2[0][3])
+
+        # t=25m: 10 min after the consolidated notice (would have been ben's 20 min mark) -> quiet!
+        self.assertEqual(self.round(10 * 60), [])
+
+        # t=35m: 20 min after the consolidated notice -> ONE notice with both again.
+        got3 = self.round(10 * 60)
+        self.assertEqual(len(got3), 1, got3)
+        self.assertIn("ben free 35 min", got3[0][3])
+        self.assertIn("cleo free 25 min", got3[0][3])
+
+    def test_actionable_tasks_skips_never_and_both_look_directions(self):
+        # Forward look conflict: cleo worked on w1, so look task l1 looks at cleo's own work.
+        w1 = self.add("cleo work", level="low", only=["cleo"], needs_look=True, look_by=["dora"])
+        self.gets("cleo", w1); self.done("cleo", w1)
+        l1 = w1 + 1
+
+        # Reverse look conflict: cleo looked at w2 (via l2), then w2 is reopened as --only ada.
+        w2 = self.add("ada work", level="low", only=["ada"], needs_look=True, look_by=["cleo"])
+        self.gets("ada", w2); self.done("ada", w2)
+        l2 = w2 + 1
+        self.gets("cleo", l2); self.done("cleo", l2, "NOGO", "needs rework")
+        self.edit(w2, state="READY", only=["ada"])
+
+        # Explicit --never (direct member and group) tasks.
+        t_never_direct = self.add("for ada never cleo", level="low", only=["ada"], never=["cleo"])
+        cleo_group = eng.team()["members"]["cleo"]["group"]
+        t_never_group = self.add("for ada never group", level="low", only=["ada"], never=[cleo_group])
+        self.round()                                                            # collect prior DONE/NOGO notices
+        self.now += loop.LEAD_QUIET + 10
+        self.round(loop.LATER)                                                  # flush batch so it starts empty
+
+        # Mark cleo idle-ok: none of the 4 forbidden tasks may trigger a NOW interrupt.
+        until = self.hhmm_at(30 * 60)
+        eng.idle_ok("lead", "cleo", until, "waiting")
+        self.set("cleo", "idle", 10 * 60)
+        self.assertEqual(self.round(60), [])
+
+        # Control: a task cleo CAN do by level without --never or look conflict triggers NOW at once.
+        t_ok = self.add("for ada ok for cleo", level="low", only=["ada"])
+        got_ok = self.round(60)
+        self.assertEqual(len(got_ok), 1, got_ok)
+        self.assertIn(f"task {t_ok}", got_ok[0][3])
+        for bad in (l1, w2, t_never_direct, t_never_group):
+            self.assertNotIn(f"task {bad}", got_ok[0][3])
+
+        # Also omitted from give work: when cleo is free (after idle-ok --off).
+        eng.idle_ok("lead", "cleo", off=True)
+        self.now += loop.LEAD_QUIET + 10
+        got_free = self.round(60)
+        self.assertEqual(len(got_free), 1, got_free)
+        self.assertIn(f"task {t_ok}", got_free[0][3])
+        for bad in (l1, w2, t_never_direct, t_never_group):
+            self.assertNotIn(f"task {bad}", got_free[0][3])
+
 
 if __name__ == "__main__":
     unittest.main()

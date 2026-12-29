@@ -107,6 +107,11 @@ class RedKeep(Case):
         eng.answer("lead", a, "way A")
         self.done("ada", a)
 
+        # Already ended tasks (DONE and DROPPED) refuse --keep.
+        self.no("not RUNNING", eng.report, "ada", a, "RED", "after done", self.file, keep=True)
+        d = self.add(only=["ada"]); self.gets("ada", d); self.edit(d, state="DROPPED")
+        self.no("not RUNNING", eng.report, "ada", d, "RED", "after drop", self.file, keep=True)
+
         # Look task refuses --keep.
         w = self.add(needs_look=True, only=["ada"], look_by=["ben"])
         self.gets("ada", w); self.done("ada", w)

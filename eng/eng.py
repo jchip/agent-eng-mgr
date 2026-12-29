@@ -835,7 +835,7 @@ def report(who, no, state, line, file="", keep=False):
         if t["state"] == "READY" or not t["member"]:
             raise No(f"task {no} was not started: eng next")
         ended = t["state"] in ("DONE", "DROPPED")
-        if keep and not ended and not t["hold"] and t["state"] != "RUNNING":
+        if keep and (ended or (not t["hold"] and t["state"] != "RUNNING")):
             raise No(f"task {no} is {t['state']}, not RUNNING")
         store(db, no, "RED_KEEP" if keep else state, who, line, file)
         out = [f"stored: task {no} {'RED (going on)' if keep else state}"]

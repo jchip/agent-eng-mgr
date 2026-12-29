@@ -657,19 +657,25 @@ def actionable_tasks(db, cfg, members):
     if not members:
         return []
     out = []
-    seen_sql = "SELECT 1 FROM worked_on JOIN task_looks_at ON other = worked_on.task WHERE task_looks_at.task = ? AND member = ?"
+    seen = "SELECT 1 FROM worked_on JOIN task_looks_at ON {} = worked_on.task WHERE {} = ? AND member = ?"
     for t in db.execute("SELECT * FROM task WHERE state IN ('WAITS', 'READY') ORDER BY priority, id").fetchall():
         only = eng.names(db, t["id"], "only")
         if t["state"] == "READY" and not only:
             continue
+        never = set(eng.names(db, t["id"], "never"))
         fit = []
         for w in members:
             m = cfg["members"][w]
+            mine = {w, m["group"]}
             if t["level"] not in m["levels"]:
                 continue
-            if t["state"] == "READY" and ({w, m["group"]} & set(only)):
+            if mine & never:
                 continue
-            if eng.col(db, seen_sql, t["id"], w):
+            if t["state"] == "READY" and (mine & set(only)):
+                continue
+            if eng.col(db, seen.format("other", "task_looks_at.task"), t["id"], w):
+                continue
+            if eng.col(db, seen.format("task_looks_at.task", "other"), t["id"], w):
                 continue
             fit.append(w)
         if not fit:
@@ -877,7 +883,7 @@ def decide_notify(db, cfg, states, now):
     oldest = max(ages) if ages else 0
     count = len(batch) + len(free_list) + (1 if thin else 0)
     long_free = [f for f in fresh if f["idle"] >= free_wait or f["who"] in still_expired]
-    free_out = sorted(fresh, key=lambda f: (-f["idle"], f["who"])) if long_free else []
+    free_out = sorted(free_list, key=lambda f: (-f["idle"], f["who"])) if long_free else []
     expired_told = [f["who"] for f in free_out if f["who"] in still_expired]
     base = dict(notify=False, reason=None, skip_reason=None, wait_key=None, urgent=urgent,
                 collected=collected, free=free_out, told=free_told, idle_ok=idle_ok, expired_told=expired_told,
