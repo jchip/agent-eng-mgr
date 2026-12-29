@@ -29,6 +29,7 @@ eng report 1 RED "suite 1 failed" --file report.md --keep --from ada     # tells
 eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first
 eng report 2 GO "clean, all checks green" --file look.md --from ben        # a look task takes GO or NOGO, not DONE
 eng idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
+eng hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
 eng status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
 eng status --last 5                           # prints the last 5 minutes from rounds.log

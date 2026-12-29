@@ -13,6 +13,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 | `eng mode live`, `dry`, `off` | the lead | The switch of the loop. Live types, dry only says what it would type |
 | `eng out <member> ["why"]` | the lead | The quick stop for one member. Without the why it is back |
 | `eng idle-ok <member> --until HH:MM "why"` | the lead | Marks one member idle on purpose (at most 45 min). `--off` ends it |
+| `eng hold-machine <machine> "why" --until HH:MM` | the lead | Holds a machine for the lead until HH:MM (no tasks, no notices). `--off` releases it |
 | `eng save --file F` | members | The handoff, before a clear |
 | `eng team plan`, `apply`, `back` | the lead | New names, windows and members |
 | `eng take <machine>`, `eng free <machine>` | members | Machines, with an end time |

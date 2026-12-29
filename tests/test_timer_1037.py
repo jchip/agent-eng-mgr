@@ -450,7 +450,7 @@ class TestReq3CheckUnchangedRepeat(Loop):
         self.assertEqual(len(got3), 1, got3)
         self.assertIn("queue grew to 3", got3[0][3])
 
-    def test_3_check_busy_unchanged_line_throttled_20_min_even_across_transient_clear(self):
+    def test_3_check_busy_dedup_by_check_and_machine_60_min_know_repeat(self):
         ctrl = self._setup_check("machines", {"mode": "ok", "out": {"busy": {"bench": "ssh session"}}})
         t = self.add("no machine task", only=["ada"])
         self.gets("ada", t)
@@ -460,26 +460,21 @@ class TestReq3CheckUnchangedRepeat(Loop):
         self.assertEqual(len(got1), 1, got1)
         self.assertIn("bench is busy (ssh session)", got1[0][3])
 
-        # Transiently disappears for one round, then comes back with identical text -> NOT spammed!
+        # Transiently disappears for < 10 min, then comes back with a different reason -> NOT spammed!
         with open(ctrl, "w", encoding="utf-8") as f:
             json.dump({"mode": "ok", "out": {}}, f)
         self.assertEqual(self.round(120), [])
         with open(ctrl, "w", encoding="utf-8") as f:
-            json.dump({"mode": "ok", "out": {"busy": {"bench": "ssh session"}}}, f)
+            json.dump({"mode": "ok", "out": {"busy": {"bench": "other job"}}}, f)
         self.assertEqual(self.round(120), [])
 
-        # Continuously busy -> still suppressed within 20 min, then repeated once at >= 20 min.
+        # Continuously busy -> silent until 60 min, then queued as LATER (know), flushed after LATER.
+        self.assertEqual(self.round(50 * MIN), [])
         self.assertEqual(self.round(10 * MIN), [])
-        got2 = self.round(10 * MIN)
+        got2 = self.round(loop.LATER)
         self.assertEqual(len(got2), 1, got2)
-        self.assertIn("bench is busy (ssh session)", got2[0][3])
-
-        # Changed reason -> told immediately even within 20 min.
-        with open(ctrl, "w", encoding="utf-8") as f:
-            json.dump({"mode": "ok", "out": {"busy": {"bench": "other job"}}}, f)
-        got3 = self.round(120)
-        self.assertEqual(len(got3), 1, got3)
-        self.assertIn("bench is busy (other job)", got3[0][3])
+        self.assertIn("know:", got2[0][3])
+        self.assertIn("bench is busy (other job)", got2[0][3])
 
 
 class TestReq5OutContextClear(Timer1037Base):

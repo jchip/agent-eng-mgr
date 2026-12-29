@@ -193,7 +193,8 @@ class ChecksLoop(Loop):
         self.assertIsNone(st2["machines"]["bench"]["busy"])
         self.assertNotIn("calibration active", eng.screen(st2))
 
-        # Busy comes back while t_plain still holds nothing -> lead is told once again.
+        # Busy comes back after 10 minutes free while t_plain still holds nothing -> lead is told once again.
+        self.assertEqual(self.round(loop.CHECK_BUSY_FREE), [])
         self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "second run"}}})
         got2 = self.round(60)
         self.assertEqual(len(got2), 1, got2)

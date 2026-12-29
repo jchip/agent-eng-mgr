@@ -26,6 +26,8 @@ CHECK_EVERY = 60                # default seconds between runs of a project chec
 CHECK_TIMEOUT = 10              # default seconds to wait for a project check
 CHECK_TTL = 300                 # a check's last good busy answer counts for at most 5 minutes
 CHECK_REPEAT = 1200             # unchanged project check line repeats every 20 minutes
+CHECK_BUSY_REPEAT = 3600        # same busy unheld machine repeats as LATER (know) at most every 60 minutes
+CHECK_BUSY_FREE = 600           # free for 10 minutes and busy again starts a new NOW
 TIMER_MIN = 300                 # waits of 5 minutes or shorter stay untouched
 PREPARE_DEFAULT = 5             # default minutes before a timed task to prepare a member
 CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
@@ -199,6 +201,7 @@ def judge(db, cfg, states, now):
     def tell(mark, key, member, task, text, types=None):
         out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
+    of_machine_holds(db, cfg, now, tell)
     of_bottleneck(db, cfg, states, now, tell)
     prepare_timed(db, cfg, states, now, tell)
     for who, s in states.items():
@@ -1054,6 +1057,86 @@ def clear_idle_ok(db, who):
     prev = value(db, "idle_ok_expired") or []
     if who in prev:
         value(db, "idle_ok_expired", [w for w in prev if w != who])
+
+
+def machine_holds_state(db, cfg, now=None):
+    """Returns (active_dict, expired_dict) for lead machine holds. Moves expired holds to pending for one know line."""
+    now = time.time() if now is None else now
+    known = set(cfg.get("machines", {}))
+    raw = value(db, "machine_holds") or {}
+    active, just_expired = {}, {}
+    for m, v in raw.items():
+        if m not in known:
+            continue
+        if v.get("until", 0) > now:
+            active[m] = v
+        else:
+            just_expired[m] = v
+    if active != raw:
+        value(db, "machine_holds", active)
+    prev = value(db, "machine_holds_expired") or {}
+    pending = {m: v for m, v in prev.items() if m in known and m not in active}
+    pending.update(just_expired)
+    if pending != prev:
+        value(db, "machine_holds_expired", pending)
+    return active, pending
+
+
+def clear_machine_hold(db, machine):
+    """Ends a lead machine hold manually (--off) without emitting an expiry notice."""
+    raw = dict(value(db, "machine_holds") or {})
+    if raw.pop(machine, None) is not None:
+        value(db, "machine_holds", raw)
+    expired = dict(value(db, "machine_holds_expired") or {})
+    if expired.pop(machine, None) is not None:
+        value(db, "machine_holds_expired", expired)
+
+
+def of_machine_holds(db, cfg, now, tell):
+    """Emits one LATER (know) line for each lead machine hold that reached its end time."""
+    _, expired = machine_holds_state(db, cfg, now)
+    if not expired:
+        return
+    for m, v in sorted(expired.items()):
+        tell("LATER", f"hold-ended {m} {int(v['until'])}", None, None,
+             f"hold on {m} ended at {eng.hm(v['until'])} ({v['why']})")
+        eng.note(db, "eng", None, f"hold on {m} ended ({v['why']})")
+    value(db, "machine_holds_expired", {})
+
+
+def _drop_busy_batch(db, drop_pairs):
+    """Drops pending LATER check-busy batch items matching (check_name, machine)."""
+    if not drop_pairs:
+        return
+    batch = list(value(db, "batch") or [])
+
+    def match(b):
+        if b.get("mark") == "NOW" or not b.get("key", "").startswith("check-busy "):
+            return False
+        rest = b["key"][len("check-busy "):]
+        for cname, rname in drop_pairs:
+            if rest.startswith(f"{cname} ") and rest.endswith(f" {rname}"):
+                mid = rest[len(cname) + 1:len(rest) - len(rname) - 1]
+                if mid.isdigit():
+                    return True
+        return False
+
+    trimmed = [b for b in batch if not match(b)]
+    if len(trimmed) != len(batch):
+        value(db, "batch", trimmed)
+
+
+def drop_busy_notices(db, machine):
+    """Clears remembered busy-notice state and pending LATER busy notices for a held machine."""
+    saved = value(db, "checks") or {}
+    _drop_busy_batch(db, {(cn, machine) for cn in saved})
+    changed = False
+    for st in saved.values():
+        if isinstance(st, dict) and isinstance(st.get("busy_seen"), dict) and machine in st["busy_seen"]:
+            st["busy_seen"].pop(machine, None)
+            changed = True
+    if changed:
+        value(db, "checks", saved)
 
 
 def away_line(cfg, idle_ok):
@@ -1953,6 +2036,7 @@ def due_checks(checks, saved, now):
 def check_input(db, cfg, states, now):
     """JSON payload sent on stdin to each project check."""
     use = eng.in_use(db)
+    held_m, _ = machine_holds_state(db, cfg, now)
     members = []
     for who, m in cfg["members"].items():
         mine = eng.running(db, who) or eng.side_running(db, who)
@@ -1962,7 +2046,13 @@ def check_input(db, cfg, states, now):
     resources = []
     for rname in cfg.get("machines", {}):
         held_by = use.get(rname)
-        holder = eng.get(db, held_by)["member"] if isinstance(held_by, int) else None
+        if held_by is not None:
+            holder = eng.get(db, held_by)["member"] if isinstance(held_by, int) else None
+        elif rname in held_m:
+            held_by = "lead"
+            holder = held_m[rname].get("by")
+        else:
+            holder = None
         resources.append(dict(name=rname, held_by_task=held_by, member=holder))
     return dict(project=cfg["meta"]["project"], now=now, members=members, resources=resources)
 
@@ -2068,10 +2158,11 @@ def apply_checks(db, cfg, results, now):
             value(db, "checks", saved)
         return []
     known = set(cfg.get("machines", {}))
+    held_m, _ = machine_holds_state(db, cfg, now)
     notices = []
     for res in results:
         name = res["name"]
-        st = saved.setdefault(name, dict(seq=0, ok_at=None, busy={}, tell_active={}, busy_active={}, err_seq=None))
+        st = saved.setdefault(name, dict(seq=0, ok_at=None, busy={}, tell_active={}, busy_seen={}, err_seq=None))
         st["last_run"] = now
         if not res["ok"]:
             busy, tell, err = None, None, res["error"]
@@ -2092,7 +2183,7 @@ def apply_checks(db, cfg, results, now):
             cur_keys, cur_texts = set(), set()
             for item in tell:
                 k, text = item["key"], item["text"]
-                if k in cur_keys:
+                if k in cur_keys or k in held_m:
                     continue
                 cur_keys.add(k)
                 cur_texts.add(text)
@@ -2111,31 +2202,61 @@ def apply_checks(db, cfg, results, now):
     use = eng.in_use(db)
     unheld_tasks = [t for t in db.execute("SELECT * FROM task WHERE state = 'RUNNING' ORDER BY id").fetchall()
                     if not eng.held(db, t["id"])]
-    who_s = ", ".join(f"task {t['id']} ({eng.called(cfg, t['member'])})" for t in unheld_tasks)
-    pending_texts = {b["text"] for b in (value(db, "batch") or [])}
+    who_s = ", ".join(f"task {t['id']} ({eng.called(cfg, t['member'])})" for t in unheld_tasks[:3])
+    if len(unheld_tasks) > 3:
+        who_s += f" and {len(unheld_tasks) - 3} more"
+    drop_busy_batch = set()
     for name in active_names:
         st = saved.get(name)
         if not st:
             continue
         if st.get("ok_at") is None or now - st["ok_at"] > CHECK_TTL:
             st["busy"] = {}
-        busy_lines = st.setdefault("busy_lines", {})
-        cur_busy_texts = set()
-        if st.get("busy") and unheld_tasks:
-            for rname, why in st["busy"].items():
-                if rname in known and rname not in use:
-                    full_text = f"check {name}: {rname} is busy ({why}), not held; running without resources: {who_s}"
-                    cur_busy_texts.add(full_text)
-                    prev = busy_lines.get(full_text)
-                    if (prev is None or now - prev >= CHECK_REPEAT) and full_text not in pending_texts:
-                        st["seq"] = st.get("seq", 0) + 1
-                        ep = st["seq"]
-                        notices.append(notice("NOW", f"check-busy {name} {ep} {rname}", None, None,
-                                              full_text, "lead"))
-                        busy_lines[full_text] = now
-                        pending_texts.add(full_text)
-        st["busy_lines"] = {t: at for t, at in busy_lines.items() if t in cur_busy_texts or now - at < CHECK_REPEAT}
-        st["busy_active"] = {}
+        busy_seen = st.setdefault("busy_seen", {})
+        cur_busy = {rname: why for rname, why in (st.get("busy") or {}).items()
+                    if rname in known and rname not in use and rname not in held_m}
+        for rname in list(busy_seen):
+            if rname not in cur_busy:
+                if rname in held_m:
+                    busy_seen.pop(rname)
+                    drop_busy_batch.add((name, rname))
+                    continue
+                if rname in use:
+                    drop_busy_batch.add((name, rname))
+                entry = busy_seen[rname]
+                if entry.get("free_since") is None:
+                    entry["free_since"] = now
+                elif now - entry["free_since"] >= CHECK_BUSY_FREE:
+                    busy_seen.pop(rname)
+                    drop_busy_batch.add((name, rname))
+        for rname, why in cur_busy.items():
+            entry = busy_seen.get(rname)
+            if entry and entry.get("free_since") is not None:
+                if now - entry["free_since"] >= CHECK_BUSY_FREE:
+                    busy_seen.pop(rname)
+                    entry = None
+                else:
+                    entry["free_since"] = None
+            if not unheld_tasks:
+                continue
+            full_text = f"check {name}: {rname} is busy ({why}), not held; running without resources: {who_s}"
+            if entry is None:
+                st["seq"] = st.get("seq", 0) + 1
+                ep = st["seq"]
+                notices.append(notice("NOW", f"check-busy {name} {ep} {rname}", None, None,
+                                      full_text, "lead"))
+                busy_seen[rname] = {"told_at": now, "free_since": None}
+                drop_busy_batch.add((name, rname))
+            elif now - entry["told_at"] >= CHECK_BUSY_REPEAT:
+                st["seq"] = st.get("seq", 0) + 1
+                ep = st["seq"]
+                notices.append(notice("LATER", f"check-busy {name} {ep} {rname}", None, None,
+                                      full_text, "lead"))
+                entry["told_at"] = now
+                drop_busy_batch.add((name, rname))
+        st.pop("busy_lines", None)
+        st.pop("busy_active", None)
+    _drop_busy_batch(db, drop_busy_batch)
     if saved != orig:
         value(db, "checks", saved)
     return notices

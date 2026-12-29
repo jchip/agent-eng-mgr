@@ -28,6 +28,8 @@ The lead:
                                   stops everything new for one member, at once. Without WHY: it is back
   eng idle-ok MEMBER --until HH:MM "WHY"
                                   marks a member idle on purpose (at most 45 min). --off ends it
+  eng hold-machine MACHINE "WHY" --until HH:MM
+                                  holds a machine for the lead until HH:MM. --off releases it
   eng team plan FILE              what a new team would change: names, windows, who comes and leaves, whose tasks move.
   eng team apply FILE             does it. FILE is a whole team.json, the ids stay. "hands": {"ID": "ID"} in it
                                   gives the open tasks of a member that leaves to another one
@@ -305,6 +307,8 @@ def missed(db, old, cfg):
     mine = col(db, "SELECT machine FROM machine_use WHERE team = ?", folder())
     for m in mine:
         need("machines", m, cfg.get("machines", {}), "it is in use")
+    for m in loop.machine_holds_state(db, old)[0]:
+        need("machines", m, cfg.get("machines", {}), "it is held")
     if mine and cfg.get("machines_db") != old.get("machines_db"):
         lost.append(f"machines_db: can't change, {', '.join(mine)} is in use")
     return lost
@@ -455,6 +459,41 @@ def idle_ok(who, target, until=None, why="", off=False):
     return f"{name} is idle-ok until {hm(at)}: {why}"
 
 
+def hold_machine(who, machine, until=None, why="", off=False):
+    """Holds a machine for the lead until HH:MM with a required reason, or --off to release it."""
+    cfg = team()
+    lead_only(cfg, who, "hold a machine")
+    if machine not in cfg.get("machines", {}):
+        raise No(f"unknown machine: {machine}. Known: {', '.join(sorted(cfg.get('machines', {})))}")
+    why = " ".join(why.split())
+    if off:
+        if until or why:
+            raise No('use either --off or "WHY" --until HH:MM')
+        with data() as db:
+            loop.clear_machine_hold(db, machine)
+            note(db, who, None, f"released {machine}")
+        return f"{machine} is no longer held"
+    if not until:
+        raise No('eng hold-machine needs "WHY" --until HH:MM')
+    if not why or len(why) > 300:
+        raise No("eng hold-machine needs a reason (1 to 300 characters)")
+    now = time.time()
+    at = clock(until)
+    with data() as db:
+        use = in_use(db)
+        if machine in use:
+            raise No(f"{machine} belongs to task {use[machine]}: first eng free {machine}")
+        active, _ = loop.machine_holds_state(db, cfg, now)
+        active[machine] = {"since": now, "until": at, "why": why, "by": who}
+        loop.value(db, "machine_holds", active)
+        expired = dict(loop.value(db, "machine_holds_expired") or {})
+        if expired.pop(machine, None) is not None:
+            loop.value(db, "machine_holds_expired", expired)
+        loop.drop_busy_notices(db, machine)
+        note(db, who, None, f"held {machine} until {hm(at)}: {why}")
+    return f"{machine} is held until {hm(at)}: {why}"
+
+
 # --- the data
 @contextmanager
 def data():
@@ -578,10 +617,14 @@ def held(db, no):
 def no_machine(db, cfg, no, wants):
     """Why this task can't have these machines now, or None."""
     use = in_use(db)
+    held_m, _ = loop.machine_holds_state(db, cfg)
     busy = loop.busy_resources(db, cfg)
     for m in wants:
         if use.get(m, no) != no:
             return f"{m} belongs to task {use[m]}"
+        if m in held_m:
+            h = held_m[m]
+            return f"{m} is held until {hm(h['until'])}: {h['why']}"
         if use.get(m) != no and m in busy:
             return f"{m} is busy: {busy[m]['why']}"
     used = set(use) | set(wants)
@@ -1159,6 +1202,8 @@ def free(who, machine, force=False):
     with data() as db:
         no = in_use(db).get(machine)
         if no is None:
+            if machine in loop.machine_holds_state(db, cfg)[0]:
+                raise No(f"{machine} is held by the lead: eng hold-machine {machine} --off")
             raise No(f"{machine} is not in use")
         mine = isinstance(no, int) and (get(db, no)["member"] == who or who in cfg["meta"]["lead"])
         if not mine and not force:
@@ -1365,6 +1410,7 @@ def status():
         seen = of_loop.get("states", {})
         plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         busy = loop.busy_resources(db, cfg, now)
+        held_m, _ = loop.machine_holds_state(db, cfg, now)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     return {"project": cfg["meta"]["project"], "dead": dead,
@@ -1375,7 +1421,10 @@ def status():
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
             "idle_ok": idle_ok_map,
             "members": has, "tasks": tasks, "ended": ended,
-            "machines": {m: {"task": use.get(m), "until": until.get(m), "busy": busy[m]["why"] if m in busy else None}
+            "machines": {m: {"task": use.get(m),
+                             "until": until.get(m) if m in use else (held_m[m]["until"] if m in held_m else None),
+                             "hold": held_m[m]["why"] if m in held_m else None,
+                             "busy": busy[m]["why"] if m in busy else None}
                          for m in cfg.get("machines", {})}}
 
 
@@ -1489,6 +1538,8 @@ def screen(s):
         until = f" until {hm(u['until'])}" if u["until"] else ""
         if u["task"]:
             tail = f"task {u['task']}{until}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
+        elif u.get("hold"):
+            tail = f"held{until}: {u['hold']}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
         elif u.get("busy"):
             tail = f"busy: {u['busy']}"
         else:
@@ -1549,6 +1600,10 @@ def parser():
     c.add_argument("why", nargs="?", default="")
     c.add_argument("--keep-context", action="store_true")
     c = add("idle-ok", "member")
+    c.add_argument("--until", dest="until", default=None)
+    c.add_argument("--off", action="store_true")
+    c.add_argument("why", nargs="?", default="")
+    c = add("hold-machine", "machine")
     c.add_argument("--until", dest="until", default=None)
     c.add_argument("--off", action="store_true")
     c.add_argument("why", nargs="?", default="")
@@ -1649,6 +1704,8 @@ def do(cmd, who, a):
         return out(who, a["member"], a["why"].strip(), keep_context=a["keep_context"])
     if cmd == "idle-ok":
         return idle_ok(who, a["member"], a["until"], a["why"], a["off"])
+    if cmd == "hold-machine":
+        return hold_machine(who, a["machine"], a["until"], a["why"], a["off"])
     if cmd == "save":
         return loop.save(who, a["file"])
     if cmd == "later":
@@ -1672,7 +1729,7 @@ def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
 
 def main(argv):
     p = parser()
-    if argv and argv[0] in ("idle-ok", "out", "later") and "-h" not in argv and "--help" not in argv:
+    if argv and argv[0] in ("idle-ok", "hold-machine", "out", "later") and "-h" not in argv and "--help" not in argv:
         a = {"cmd": argv[0], **vars(p.subcommands[argv[0]].parse_intermixed_args(argv[1:]))}
     else:
         a = vars(p.parse_args(argv))
