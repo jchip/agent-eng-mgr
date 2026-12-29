@@ -4,9 +4,9 @@
 Members:
   eng next [--task N]             starts your next task, or shows the one you have again.
                                   --task: exactly this task, if you may have it now, else an error that says why not
-  eng report TASK GREEN|DONE|RED|QUESTION "LINE" [--file F]
-        GREEN: a part is good, the task goes on. DONE and RED need the file.
-        DONE and QUESTION answer with your next task.
+  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F]
+        GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
+        A look task takes GO or NOGO, not DONE. DONE, GO, NOGO and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng until TASK --file LOG --match TEXT --by HH:MM
@@ -88,8 +88,9 @@ MACHINE_USE = """(
 LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"),
          "machines": ("task_machine", "machine")}
 NAMES = ("only", "never", "look_by")
-REPORTS = {"GREEN": None, "DONE": "DONE", "RED": "RED", "QUESTION": "WAITS"}      # report: the task's new state
+REPORTS = {"GREEN": None, "DONE": "DONE", "RED": "RED", "QUESTION": "WAITS", "GO": "DONE", "NOGO": "RED"}      # report: the task's new state
 OPEN = "state NOT IN ('DONE','DROPPED')"
+LOOK = "(kind = 'look' OR id IN (SELECT task FROM task_looks_at))"
 
 
 class No(Exception):
@@ -554,8 +555,8 @@ def last_task(db, who):
         "SELECT log.task FROM log JOIN task ON task.id = log.task "
         "WHERE log.who = ? AND NOT task.side "
         "AND (log.act IN ('started', 'answer started') "
-        "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GREEN:%' "
-        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'QUESTION:%') "
+        "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GO:%' OR log.act LIKE 'GREEN:%' "
+        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'NOGO:%' OR log.act LIKE 'QUESTION:%') "
         "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
     return row[0] if row else None
 
@@ -593,9 +594,14 @@ def message(db, who, text):
 def stopped(t): return f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with it"
 
 
+def is_look(db, t):
+    return t["kind"] == "look" or bool(col(db, "SELECT 1 FROM task_looks_at WHERE task = ?", t["id"]))
+
+
 def present(db, who, t, head, out):
     """Adds the lines that tell a member its task."""
-    rep = f"{command('report', who)} {t['id']} DONE \"<one line>\" --file <report file>"
+    word = "GO|NOGO" if is_look(db, t) else "DONE"
+    rep = f"{command('report', who)} {t['id']} {word} \"<one line>\" --file <report file>"
     if t["job"]:
         out.insert(0, f"Read {t['job']} and report with: {rep}")
     out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
@@ -647,7 +653,7 @@ def give(db, cfg, who, only=None):
     out = loop.dead(db) + messages(db, who)
     out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
     waits = ("SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? "
-             "AND NOT (state = 'RED' AND id IN (SELECT task FROM task_looks_at)) ORDER BY id")
+             f"AND NOT (state = 'RED' AND {LOOK}) ORDER BY id")
     out += [f"waiting for the lead's answer on task {n}" for n in col(db, waits, who)]
     out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
             db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND side AND member = ? ORDER BY id", (who,))]
@@ -736,11 +742,16 @@ def report(who, no, state, line, file=""):
     cfg = team()
     if state not in REPORTS:
         raise No(f"the state is one of {', '.join(REPORTS)}")
-    if state in ("DONE", "RED") and not file:
-        raise No(f"{state} needs --file with a report")
     line, file = checked(line, file)
     with data() as db:
         t = get(db, no)
+        look = is_look(db, t)
+        if look and state == "DONE":
+            raise No("a look task takes GO or NOGO, not DONE")
+        if not look and state in ("GO", "NOGO"):
+            raise No(f"{state} is only for a look task")
+        if state in ("DONE", "RED", "GO", "NOGO") and not file:
+            raise No(f"{state} needs --file with a report")
         if t["member"] not in (None, who):
             raise No(f"task {no} belongs to {called(cfg, t['member'])}")
         if t["state"] == "READY" or not t["member"]:
@@ -748,10 +759,9 @@ def report(who, no, state, line, file=""):
         store(db, no, state, who, line, file)
         out = [f"stored: task {no} {state}"]
         ended = t["state"] in ("DONE", "DROPPED")
-        is_look = bool(col(db, "SELECT 1 FROM task_looks_at WHERE task = ?", no))
         more = (who in cfg["members"]
-                and (state == "DONE" or (state == "QUESTION" and not ended)
-                     or (state == "RED" and is_look and not ended and not t["hold"])))
+                and (state in ("DONE", "GO") or (state == "QUESTION" and not ended)
+                     or (state in ("RED", "NOGO") and look and not ended and not t["hold"])))
         if ended:                                   # an addition, or the same report again
             out[0] += f". It stays {t['state']}"
         elif t["hold"]:                             # only the lead ends a stop
@@ -784,12 +794,12 @@ def over_limit(db, cfg, who):
 
 
 def settle(db, cfg, t, state, line, file):
-    """What DONE, RED and QUESTION change. Lines for the member."""
+    """What DONE, GO, RED, NOGO and QUESTION change. Lines for the member."""
     no, out = t["id"], []
     drop_until(db, no)
     new = "RED" if t["state"] == "RED" and state == "QUESTION" else REPORTS[state]
     put(db, no, state=new, note=line, due=None)
-    if state == "DONE":
+    if state in ("DONE", "GO"):
         db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
         looks = db.execute("SELECT * FROM task JOIN task_looks_at ON task = id WHERE other = ? AND state <> 'DROPPED'",
                            (no,)).fetchall()
@@ -809,13 +819,14 @@ def settle(db, cfg, t, state, line, file):
             out.append(f"Task {new} is the second look, somebody else does it")
     else:
         out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in held(db, no)]
-    if state == "RED":
+    if state in ("RED", "NOGO"):
+        label = "NO GO" if state == "NOGO" else "RED"
         for n in col(db, "SELECT other FROM task_looks_at WHERE task = ?", no):
             work = get(db, n)
             if work["state"] == "DONE":
                 back = still(cfg, work["member"])
-                put(db, n, state="READY", member=back, note=f"look {no} is RED: {line} ({file})")
-                note(db, "eng", n, f"back to {called(cfg, back) or 'anybody'}: look {no} is RED")
+                put(db, n, state="READY", member=back, note=f"look {no} is {label}: {line} ({file})")
+                note(db, "eng", n, f"back to {called(cfg, back) or 'anybody'}: look {no} is {label}")
                 out.append(f"Task {n} goes back to {called(cfg, back) or 'anybody'}")
     return out
 
@@ -1088,20 +1099,20 @@ def spans(db, cfg, now):
                   db.execute("SELECT * FROM log WHERE task = ? AND act = 'started'", (no,))]
         events += [(r["at"], r["id"], "back", r["who"]) for r in
                    db.execute("SELECT * FROM log WHERE task = ? AND act LIKE 'handed back:%'", (no,))]
-        is_look = bool(col(db, "SELECT 1 FROM task_looks_at WHERE task = ?", no))
+        look = is_look(db, t)
         events += [(r["at"], r["id"], r["state"], r["member"]) for r in
                    db.execute("SELECT * FROM report WHERE task = ? AND state <> 'GREEN'", (no,))]
         run = wait = None
         for at, _, kind, who in sorted(events):
             if kind == "start" and not run:
                 run = (who, at)
-            if kind in ("ANSWER", "start", "DONE") and wait:
+            if kind in ("ANSWER", "start", "DONE", "GO") and wait:
                 out.get(wait[0], {"waited": []})["waited"].append((wait[1], at))
                 wait = None
-            if kind in ("DONE", "RED", "QUESTION", "back") and run:
+            if kind in ("DONE", "GO", "RED", "NOGO", "QUESTION", "back") and run:
                 out.get(run[0], {"worked": []})["worked"].append((run[1], at))
                 run = None
-            if kind == "QUESTION" or (kind == "RED" and not is_look):
+            if kind == "QUESTION" or (kind == "RED" and not look):
                 wait = (who, at)
         end = min(now, t["changed"])
         if run:
@@ -1148,7 +1159,7 @@ def stats(hours=24):
             worked = union(made[who]["worked"], lo, now)
             waited = cut(union(made[who]["waited"], lo, now), worked)
             w, q = sum(b - a for a, b in worked), sum(b - a for a, b in waited)
-            done = col(db, "SELECT count(DISTINCT task) FROM report WHERE state = 'DONE' AND member = ? AND at >= ?", who, lo)[0]
+            done = col(db, "SELECT count(DISTINCT task) FROM report WHERE state IN ('DONE','GO') AND member = ? AND at >= ?", who, lo)[0]
             sent = col(db, "SELECT count(*) FROM notice WHERE types IS NULL AND member = ? AND at >= ?", who, lo)[0]
             rows.append((called(cfg, who), w, q, span - w - q, done, sent * 3600 / span))
         total = col(db, "SELECT count(*) FROM notice WHERE types IS NULL AND at >= ?", lo)[0]
