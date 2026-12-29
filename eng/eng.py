@@ -1375,6 +1375,7 @@ def parser():
             opt(n, action=argparse.BooleanOptionalAction)
     edit.add_argument("--title", default=argparse.SUPPRESS)
     edit.add_argument("--state", choices=("READY", "WAITS", "DROPPED"), default=argparse.SUPPRESS)
+    p.subcommands = sub.choices
     return p
 
 
@@ -1449,7 +1450,11 @@ def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
 
 
 def main(argv):
-    a = vars(parser().parse_args(argv))
+    p = parser()
+    if argv and argv[0] == "idle-ok" and "-h" not in argv and "--help" not in argv:
+        a = {"cmd": "idle-ok", **vars(p.subcommands["idle-ok"].parse_intermixed_args(argv[1:]))}
+    else:
+        a = vars(p.parse_args(argv))
     cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")
     if where:
         os.environ["ENG_DIR"] = where
