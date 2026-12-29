@@ -1,7 +1,7 @@
-"""An answer_send command: types the member's fixed next line into its own pane, and never clears the context.
+"""An answer_send command: types one of the member's fixed lines (next, save, /clear) into its own pane.
 Use: python3 type_line.py --dir TEAM_FOLDER --from MEMBER [--prompt P]     (eng puts the line on stdin)
 Exit 0: typed. Otherwise one line that says why, and nothing was typed: 2 busy or a menu or text in the input line,
-3 no quota, 4 no pane, 6 not the fixed line."""
+3 no quota, 4 no pane, 6 not an allowed fixed line."""
 import argparse, os, sys
 
 a = argparse.ArgumentParser()
@@ -23,7 +23,8 @@ cfg = eng.team()
 m = cfg["members"].get(a.who) or stop(4, f"{a.who} is not a member")
 pane = m.get("pane") or stop(4, f"{a.who} has no pane in the team file")
 text = sys.stdin.read().strip()
-if text != loop.line(loop.NEXT, a.who):
+allowed = {loop.line(what, a.who) for what in (loop.NEXT, loop.SAVE, loop.CLEAR)}
+if text not in allowed:
     stop(6, "not the fixed next line")
 if m.get("state"):
     s = loop.asked(m["state"])
