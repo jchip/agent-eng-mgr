@@ -51,6 +51,29 @@ The same report twice within 5 minutes is stored and told to the lead once. A pr
 
 For Claude Code members, `eng` keeps contexts fresh in two ways. When a member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once so the task stays alive without paying for a cold context. Between two unrelated tasks at 100k or more context, `eng` has the member save and clears it before giving the next task. Returning work (after a NO GO or RED look, or an answer) and `--continues N` on `add` or `edit` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
 
+## Project checks
+A project can plug its own check scripts into `team.json` under `checks`:
+```json
+"checks": [
+  {"name": "bench-check", "run": ["python3", "scripts/check_bench.py"], "every": 60, "timeout": 10}
+]
+```
+The loop runs each due check directly with its argument list (never through a shell). It sends JSON on stdin with `project`, `now`, `members` (`id`, `name`, `state`, `task`) and `resources` (`name`, `held_by_task`, `member`). The script prints JSON on stdout with optional `busy` (`{resource: reason}`) and `tell` (`[{"key", "text", "now"}]`). Checks only report: `eng` keeps busy resources from being handed out (for at most 5 minutes from the last good answer), shows the reason in `status`, and forwards `tell` notices to the lead. It never types check text into a window and never frees or takes a task.
+```python
+#!/usr/bin/env python3
+import json, os, sys
+
+data = json.load(sys.stdin)
+busy, tell = {}, []
+for r in data["resources"]:
+    lock = f"/tmp/lab-{r['name']}.busy"
+    if os.path.exists(lock):
+        busy[r["name"]] = "external run active"
+        if r["held_by_task"] is None:
+            tell.append({"key": f"unheld-{r['name']}", "text": f"{r['name']} is active outside eng", "now": True})
+print(json.dumps({"busy": busy, "tell": tell}))
+```
+
 ## More
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.

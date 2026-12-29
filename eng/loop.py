@@ -20,6 +20,9 @@ DEAD = 180                      # no good round for so long: the loop doesn't ru
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
 QUOTA = 5                       # percent
 SEND_TIMEOUT = 30               # seconds to wait for a member's send command
+CHECK_EVERY = 60                # default seconds between runs of a project check
+CHECK_TIMEOUT = 10              # default seconds to wait for a project check
+CHECK_TTL = 300                 # a check's last good busy answer counts for at most 5 minutes
 CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
 QUEUE_WAIT = 300                # a lockf process without a child waits for so long
 WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
@@ -1178,6 +1181,14 @@ def one_round():
     states = {who: s for who, m in cfg["members"].items() if (s := look(m, seat))}      # slow, so outside of the lock
     scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
     now = time.time()
+    checks = cfg.get("checks", [])
+    check_results = []
+    if checks:
+        with eng.data() as db:
+            due = due_checks(checks, value(db, "checks") or {}, now)
+            payload = check_input(db, cfg, states, now) if due else None
+        if due:
+            check_results = run_checks(due, payload)
     with eng.data() as db:
         if not 0 <= now - (value(db, "beat") or now) <= DEAD:       # the computer slept, or the clock was set
             value(db, "awake", now)
@@ -1188,6 +1199,7 @@ def one_round():
                 s["since"] = old["since"] if old.get("state") == s["state"] else now
         value(db, "states", states)
         apply_untils(db, scanned, now)
+        check_notices = apply_checks(db, cfg, check_results, now)
         fok = sorted(i for i, m in cfg["members"].items() if "free_ok" in m)
         if fok != (value(db, "warned_free_ok") or []):
             value(db, "warned_free_ok", fok)
@@ -1195,7 +1207,7 @@ def one_round():
                 log(now, f"WARNING: free_ok ({', '.join(fok)}) is removed and has no effect; use eng idle-ok")
         want = value(db, "tmux")
         restarted = bool(want and srv and srv != want)
-        found = judge(db, cfg, states, now) + of_jams(db, cfg, states, seat, now)
+        found = judge(db, cfg, states, now) + of_jams(db, cfg, states, seat, now) + check_notices
         if restarted:
             found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
                                 "tmux restarted, panes may have changed. Confirm them: eng config or eng team apply", "lead"))
@@ -1311,16 +1323,16 @@ def prepare_send(db, cfg, s, key):
     return dict(cmd=list(m["answer_send" if no_clear else "send"]), text=line(what, who), notice=n, who=who, key=key), []
 
 
-def invoke_send(cmd, text, timeout=None):
-    """Runs cmd with text on stdin, bounded by timeout. Kills the process group on timeout. Returns (ok, detail)."""
-    bound = SEND_TIMEOUT if timeout is None else timeout
+def _run_cmd(cmd, stdin_text, timeout):
+    """Runs cmd (list of args, never via a shell) with stdin_text on stdin, bounded by timeout.
+    Kills the process group on timeout. Returns (returncode, stdout, stderr, error)."""
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True)
     except OSError as e:
-        return False, f"send failed: {e}"
+        return None, "", "", f"failed: {e}"
     try:
-        out, err = p.communicate(text + "\n", timeout=bound)
+        out, err = p.communicate(stdin_text, timeout=timeout)
     except subprocess.TimeoutExpired:
         for sig, wait in ((signal.SIGTERM, 0.2), (signal.SIGKILL, None)):
             try:
@@ -1332,11 +1344,213 @@ def invoke_send(cmd, text, timeout=None):
                 break
             except subprocess.TimeoutExpired:
                 continue
-        return False, f"send timed out after {bound}s"
+        return None, "", "", f"timed out after {timeout}s"
+    return p.returncode, out, err, None
+
+
+# --- project checks
+def due_checks(checks, saved, now):
+    """Checks in team.json that are due to run at now."""
+    due = []
+    for c in checks:
+        last = (saved.get(c["name"]) or {}).get("last_run")
+        every = c.get("every", CHECK_EVERY)
+        if last is None or now - last >= every or now < last:
+            due.append(c)
+    return due
+
+
+def check_input(db, cfg, states, now):
+    """JSON payload sent on stdin to each project check."""
+    use = eng.in_use(db)
+    members = []
+    for who, m in cfg["members"].items():
+        mine = eng.running(db, who) or eng.side_running(db, who)
+        members.append(dict(id=who, name=m["name"],
+                            state=states[who]["state"] if who in states else None,
+                            task=mine["id"] if mine else None))
+    resources = []
+    for rname in cfg.get("machines", {}):
+        held_by = use.get(rname)
+        holder = eng.get(db, held_by)["member"] if isinstance(held_by, int) else None
+        resources.append(dict(name=rname, held_by_task=held_by, member=holder))
+    return dict(project=cfg["meta"]["project"], now=now, members=members, resources=resources)
+
+
+def run_one_check(check, stdin_text):
+    """Runs one project check command with list args (never a shell) and timeout."""
+    timeout = check.get("timeout", CHECK_TIMEOUT)
+    rc, out, err, fail = _run_cmd(list(check["run"]), stdin_text, timeout)
+    if fail:
+        return dict(name=check["name"], ok=False, error=fail)
+    if rc != 0:
+        detail = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
+        return dict(name=check["name"], ok=False, error=f"exited {rc}" + (f": {detail}" if detail else ""))
+    return dict(name=check["name"], ok=True, stdout=out)
+
+
+def run_checks(due, payload):
+    """Runs all due checks outside the DB lock, preserving config order."""
+    stdin_text = json.dumps(payload, ensure_ascii=False)
+    if len(due) == 1:
+        return [run_one_check(due[0], stdin_text)]
+    results = [None] * len(due)
+
+    def worker(i, check):
+        results[i] = run_one_check(check, stdin_text)
+
+    threads = [threading.Thread(target=worker, args=(i, c)) for i, c in enumerate(due)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
+def parse_check_output(raw, known_resources):
+    """Parses and validates a check's stdout JSON. Returns (busy_dict, tell_list, error_or_None)."""
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        return None, None, f"broken JSON: {e}"
+    if not isinstance(data, dict):
+        return None, None, "broken JSON: top level must be an object"
+    busy = {}
+    if "busy" in data:
+        if not isinstance(data["busy"], dict):
+            return None, None, "broken JSON: busy must be an object"
+        for res, why in data["busy"].items():
+            if not isinstance(res, str) or res not in known_resources:
+                return None, None, f"unknown resource: {res}"
+            if not isinstance(why, str) or not why.strip():
+                return None, None, f"broken JSON: busy.{res} must be non-empty text"
+            busy[res] = " ".join(why.split())
+    tell = []
+    if "tell" in data:
+        if not isinstance(data["tell"], list):
+            return None, None, "broken JSON: tell must be a list"
+        for i, item in enumerate(data["tell"]):
+            if not isinstance(item, dict):
+                return None, None, f"broken JSON: tell[{i}] must be an object"
+            key, text, is_now = item.get("key"), item.get("text"), item.get("now", False)
+            if not isinstance(key, str) or not key.strip():
+                return None, None, f"broken JSON: tell[{i}].key must be non-empty text"
+            if not isinstance(text, str) or not text.strip():
+                return None, None, f"broken JSON: tell[{i}].text must be non-empty text"
+            if not isinstance(is_now, bool):
+                return None, None, f"broken JSON: tell[{i}].now must be true or false"
+            tell.append(dict(key=key.strip(), text=" ".join(text.split()), now=is_now))
+    return busy, tell, None
+
+
+def busy_resources(db, cfg, now=None):
+    """{resource: {"why": text, "checks": [names]}} from fresh (<= CHECK_TTL) check answers."""
+    checks = cfg.get("checks", [])
+    if not checks:
+        return {}
+    now = time.time() if now is None else now
+    known = set(cfg.get("machines", {}))
+    saved = value(db, "checks") or {}
+    out = {}
+    for c in checks:
+        name = c["name"]
+        st = saved.get(name)
+        if not st or st.get("ok_at") is None or now - st["ok_at"] > CHECK_TTL:
+            continue
+        for res, why in (st.get("busy") or {}).items():
+            if res not in known:
+                continue
+            entry = out.setdefault(res, dict(reasons=[], checks=[]))
+            if why not in entry["reasons"]:
+                entry["reasons"].append(why)
+            entry["checks"].append(name)
+    return {res: dict(why="; ".join(e["reasons"]), checks=e["checks"]) for res, e in out.items()}
+
+
+def apply_checks(db, cfg, results, now):
+    """Stores check results, drops expired busy answers, and returns lead notices only (never ACT)."""
+    checks = cfg.get("checks", [])
+    orig = value(db, "checks") or {}
+    active_names = [c["name"] for c in checks]
+    saved = {k: json.loads(json.dumps(v)) for k, v in orig.items() if k in active_names}
+    if not active_names:
+        if saved != orig:
+            value(db, "checks", saved)
+        return []
+    known = set(cfg.get("machines", {}))
+    notices = []
+    for res in results:
+        name = res["name"]
+        st = saved.setdefault(name, dict(seq=0, ok_at=None, busy={}, tell_active={}, busy_active={}, err_seq=None))
+        st["last_run"] = now
+        if not res["ok"]:
+            busy, tell, err = None, None, res["error"]
+        else:
+            busy, tell, err = parse_check_output(res["stdout"], known)
+        if err:
+            if st.get("err_seq") is None:
+                st["seq"] = st.get("seq", 0) + 1
+                st["err_seq"] = st["seq"]
+            notices.append(notice("NOW", f"check-err {name} {st['err_seq']}", None, None,
+                                  f"check {name}: {err}", "lead"))
+        else:
+            st["ok_at"] = now
+            st["busy"] = busy
+            st["err_seq"] = None
+            tell_active = st.setdefault("tell_active", {})
+            cur_keys = set()
+            for item in tell:
+                k = item["key"]
+                if k in cur_keys:
+                    continue
+                cur_keys.add(k)
+                if k not in tell_active:
+                    st["seq"] = st.get("seq", 0) + 1
+                    tell_active[k] = st["seq"]
+                ep = tell_active[k]
+                mark = "NOW" if item["now"] else "LATER"
+                notices.append(notice(mark, f"check-tell {name} {ep} {k}", None, None,
+                                      f"check {name}: {item['text']}", "lead"))
+            st["tell_active"] = {k: v for k, v in tell_active.items() if k in cur_keys}
+    use = eng.in_use(db)
+    unheld_tasks = [t for t in db.execute("SELECT * FROM task WHERE state = 'RUNNING' ORDER BY id").fetchall()
+                    if not eng.held(db, t["id"])]
+    who_s = ", ".join(f"task {t['id']} ({eng.called(cfg, t['member'])})" for t in unheld_tasks)
+    for name in active_names:
+        st = saved.get(name)
+        if not st:
+            continue
+        if st.get("ok_at") is None or now - st["ok_at"] > CHECK_TTL:
+            st["busy"] = {}
+        busy_active = st.setdefault("busy_active", {})
+        cur_unheld = set()
+        if st.get("busy") and unheld_tasks:
+            for rname, why in st["busy"].items():
+                if rname in known and rname not in use:
+                    cur_unheld.add(rname)
+                    if rname not in busy_active:
+                        st["seq"] = st.get("seq", 0) + 1
+                        busy_active[rname] = st["seq"]
+                    ep = busy_active[rname]
+                    notices.append(notice("NOW", f"check-busy {name} {ep} {rname}", None, None,
+                                          f"check {name}: {rname} is busy ({why}), not held; running without resources: {who_s}",
+                                          "lead"))
+        st["busy_active"] = {k: v for k, v in busy_active.items() if k in cur_unheld}
+    if saved != orig:
+        value(db, "checks", saved)
+    return notices
+
+
+def invoke_send(cmd, text, timeout=None):
+    """Runs cmd with text on stdin, bounded by timeout. Kills the process group on timeout. Returns (ok, detail)."""
+    bound = SEND_TIMEOUT if timeout is None else timeout
+    rc, out, err, fail = _run_cmd(cmd, text + "\n", bound)
+    if fail:
+        return False, f"send {fail}"
     msg = next((x.strip() for x in (out + "\n" + err).splitlines() if x.strip()), "")
-    if p.returncode == 0:
+    if rc == 0:
         return True, msg or "started"
-    return False, msg or f"send exited {p.returncode}"
+    return False, msg or f"send exited {rc}"
 
 
 def run_send(job, now, typed_acts=None):

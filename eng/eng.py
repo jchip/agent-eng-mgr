@@ -191,8 +191,23 @@ def faults(cfg):
             check(f"{place}[{n}]", w, str, known)
 
     c = fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
-               {"machines": dict, "limits": dict, "machines_db": str, "queues": list})
+               {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list})
     words("queues", c.get("queues", []))
+    check_names = set()
+    for n, item in enumerate(c.get("checks", [])):
+        place = f"checks[{n}]"
+        ck = fields(place, item, {"name": str, "run": list}, {"every": int, "timeout": int})
+        if "name" in ck:
+            if ck["name"] in check_names:
+                out.append(f"{place}.name: {ck['name']} is already used")
+            check_names.add(ck["name"])
+        if "run" in ck:
+            words(f"{place}.run", ck["run"])
+            if not ck["run"]:
+                out.append(f"{place}.run: must not be empty")
+        for part in ("every", "timeout"):
+            if part in ck and ck[part] < 1:
+                out.append(f"{place}.{part}: must be 1 or more")
     meta = {}
     if "meta" in c:
         meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "tmux": str})
@@ -520,9 +535,12 @@ def held(db, no):
 def no_machine(db, cfg, no, wants):
     """Why this task can't have these machines now, or None."""
     use = in_use(db)
+    busy = loop.busy_resources(db, cfg)
     for m in wants:
         if use.get(m, no) != no:
             return f"{m} belongs to task {use[m]}"
+        if use.get(m) != no and m in busy:
+            return f"{m} is busy: {busy[m]['why']}"
     used = set(use) | set(wants)
     for g, most in cfg.get("limits", {}).get("machine_groups", {}).items():
         if sum(cfg.get("machines", {}).get(m, {}).get("group") == g for m in used) > most:
@@ -1165,6 +1183,7 @@ def status():
         idle_ok_map, _ = loop.idle_ok_state(db, cfg, now)
         seen = of_loop.get("states", {})
         plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
+        busy = loop.busy_resources(db, cfg, now)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     return {"project": cfg["meta"]["project"], "dead": dead,
@@ -1175,7 +1194,8 @@ def status():
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
             "idle_ok": idle_ok_map,
             "members": has, "tasks": tasks, "ended": ended,
-            "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
+            "machines": {m: {"task": use.get(m), "until": until.get(m), "busy": busy[m]["why"] if m in busy else None}
+                         for m in cfg.get("machines", {})}}
 
 
 def spans(db, cfg, now):
@@ -1286,7 +1306,13 @@ def screen(s):
     out += [f"  {s['ended'].get('DONE', 0)} done, {s['ended'].get('DROPPED', 0)} dropped", "MACHINES"]
     for m, u in s["machines"].items():
         until = f" until {hm(u['until'])}" if u["until"] else ""
-        out.append(f"  {m:<18}" + (f"task {u['task']}{until}" if u["task"] else "free"))
+        if u["task"]:
+            tail = f"task {u['task']}{until}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
+        elif u.get("busy"):
+            tail = f"busy: {u['busy']}"
+        else:
+            tail = "free"
+        out.append(f"  {m:<18}{tail}")
     return "\n".join(out)
 
 
