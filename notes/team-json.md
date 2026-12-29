@@ -29,7 +29,8 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with the same `next` line on stdin, but it must not clear the context. `eng` uses it once per answer, only for the member whose own task got an answer, only when that member is idle. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only that fixed line into the pane of the team file, and not into a menu or a half-typed line. Without it the lead gets a NOW notice at the next round, and types the line by hand |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
-| `members.<id>.free_ok` | no | true: being free is expected (a narrow range of levels or tasks). It shows in `eng status`, and the lead is never told |
+| `limits.free_wait_minutes` | no | Minutes a free member waits before the first notice to the lead (default 5) |
+| `limits.free_again_minutes` | no | Minutes between repeat notices while a member stays free (default 20) |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |

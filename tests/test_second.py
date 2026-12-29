@@ -89,14 +89,14 @@ class FreeOnce(Loop):
 
     def texts(self, found): return [n[3] for n in found if n[0] == "NOW"]
 
-    def test_the_same_free_member_is_told_once_and_again_after_60_minutes(self):
+    def test_the_same_free_member_is_told_once_and_again_after_20_minutes(self):
         self.set("cleo", "idle", loop.FREE_WAIT + 60)
         first = self.texts(self.round()); self.assertEqual(len(first), 1, first); self.assertIn("cleo", first[0])
         told = []
-        for _ in range(11):                                                     # 55 minutes
+        for _ in range(3):                                                      # 15 minutes (< FREE_AGAIN 20 min)
             told += self.texts(self.round(300))
         self.assertEqual(told, [])
-        again = self.texts(self.round(600)); self.assertEqual(len(again), 1, again); self.assertIn("cleo", again[0])
+        again = self.texts(self.round(300)); self.assertEqual(len(again), 1, again); self.assertIn("cleo", again[0])
 
     def test_a_new_free_member_is_told_alone(self):
         self.set("cleo", "idle", loop.FREE_WAIT + 60); self.round()
@@ -104,10 +104,11 @@ class FreeOnce(Loop):
         got = self.texts(self.round(300)); self.assertEqual(len(got), 1, got)
         self.assertIn("dora", got[0]); self.assertNotIn("cleo", got[0])
 
-    def test_a_member_that_is_free_on_purpose_is_never_told(self):
-        cfg = eng.team(); cfg["members"]["cleo"]["free_ok"] = True; eng.config("lead", json.dumps(cfg))
+    def test_old_free_ok_warns_and_has_no_effect(self):
+        cfg = eng.team(); cfg["members"]["cleo"]["free_ok"] = True
+        self.assertIn("WARNING: free_ok", eng.config("lead", json.dumps(cfg)))
         self.set("cleo", "idle", loop.FREE_WAIT + 600)
-        self.assertEqual(self.round(), []); self.assertEqual(self.round(3600), [])
+        got = self.texts(self.round()); self.assertEqual(len(got), 1, got); self.assertIn("cleo", got[0])
         self.assertRegex(eng.status()["plain"]["cleo"], r"^free since")
         cfg["members"]["cleo"]["free_ok"] = "yes"
         self.no("free_ok", eng.config, "lead", json.dumps(cfg))

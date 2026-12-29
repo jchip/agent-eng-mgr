@@ -12,6 +12,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 | `eng add`, `eng edit`, `eng answer`, `eng show` | the lead | Tasks |
 | `eng mode live`, `dry`, `off` | the lead | The switch of the loop. Live types, dry only says what it would type |
 | `eng out <member> ["why"]` | the lead | The quick stop for one member. Without the why it is back |
+| `eng idle-ok <member> --until HH:MM "why"` | the lead | Marks one member idle on purpose (at most 45 min). `--off` ends it |
 | `eng save --file F` | members | The handoff, before a clear |
 | `eng team plan`, `apply`, `back` | the lead | New names, windows and members |
 | `eng take <machine>`, `eng free <machine>` | members | Machines, with an end time |
@@ -37,7 +38,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - **A hold on a running task** is a stop. Only the lead ends it. `eng next` and `eng report` tell the member. A report is kept, also DONE, but the task stays stopped and nothing that waits for it starts.
 - **A task that is dropped or given to somebody else, and a machine that is taken by force:** its member hears it once, at the next `eng next` or `eng report`.
 - **Side tasks** are named in every `eng next`, so that a cleared member knows them.
-- **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long.
+- **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long. `RED --keep` tells the lead at once while keeping the task running until the member reports again or runs `free`.
 - **A team whose folder isn't there** keeps its machines: it may be moved, or its disk is away. `eng status` shows it, and `eng free --force` is the lead's way out.
 - **Shown first, then marked.** `eng wait` marks only what it has printed. More than nine: it shows eight, and the next `eng wait` the rest. A line may come twice, but none is lost. Red and questions come before what the loop would type. A new `eng wait` takes over, and the old one ends without marking anything. In dry mode the lead also gets what the loop would type.
 - **A dead loop** is named by `eng status`, `eng next` and `eng wait`.
