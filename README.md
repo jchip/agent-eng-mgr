@@ -23,6 +23,7 @@ eng next --task 7 --from ada                  # exactly task 7, if ada may have 
 eng report 1 QUESTION "Keep the old format?" --from ada
 eng answer 1 "Yes, for one release" --from lead
 eng until 1 --file run.log --match "DONE" --by 14:00 --from ada  # wait for plain text in a local log, eng types next when it happens
+eng later 1 00:41 --file state.md --from ada   # saves state, clears context, eng keeps the clock and hands task 1 back at 00:41
 eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
 eng report 1 RED "suite 1 failed" --file report.md --keep --from ada     # tells the lead at once, keeps task and what it holds
 eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first

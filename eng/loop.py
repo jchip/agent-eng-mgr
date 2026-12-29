@@ -1564,7 +1564,8 @@ def line_of(n):
     who = n["member"] and eng.called(cfg, n["member"])
     task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
     if n["types"]:
-        text = f"\"{line(n['types'], n['member'])}\": {n['text']}"
+        what = "restart" if n["types"] == RESTART else line(n["types"], n["member"])
+        text = f"\"{what}\": {n['text']}"
         sends = bool(n["member"] and uses_send(cfg["members"].get(n["member"], {}), n["types"]))
         verb = ("SENT to" if n.get("typed") else "WOULD send to") if sends else ("TYPED to" if n.get("typed") else "WOULD type to")
         return " ".join(x for x in (verb, who, task, text) if x)
