@@ -152,12 +152,15 @@ _TIMER_RE = re.compile(
 
 
 def parse_timer_line(text, now=None):
-    """If the bottom of a screen shows a running timer line, returns its estimated end unix timestamp, else None."""
+    """If the footer below the last input prompt shows a running timer line, returns its estimated end unix timestamp, else None."""
     if not text:
         return None
     now = time.time() if now is None else now
-    rows = [r.strip() for r in text.splitlines() if r.strip()][-12:]
-    for row in reversed(rows):
+    rows = [r.strip() for r in text.splitlines() if r.strip()]
+    prompt_idx = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].startswith((">", PROMPT))), None)
+    if prompt_idx is None:
+        return None
+    for row in reversed(rows[prompt_idx + 1:]):
         m = _TIMER_RE.search(row)
         if not m:
             continue

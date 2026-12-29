@@ -1,7 +1,7 @@
 """1037: eng-managed start times (later), timed task preparation (1b), timer detection (2),
 --quiet (2b), unchanged check repeat (3), mostly-waits suppression (4), out context clear (5),
 and external /clear guard with optional restart (6)."""
-import json, os, sys, time, unittest
+import json, os, subprocess, sys, time, unittest
 from unittest import mock
 
 from test_eng import ROOT, Case, eng
@@ -72,6 +72,11 @@ class Timer1037Base(FakeLive):
         cfg.setdefault("limits", {}).update(kw)
         eng.config("lead", json.dumps(cfg))
 
+    def set_mode(self, mode):
+        with eng.data() as db:
+            loop.value(db, "tmux", self.fake_server)
+            loop.value(db, "mode", mode)
+
     def row(self, no):
         with eng.data() as db:
             return dict(eng.get(db, no))
@@ -101,6 +106,32 @@ class TestScreenTimerParsing(unittest.TestCase):
 
         # Build/test shell with no timer line -> None
         self.assertIsNone(window.parse_timer_line(SCREEN_BUILD_SHELL, now=now))
+
+    def test_parse_ignores_chat_above_prompt_and_requires_prompt(self):
+        now = time.mktime((2026, 12, 28, 23, 12, 0, 0, 0, -1))
+        chat_only = """
+  Discussing 10m timer running in tool output.
+  [23:11:59] 1h 29m timer running
+>
+╭─ READY  main  Model  ~/project
+╰─ last done 11:12 PM  ctx 10.0% (100.0K/1.0M)  5H 90.0%
+"""
+        self.assertIsNone(window.parse_timer_line(chat_only, now=now))
+
+        no_prompt = """
+  ● [23:11:59] 1h 29m timer running
+╭─ READY  main  Model  ~/project
+"""
+        self.assertIsNone(window.parse_timer_line(no_prompt, now=now))
+
+        claude_prompt = """
+  Earlier chat: 20m timer running
+❯
+  ● [23:11:59] 1h 29m timer running
+"""
+        end = window.parse_timer_line(claude_prompt, now=now)
+        self.assertIsNotNone(end)
+        self.assertGreater(end - now, 88 * 60)
 
 
 class TestReq1LaterAnd2bQuiet(Timer1037Base):
@@ -246,6 +277,66 @@ class TestReq1bPrepareTimed(Timer1037Base):
             res2 = loop.value(db, "reservations") or {}
         self.assertNotIn(str(timed_p2), res2)
 
+    def test_1b_dry_mode_no_persist_and_failed_stop_retries(self):
+        t_ben = self.add("low P2", priority=2, only=["ben"], minutes=10)
+        self.gets("ben", t_ben)
+        timed = self.add("urgent timed", priority=1, only=["ben"], not_before=self.hhmm_at(4 * MIN))
+        # Dry mode must not persist reservations.
+        self.set_mode("dry")
+        self.set("ben", "idle", 0)
+        self.round()
+        with eng.data() as db:
+            self.assertEqual(loop.value(db, "reservations") or {}, {})
+        # Live mode: first STOP attempt fails to type -> next round retries and succeeds.
+        self.set_mode("live")
+        orig_type = window.type_line
+        fail_once = [True]
+
+        def flaky_type(cfg, pane, text, before_enter=None, prompt=window.PROMPT):
+            if fail_once[0]:
+                fail_once[0] = False
+                return "a text stands in its input line"
+            return orig_type(cfg, pane, text, before_enter=before_enter)
+
+        with mock.patch("window.type_line", flaky_type):
+            self.round(10)
+            self.assertEqual(self.typed_to("ben"), [])
+            self.round(10)
+            self.assertEqual(self.typed_to("ben"), [loop.line(loop.STOP, "ben")])
+        # Once typed, never sent a second time.
+        self.round(60)
+        self.assertEqual(self.typed_to("ben").count(loop.line(loop.STOP, "ben")), 1)
+
+    def test_1b_stale_reservation_dropped_when_blocked_and_skips_ineligible_members(self):
+        # Timed task needing bench reserves ada, then bench is taken -> reservation dropped.
+        timed = self.add("needs bench", priority=1, only=["ada"], machines=["bench"], not_before=self.hhmm_at(4 * MIN))
+        other = self.add("other work", priority=2, only=["ada"])
+        self.set("ada", "idle", 5 * MIN)
+        self.round()
+        with eng.data() as db:
+            self.assertIn(str(timed), loop.value(db, "reservations") or {})
+        holder = self.add("takes bench", priority=2, only=["ben"], machines=["bench"])
+        self.gets("ben", holder)
+        self.round(10)
+        with eng.data() as db:
+            self.assertNotIn(str(timed), loop.value(db, "reservations") or {})
+        # ada is free for other work now.
+        self.assertIn(f"Task {other}", eng.next_task("ada"))
+
+        # Ineligible members (waiting, quota < 1, WAITS/stopped) are never reserved.
+        self.new_team("inelig")
+        self.set_mode("live")
+        t_stop = self.add("stopped work", only=["cleo"])
+        self.gets("cleo", t_stop)
+        self.edit(t_stop, hold="paused")
+        timed2 = self.add("timed P1", priority=1, only=["ada", "ben", "cleo"], not_before=self.hhmm_at(4 * MIN))
+        self.set("ada", "waiting", 0)
+        self.set("ben", "idle", 0, quota=0.5)
+        self.set("cleo", "idle", 0)
+        self.round()
+        with eng.data() as db:
+            self.assertNotIn(str(timed2), loop.value(db, "reservations") or {})
+
 
 class TestReq2TimerAndReq4MostlyWaits(Timer1037Base):
     def test_2_long_timer_asks_later_once_short_timer_and_shell_untouched(self):
@@ -266,22 +357,36 @@ class TestReq2TimerAndReq4MostlyWaits(Timer1037Base):
         self.assertEqual(self.typed_to("ada"), [loop.line(loop.LATER_CMD, "ada")])
         self.assertEqual(self.typed_to("ben"), [])
         self.assertEqual(self.typed_to("cleo"), [])
-        # Second round: ada is NOT asked a second time.
-        self.round(60)
+        # Second round: ada is NOT asked a second time, even if timer_end shifts (no [HH:MM:SS]).
+        self.set("ada", "shell", 60, used=120_000, timer_end=self.now + 31 * MIN)
+        got = self.round(60)
         self.assertEqual(self.typed_to("ada").count(loop.line(loop.LATER_CMD, "ada")), 1)
+        self.assertFalse(any("not typed again" in x[3] or "not sent again" in x[3] for x in got), got)
         self.assertIn(f"{a} HH:MM --file", eng.later("ada"))
 
     def test_2_saved_state_while_sleeping_defers_and_clears(self):
-        a = self.add("work a", only=["ada"])
+        a = self.add("work a", only=["ada"], machines=["bench"])
         self.gets("ada", a)
         state = self.fresh_file("saved-a.md", "saved progress\n")
         loop.save("ada", state)
         end_ts = self.now + 40 * MIN
         self.set("ada", "idle", 0, used=140_000, timer_end=end_ts)
+        # In dry mode, task and machine locks must NOT be mutated.
+        self.set_mode("dry")
         self.round()
+        self.assertEqual(self.row(a)["state"], "RUNNING")
+        self.assertEqual(self.row(a)["member"], "ada")
+        with eng.data() as db:
+            self.assertEqual(eng.held(db, a), ["bench"])
+            self.assertEqual(loop.value(db, "deferred") or {}, {})
+        # In live mode, clear succeeds and defers task + releases machine.
+        self.set_mode("live")
+        self.round(10)
         self.assertEqual(self.row(a)["state"], "READY")
         self.assertIsNone(self.row(a)["member"])
         self.assertAlmostEqual(self.row(a)["not_before"], end_ts, delta=1)
+        with eng.data() as db:
+            self.assertEqual(eng.held(db, a), [])
         self.assertIn("/clear", self.typed_to("ada"))
 
     def test_4_mostly_waits_suppressed_for_known_wait_time(self):
@@ -345,6 +450,37 @@ class TestReq3CheckUnchangedRepeat(Loop):
         self.assertEqual(len(got3), 1, got3)
         self.assertIn("queue grew to 3", got3[0][3])
 
+    def test_3_check_busy_unchanged_line_throttled_20_min_even_across_transient_clear(self):
+        ctrl = self._setup_check("machines", {"mode": "ok", "out": {"busy": {"bench": "ssh session"}}})
+        t = self.add("no machine task", only=["ada"])
+        self.gets("ada", t)
+        self.set("ada", "busy", 0, wrote=self.now)
+        # First time: told at once.
+        got1 = self.round()
+        self.assertEqual(len(got1), 1, got1)
+        self.assertIn("bench is busy (ssh session)", got1[0][3])
+
+        # Transiently disappears for one round, then comes back with identical text -> NOT spammed!
+        with open(ctrl, "w", encoding="utf-8") as f:
+            json.dump({"mode": "ok", "out": {}}, f)
+        self.assertEqual(self.round(120), [])
+        with open(ctrl, "w", encoding="utf-8") as f:
+            json.dump({"mode": "ok", "out": {"busy": {"bench": "ssh session"}}}, f)
+        self.assertEqual(self.round(120), [])
+
+        # Continuously busy -> still suppressed within 20 min, then repeated once at >= 20 min.
+        self.assertEqual(self.round(10 * MIN), [])
+        got2 = self.round(10 * MIN)
+        self.assertEqual(len(got2), 1, got2)
+        self.assertIn("bench is busy (ssh session)", got2[0][3])
+
+        # Changed reason -> told immediately even within 20 min.
+        with open(ctrl, "w", encoding="utf-8") as f:
+            json.dump({"mode": "ok", "out": {"busy": {"bench": "other job"}}}, f)
+        got3 = self.round(120)
+        self.assertEqual(len(got3), 1, got3)
+        self.assertIn("bench is busy (other job)", got3[0][3])
+
 
 class TestReq5OutContextClear(Timer1037Base):
     def test_5_out_clears_once_after_last_turn_and_leaves_alone(self):
@@ -384,6 +520,7 @@ class TestReq5OutContextClear(Timer1037Base):
         self.assertEqual(self.typed_to("ben"), [loop.line(loop.SAVE, "ben"), "/clear"])
 
     def test_5_out_keep_context_skips_clear(self):
+        self.no("--keep-context", eng.out, "lead", "ada", "", keep_context=True)
         a = self.add("work", only=["ada"])
         self.gets("ada", a)
         rep = self.fresh_file("rep-a.md", "done\n")
@@ -459,6 +596,149 @@ class TestReq6ExternalClearGuardAndRestart(Timer1037Base):
         # Saved handoff consumed after restart.
         with eng.data() as db:
             self.assertNotIn("dora", loop.value(db, "saved") or {})
+
+    def test_6_external_blocked_rule2_keeps_task_until_restart_or_clear(self):
+        # Without restart: external member with saved state + timer must NOT lose its task or machine locks!
+        send_log, _ = self._setup_external(with_restart=False)
+        a = self.add("ext work", only=["dora"], machines=["bench"])
+        self.gets("dora", a)
+        handoff = self.fresh_file("h-ext.md", "state\n")
+        loop.save("dora", handoff)
+        end_ts = self.now + 30 * MIN
+        self.set("dora", "shell", 0, used=150_000, timer_end=end_ts)
+        self.round()
+        self.assertEqual(self._sent(send_log), [loop.line(loop.END_WAIT, "dora")])
+        self.assertEqual(self.row(a)["state"], "RUNNING")
+        self.assertEqual(self.row(a)["member"], "dora")
+        with eng.data() as db:
+            self.assertEqual(eng.held(db, a), ["bench"])
+
+        # With restart: restart runs and defers task + releases machine.
+        _, restart_log = self._setup_external(with_restart=True)
+        self.round(60)
+        self.assertEqual(self._sent(restart_log), ["restarted"])
+        self.assertEqual(self.row(a)["state"], "READY")
+        self.assertIsNone(self.row(a)["member"])
+        self.assertAlmostEqual(self.row(a)["not_before"], end_ts, delta=1)
+        with eng.data() as db:
+            self.assertEqual(eng.held(db, a), [])
+
+    def test_6_restart_respects_never_type_formats_error_and_next_send_blocked_by_timer(self):
+        send_log, restart_log = self._setup_external(with_restart=True)
+        t_stop = self.add("stopped", only=["dora"])
+        self.gets("dora", t_stop)
+        self.edit(t_stop, hold="hold")
+        handoff = self.fresh_file("h-stop.md", "state\n")
+        loop.save("dora", handoff)
+        self.set("dora", "shell", 0, used=150_000, timer_end=self.now + 20 * MIN)
+        self.round()
+        self.assertEqual(self._sent(restart_log), [])
+
+        # Failing restart script formats command string (not empty "") in NOW notice.
+        self.new_team("fail-restart")
+        self.set_mode("live")
+        fail_script = self.make_script("fail_restart.py", "import sys; print('boom'); sys.exit(1)\n")
+        send_log2, _ = self._setup_external(with_restart=False)
+        cfg = eng.team()
+        cfg["members"]["dora"]["restart"] = [sys.executable, fail_script]
+        eng.config("lead", json.dumps(cfg))
+        handoff2 = self.fresh_file("h-fail.md", "state\n")
+        loop.save("dora", handoff2)
+        self.set("dora", "shell", 0, used=150_000, timer_end=self.now + 20 * MIN)
+        got = self.round()
+        self.assertTrue(any("fail_restart.py" in x[3] and 'It should get ""' not in x[3] for x in got), got)
+
+        # NEXT via m["send"] is blocked while timer_end is active on external member.
+        self.new_team("next-timer")
+        self.set_mode("live")
+        send_log3, _ = self._setup_external(with_restart=False)
+        self.add("ready job", only=["dora"])
+        self.set("dora", "idle", 5 * MIN, used=10_000, timer_end=self.now + 20 * MIN)
+        self.round()
+        self.assertEqual(self._sent(send_log3), [])
+        # Once timer is gone, NEXT sends.
+        self.set("dora", "idle", 5 * MIN, used=10_000)
+        self.round(60)
+        self.assertEqual(self._sent(send_log3), [loop.line(loop.NEXT, "dora")])
+
+    def test_6_real_end_wait_recovery_across_busy_turn_for_out_member(self):
+        send_log, _ = self._setup_external(with_restart=False)
+        eng.out("lead", "dora", "done for today")
+        self.set("dora", "idle", 0, used=150_000)
+        self.round()
+        self.assertEqual(self._sent(send_log), [loop.line(loop.SAVE, "dora")])
+        handoff = self.fresh_file("out-dora.md", "saved\n")
+        loop.save("dora", handoff)
+        # Timer still active -> END_WAIT sent.
+        self.set("dora", "shell", 0, used=150_000, timer_end=self.now + 20 * MIN)
+        self.round(10)
+        self.assertEqual(self._sent(send_log), [loop.line(loop.SAVE, "dora"), loop.line(loop.END_WAIT, "dora")])
+        # Member runs a real busy turn to cancel the timer.
+        self.set("dora", "busy", 0, used=150_000, wrote=self.now)
+        self.round(20)
+        # Back to idle with no timer -> /clear runs without SAVE "not sent again" error.
+        self.set("dora", "idle", 0, used=150_000)
+        got = self.round(20)
+        self.assertIn("/clear", self._sent(send_log))
+        self.assertFalse(any("not sent again" in x[3] for x in got), got)
+
+
+class TestTypeLine1037(Case):
+    def setUp(self):
+        super().setUp()
+        self.sock = os.path.join(self.dir, "tl-tmux")
+        self.addCleanup(self._tmux, "kill-server")
+        self._tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "24", "cat")
+        self.pane = self._tmux("list-panes", "-t", "t", "-F", "#{pane_id}")
+
+    def _tmux(self, *args):
+        r = subprocess.run(["tmux", "-S", self.sock, *args], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip()
+
+    def _set_dora(self, state_out):
+        cfg = eng.team()
+        cfg["meta"]["tmux"] = self.sock
+        cfg["members"]["dora"]["pane"] = self.pane
+        cfg["members"]["dora"]["state"] = [sys.executable, "-c", f"print({state_out!r})"]
+        eng.config("lead", json.dumps(cfg))
+
+    def _run_type_line(self, text):
+        return subprocess.run(
+            [sys.executable, TYPE, "--dir", self.team, "--from", "dora"],
+            input=text + "\n", capture_output=True, text=True, timeout=10,
+        )
+
+    def _draw_screen(self, footer_extra=""):
+        body = f">\n{footer_extra}\n" if footer_extra else ">\n"
+        self._tmux("respawn-pane", "-k", "-t", self.pane, sys.executable, "-c",
+                   f"import sys, time; sys.stdout.write({body!r}); sys.stdout.flush(); time.sleep(30)")
+        end = time.monotonic() + 5
+        while ">" not in self._tmux("capture-pane", "-p", "-t", self.pane) and time.monotonic() < end:
+            time.sleep(0.05)
+
+    def test_type_line_fixed_lines_allow_shell_and_screen_timer_guard(self):
+        self._set_dora("idle 10000 80")
+        # Unknown text rejected with exit 6.
+        r = self._run_type_line("free text")
+        self.assertEqual(r.returncode, 6, r.stdout)
+
+        # In shell state: STOP, SAVE, CLEAR, NEXT rejected with exit 2; LATER_CMD and END_WAIT pass state check.
+        self._set_dora("shell 10000 80")
+        for what in (loop.NEXT, loop.SAVE, loop.CLEAR, loop.STOP):
+            r = self._run_type_line(loop.line(what, "dora"))
+            self.assertEqual(r.returncode, 2, (what, r.stdout))
+            self.assertIn("busy: shell", r.stdout)
+        for what in (loop.LATER_CMD, loop.END_WAIT):
+            r = self._run_type_line(loop.line(what, "dora"))
+            self.assertNotIn("busy: shell", r.stdout)
+
+        # In idle state with a timer line below prompt: /clear is rejected with exit 2 ("timer running").
+        self._set_dora("idle 10000 80")
+        self._draw_screen("  ● 30m timer running")
+        time.sleep(0.1)
+        r = self._run_type_line("/clear")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("timer running", r.stdout)
 
 
 if __name__ == "__main__":

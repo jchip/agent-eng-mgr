@@ -387,6 +387,8 @@ def write(cfg, file="team.json"):
 def out(who, member, why, keep_context=False):
     """The quick stop for one member. The loop types only with the same lock, so nothing comes after this returns."""
     lead_only(team(), who, "take a member out")
+    if keep_context and not why:
+        raise No("--keep-context only applies when taking a member out (give a reason)")
     ids = {m["name"]: i for i, m in team()["members"].items()}
     member = ids.get(member) or whose(member)
     with data() as db:
@@ -670,8 +672,12 @@ def pick(db, cfg, who, side_only=False):
                 holder = r.get("member")
                 if holder and holder != who:
                     # Keep a reserved timed task for its reserved member while it is free (or before its time)
-                    if (r.get("not_before") or 0) > now or running(db, holder) is None:
+                    if (r.get("not_before") or 0) > now:
                         reason = f"reserved for {called(cfg, holder)}"
+                    elif running(db, holder) is None and not cfg["members"].get(holder, {}).get("out"):
+                        hs = (loop.value(db, "states") or {}).get(holder)
+                        if hs is None or (hs.get("state") in ("idle", "shell") and (hs.get("quota") is None or hs["quota"] >= 1)):
+                            reason = f"reserved for {called(cfg, holder)}"
         if reason:
             why.append(f"  {t['id']}: {reason}")
         else:
