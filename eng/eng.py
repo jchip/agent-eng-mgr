@@ -4,8 +4,9 @@
 Members:
   eng next [--task N]             starts your next task, or shows the one you have again.
                                   --task: exactly this task, if you may have it now, else an error that says why not
-  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F]
+  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep]
         GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
+        RED --keep: reports RED to the lead at once, and keeps the task and its machines.
         A look task takes GO or NOGO, not DONE. DONE, GO, NOGO and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
@@ -22,6 +23,8 @@ The lead:
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
   eng out MEMBER ["WHY"]          stops everything new for one member, at once. Without WHY: it is back
+  eng idle-ok MEMBER --until HH:MM "WHY"
+                                  marks a member idle on purpose (at most 45 min). --off ends it
   eng team plan FILE              what a new team would change: names, windows, who comes and leaves, whose tasks move.
   eng team apply FILE             does it. FILE is a whole team.json, the ids stay. "hands": {"ID": "ID"} in it
                                   gives the open tasks of a member that leaves to another one
@@ -113,6 +116,22 @@ def folder():
     return os.path.join(os.path.realpath(top), ".temp", "eng-mgr")
 
 
+_warned_free_ok = set()
+
+
+def warn_free_ok(cfg, key=None):
+    """Warns once when an old config still contains the removed free_ok key."""
+    who = [i for i, m in cfg.get("members", {}).items() if isinstance(m, dict) and "free_ok" in m]
+    if not who:
+        return ""
+    msg = f"WARNING: free_ok ({', '.join(who)}) is removed and has no effect; use eng idle-ok"
+    if key is None or key not in _warned_free_ok:
+        if key is not None:
+            _warned_free_ok.add(key)
+        print(msg, file=sys.stderr)
+    return msg
+
+
 def team():
     file = os.path.join(folder(), "team.json")
     try:
@@ -125,6 +144,11 @@ def team():
     wrong = faults(cfg)
     if wrong:
         raise No("\n  ".join([f"{file} is broken, repair it by hand", *wrong]))
+    try:
+        mtime = os.path.getmtime(file)
+    except OSError:
+        mtime = None
+    warn_free_ok(cfg, (file, mtime))
     return cfg
 
 
@@ -214,12 +238,17 @@ def faults(cfg):
             out.append(f"members.{name}.group: {m['group']} is also the name of a member")
         if m.get("pane") and panes.setdefault(m["pane"], name) != name:
             out.append(f"members.{name}.pane: {panes[m['pane']]} has it too")
-    limits = fields("limits", c.get("limits", {}), {}, {"running_at_most": dict, "machine_groups": dict})
-    for part in limits:
-        for k, v in limits[part].items():
+    limits = fields("limits", c.get("limits", {}), {},
+                    {"running_at_most": dict, "machine_groups": dict,
+                     "free_wait_minutes": int, "free_again_minutes": int})
+    for part in ("running_at_most", "machine_groups"):
+        for k, v in limits.get(part, {}).items():
             check(f"limits.{part}.{k}", v, int)
             if part == "running_at_most" and k not in ("1", "2", "3"):
                 out.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
+    for part in ("free_wait_minutes", "free_again_minutes"):
+        if part in limits and limits[part] < 1:
+            out.append(f"limits.{part}: must be 1 or more")
     for name, m in each("machines", c.get("machines", {}), {}, {"group": str}).items():
         if "group" in m:
             check(f"machines.{name}.group", m["group"], str, list(limits.get("machine_groups", {})))
@@ -315,7 +344,9 @@ def config(who, text):
     with data() as db:
         loop.remember_tmux(db, cfg)
         note(db, who or "lead", None, "new settings")
-    return f"{cfg['meta']['project']}: {len(cfg['members'])} members, {len(cfg.get('machines', {}))} machines"
+    summary = f"{cfg['meta']['project']}: {len(cfg['members'])} members, {len(cfg.get('machines', {}))} machines"
+    warn = warn_free_ok(cfg, (file, os.path.getmtime(file)))
+    return f"{warn}\n{summary}" if warn else summary
 
 
 def write(cfg, file="team.json"):
@@ -341,6 +372,44 @@ def out(who, member, why):
         member = called(cfg, member)
         note(db, who, None, f"{member} is {'out: ' + why if why else 'back'}")
     return f"{member} is out: it gets no task and no typed line. Back: eng out {member}" if why else f"{member} is back"
+
+
+MAX_IDLE_OK = 45 * 60
+
+
+def idle_ok(who, target, until=None, why="", off=False):
+    """Marks one member idle on purpose until HH:MM (at most 45 min ahead), with a required reason."""
+    cfg = team()
+    lead_only(cfg, who, "mark a member idle-ok")
+    ids = {m["name"]: i for i, m in cfg["members"].items()}
+    member = ids.get(target) or whose(target)
+    if member not in cfg["members"]:
+        raise No(f"{target} is not a member in team.json")
+    name = called(cfg, member)
+    why = why.strip()
+    if off:
+        if until or why:
+            raise No('use either --off or --until HH:MM "WHY"')
+        with data() as db:
+            loop.clear_idle_ok(db, member)
+            note(db, who, None, f"{name} is no longer idle-ok")
+        return f"{name} is no longer idle-ok"
+    if not until:
+        raise No('eng idle-ok needs --until HH:MM "WHY"')
+    if not why or len(why) > 300:
+        raise No("eng idle-ok needs a reason (1 to 300 characters)")
+    now = time.time()
+    at = clock(until)
+    if at - now > MAX_IDLE_OK:
+        raise No("idle-ok is at most 45 minutes ahead")
+    with data() as db:
+        active, _ = loop.idle_ok_state(db, cfg, now)
+        active[member] = {"since": now, "until": at, "why": why}
+        loop.value(db, "idle_ok", active)
+        pending = [w for w in (loop.value(db, "idle_ok_expired") or []) if w != member]
+        loop.value(db, "idle_ok_expired", pending)
+        note(db, who, None, f"{name} is idle-ok until {hm(at)}: {why}")
+    return f"{name} is idle-ok until {hm(at)}: {why}"
 
 
 # --- the data
@@ -556,7 +625,7 @@ def last_task(db, who):
         "WHERE log.who = ? AND NOT task.side "
         "AND (log.act IN ('started', 'answer started') "
         "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GO:%' OR log.act LIKE 'GREEN:%' "
-        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'NOGO:%' OR log.act LIKE 'QUESTION:%') "
+        "     OR log.act LIKE 'RED:%' OR log.act LIKE 'RED (%' OR log.act LIKE 'NOGO:%' OR log.act LIKE 'QUESTION:%') "
         "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
     return row[0] if row else None
 
@@ -577,6 +646,7 @@ def start(db, cfg, t, who):
     put(db, t["id"], state="RUNNING", member=who, due=due)
     db.execute("INSERT OR IGNORE INTO worked_on VALUES (?,?)", (t["id"], who))
     hold(db, cfg, t["id"], col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]), due)
+    loop.clear_idle_ok(db, who)
     note(db, who, t["id"], "started")
 
 
@@ -600,11 +670,14 @@ def is_look(db, t):
 
 def present(db, who, t, head, out):
     """Adds the lines that tell a member its task."""
-    word = "GO|NOGO" if is_look(db, t) else "DONE"
+    look = is_look(db, t)
+    word = "GO|NOGO" if look else "DONE"
     rep = f"{command('report', who)} {t['id']} {word} \"<one line>\" --file <report file>"
     if t["job"]:
         out.insert(0, f"Read {t['job']} and report with: {rep}")
     out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}"])
+    if not look:
+        out.append(f"RED and going on? {command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
     if t["kind"] in ("run", "steps"):
         out.append(f"Waiting for a log? {command('until', who)} {t['id']} --file <log> --match <text> --by HH:MM")
 
@@ -735,13 +808,16 @@ def checked(line, file):
 def store(db, no, state, who, line, file):
     db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)",
                (time.time(), no, state, who, line, file))
-    note(db, who, no, f"{state}: {line}")
+    label = "RED (going on)" if state == "RED_KEEP" else state
+    note(db, who, no, f"{label}: {line}")
 
 
-def report(who, no, state, line, file=""):
+def report(who, no, state, line, file="", keep=False):
     cfg = team()
     if state not in REPORTS:
         raise No(f"the state is one of {', '.join(REPORTS)}")
+    if keep and state != "RED":
+        raise No("--keep is only for RED")
     line, file = checked(line, file)
     with data() as db:
         t = get(db, no)
@@ -750,16 +826,20 @@ def report(who, no, state, line, file=""):
             raise No("a look task takes GO or NOGO, not DONE")
         if not look and state in ("GO", "NOGO"):
             raise No(f"{state} is only for a look task")
+        if keep and look:
+            raise No("--keep is not for a look task")
         if state in ("DONE", "RED", "GO", "NOGO") and not file:
             raise No(f"{state} needs --file with a report")
         if t["member"] not in (None, who):
             raise No(f"task {no} belongs to {called(cfg, t['member'])}")
         if t["state"] == "READY" or not t["member"]:
             raise No(f"task {no} was not started: eng next")
-        store(db, no, state, who, line, file)
-        out = [f"stored: task {no} {state}"]
         ended = t["state"] in ("DONE", "DROPPED")
-        more = (who in cfg["members"]
+        if keep and (ended or (not t["hold"] and t["state"] != "RUNNING")):
+            raise No(f"task {no} is {t['state']}, not RUNNING")
+        store(db, no, "RED_KEEP" if keep else state, who, line, file)
+        out = [f"stored: task {no} {'RED (going on)' if keep else state}"]
+        more = (not keep and who in cfg["members"]
                 and (state in ("DONE", "GO") or (state == "QUESTION" and not ended)
                      or (state in ("RED", "NOGO") and look and not ended and not t["hold"])))
         if ended:                                   # an addition, or the same report again
@@ -768,6 +848,11 @@ def report(who, no, state, line, file=""):
             if state != "GREEN":
                 put(db, no, note=line)
             out += [] if more else [stopped(t)]
+        elif keep:
+            put(db, no, note=line)
+            machines = held(db, no)
+            have = f" with {', '.join(machines)}" if machines else ""
+            out.append(f"Task {no} keeps running{have} until you report again or run eng free")
         elif state != "GREEN":
             out += settle(db, cfg, t, state, line, file)
         big = more and over_limit(db, cfg, who)         # no gap, unless its context must be cleared first
@@ -1076,8 +1161,10 @@ def status():
         use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
         of_loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
         dead = loop.dead(db)
+        now = time.time()
+        idle_ok_map, _ = loop.idle_ok_state(db, cfg, now)
         seen = of_loop.get("states", {})
-        plain = {w: loop.plain(db, cfg, w, seen.get(w)) for w in cfg["members"]}
+        plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     return {"project": cfg["meta"]["project"], "dead": dead,
@@ -1086,6 +1173,7 @@ def status():
             "names": {i: loop.shown(m, of_loop.get("states", {}).get(i), of_loop.get("shuffled"))
                       for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
+            "idle_ok": idle_ok_map,
             "members": has, "tasks": tasks, "ended": ended,
             "machines": {m: {"task": use.get(m), "until": until.get(m)} for m in cfg.get("machines", {})}}
 
@@ -1178,8 +1266,18 @@ def screen(s):
         seen = s["states"].get(who)
         look = f"{seen['state']:<8}{seen['used'] // 1000:>4}k  " if seen else ""
         work = "; ".join(title[n] for n in has) or "-"
-        out.append(f"  {s['names'][who]:<18}{look}{work}" + (f" (out: {s['out'][who]})" if who in s["out"] else ""))
+        tags = []
+        if who in s["out"]:
+            tags.append(f"out: {s['out'][who]}")
+        if who in s.get("idle_ok", {}):
+            q = s["idle_ok"][who]
+            tags.append(f"idle-ok since {hm(q['since'])} until {hm(q['until'])}: {q['why']}")
+        tag = f" ({'; '.join(tags)})" if tags else ""
+        out.append(f"  {s['names'][who]:<18}{look}{work}{tag}")
         out.append(f"      {s['plain'][who]}")
+    away = loop.away_line(team(), s.get("idle_ok", {}))
+    if away:
+        out.append(away)
     out.append("TASKS")
     for t in s["tasks"]:
         if t["state"] != "RUNNING":
@@ -1236,9 +1334,15 @@ def parser():
     c.add_argument("--file", required=True)
     c.add_argument("--match", action="append", required=True)
     c.add_argument("--by", required=True)
-    add("report", "task", "state", "line").add_argument("--file", default="")
+    c = add("report", "task", "state", "line")
+    c.add_argument("--file", default="")
+    c.add_argument("--keep", action="store_true")
     add("answer", "task", "line").add_argument("--file", default="")
     add("out", "member").add_argument("why", nargs="?", default="")
+    c = add("idle-ok", "member")
+    c.add_argument("--until", dest="until", default=None)
+    c.add_argument("--off", action="store_true")
+    c.add_argument("why", nargs="?", default="")
     add("save").add_argument("--file", default="")
     c = add("free", "what")
     c.add_argument("why", nargs="?")
@@ -1271,6 +1375,7 @@ def parser():
             opt(n, action=argparse.BooleanOptionalAction)
     edit.add_argument("--title", default=argparse.SUPPRESS)
     edit.add_argument("--state", choices=("READY", "WAITS", "DROPPED"), default=argparse.SUPPRESS)
+    p.subcommands = sub.choices
     return p
 
 
@@ -1299,7 +1404,7 @@ def do(cmd, who, a):
     if cmd == "next":
         return next_task(who, a["task"])
     if cmd == "report":
-        return report(who, a["task"], a["state"], a["line"], a["file"])
+        return report(who, a["task"], a["state"], a["line"], a["file"], a["keep"])
     if cmd == "answer":
         return answer(who, a["task"], a["line"], a["file"])
     if cmd == "team":
@@ -1327,6 +1432,8 @@ def do(cmd, who, a):
         return free(who, a["what"], a["force"])
     if cmd == "out":
         return out(who, a["member"], a["why"].strip())
+    if cmd == "idle-ok":
+        return idle_ok(who, a["member"], a["until"], a["why"], a["off"])
     if cmd == "save":
         return loop.save(who, a["file"])
     if cmd == "mode":
@@ -1343,7 +1450,11 @@ def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
 
 
 def main(argv):
-    a = vars(parser().parse_args(argv))
+    p = parser()
+    if argv and argv[0] == "idle-ok" and "-h" not in argv and "--help" not in argv:
+        a = {"cmd": "idle-ok", **vars(p.subcommands["idle-ok"].parse_intermixed_args(argv[1:]))}
+    else:
+        a = vars(p.parse_args(argv))
     cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")
     if where:
         os.environ["ENG_DIR"] = where

@@ -61,7 +61,7 @@ class Rules(Loop):
         self.one(self.round(loop.LATER), "NOW", None, None, f"ada task {a}: a command of its own runs for")
 
     def test_a_leftover_shell_hides_no_ready_task(self):
-        self.set("ada", "shell", 290); self.assertEqual(self.round(200), [])            # nothing is READY, under FREE_WAIT
+        self.set("ada", "shell", 100); self.assertEqual(self.round(100), [])            # nothing is READY, under FREE_WAIT
         a = self.add(); self.set("ada", "shell", 290); self.assertEqual(self.round(), [])
         self.one(self.round(20), "ACT", "ada", a, "Run: eng next")
         self.assertIn(f"WOULD type to ada task {a}: \"{loop.line('next', 'ada')}\"", self.log())
@@ -126,7 +126,7 @@ class Rules(Loop):
 
     def test_nothing_fits(self):
         self.add(level="high"); self.now += loop.LEAD_QUIET + 10; self.set("cleo", ago=loop.FREE_WAIT)
-        self.one(self.round(), "NOW", None, None, "cleo free 10 min (level, levels: low)")
+        self.one(self.round(), "NOW", None, None, "cleo free 5 min (level, levels: low)")
         self.assertEqual(self.round(300), [])
 
     def test_a_dialog_or_no_session(self):

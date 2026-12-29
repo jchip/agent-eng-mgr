@@ -125,11 +125,12 @@ class Checkin(Loop):
         self.assertEqual(self.round(300), [])
         self.assertIn("was told less than", self.log())
         self.assertEqual(self.round(600), [])
-        # Another member becomes free -> notify, with that member only
+        # Another member becomes free -> one consolidated notice with all free members
         self.set("dora", "idle", loop.FREE_WAIT)
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
-        self.assertIn("dora", got[0][3]); self.assertNotIn("cleo", got[0][3])
+        self.assertIn("dora", got[0][3]); self.assertIn("cleo", got[0][3])
+        self.assertEqual(self.round(600), [])                                   # both timers refreshed together
 
     def test_p1_waiting_result_flushes_at_10_min(self):
         a = self.add(priority=2); b = self.add(priority=1, after=[a], only=["ben"])
