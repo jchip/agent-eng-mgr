@@ -24,6 +24,10 @@ if mode == "exit":
 if mode == "raw":
     sys.stdout.write(ctrl.get("raw", "{broken"))
     sys.exit(0)
+if mode == "badbytes":
+    sys.stdout.buffer.write(bytes.fromhex(ctrl.get("stdout_hex", "")))
+    sys.stderr.buffer.write(bytes.fromhex(ctrl.get("stderr_hex", "")))
+    sys.exit(ctrl.get("code", 0))
 sys.stdout.write(json.dumps(ctrl.get("out", {})))
 """
 
@@ -272,6 +276,8 @@ class ChecksLoop(Loop):
         for label, payload, expect in (
             ("exit", {"mode": "exit", "code": 2, "stderr": "probe failed\n"}, "check health: exited 2: probe failed"),
             ("badjson", {"mode": "raw", "raw": "{not valid json"}, "check health: broken JSON"),
+            ("badbytes-out", {"mode": "badbytes", "stdout_hex": "fffe"}, "check health: broken JSON"),
+            ("badbytes-err", {"mode": "badbytes", "stderr_hex": "fffe0a", "code": 2}, "check health: exited 2:"),
             ("unknown", {"mode": "ok", "out": {"busy": {"no-such-box": "busy"}}}, "check health: unknown resource: no-such-box"),
         ):
             self.set_ctrl(ctrl, {"mode": "ok", "out": {}})
@@ -280,8 +286,22 @@ class ChecksLoop(Loop):
             err_got = self.round(60)
             self.assertEqual(len(err_got), 1, (label, err_got))
             self.assertIn(expect, err_got[0][3], label)
+            self.assertEqual(eng.status()["loop"]["beat"], self.now, label)
             # Same failure again on next round -> not repeated.
             self.assertEqual(self.round(60), [], label)
+
+        # Two due checks together: one good, one writing non-UTF-8 bytes.
+        bad_ctrl, _ = self.setup_control_check("badbytes", every=60, timeout=5,
+                                               initial={"mode": "badbytes", "stdout_hex": "fffe"})
+        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "ok-run"}}})
+        got_two = self.round(60)
+        self.assertEqual(len(got_two), 1, got_two)
+        self.assertIn("check badbytes: broken JSON", got_two[0][3])
+        self.assertEqual(eng.status()["loop"]["beat"], self.now)
+        self.assertEqual(eng.status()["machines"]["bench"]["busy"], "ok-run")
+        self.assertEqual(self.round(60), [])
+        self.set_ctrl(bad_ctrl, {"mode": "ok", "out": {}})
+        self.assertEqual(self.round(60), [])
 
         # Missing executable also never stops the loop and tells the lead once by name.
         cfg = eng.team()

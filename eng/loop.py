@@ -1328,7 +1328,7 @@ def _run_cmd(cmd, stdin_text, timeout):
     Kills the process group on timeout. Returns (returncode, stdout, stderr, error)."""
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=True)
+                             encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as e:
         return None, "", "", f"failed: {e}"
     try:
@@ -1338,6 +1338,7 @@ def _run_cmd(cmd, stdin_text, timeout):
             try:
                 os.killpg(p.pid, sig)
             except ProcessLookupError:
+                p.wait()
                 break
             try:
                 p.communicate(timeout=wait)
@@ -1345,6 +1346,8 @@ def _run_cmd(cmd, stdin_text, timeout):
             except subprocess.TimeoutExpired:
                 continue
         return None, "", "", f"timed out after {timeout}s"
+    except OSError as e:
+        return None, "", "", f"failed: {e}"
     return p.returncode, out, err, None
 
 
