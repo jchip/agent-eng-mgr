@@ -8,6 +8,8 @@ _CHOICE = re.compile(r" *(› +)?[1-9][0-9]*\. (?:yes|no)[, .]", re.I)
 _CONFIRM = re.compile(r"press enter to confirm or esc to cancel(?: or \S+ to open thread)?", re.I)
 _RUNNING = re.compile(r".+ \([0-9]+[hms](?: [0-9]+[hms])* [•·] esc to interrupt\)(?: · .*)?", re.I)
 _TIP = re.compile(r" +└ Tip: .+")
+_TERMINAL_DETAIL = re.compile(r" {2}└ (?!Tip: ).+")
+_TERMINAL_STATUS = re.compile(r".+ · [0-9]+ background terminals? running(?: · /ps to view · /stop to close)?")
 _MODEL = re.compile(r"(?:model: )?(gpt-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*(?: [a-z][a-z0-9-]*)?)")
 _EFFORT = re.compile(r"(?: (?:none|minimal|low|medium|high|xhigh|max|ultra|fast|flex|priority))+$")
 _CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left)")
@@ -66,9 +68,12 @@ def _running_above(rows, prompt_y):
     for y in range(prompt_y - 1, max(-1, prompt_y - 4), -1):
         row = rows[y]
         if row:
-            # A working tip is drawn directly below its status row.
             if y > 0 and _TIP.fullmatch(row):
+                y -= 1
+                row = rows[y]
+            if y > 0 and _TERMINAL_DETAIL.fullmatch(row):
                 row = rows[y - 1]
+                return bool(_TERMINAL_STATUS.fullmatch(row.strip()) and _RUNNING.fullmatch(row.strip()))
             return _RUNNING.fullmatch(row.strip()) is not None
     return False
 

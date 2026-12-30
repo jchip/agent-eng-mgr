@@ -37,6 +37,36 @@ class CodexObservation(unittest.TestCase):
         self.assertEqual(observe(text, 4, 2, False),
                          {"state": "busy", "model": "gpt-0.1-sample", "context_left": 72})
 
+    def test_running_status_above_terminal_detail_and_optional_tip(self):
+        status = "• Waiting for background terminal (10m 23s • esc to interrupt) · 1 background terminal running\n"
+        footer = "\n\n› Ask Codex to do anything\n\n  GPT-0.1 Sample high · Context 42% left\n  ← for agents · ? for shortcuts"
+        for decoration in ("  └ example command", "  └ example command\n  └ Tip: help"):
+            with self.subTest(decoration=decoration):
+                text = status + decoration + footer
+                self.assertEqual(observe(text, text.splitlines().index("› Ask Codex to do anything"), 2, False),
+                                 {"state": "busy", "model": "gpt-0.1-sample", "context_left": 42})
+
+    def test_wide_terminal_status_above_detail_and_tip(self):
+        status = "• Waiting for background terminal (10m 23s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"
+        footer = ("\n  └ example command\n  └ Tip: help\n\n› Ask Codex to do anything\n\n"
+                  "  GPT-0.1 Sample high · Context 42% left\n  ← for agents · ? for shortcuts")
+        for line in (status, status.replace("1 background terminal", "2 background terminals")):
+            with self.subTest(line=line):
+                self.assertEqual(observe(line + footer, 4, 2, False),
+                                 {"state": "busy", "model": "gpt-0.1-sample", "context_left": 42})
+        self.assertEqual(observe(status + " · ordinary chat" + footer, 4, 2, False)["state"], "idle")
+
+    def test_terminal_detail_cannot_bridge_chat_or_blank_lines(self):
+        status = "• Working (7s • esc to interrupt) · 1 background terminal running\n"
+        footer = "\n\n› Ask Codex to do anything\n\n  ? for shortcuts"
+        for middle in ("Ordinary response\n  └ example command", "\n  └ example command",
+                       "  └ example command\nOrdinary response\n  └ Tip: help",
+                       "  └ first\n  └ second\n  └ Tip: help"):
+            with self.subTest(middle=middle):
+                text = status + middle + footer
+                self.assertEqual(observe(text, text.splitlines().index("› Ask Codex to do anything"), 2, False),
+                                 {"state": "idle"})
+
     def test_earlier_chat_with_status_shape_does_not_make_pane_busy(self):
         text = ("• Working (3m 31s • esc to interrupt)\n\n"
                 "  └ Tip: sample\n\n\n"
