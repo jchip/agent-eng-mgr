@@ -103,13 +103,39 @@ class Rotation(FakeLive):
             self.round()
             self.assertEqual(self.phase(), "cleared")
             self.round(1)
-            self.round(600)
+            notices = self.round(600)
+            self.assertFalse(any(n[:3] == ("ACT", "ada", task) for n in notices), notices)
             self.assertEqual(self.phase(), "cleared")
         self.assertEqual([call.args for call in send.call_args_list],
                          [(["answer"], loop.line(loop.SAVE, "ada")), (["answer"], "/clear"),
                           (["answer"], loop.line(loop.NEXT, "ada"))])
         self.assertEqual(self.task(task), before)
         self.assertEqual(self.used(), {"bench": task})
+
+    def test_agy_can_remind_new_work_after_a_confirmed_reset(self):
+        self.native_external("agy")
+        self.configure(state=["probe"])
+        probe = {"state": "idle", "since": None, "used": 120}
+        with patch("loop.asked", side_effect=lambda _: dict(probe)), patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            first = self.add(only=["ada"])
+            self.gets("ada", first)
+            self.round()
+            self.now += 1
+            os.utime(self.file, (self.now, self.now))
+            self.done("ada", first)
+            self.round(299)
+            self.assertEqual(self.phase(), "cleared")
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+
+            probe["used"] = 0
+            self.now += 1
+            new = self.add(only=["ada"])
+            self.gets("ada", new)
+            self.round(119)
+            send.assert_called_once()
+            self.round(1)
+            self.round(120)
+        self.assertEqual([call.args[1] for call in send.call_args_list], ["/clear", loop.line(loop.NEXT, "ada")])
 
     def test_cold_agy_report_waits_for_reset_before_unrelated_work(self):
         self.native_external("agy")
@@ -169,6 +195,7 @@ class Rotation(FakeLive):
             self.edit(removed, state="DROPPED")
             replacement = self.add(only=["ada"])
             loop.run_send(stale[0], self.now)
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
             self.round(1)
         self.assertEqual([call.args[1] for call in send.call_args_list], ["/clear", loop.line(loop.NEXT, "ada")])
         self.assertIn(f"Task {replacement} ", eng.next_task("ada"))

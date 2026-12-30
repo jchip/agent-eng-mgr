@@ -163,8 +163,9 @@ def permits(db, cfg, who, s, now, what, key):
         return False
     if s.get("timer_end"):
         return False
-    if what == Action.NEXT and key.startswith("remind ") and (begin is not None or phase == "cleared"):
-        return False
+    if what == Action.NEXT and key.startswith("remind "):
+        if begin is not None or (phase == "cleared" and not activity(db, who, s, item)):
+            return False
     if what == Action.NEXT and key.startswith(("next ", "remind ", "side ", "side-wait ", RESUME)) and waiting_on_log(db, who):
         return False
     return not due
