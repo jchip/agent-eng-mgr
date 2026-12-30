@@ -269,9 +269,11 @@ def run_send(job, now, typed_acts, flow, data, placed, codex_state, agy_ready, l
                 flow.log_delivery(n)
             except OSError:
                 pass
-        elif not key.startswith(idle_rotation.SAVE):
+        else:
             cmd_desc = " ".join(job["cmd"]) if n["types"] == Action.RESTART else job["text"]
             text = f"{detail}. It should get \"{cmd_desc}\": {n['text']}"
+            if key.startswith(idle_rotation.SAVE):
+                text += ". Not sent again. Check the member's session and resend manually only if the command never arrived."
             keep(db, [notice("NOW", f"not typed {job['key']}", job["who"], n["task"], text, "lead")], now)
 
 

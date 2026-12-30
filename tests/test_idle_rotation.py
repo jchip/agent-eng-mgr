@@ -251,6 +251,50 @@ class Rotation(FakeLive):
         self.assertEqual([call.args[1] for call in send.call_args_list], ["/clear", loop.line(loop.NEXT, "ada")])
         self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
 
+    def test_failed_save_tells_the_lead_once_and_a_later_handoff_proceeds(self):
+        self.native_external("agy")
+        self.gets("ada", self.add(only=["ada"]))
+        with patch("loop.invoke_send", return_value=(False, "send timed out")) as send:
+            self.round(150)
+            told = [n for n in self.lead_notices() if n["key"].startswith("not typed idle-save ")]
+            self.assertEqual([(n["mark"], n["member"], n["helper"]) for n in told], [("NOW", "ada", "lead")])
+            self.assertIn("send timed out", told[0]["text"])
+            self.assertIn(loop.line(loop.SAVE, "ada"), told[0]["text"])
+            self.assertIn("Not sent again", told[0]["text"])
+            self.round(10)
+            self.round(10)
+            send.assert_called_once_with(["answer"], loop.line(loop.SAVE, "ada"), retry_busy=False)
+        self.assertEqual(self.lead_notices(), told)
+        self.assertEqual(self.phase(), "saving")
+        self.now += 1
+        self.save()
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round()
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+        self.assertEqual(self.phase(), "cleared")
+        self.assertEqual(self.lead_notices(), told)
+
+    def test_failed_save_keeps_the_handoff_deadline(self):
+        self.native_external("agy")
+        self.gets("ada", self.add(only=["ada"]))
+        with patch("loop.invoke_send", return_value=(False, "send timed out")) as send:
+            self.round(150)
+            self.round(149)
+            self.assertEqual(self.phase(), "saving")
+            self.round(1)
+            self.assertEqual(self.phase(), "blocked")
+            self.assertEqual(len(self.alerts()), 1)
+            send.assert_called_once()
+
+    def test_successful_save_tells_the_lead_nothing(self):
+        self.native_external("agy")
+        self.gets("ada", self.add(only=["ada"]))
+        with patch("loop.invoke_send", return_value=(True, "delivered")):
+            self.round(150)
+            self.round(10)
+        self.assertEqual(self.phase(), "saving")
+        self.assertEqual(self.lead_notices(), [])
+
     def test_opaque_long_busy_turn_starts_clock_when_it_returns_to_idle(self):
         self.native_external("agy", state="busy")
         task = self.add(only=["ada"])
