@@ -15,6 +15,13 @@ def screen(prompt="> ", footer="? for shortcuts                  Example Model �
     return "\n".join((*before, RULE, prompt, divider, footer, *after)), len(before) + 1
 
 
+def permission(selected=1, footer="esc to cancel                              Example Model · medium"):
+    choices = ("Yes, run command", "Yes, allow for this session", "Change the command", "No, cancel")
+    items = [f"{'> ' if n == selected else '  '}{n}. {choice}" for n, choice in enumerate(choices, 1)]
+    return ["Requesting permission for:", "  echo sample", "", "Run this command?", *items,
+            "↑/↓ to navigate · Enter to select", "", footer]
+
+
 class AgyObservation(unittest.TestCase):
     def test_model_and_effort_come_from_the_live_footer(self):
         before = ("Active model: Earlier Model · low", "> /model", "Choose a model", "Try Another Model · high",
@@ -150,3 +157,64 @@ class AgyObservation(unittest.TestCase):
         self.assertEqual(observe(text, y, 2, 0), {"state": "waiting"})
         text, y = screen(prompt="> draft", after=("", "Model: Alternative"))
         self.assertEqual(observe(text, y, 2, 0), {"state": "waiting", "model": "Example Model", "effort": "medium"})
+
+    def test_command_permission_retains_the_footer_model_even_at_column_zero(self):
+        rows = ["Earlier Model · low", "Older transcript", *permission()]
+        expected = {"state": "waiting", "model": "Example Model", "effort": "medium"}
+        for y in (6, len(rows) - 1):
+            with self.subTest(y=y):
+                self.assertEqual(observe("\n".join(rows) + "\n   \n", y, 0, 0), expected)
+        rows = permission(selected=4, footer="Esc to cancel         Example  Model (Preview) · Lab · high")
+        rows[0:2] = ["Requesting permission for: echo sample"]
+        self.assertEqual(observe("\r\n".join(rows), len(rows) - 1, 0, 0),
+                         {"state": "waiting", "model": "Example  Model (Preview) · Lab", "effort": "high"})
+
+    def test_command_permission_accepts_amend_and_expand_hint_without_enter(self):
+        rows = permission()
+        rows[-3] = "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
+        self.assertEqual(observe("\n".join(rows), len(rows) - 1, 0, 0),
+                         {"state": "waiting", "model": "Example Model", "effort": "medium"})
+
+    def test_command_permission_requires_a_live_complete_menu_and_valid_footer(self):
+        menu = permission()
+        cases = (
+            (menu[1:], 4, 0),
+            (menu[:1] + menu[2:], 4, 0),
+            (menu[:3] + ["Older selection"] + menu[4:], 4, 0),
+            (menu[:4] + ["  1. Yes, run command"] + menu[5:], 4, 0),
+            (menu[:7] + menu[8:], 4, 0),
+            (menu[:8] + menu[9:], 4, 0),
+            (menu[:8] + ["Earlier Enter command"] + menu[9:], 4, 0),
+            (menu[:-3] + ["↑/↓ Navigate · Older transcript", *menu[-2:]], 4, 0),
+            (menu[:-3] + ["tab Amend · ctrl+g edit/expand command", *menu[-2:]], 4, 0),
+            (menu[:-1] + ["> 3. Enter next", menu[-1]], 4, 0),
+            (menu[:-1] + ["esc to cancel  Example Model · unknown"], 4, 0),
+            (menu[:-1] + ["esc to cancel  Example Model"], 4, 0),
+            (menu + ["Later response"], 4, 0),
+            (["Earlier transcript", *menu], 0, 0),
+            (menu, 4, 1),
+        )
+        for rows, y, mode in cases:
+            with self.subTest(rows=rows, y=y, mode=mode):
+                self.assertEqual(observe("\n".join(rows), y, 0, mode), {"state": "unreadable"})
+
+    def test_nonempty_draft_retains_a_full_width_bare_footer(self):
+        label = "Example Model · medium"
+        footer = label.rjust(len(RULE))
+        text, y = screen(prompt="> draft", footer=footer)
+        self.assertEqual(observe(text, y, 2, 0), {"state": "waiting", "model": "Example Model", "effort": "medium"})
+        label = "Sample 模型 · high"
+        footer = label.rjust(len(RULE) - 2)
+        text, y = screen(prompt="> draft\n  more", footer=footer)
+        self.assertEqual(observe(text, y + 1, 5, 0), {"state": "waiting", "model": "Sample 模型", "effort": "high"})
+
+    def test_bare_footer_needs_a_nonempty_draft_and_right_alignment(self):
+        label = "Example Model · medium"
+        full = label.rjust(len(RULE))
+        cases = (("> ", full), (">    ", full), ("> draft", full[1:]), ("> draft", label),
+                 ("> draft", "Example Model · unknown".rjust(len(RULE))),
+                 ("> draft", "Example Model".rjust(len(RULE))))
+        for prompt, footer in cases:
+            with self.subTest(prompt=prompt, footer=footer.strip(), width=len(footer)):
+                text, y = screen(prompt=prompt, footer=footer)
+                self.assertEqual(observe(text, y, 2, 0), {"state": "unreadable"})

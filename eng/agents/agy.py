@@ -1,11 +1,18 @@
 """Read the current agy composer and footer from a plain tmux capture."""
 
 import re
+from unicodedata import category, east_asian_width
 
 
 _INTERRUPT = "esc to interrupt"
 _CONFIRM = "press enter to confirm or esc to cancel"
 _FOOTER = re.compile(r"\s*(\? for shortcuts|esc to interrupt)\s{2,}(\S.*)", re.I)
+_CANCEL_FOOTER = re.compile(r"esc to cancel\s{2,}(\S.*)", re.I)
+_PERMISSION = re.compile(r"\s*Requesting permission for:\s*(.*)", re.I)
+_CHOICE = re.compile(r"(>\s+)?([1-4])\.\s+(.+)")
+_MOVE = r"↑|↓|\barrows?\b|\bnavigate\b"
+_SELECT = r"\benter\b|↵|⏎"
+_NAVIGATION = re.compile(rf"{_MOVE}|{_SELECT}|\besc\b", re.I)
 _LEVELS = r"low|medium|high|xhigh|max"
 _EFFORT = re.compile(_LEVELS, re.I)
 _PAREN_EFFORT = re.compile(rf"(.+?)\s+\(({_LEVELS})\)", re.I)
@@ -23,20 +30,63 @@ _FIELD = re.compile(r"(model|effort)\s*:\s*(.*)", re.I)
 _AD = re.compile(r"(?:advertisement|promoted|sponsored)\s*:", re.I)
 
 
-def _status(footer):
-    match = _FOOTER.fullmatch(footer)
-    if not match:
-        return None
-    hint, label = match.groups()
+def _model_status(label):
     label = _USAGE.sub("", label)
     if not label or _USAGE_FRAGMENT.search(label) or _AD.match(label):
         return None
     model, sep, effort = label.rpartition(" · ")
     if not sep:
-        return None if label.endswith(" ·") else (hint.casefold(), {"model": label})
+        return None if label.endswith(" ·") else {"model": label}
     if model.strip() and _EFFORT.fullmatch(effort.strip()):
-        return hint.casefold(), {"model": model.rstrip(), "effort": effort.strip()}
+        return {"model": model.rstrip(), "effort": effort.strip()}
     return None
+
+
+def _status(footer):
+    match = _FOOTER.fullmatch(footer)
+    if match and (result := _model_status(match[2])):
+        return match[1].casefold(), result
+    return None
+
+
+def _permission_status(rows, cursor_y, label):
+    start = next((y for y in range(len(rows) - 2, -1, -1) if _PERMISSION.fullmatch(rows[y])), -1)
+    if not 0 <= start <= cursor_y:
+        return None
+    body = [row.strip() for row in rows[start + 1:-1] if row.strip()]
+    question = next((i for i, row in enumerate(body) if row.casefold() == "run this command?"), -1)
+    if question < 0 or (question == 0 and not _PERMISSION.fullmatch(rows[start])[1]):
+        return None
+    menu = body[question + 1:]
+    matched = [_CHOICE.fullmatch(row) for row in menu]
+    split = next((i for i, match in enumerate(matched) if match is None), len(menu))
+    choices, hints = matched[:split], menu[split:]
+    numbers = [choice[2] for choice in choices]
+    if numbers != sorted(set(numbers)) or numbers[:1] != ["1"] or numbers[-1:] != ["4"]:
+        return None
+    if choices[0][3].casefold() != "yes, run command" or choices[-1][3].casefold() != "no, cancel":
+        return None
+    if sum(choice[1] is not None for choice in choices) != 1 or any(matched[split:]):
+        return None
+    controls = " ".join(hints)
+    if (not re.search(_MOVE, controls, re.I) or not re.search(_SELECT, controls, re.I)
+            or not all(_NAVIGATION.search(hint) for hint in hints)):
+        return None
+    result = _model_status(label)
+    return result if result and "effort" in result else None
+
+
+def _draft_status(footer, width, draft):
+    if len(footer) != 1 or not footer[0].startswith("  "):
+        return None
+    if not any(row.strip() for row in [draft[0][1:], *draft[1:]]):
+        return None
+    row = footer[0]
+    cells = sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in row if category(c) not in ("Mn", "Me", "Cf"))
+    if cells != width or _CUSTOM_LABEL.match(row.lstrip()):
+        return None
+    result = _model_status(row.strip())
+    return result if result and "effort" in result else None
 
 
 def _custom_status(rows):
@@ -76,20 +126,7 @@ def _frame(rows, cursor_y, cursor_x):
     return top, width, draft, rows[bottom + 1:]
 
 
-def observe(text, cursor_y, cursor_x, in_mode):
-    """Classify a single capture using the active frame and zero-based cursor coordinates."""
-    if text is None:
-        return {"state": "gone"}
-    if in_mode or min(cursor_y, cursor_x) < 0:
-        return {"state": "unreadable"}
-    rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
-    if cursor_y >= len(rows):
-        return {"state": "unreadable"}
-    if rows[-1].strip().casefold() == _CONFIRM:
-        return {"state": "waiting"}
-    frame = _frame(rows, cursor_y, cursor_x)
-    if not frame:
-        return {"state": "unreadable"}
+def _framed_status(rows, frame, cursor_x):
     top, width, draft, footer = frame
     if not footer or any(sum(c.isascii() for c in row) > width for row in footer):
         return {"state": "unreadable"}
@@ -103,6 +140,8 @@ def observe(text, cursor_y, cursor_x, in_mode):
         return {"state": "unreadable"}
     custom = _custom_status(lines)
     if not native:
+        if not custom and (result := _draft_status(footer, width, draft)):
+            return {"state": "waiting", **result}
         return {"state": "unreadable", **(custom or {})}
     hint, result = native
     if custom is None:
@@ -119,3 +158,21 @@ def observe(text, cursor_y, cursor_x, in_mode):
     else:
         result["state"] = "idle"
     return result
+
+
+def observe(text, cursor_y, cursor_x, in_mode):
+    """Classify a single capture using the active frame and zero-based cursor coordinates."""
+    if text is None:
+        return {"state": "gone"}
+    if in_mode or min(cursor_y, cursor_x) < 0:
+        return {"state": "unreadable"}
+    rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
+    if cursor_y >= len(rows):
+        return {"state": "unreadable"}
+    if rows[-1].strip().casefold() == _CONFIRM:
+        return {"state": "waiting"}
+    if match := _CANCEL_FOOTER.fullmatch(rows[-1]):
+        result = _permission_status(rows, cursor_y, match[1])
+        return {"state": "waiting", **result} if result else {"state": "unreadable"}
+    frame = _frame(rows, cursor_y, cursor_x)
+    return _framed_status(rows, frame, cursor_x) if frame else {"state": "unreadable"}
