@@ -9,7 +9,7 @@ from typing import Callable, Mapping, Optional
 
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
-from agents.codex_layout import observed_frame
+from agents.codex_layout import LAUNCH_OPTIONS, observed_frame
 from domain.assistants import PROFILES, Profile, profile
 from domain.errors import ValidationError
 from domain.values import FixedLine
@@ -155,8 +155,8 @@ def _claude_message(session, line, before_send, project):
     return claude_socket.send(session, line, before_send, project)
 
 
-def _interactive(name, model, prompt, *, executable, named=False, initial=()):
-    args = [executable]
+def _interactive(name, model, prompt, *, executable, named=False, options=(), initial=()):
+    args = [executable, *options]
     if named:
         args.extend(["--name", name])
     if model is not None:
@@ -175,7 +175,8 @@ ADAPTERS = {
                       launch=partial(_interactive, executable="claude", named=True)),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity),
                      lambda screen, width: not codex_empty(screen, width),
-                     launch=partial(_interactive, executable="codex"), member_sender=("agents/codex_input.py",),
+                     launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
+                     member_sender=("agents/codex_input.py",),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
                    launch=partial(_interactive, executable="agy", initial=("-i",)), member_sender=("type_line.py", "--prompt", ">"),

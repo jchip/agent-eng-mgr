@@ -9,8 +9,11 @@ from typing import NamedTuple
 
 from agents import codex, codex_input
 from agents.codex_input import Footer, THREAD_ID
+from domain.model_roles import MODEL_ID, blocked
+from domain.values import ActionKind, FixedLine
 
 
+LAUNCH_OPTIONS = ("-c", 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]')
 _FIELDS = {
     "model": re.compile(r"[^·]+"),
     "dir": re.compile(r"~|~?/[^·]*"),
@@ -97,23 +100,59 @@ def _invocation(pid):
     raise OSError("process arguments unavailable")
 
 
+def _absolute(path):
+    return os.path.isabs(path) and path.isprintable() and os.path.normpath(path) == path
+
+
+def _launch_tail(args, scope, env):
+    """Only the model and initial notices command emitted by the launcher may follow its override."""
+    if args[:1] == ["--model"]:
+        if len(args) < 2 or not MODEL_ID.fullmatch(args[1]) or blocked(args[1]):
+            return False
+        args = args[2:]
+    if not args:
+        return True
+    if len(args) != 1 or len(scope["ENG_DIR"]) != 1 or scope["ENG_MEMBER"] not in ([], [""]):
+        return False
+    folder = scope["ENG_DIR"][0]
+    if not _absolute(folder) or os.path.realpath(env.get("ENG_DIR", folder)) != folder:
+        return False
+    program = str(Path(__file__).resolve().parents[1] / "eng.py")
+    try:
+        return args[0] == FixedLine(ActionKind.WAKE_LEAD, args[0].rsplit(" ", 1)[-1], program=program, folder=folder)
+    except ValueError:
+        return False
+
+
 def declared(pid, env):
     """The layout of a plain local Codex in this user's home, or None. Other arguments can change the layout."""
     argv, entries = _invocation(pid)
-    scope = {key: [] for key in _SCOPE}
+    if not argv:
+        return None
+    binary = os.fsdecode(argv[0])
+    if not codex_input._NATIVE.fullmatch(os.path.basename(binary)) or ("/" in binary and not _absolute(binary)):
+        return None
+    scope = {key: [] for key in (*_SCOPE, "ENG_DIR", "ENG_MEMBER")}
     for entry in entries:
         name, sep, value = os.fsdecode(entry).partition("=")
         if sep and name in scope:
             scope[name].append(value)
-    for key, values in scope.items():
-        expected = env.get(key)
-        if values != ([] if expected is None else [expected]) or (expected and not os.path.isabs(expected)):
+    for key in _SCOPE:
+        values, expected = scope[key], env.get(key)
+        if values != ([] if expected is None else [expected]) or (expected is not None and not _absolute(expected)):
             return None
+    home = env.get("CODEX_HOME") or (env.get("HOME") and os.path.join(env["HOME"], ".codex"))
+    if not home:
+        return None
+    if len(argv) > 3:
+        args = list(map(os.fsdecode, argv[1:]))
+        if tuple(args[:2]) != LAUNCH_OPTIONS or not _launch_tail(args[2:], scope, env):
+            return None
+        argv = argv[:3]
     if len(argv) == 3 and argv[1] in (b"-c", b"--config"):
         option = re.fullmatch(rf"\s*tui\.status_line\s*=\s*{_ARRAY}", os.fsdecode(argv[2]).rstrip())
         return _layout(option[1]) if option else None
-    home = env.get("CODEX_HOME") or (env.get("HOME") and os.path.join(env["HOME"], ".codex"))
-    if len(argv) != 1 or not home:
+    if len(argv) != 1:
         return None
     file = Path(home, "config.toml")
     if not file.is_file() or file.stat().st_size > _CONFIG_LIMIT:

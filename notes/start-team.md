@@ -14,6 +14,18 @@ Outside tmux, a first start opens a detached `aem-PROJECT` session. Attach with 
 
 Install and sign in to the selected CLIs first. The built-in adapters use [Claude Code](https://code.claude.com/docs/en/cli-reference), [Codex](https://developers.openai.com/codex/cli/reference/) and [agy](https://antigravity.google/docs/cli/reference/). Claude is the default. Select another assistant for each member with `agent` and for each lead with `meta.lead_agents`, [in any mix](../README.md#mix-assistants). A member's `model` or a lead's entry in `meta.lead_models` supplies a single `--model` argument. Otherwise `meta.model_defaults` can supply a model by assistant ID. With neither setting the CLI uses its own default. Claude sessions get `--name`. The agy lead uses `-i` for interactive startup. A custom tool needs a built-in launch adapter. Startup cannot answer a login, trust or permission prompt.
 
+## Codex queue delivery
+
+AEM starts each new Codex lead and member with a [per-process status line](https://developers.openai.com/codex/config-reference/) before the optional `--model` argument.
+
+```sh
+codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]'
+```
+
+This keeps the model, reasoning level, remaining context and run state visible alongside the thread ID. AEM leaves global settings and existing sessions alone. If the footer is clipped, widen the pane so the complete ID and run state fit.
+
+With a verified thread and an idle, empty composer, AEM can queue fixed commands directly. A missing ID or unavailable queue support leaves the usual guarded input checks in place. Slash commands still use the composer. After a queue attempt, AEM requires a receipt for that thread and never retries by typing. See [Codex delivery](codex-context.md#native-delivery).
+
 ## Add one assistant
 
 From the running team's pinned lead pane, preview `aem team add helper --agent agy --model MODEL`. Repeat with `--apply` to open one detached window in that session. The command works for teams you launched yourself. It adds one member to `team.json` and keeps existing windows in place.

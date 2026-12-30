@@ -23,6 +23,8 @@ Delivery requires the pinned tmux server, a verified foreground Codex process, a
 
 ## Thread identity
 
+[AEM starts new Codex sessions](start-team.md#codex-queue-delivery) with a process-specific footer that includes the thread ID. The adapter accepts that exact launch format with an optional model and, for a lead, its fixed startup command. Existing sessions keep their settings. For sessions you launch yourself, use one of the layouts below.
+
 Codex shows the thread ID as a bare UUID. A branch, project or thread name can look the same. The adapter therefore trusts a UUID only in the place where the process's own `tui.status_line` puts `thread-id`. Either set it in `config.toml` and start plain `codex`:
 
 ```toml
@@ -38,7 +40,7 @@ codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id
 
 - Known items are `model`, `model-with-reasoning`, `current-dir`, `git-branch`, `context-remaining`, `thread-id` and `status` or `run-state`, in any order. The model and thread ID are required. Another item, a name used twice or a footer that does not fit gives no identity.
 - `config.toml` comes from `CODEX_HOME`, or from `.codex` in the home folder. The Codex process and AEM must have the same `HOME`, `CODEX_HOME` and `CODEX_SQLITE_HOME`.
-- Any other argument, such as `resume`, `--profile` or a second `-c`, gives no identity. So do a `profile` or `status_line_provider` setting and multi-line strings in the file.
+- For manual launches, any other argument, such as `resume`, `--profile` or a second `-c`, gives no identity. So do a `profile` or `status_line_provider` setting and multi-line strings in the file.
 - Restart Codex after changing the setting. The adapter reads the file as it is now, not as it was at the start. It does not read project settings either. In both cases the visible footer must still fit the declared layout.
 
 With a verified layout the observer reports the thread as `session`. An empty composer is idle when the placeholder is dimmed and the run state, if shown, is `Ready`. Without a thread ID in the footer nothing changes: no `session`, guarded tmux delivery, and a clear verified by the blank view alone.

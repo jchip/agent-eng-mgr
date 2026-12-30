@@ -288,7 +288,7 @@ def member_markers(pid):
     else:
         raise OSError("process environment unavailable on this platform")
     return {value.decode("utf-8", "replace") for entry in env for key, _, value in [entry.partition(b"=")]
-            if key == b"ENG_MEMBER"}
+            if key == b"ENG_MEMBER" and value}  # AEM explicitly clears the marker for a lead.
 
 
 def _executable(pid):

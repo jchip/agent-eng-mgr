@@ -8,7 +8,7 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
-from test_team_launch import PYTHON
+from test_team_launch import CODEX_OPTIONS, PYTHON
 from engine import lead_cache
 from store.state import read, value
 import lead_wake
@@ -288,7 +288,7 @@ class AddMember(Case):
         self.assertTrue(external["manage_context"])
         self.assertEqual(external["send"][1], str(Path(ROOT, "eng", "agents", "codex_input.py")))
         self.assertEqual(self.calls(2), [[native["pane"], "native", ["--name", native["name"], "--model", "sample"]],
-                                         [external["pane"], "external", ["--model", "sample"]]])
+                                         [external["pane"], "external", [*CODEX_OPTIONS, "--model", "sample"]]])
 
     def test_existing_settings_and_quoted_project_directory_are_preserved(self):
         project = self.root / "sample's project"

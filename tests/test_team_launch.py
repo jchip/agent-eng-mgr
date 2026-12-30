@@ -17,6 +17,7 @@ import window
 
 # On macOS, python3 execs its real binary, maybe while startup looks at it. The real one keeps one process image.
 PYTHON = _executable(os.getpid())
+CODEX_OPTIONS = ["-c", 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]']
 FAKE = r"""
 import json, os, sys, time
 with open('calls', 'a') as log:
@@ -120,7 +121,7 @@ class Startup(Case):
             self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), prior)
             self.ready(count, pane)
             self.assertEqual(self.calls()[-1], [pane, "one", str(Path(self.team).resolve()),
-                             [str(self.root / "codex"), "--model", new["members"]["one"]["model"]]])
+                             [str(self.root / "codex"), *CODEX_OPTIONS, "--model", new["members"]["one"]["model"]]])
             cfg, new = new, cfg
         self.assertEqual(len(self.calls()), 3)
         self.assertTrue(team_launch.stop_owned(cfg, "one", pane))
@@ -245,7 +246,7 @@ class Startup(Case):
         calls = {pane: (who, where, argv) for pane, who, where, argv in self.calls()}
         for pane in (lead, worker, second, meta["loop_pane"]):
             self.assertIn(pane, text)
-        self.assertEqual(calls[worker], ("one", str(Path(self.team).resolve()), [str(self.root / "codex"), "--model", "small"]))
+        self.assertEqual(calls[worker], ("one", str(Path(self.team).resolve()), [str(self.root / "codex"), *CODEX_OPTIONS, "--model", "small"]))
         self.assertEqual(cfg["members"]["two"]["name"], "staff-1")
         self.assertEqual(calls[second][2], [str(self.root / "claude"), "--name", "staff-1", "--model", "claude-opus-5-6"])
         self.assertFalse(calls[lead][0])
@@ -394,7 +395,7 @@ class Startup(Case):
         calls = self.calls()
         lead = next(call for call in calls if call[0] == cfg["meta"]["lead_panes"]["lead"])
         self.assertEqual(lead[3][1:4], ["--model", "lead-default", "-i"])
-        self.assertIn(["--model", "member-default"], [call[3][1:] for call in calls])
+        self.assertIn([*CODEX_OPTIONS, "--model", "member-default"], [call[3][1:] for call in calls])
         self.assertIn("live", self.start())
         self.assertEqual(rows(), now)
         self.assertEqual(self.calls(), calls)

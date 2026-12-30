@@ -12,12 +12,14 @@ from unittest.mock import patch
 
 from test_eng import ROOT, eng
 from test_window import Windows
+from test_team_launch import CODEX_OPTIONS
 from agents import codex, codex_input, codex_layout
 from domain.notice import notice
 from engine import idle_rotation
 from store import loop_notices
 from store.state import value
 import loop
+import team_launch
 
 A = "01901234-5678-7abc-8def-0123456789ab"
 B = "01901234-5678-7abc-8def-0123456789ac"
@@ -102,6 +104,55 @@ class Layouts(unittest.TestCase):
                         patch.object(codex_layout, "_invocation", return_value=(argv, entries)):
                     self.assertEqual(codex_layout.declared(1, env), expected)
 
+    def test_empty_lead_marker_never_hides_a_member_identity(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(codex_input, "_mac_args") as read:
+            for ids, expected in (([""], set()), (["", "worker", "other"], {"worker", "other"})):
+                read.return_value = ([], [os.fsencode("ENG_MEMBER=" + who) for who in ids])
+                self.assertEqual(codex_input.member_markers(1), expected)
+
+    def test_only_the_exact_launch_options_can_accompany_the_layout(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = os.path.realpath(home)
+            cfg = {"meta": {"lead": ["lead"], "lead_agents": {"lead": "codex"}}, "members": {"worker": {"agent": "codex"}}}
+            env = {"HOME": home, "ENG_DIR": home}
+            mine = [f"{key}={value}" for key, value in env.items()]
+            def read(argv, entries=mine, expected=env):
+                invocation = list(map(os.fsencode, argv)), list(map(os.fsencode, entries))
+                with patch.object(codex_layout, "_invocation", return_value=invocation):
+                    return codex_layout.declared(1, expected)
+            with patch("team_launch.folder", return_value=home), patch("team_launch.shutil.which", return_value=home + "/codex"):
+                for model in (None, "sample/one:2"):
+                    if model:
+                        cfg["meta"]["model_defaults"] = {"codex": model}
+                    for who in ("worker", "lead"):
+                        argv = team_launch.command(cfg, who)
+                        self.assertEqual(argv[1:3], CODEX_OPTIONS)
+                        self.assertEqual(read(argv), codex_layout._configured(config(READY)))
+            binary, flag, status, option, model, prompt = argv
+            base = [binary, flag, status]
+            for args in (["resume"], ["--profile", "sample"], ["--remote", "sample"], [flag, status],
+                         [option], [option, model, option, model], [option, "--profile"], [option, "bad;model"],
+                         [option, "codex-auto-review"], [option, "x" * 257], [option, model, "draft"], [prompt, prompt],
+                         [prompt.replace(" notices ", " next ")], [prompt.replace("eng.py", "other/eng.py")],
+                         [prompt.replace("--dir " + home, "--dir /other")], [prompt + " && more"]):
+                with self.subTest(args=args):
+                    self.assertIsNone(read(base + args))
+            for changed in ([binary, option, model, flag, status], [binary, "--config", status, option, model],
+                            [binary, flag, status.replace("thread-id", "session-id"), option, model],
+                            ["../codex", *argv[1:]], [home + "/other", *argv[1:]],
+                            [home + "/../codex", *argv[1:]], [home + "/bad\n/codex", *argv[1:]]):
+                with self.subTest(argv=changed):
+                    self.assertIsNone(read(changed))
+            for entries in (mine + ["ENG_MEMBER=worker"], mine + ["ENG_DIR=" + home], ["HOME=" + home, "ENG_DIR=/other"],
+                            mine + ["CODEX_HOME=/other"], mine + ["CODEX_SQLITE_HOME=/other"]):
+                with self.subTest(entries=entries):
+                    self.assertIsNone(read(argv, entries))
+            for unsafe in ("", "relative", home + "/../other", home + "/bad\npath"):
+                with self.subTest(unsafe=unsafe):
+                    self.assertIsNone(read(base + [option, model], ["HOME=" + unsafe], {"HOME": unsafe}))
+            self.assertIsNone(read(base + [option, model], [], {}))
+            self.assertIsNone(read(argv, mine, dict(env, ENG_DIR=home + "/different")))
+
 
 class Resets(unittest.TestCase):
     def test_a_known_thread_must_give_way_to_another(self):
@@ -180,7 +231,7 @@ int main(int argc, char **v) {
 
 @unittest.skipUnless(shutil.which("cc") and shutil.which("tmux"), "needs cc and tmux")
 class PlainCodex(Windows):
-    """A made-up program named codex, started without arguments in a private home."""
+    """A made-up program named codex in a private home."""
 
     @classmethod
     def setUpClass(cls):
@@ -209,10 +260,21 @@ class PlainCodex(Windows):
         cursor = f"\x1b[{len(history) + 2};{3 + len(prompt or '')}H"
         Path(self.dir, name).write_text("\x1b[2J\x1b[H" + "\r\n".join(rows) + cursor)
 
-    def start(self, footer, *, lead=False, **more):
+    def start(self, footer, *, lead=False, launched=False, **more):
         self.write("now", footer, **more)
-        env = ("-e", "HOME=" + self.dir, *(() if lead else ("-e", "ENG_MEMBER=ben")))
-        self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, self.binary)
+        if launched:
+            who = "lead" if lead else "ben"
+            cfg = eng.team()
+            cfg["meta"]["repo"] = self.dir
+            if lead:
+                cfg["meta"].update(lead_agents={who: "codex"}, lead_models={who: "sample"})
+            else:
+                cfg["members"][who].update(agent="codex", model="sample")
+            with patch("team_launch.shutil.which", return_value=self.binary):
+                args = team_launch._program(cfg, who, team_launch.command(cfg, who))
+        else:
+            args = [*(() if lead else ("-e", "ENG_MEMBER=ben")), self.binary]
+        self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-e", "HOME=" + self.dir, *args)
         self.tmux("resize-window", "-t", self.target, "-x", "240", "-y", "24")
         self.until(lambda: "gpt-0.1" in self.tmux("capture-pane", "-p", "-t", self.target))
         send = [sys.executable, os.path.join(ROOT, "eng", "agents", "codex_input.py"), "--dir", self.team]
@@ -235,6 +297,35 @@ class PlainCodex(Windows):
     def clear(self):
         args = eng.team()["members"]["ben"]["send"]
         return subprocess.run(args, input="/clear", capture_output=True, text=True, timeout=20)
+
+    def test_launched_lead_and_member_queue_without_global_configuration(self):
+        self.declare(None)
+        for lead in (False, True):
+            with self.subTest(lead=lead):
+                who, action = ("lead", "notices") if lead else ("ben", "next")
+                self.start(ready(), lead=lead, launched=True)
+                args = [sys.executable, os.path.join(ROOT, "eng", "agents", "codex_input.py"), "--dir", self.team,
+                        "--from", who, *(["--lead"] if lead else [])]
+                line = f"Run: {eng.command(action, who)}"
+                result = subprocess.run(args, input=line, capture_output=True, text=True, timeout=20)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, "queued"), result.stderr)
+                self.assertEqual(self.seen()["session"], A)
+                self.assertEqual(self.queued()[-1], f"{A} (one) {line}")
+                self.assertFalse(self.queued("typed"))
+        self.assertEqual(Path(self.dir, ".codex", "config.toml").read_text(), "")
+
+    def test_launch_without_a_visible_thread_uses_the_guarded_composer(self):
+        self.declare(None)
+        footer = ready().replace(" · " + A, "")
+        self.start(footer, launched=True)
+        line = "(one) " + loop.line("next", "ben")
+        self.write("echo", footer, prompt=line)
+        self.write("next", ready())
+        self.add(only=["ben"])
+        self.round()
+        self.round(200)
+        self.assertEqual(self.queued("typed"), [line])
+        self.assertFalse(self.queued())
 
     def test_member_dispatch_observes_the_thread_and_queues_there(self):
         for items, footer in ((READY, ready()), (REGULAR, regular())):
