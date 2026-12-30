@@ -9,6 +9,7 @@ from contextlib import closing
 from domain.errors import No
 from domain.notice import notice
 from engine import supervisor
+from engine.progress import reporting
 from engine.event_queue import EventQueue, PROBE_EVERY, TimedEvents
 from store.db import DatabaseError
 from store.state import value
@@ -93,7 +94,7 @@ def run_events(team, check_ttl, check_loop_lock, one_round, run_timed, round_fai
 
 
 def engine_child(data, keep, run, /, lock_fd, beat, recovery):
-    """Run under the supervisor's inherited lock and report progress after each poll."""
+    """Run under the supervisor's inherited lock and report progress after each finished step."""
     def progress():
         nonlocal recovery
         pulse = b"."
@@ -116,7 +117,7 @@ def engine_child(data, keep, run, /, lock_fd, beat, recovery):
 
     signal.signal(signal.SIGTERM, stop)
     try:
-        with os.fdopen(lock_fd, "rb") as lock:
+        with os.fdopen(lock_fd, "rb") as lock, reporting(progress, lambda: os.write(beat, b".")):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             run(lock=lock, progress=progress)
     except (KeyboardInterrupt, BrokenPipeError):

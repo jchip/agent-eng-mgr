@@ -14,6 +14,7 @@ from .delivery import update_handout_key
 from .logs import scan_tracked
 from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
+from .progress import completed
 from .round_delivery import Dispatcher
 from .round_support import apply_untils, record_timers
 
@@ -85,7 +86,11 @@ class Observer:
         for who, member in cfg["members"].items():
             if unpinned and _needs_pin(member):
                 lost[who] = dict(state="gone", since=None, used=0, why="tmux server is not pinned")
-        states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or self.look(m, seat))}
+        states = {}
+        for who, m in cfg["members"].items():
+            if s := lost.get(who) or self.look(m, seat):
+                states[who] = dict(s)
+            completed()
         for who, s in states.items():
             if assistant(cfg["members"][who]).external:
                 s["agent"] = cfg["members"][who]["agent"]
@@ -309,7 +314,11 @@ class Round:
                 return value(db, "beat", time.time())
             baseline = Baseline.read(db)
         seen = self.observer.observe(configured, baseline)
-        machines, results = self.plugins.collect(seen), self.checks.collect(seen)
+        completed()
+        machines = self.plugins.collect(seen)
+        completed()
+        results = self.checks.collect(seen)
+        completed()
         with self.data() as db:
             seen, updated = self.recorder.record(db, seen)
             check_notices = self.checks.apply(db, seen, results)
@@ -318,6 +327,7 @@ class Round:
             if updated is not None:
                 self.write(updated)
         typed = self.dispatcher.dispatch(seen, plan)
+        completed()
         self.wake_lead(seen.cfg, seen.seat, seen.now)
         with self.data() as db:
             self.log(db, seen.cfg, seen.states, typed, plan.decision, plan.checkin, seen.now)

@@ -9,6 +9,7 @@ from domain.assistants import member
 from store import loop_notices
 from store.state import value
 from . import idle_rotation
+from .progress import completed, worker_pulse
 
 
 @dataclass(frozen=True)
@@ -43,11 +44,20 @@ class Dispatcher:
         """Returns the notices that were typed."""
         pending = {who: ns for who, ns in by_member(seen.cfg, plan.actions).items() if who not in plan.restarted}
         typed, threads = [], []
-        for job in SendRoute(self, seen).collect(pending):
-            t = threading.Thread(target=self.run_send, args=(job, seen.now, typed))
-            t.start()
-            threads.append(t)
+        pulse = worker_pulse()
+
+        def send(job):
+            try:
+                self.run_send(job, seen.now, typed)
+            finally:
+                if pulse:
+                    pulse()
+
         try:
+            for job in SendRoute(self, seen).collect(pending):
+                t = threading.Thread(target=send, args=(job,))
+                t.start()
+                threads.append(t)
             TypeRoute(self, seen, typed).walk(pending)
         finally:
             for t in threads:
@@ -149,6 +159,7 @@ class TypeRoute(Route):
             before = loop_notices.typed_at(db, n["key"])
             d.keep(db, d.act(db, now, seen.seat, seen.states[who], n["key"]), seen.now)
             after = loop_notices.typed_at(db, n["key"])
+        completed()
         if not before and after:
             self.typed.append(n)
             return True

@@ -110,7 +110,9 @@ aem stats --hours 12                          # per member: time worked, waited,
 
 `aem run` starts a detached supervisor that holds the team's `loop.lock` across engine restarts. Closing the terminal or tmux window leaves the engine running. Open `aem dash` in another window to watch it. Headless runs use the same supervisor.
 
-The supervisor restarts an exited engine or one that stops reporting progress for 45 seconds. It waits for the previous engine to exit before replacing it. After recovery, the lead gets one notice with the restart time and cause. Worker output and restart notices are recorded in `loop.log`.
+The engine reports progress after each member check and delivery, including background sends that finish while another pane is busy. A round can take longer than 45 seconds as long as the engine keeps reporting progress.
+
+The supervisor restarts the engine if it exits or goes 45 seconds without reporting progress. It waits for the previous engine to exit before replacing it. After recovery, the lead gets one notice with the restart time and cause. Worker output and restart notices are recorded in `loop.log`.
 
 Press Ctrl-C in the original `aem run` terminal or use `aem run --stop` for that team to shut down the engine and supervisor. `aem mode off` keeps them running with work paused. `aem run --rounds N` acquires the same lock and exits after its finite run.
 
