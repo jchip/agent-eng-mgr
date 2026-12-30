@@ -1,0 +1,98 @@
+"""Read the live Codex composer and status from a plain tmux capture."""
+
+import re
+
+
+_PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
+_CHOICE = re.compile(r" *(› +)?[1-9][0-9]*\. (?:yes|no)[, .]", re.I)
+_CONFIRM = re.compile(r"press enter to confirm or esc to cancel(?: or \S+ to open thread)?", re.I)
+_RUNNING = re.compile(r".+ \([0-9]+[hms](?: [0-9]+[hms])* [•·] esc to interrupt\)(?: · .*)?", re.I)
+_MODEL = re.compile(r"(?:model: )?(gpt-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*(?: [a-z][a-z0-9-]*)?)")
+_EFFORT = re.compile(r"(?: (?:none|minimal|low|medium|high|xhigh|max|ultra|fast|flex|priority))+$")
+_CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left)")
+_FIELDS = re.compile(r" +[·•|] +| {2,}")
+_SHORTCUTS = "? for shortcuts"
+_BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
+
+
+def _footer(rows, input_x):
+    """Read recognized fields from the bottom up, stopping at the composer."""
+    start = len(rows)
+    hints, models, percents = set(), set(), set()
+    # The composer allocates up to four visible rows for status and hints.
+    for y in range(start - 1, max(0, start - 5), -1):
+        if not rows[y] or _PROMPT.fullmatch(rows[y]):
+            break
+        fields = _FIELDS.split(rows[y].strip().lower())
+        row_hints = set(fields) & (_BUSY_HINTS | {_SHORTCUTS})
+        row_models, row_percents = set(), set()
+        for field in fields:
+            if match := _MODEL.fullmatch(_EFFORT.sub("", field)):
+                row_models.add(match[1].replace(" ", "-"))
+            if match := _CONTEXT.fullmatch(field):
+                percent = int(match[1] or match[2])
+                if percent <= 100:
+                    row_percents.add(percent)
+        if not (row_hints or row_models or row_percents):
+            break
+        start = y
+        hints.update(row_hints)
+        models.update(row_models)
+        percents.update(row_percents)
+    # An indented row directly after the input can be a wrapped draft.
+    if start < len(rows) and rows[start - 1] and rows[start].startswith(" " * input_x):
+        return len(rows), set(), {}
+    result = {}
+    if len(models) == 1:
+        result["model"] = next(iter(models))
+    if len(percents) == 1:
+        result["context_left"] = next(iter(percents))
+    return start, hints, result
+
+
+def _prompt(rows, cursor_y):
+    for y in range(cursor_y, -1, -1):
+        row = rows[y]
+        if (match := _PROMPT.fullmatch(row)) and not _CHOICE.match(row):
+            return y, len(match[1]) + 2, match[2], match[3]
+        if row and not row.startswith("  "):
+            break
+    return None
+
+
+def observe(text, cursor_y, cursor_x, in_mode):
+    """Classify one capture using zero-based cursor coordinates. None means no pane."""
+    if text is None:
+        return {"state": "gone"}
+    if in_mode or min(cursor_y, cursor_x) < 0:
+        return {"state": "unreadable"}
+    rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
+    if _CONFIRM.fullmatch(rows[-1].strip()):
+        choices = [m for row in rows[-8:-1] if (m := _CHOICE.match(row))]
+        if len(choices) >= 2 and any(m[1] for m in choices):
+            return {"state": "waiting"}
+        return {"state": "unreadable"}
+    if cursor_y >= len(rows) or (prompt := _prompt(rows, cursor_y)) is None:
+        return {"state": "unreadable"}
+    y, input_x, marker, input_text = prompt
+    if cursor_x < input_x:
+        return {"state": "unreadable"}
+
+    footer, hints, result = _footer(rows, input_x)
+    if cursor_y >= footer:
+        return {"state": "unreadable"}
+    draft = rows[y + 1:footer]
+    if footer < len(rows) and draft and not draft[-1]:
+        draft.pop()
+    if any(row and not row.startswith(" " * input_x) for row in draft):
+        return {"state": "unreadable"}
+    status = next((row for row in reversed(rows[max(0, y - 3):y]) if row), "")
+    if hints & _BUSY_HINTS or _RUNNING.fullmatch(status.strip()):
+        result["state"] = "busy"
+    elif marker == "!" or draft or cursor_x > input_x or (input_text and _SHORTCUTS not in hints):
+        result["state"] = "waiting"
+    elif result or _SHORTCUTS in hints:
+        result["state"] = "idle"
+    else:
+        result["state"] = "unreadable"
+    return result
