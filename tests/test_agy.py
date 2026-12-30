@@ -5,11 +5,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from agents.agy import agy_state, observe
+from agents.agy_delivery import Capture
 
 
 RULE = "─" * 100
 AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
 AUTO_FOOTER = "? for shortcuts    auto · Example Model · high"
+ACTIVE = "esc to cancel" + "auto · Example Model · high".rjust(len(RULE) - len("esc to cancel"))
 
 
 def screen(prompt="> ", footer="? for shortcuts                  Example Model · medium", before=(), after=(),
@@ -193,6 +195,46 @@ class AgyObservation(unittest.TestCase):
         self.assertEqual(observe(text, y, 2, 0), {"state": "waiting"})
         text, y = screen(prompt="> draft", after=("", "Model: Alternative"))
         self.assertEqual(observe(text, y, 2, 0), {"state": "waiting", "model": "Example Model", "effort": "medium"})
+
+    def test_active_auto_cancel_is_busy_and_cannot_authorize_input(self):
+        before = ("Earlier Model · low", "⠹ Working", "Tip: Sample hint")
+        expected = {"state": "busy", "model": "Example Model", "effort": "high"}
+        for prompt in (">", "> "):
+            text, y = screen(prompt=prompt, footer=ACTIVE, before=before)
+
+            def tmux(cfg, command, *args):
+                return f"{y} 2 0 0 agy" if command == "display-message" else text + "\n  \n"
+
+            self.assertEqual(agy_state(tmux, {}, "%9"), expected)
+            capture = Capture((), y, 2, len(RULE), text)
+            with self.assertRaises(ValueError):
+                capture.idle()
+            self.assertIsNone(capture.input_text(capture))
+
+    def test_active_auto_cancel_requires_a_complete_empty_frame_and_valid_label(self):
+        text, y = screen(footer=ACTIVE)
+        for prompt in ("> draft", ">   ", "> \n  continued", f"> {AUTO_TEXT}"):
+            draft, row = screen(prompt=prompt, footer=ACTIVE)
+            self.assertEqual(observe(draft, row, 2, 0), {"state": "unreadable"})
+        confirm = "Press Enter to confirm or Esc to cancel"
+        for bad, row, x in ((confirm + "\n" + text, y + 1, 2), (text, y, 3), (text, y + 2, 0), (text.replace(RULE, RULE[:-1], 1), y, 2),
+                            (text.replace(ACTIVE, "extra\n" + ACTIVE), y, 2),
+                            (text.replace("  auto", " auto"), y, 2),
+                            (text.replace("auto · ", "       "), y, 2),
+                            (text.replace("high", "oops"), y, 2),
+                            (text.replace("Example Model · high", "Sample Without Level"), y, 2),
+                            (text + "\nLater output", y, 2), (ACTIVE, 0, 2)):
+            with self.subTest(capture=bad, row=row, x=x):
+                self.assertEqual(observe(bad, row, x, 0), {"state": "unreadable"})
+        self.assertEqual(observe(text, y, 2, 1), {"state": "unreadable"})
+        wide = text.replace("Example Model · high", "Sample 模型 · medium")
+        self.assertEqual(observe(wide, y, 2, 0), {"state": "busy", "model": "Sample 模型", "effort": "medium"})
+
+    def test_auto_cancel_permission_still_needs_a_decision(self):
+        menu = permission(footer=ACTIVE)
+        self.assertEqual(observe("\n".join(menu), 4, 0, 0),
+                         {"state": "waiting", "model": "Example Model", "effort": "high"})
+        self.assertEqual(observe("\n".join(menu[1:]), 4, 0, 0), {"state": "unreadable"})
 
     def test_command_permission_retains_the_footer_model_even_at_column_zero(self):
         rows = ["Earlier Model · low", "Older transcript", *permission()]

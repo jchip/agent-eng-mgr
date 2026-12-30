@@ -250,8 +250,16 @@ def observe(text, cursor_y, cursor_x, in_mode, *, styled=None):
     if rows[-1].strip().casefold() == _CONFIRM:
         return {"state": "waiting"}
     if match := _CANCEL_FOOTER.fullmatch(rows[-1].rstrip()):
-        result = _permission_status(rows, cursor_y, match[1])
-        return {"state": "waiting", **result} if result else {"state": "unreadable"}
+        if result := _permission_status(rows, cursor_y, match[1]):
+            return {"state": "waiting", **result}
+        # Auto also shows cancel while working. Only the live, empty composer distinguishes it.
+        if cursor_x == 2 and match[1].startswith(_AUTO_PREFIX) and (frame := _frame(rows, cursor_y, cursor_x)):
+            top, width, draft, footer = frame
+            if (draft in ([">"], ["> "]) and footer == [rows[-1]] and cells(rows[-1]) == width
+                    and (not top or rows[top - 1].strip().casefold() != _CONFIRM)
+                    and (result := _model_status(match[1]))):
+                return {"state": "busy", **result}
+        return {"state": "unreadable"}
     frame = _frame(rows, cursor_y, cursor_x)
     return _framed_status(rows, frame, cursor_x, styled) if frame else {"state": "unreadable"}
 
