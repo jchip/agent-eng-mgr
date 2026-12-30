@@ -2,12 +2,13 @@
 
 import threading
 
+from domain.assistants import member
 from store import loop_notices
 from store.state import value
 from . import idle_rotation
 
 
-def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep, run_send, act, /,
+def deliver(data, team, signs, placed, uses_send, prepare_send, keep, run_send, act, /,
             cfg, states, seat, restarted, acts_found, now):
     acts_by_member = {}
     for n in acts_found:
@@ -18,7 +19,7 @@ def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send
             cands.sort(key=lambda n: (n["types"] != "stop", not n["key"].startswith("hold-stop "),
                                       not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR))))
     typed_acts = []
-    send_jobs = collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep,
+    send_jobs = collect_jobs(data, team, signs, placed, uses_send, prepare_send, keep,
                              cfg, states, restarted, acts_by_member, now)
     threads = []
     for job in send_jobs:
@@ -26,7 +27,7 @@ def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send
         t.start()
         threads.append(t)
     try:
-        perform_direct(data, team, signs, placed, is_codex, is_agy, uses_send, keep, act,
+        perform_direct(data, team, signs, placed, uses_send, keep, act,
                        cfg, states, seat, restarted, acts_by_member, typed_acts, now)
     finally:
         for t in threads:
@@ -34,7 +35,7 @@ def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send
     return typed_acts
 
 
-def collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep,
+def collect_jobs(data, team, signs, placed, uses_send, prepare_send, keep,
                  cfg, states, restarted, acts_by_member, now):
     send_jobs, claimed = [], set()
     seen = signs(cfg) if acts_by_member else None
@@ -54,7 +55,7 @@ def collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare
                 current = cur["members"].get(who, {})
                 if current.get("pane") != m.get("pane"):        # it moved since the round began
                     break
-                if (is_codex(m) or is_codex(current) or is_agy(m) or is_agy(current)) and (m != current or cfg["meta"].get("tmux") != cur["meta"].get("tmux")):
+                if (member(m).external or member(current).external) and (m != current or cfg["meta"].get("tmux") != cur["meta"].get("tmux")):
                     break
                 is_out = bool(cur["members"].get(who, {}).get("out"))
                 if who in cur["members"] and (not is_out or n["types"] in ("save", "clear", "end-wait", "restart")):
@@ -70,11 +71,11 @@ def collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare
     return send_jobs
 
 
-def perform_direct(data, team, signs, placed, is_codex, is_agy, uses_send, keep, act,
+def perform_direct(data, team, signs, placed, uses_send, keep, act,
                    cfg, states, seat, restarted, acts_by_member, typed_acts, now):
     for who, cands in acts_by_member.items():
         m = cfg["members"].get(who, {})
-        if who in restarted or is_codex(m) or is_agy(m):
+        if who in restarted or member(m).external:
             continue
         for n in cands:
             if uses_send(m, n["types"]):

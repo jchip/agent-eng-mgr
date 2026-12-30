@@ -7,7 +7,7 @@ from functools import partial
 from agents import adapters, claude_probe, claude_transcript, member_probe
 from agents.claude_probe import ProcessInfo, pin, process_started, sessions
 from agents.claude_transcript import _is_compact_user
-from agents.member_probe import asked, external, is_agy, is_codex
+from agents.member_probe import asked, external, is_agy
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
 from domain.idle_cache import DEFAULT_TOKENS
 from domain.member import rank_order
@@ -109,7 +109,7 @@ _observation = adapters.ProbeIO(_tmux, _claude, {"agy": lambda cfg, pane: agy_st
                                                "codex": lambda cfg, pane: codex_state(cfg, pane)})
 read_lead_context = partial(team_observation.read_lead_context, _live_lead_panes, _observation)
 visible_lead_context = partial(team_observation.visible_lead_context, _live_lead_panes)
-look = partial(member_probe.look, _observation, lambda: _source.team(), lambda command: asked(command))
+look = pane_look = partial(member_probe.look, _observation, lambda: _source.team(), lambda command: asked(command))
 _sessions = lambda seat: sessions(seat)
 tops = partial(claude_probe.tops, _sessions)
 needs_pane = partial(member_placement.needs_pane, COMMANDS)
@@ -144,8 +144,8 @@ def of_bottleneck(db, cfg, states, now, tell):
 
 def never_type(db, who, state, allow_shell=False, what=None, answer=False, stop_key=None):
     return eligibility.never_type(db, who, state, allow_shell, what, answer, stop_key, _source.team, _source.pending_stop)
-def can_type_ctx(m): return eligibility.can_type_ctx(m, is_codex, is_agy)
-def uses_send(m, what): return eligibility.uses_send(m, what, is_codex, is_agy)
+def can_type_ctx(m): return eligibility.can_type_ctx(m)
+def uses_send(m, what): return eligibility.uses_send(m, what)
 def agy_ready(who, cfg, member, idle=True):
     return eligibility.agy_ready(who, cfg, member, idle, _source.data, _source.team, window.server, window.tmux, placed, look)
 def _blocked_except_time(db, cfg, t): return eligibility._blocked_except_time(db, cfg, t, _source.no_machine)
@@ -208,7 +208,7 @@ _data, _team, _folder = lambda: _source.data(), lambda: _source.team(), lambda: 
 last_rounds, log = partial(round_support.last_rounds, _folder), partial(round_support.log, _folder)
 line_of = partial(round_support.line_of, _team, uses_send, lambda what, who: describe_line(what, who))
 keep = partial(round_support.keep, lambda at, text: log(at, text), lambda n: line_of(n))
-remember_tmux = partial(round_support.remember_tmux, lambda cfg: window.server(cfg), numbered, is_agy)
+remember_tmux = partial(round_support.remember_tmux, lambda cfg: window.server(cfg), numbered)
 timed_notice = partial(round_support.timed_notice, _team, lambda db, ns, now: keep(db, ns, now), TIMED_WAKE)
 machine_blocked = partial(round_support.machine_blocked, lambda *args: _source.no_machine(*args))
 _runner = lambda: JobRunner(_folder(), timed_notice, machine_blocked)
@@ -223,12 +223,12 @@ def log_round(db, cfg, states, acts_found, d, out, now):
 def one_round():
     return team_round.one_round(
         _team, _data, _folder, read_lead_context, scan_tracked,
-        partial(team_round.observe, window.server, numbered, is_agy, is_codex, placed, window.seats, look),
+        partial(team_round.observe, window.server, numbered, placed, window.seats, look),
         partial(team_round.read_timers, read_timer), partial(team_round.check_projects, due_checks, check_input, run_checks),
         partial(team_round.apply_observations, _team, DEAD, model_config, retain_models, _end_wait_at, SETTLE,
                 record_timers, observe_clear_contexts, apply_untils),
         apply_checks, lambda *args: team_round.decide(_team, log, numbered, needs_pane, judge, of_jams, collect_batch, checkin, keep, *args),
-        lambda *args: round_delivery.deliver(_data, _team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep, run_send, act, *args),
+        lambda *args: round_delivery.deliver(_data, _team, signs, placed, uses_send, prepare_send, keep, run_send, act, *args),
         lambda cfg, seat, now: lead_wake.LeadWake().step(cfg, seat, now), log_round)
 
 
@@ -239,13 +239,13 @@ def _delivery():
 
 
 def prepare_send(db, cfg, s, key):
-    return send.prepare_send(db, cfg, s, key, _delivery(), uses_send, is_codex, is_agy, external_clear_blocked)
+    return send.prepare_send(db, cfg, s, key, _delivery(), uses_send, external_clear_blocked)
 
 def invoke_send(cmd, text, timeout=None, retry_busy=False):
     return send.invoke_send(cmd, text, SEND_TIMEOUT if timeout is None else timeout, retry_busy, _run_cmd)
 
 def run_send(job, now, typed_acts=None):
-    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, codex_state, agy_ready, look, invoke_send, keep)
+    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, agy_ready, look, pane_look, invoke_send, keep)
 
 def act(db, cfg, seat, s, key):
     guard = pane.Pane(window.server, window.seats, look, external, window.type_line, WORTH, CACHE_ENDS)
@@ -279,7 +279,7 @@ def run(rounds=None, every=EVERY, *, lock=None, progress=None):
 
 engine_child = partial(loop_runtime.engine_child, _data, lambda db, ns, now: keep(db, ns, now), lambda **kw: run(**kw))
 mode = partial(loop_session.mode, _data, _team, _folder, lambda: _source.program(), lambda cfg: placed(cfg),
-               lambda cfg: window.seats(cfg), lambda m, seat: look(m, seat), external, lambda cfg: window.server(cfg), numbered, is_agy)
+               lambda cfg: window.seats(cfg), lambda m, seat: look(m, seat), external, lambda cfg: window.server(cfg), numbered)
 wait = partial(loop_session.wait, _data, _team, ME, DEAD, LATER, lambda db, ns, now: keep(db, ns, now),
                lambda db, cfg, now: of_reports(db, cfg, now))
 told = partial(loop_session.told, _data, ME)

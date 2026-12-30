@@ -1,6 +1,7 @@
 """Prepare guarded command jobs, invoke unlocked, then persist the outcome."""
 import time
 
+from domain.assistants import member as assistant
 from domain.idle_cache import request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action
@@ -11,7 +12,7 @@ from . import idle_rotation, side_wait
 from .delivery import previous
 
 
-def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_clear_blocked):
+def prepare_send(db, cfg, s, key, flow, uses_send, external_clear_blocked):
     """Checks all guards for a send command under the DB lock. Returns (job_dict or None, notices)."""
     n, now = dict(loop_notices.by_key(db, key)), time.time()
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
@@ -40,10 +41,10 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
         return None, []
     if not uses_send(m, what):
         return trouble("eng types only to Claude Code")
-    if is_codex(m) and (who not in cfg.get("env", ()) or not m.get("pane") or s["state"] != "idle"):
-        return None, []
-    if is_agy(m) and (who not in (*cfg.get("env", ()), *cfg.get("numbered", ())) or not m.get("pane")
-                      or not value(db, "tmux") or s["state"] != "idle"):
+    policy = assistant(m)
+    if policy.external and (who not in (*cfg.get("env", ()), *(cfg.get("numbered", ()) if policy.numbered else ()))
+                            or not m.get("pane") or s["state"] != "idle"
+                            or (policy.numbered and not value(db, "tmux"))):
         return None, []
     before = None if waiting_side or key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR, Action.RESTART)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
@@ -58,10 +59,10 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
         return None, []
     if waiting_side and not side_wait.matches(db, cfg, s, n, now, flow.pick):
         return None, []
-    return _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, external_clear_blocked)
+    return _job(db, cfg, s, n, flow, now, stop_key, allow_shell, external_clear_blocked)
 
 
-def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, external_clear_blocked):
+def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, external_clear_blocked):
     who, what, key = n["member"], n["types"], n["key"]
     m = cfg["members"][who]
     defer_timer = flow.clear.timer(s, now)
@@ -97,10 +98,8 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, exte
         job["cache_deadline"] = end
     if what == Action.CLEAR:
         job["clear_used"] = flow.clear.measured(s)
-    if is_codex(m):
-        job["codex"] = (cfg["meta"].get("tmux"), m)
-    if is_agy(m):
-        job["agy"] = (cfg, m)
+    if assistant(m).external:
+        job["external"] = (cfg, m)
     if waiting_side:
         job["side_wait_state"] = (s.get("since"), s.get("session"))
         job["side_wait_target"] = (cfg["meta"].get("tmux"), m)
@@ -136,23 +135,26 @@ def invoke_send(cmd, text, bound, retry_busy, run_cmd):
     return False, msg or f"send exited {rc}"
 
 
-def _ready(job, flow, data, placed, codex_state, agy_ready, look):
+def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
     who, key = job["who"], job["key"]
     waiting_side = key.startswith(side_wait.PREFIX)
-    if waiting_side or "codex" in job or "managed" in job:
+    if waiting_side or "external" in job or "managed" in job:
         configured = flow.team()
         cfg = placed(configured)
-    if "codex" in job:
-        server, member = job["codex"]
-        if cfg["meta"].get("tmux") != server or cfg["members"].get(who) != member:
+    if "external" in job:
+        original, member = job["external"]
+        policy = assistant(member)
+        if cfg["meta"].get("tmux") != original["meta"].get("tmux") or cfg["members"].get(who) != member:
             return False
-        if codex_state(cfg, member["pane"])["state"] != "idle":
-            return False
-    if "agy" in job:
-        with data() as db:
-            live = value(db, "mode") == "live"
-        if not live or not agy_ready(job["who"], *job["agy"]):
-            return False
+        if policy.numbered:
+            with data() as db:
+                live = value(db, "mode") == "live"
+            if not live or not pinned_ready(who, original, member):
+                return False
+        else:
+            state = pane_look({"agent": policy.name, "pane": member["pane"]}, None)
+            if not state or state["state"] != "idle":
+                return False
     timed = key.startswith(flow.timed_wake)
     if "managed" in job:
         return _claim_managed(job, flow, data, cfg, configured, look, timed)
@@ -241,9 +243,9 @@ def _claim_side_wait(db, job, flow, configured):
     return side_wait.claim(db, n, time.time())
 
 
-def run_send(job, now, typed_acts, flow, data, placed, codex_state, agy_ready, look, invoke_send, keep):
+def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_look, invoke_send, keep):
     """Claim wakes before sending. Only a guarded busy result releases a claim."""
-    if not _ready(job, flow, data, placed, codex_state, agy_ready, look):
+    if not _ready(job, flow, data, placed, pinned_ready, look, pane_look):
         return
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return

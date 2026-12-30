@@ -3,6 +3,7 @@
 import time
 from dataclasses import dataclass
 
+from domain.assistants import member as assistant
 from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
@@ -45,17 +46,17 @@ def one_round(team, data, folder, read_lead_context, scan_tracked, observe, read
         log_round(db, cfg, states, typed, decision, out, now)
 
 
-def observe(server, numbered, is_agy, is_codex, placed, seats, look, /, cfg, lead_server):
-    srv = server(cfg) if any(numbered(m) or is_agy(m) for m in cfg["members"].values()) else None
+def observe(server, numbered, placed, seats, look, /, cfg, lead_server):
+    srv = server(cfg) if any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in cfg["members"].values()) else None
     cfg = placed(cfg)
     seat = seats(cfg)
     lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
     for who, member in cfg["members"].items():
-        if is_agy(member) and (not lead_server or srv != lead_server):
+        if assistant(member).external and assistant(member).numbered and (not lead_server or srv != lead_server):
             lost[who] = dict(state="gone", since=None, used=0, why="tmux server is not pinned")
     states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
     for who, s in states.items():
-        if is_codex(cfg["members"][who]) or is_agy(cfg["members"][who]):
+        if assistant(cfg["members"][who]).external:
             s["agent"] = cfg["members"][who]["agent"]
     return Observation(cfg, seat, states, srv)
 

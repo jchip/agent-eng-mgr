@@ -193,7 +193,7 @@ give, command, describe, next_task = _handoff.give, _handoff.command, _handoff.d
 _work_reports = WorkReports(
     team=lambda: team(), data=lambda: data(), clock=lambda s: clock(s), hm=lambda at: hm(at),
     held=lambda *a: held(*a), record_rest=lambda *a: record_rest(*a), pick=lambda *a: pick(*a),
-    continues_work=lambda *a, **k: continues_work(*a, **k), is_codex=lambda m: loop.is_codex(m), is_agy=lambda m: loop.is_agy(m),
+    continues_work=lambda *a, **k: continues_work(*a, **k),
     never_type=lambda *a: loop.never_type(*a), worth=lambda: loop.WORTH, file_path=lambda f: report_file(f),
     store_report=lambda *a: store(*a), drop_until=lambda *a, **k: drop_until(*a, **k), settle_report=lambda *a: settle(*a),
     context_limit=lambda *a: over_limit(*a), give=lambda *a: give(*a), messages=lambda *a: messages(*a))

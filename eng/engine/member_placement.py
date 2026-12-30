@@ -2,7 +2,8 @@
 
 import json
 
-from agents.member_probe import external, is_agy, is_codex
+from agents.member_probe import external
+from domain.assistants import member
 from store.state import value
 
 
@@ -12,7 +13,7 @@ def needs_pane(commands, /, m):
 
 def numbered(needs_pane, /, m):
     """A pane number in team.json that eng would type by."""
-    return bool(m.get("pane") and not is_codex(m) and (is_agy(m) or not m.get("state") or needs_pane(m)))
+    return bool(m.get("pane") and member(m).numbered and (member(m).external or not m.get("state") or needs_pane(m)))
 
 
 def signs(seats, tops, carriers, /, cfg):
@@ -65,15 +66,15 @@ def place_members(cfg, db, seen, pin, needs_pane, commands):
         if len(at) > 1 or (at and [i for i, panes in claims.items() if i != who and at[0] in panes]):
             cfg["lost"][who] = f"more than one claim: {sign} is in {', '.join(at)}" if len(at) > 1 else \
                 f"pane {at[0]} carries the signs of two members"
-        elif at and (is_codex(m) or is_agy(m)) and (carried[at[0]] != {who} or at[0] in cfg["meta"].get("lead_panes", {}).values()):
+        elif at and member(m).external and (carried[at[0]] != {who} or at[0] in cfg["meta"].get("lead_panes", {}).values()):
             cfg["lost"][who] = f"pane {at[0]} has conflicting identities"
         elif at:
             m["pane"] = at[0]
-        elif number and not taken and who not in had and not is_codex(m) and not (is_agy(m) and
+        elif number and not taken and who not in had and member(m).numbered and not (member(m).external and
                 (number in carried or number in here or number in cfg["meta"].get("lead_panes", {}).values())):
             m["pane"] = number
             cfg["numbered"].append(who)
-        elif is_codex(m) or is_agy(m) or who not in others or needs_pane(m):
+        elif member(m).external or who not in others or needs_pane(m):
             cfg["lost"][who] = f"no pane has {sign}" + (f", and {number} is {members[taken[0]]['name']}'s" if taken else "")
         for k in commands:
             if k in m and "pane" in m:

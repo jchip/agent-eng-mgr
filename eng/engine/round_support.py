@@ -1,5 +1,7 @@
 """Round logs, notices and observed wait and timer state."""
 
+from domain.assistants import member as assistant
+
 import os
 import subprocess
 import time
@@ -104,11 +106,11 @@ def keep(log, line_of, /, db, notices, now):
             log(now, line_of(n))
 
 
-def remember_tmux(server, numbered, is_agy, /, db, cfg):
+def remember_tmux(server, numbered, /, db, cfg):
     """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
     discard(db, "had_env")  # the lead looked at the numbers: they count again
     value(db, "lead_context", {})
-    srv = server(cfg) if cfg["meta"].get("lead_panes") or any(numbered(m) or is_agy(m) for m in cfg["members"].values()) else None
+    srv = server(cfg) if cfg["meta"].get("lead_panes") or any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in cfg["members"].values()) else None
     if srv:
         value(db, "tmux", srv)
     else:

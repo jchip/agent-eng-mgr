@@ -1,5 +1,7 @@
 """Member handoffs, loop mode and lead notice polling."""
 
+from domain.assistants import member as assistant
+
 import os
 import re
 import time
@@ -36,7 +38,7 @@ def save(data, team, folder, command, checked, session_of, later, /, who, file):
     return "saved. End your turn now. If anybody asks you something before the clear, save again"
 
 
-def mode(data, team, folder, program, placed, seats, look, external, server, numbered, is_agy, /, who, new):
+def mode(data, team, folder, program, placed, seats, look, external, server, numbered, /, who, new):
     cfg, more = team(), ""
     lead_only(cfg, who, "switch the loop")
     if new == "live":
@@ -56,9 +58,9 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
         lead_cache.require_unfenced(db)
         if new == "live":
             lead_panes = cfg["meta"].get("lead_panes")
-            srv = server(cfg) if lead_panes or any(numbered(m) or is_agy(m) for m in team()["members"].values()) else None
+            srv = server(cfg) if lead_panes or any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in team()["members"].values()) else None
             want = value(db, "tmux")
-            if want and srv and srv != want and (cfg["numbered"] or lead_panes or any(map(is_agy, cfg["members"].values()))):
+            if want and srv and srv != want and (cfg["numbered"] or lead_panes or any(assistant(m).external and assistant(m).numbered for m in cfg["members"].values())):
                 raise No("tmux restarted since the panes were set. Check them and run eng config or eng team apply")
             if not want and srv:
                 value(db, "tmux", srv)

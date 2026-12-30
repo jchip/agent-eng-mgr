@@ -4,18 +4,15 @@ import subprocess
 from functools import partial
 
 from agents.adapters import adapter
-
-
-def is_codex(m):
-    return m.get("agent") == "codex"
+from domain.assistants import member
 
 
 def is_agy(m):
-    return m.get("agent") == "agy"
+    return member(m).name == "agy"
 
 
 def external(m):
-    return is_codex(m) or is_agy(m) or bool(m.get("state"))
+    return member(m).external or bool(m.get("state"))
 
 
 def _pane_state(name, tmux, /, cfg, pane):

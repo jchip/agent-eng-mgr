@@ -1,4 +1,6 @@
 """Member reports and task state transitions."""
+
+from domain.assistants import member as assistant
 from collections.abc import Callable
 from dataclasses import dataclass
 import os
@@ -53,8 +55,6 @@ class WorkReports:
     record_rest: Callable
     pick: Callable
     continues_work: Callable
-    is_codex: Callable
-    is_agy: Callable
     never_type: Callable
     worth: Callable
     file_path: Callable
@@ -122,7 +122,7 @@ class WorkReports:
         if pause := rotation_hold(db, cfg, who):
             return pause
         state = (value(db, "states") or {}).get(who, {})
-        if self.is_codex(m) or self.is_agy(m):
+        if assistant(m).external:
             return None
         limit = m.get("context")
         used = state.get("used", 0)

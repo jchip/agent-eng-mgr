@@ -1,6 +1,7 @@
 """Guards for member commands and timed reservations."""
 import subprocess
 
+from domain.assistants import member as assistant
 from domain.errors import No
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_tasks
@@ -39,16 +40,16 @@ def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pendin
     return None
 
 
-def can_type_ctx(m, is_codex, is_agy):
+def can_type_ctx(m):
     """True when eng can send /clear and save to this member (Claude Code, or external member with answer_send)."""
-    if m.get("manage_context") and (is_codex(m) or is_agy(m) or m.get("state") or m.get("send")):
+    if m.get("manage_context") and (assistant(m).external or m.get("state") or m.get("send")):
         return bool(m.get("send") and m.get("answer_send"))
-    return not (is_codex(m) or is_agy(m)) and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
+    return not assistant(m).external and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
 
 
-def uses_send(m, what, is_codex, is_agy):
+def uses_send(m, what):
     """True when eng delivers this action through the member's send/answer_send/restart command rather than act()."""
-    if (is_codex(m) or is_agy(m)) and what not in (Action.NEXT.value, Action.STOP.value) and not m.get("manage_context"):
+    if assistant(m).external and what not in (Action.NEXT.value, Action.STOP.value) and not m.get("manage_context"):
         return False
     if what == Action.RESTART.value:
         return bool(m.get("restart"))
@@ -70,7 +71,7 @@ def agy_ready(who, cfg, member, idle, data, team, server, tmux, placed, look):
             return look(member, None)["state"] == "idle"
         where = tmux(cfg, "display-message", "-p", "-t", member["pane"],
                             "#{pane_in_mode} #{pane_dead} #{pane_current_command}")
-        return bool(where and where.split() == ["0", "0", "agy"])
+        return bool(where and where.split() == ["0", "0", assistant(member).foreground])
     except (No, DatabaseError, OSError, subprocess.SubprocessError):
         return False
 
