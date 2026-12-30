@@ -59,6 +59,27 @@ Without `meta.shell_gate`, jobs and command monitors are disabled. Message sched
 
 Changing a script file after scheduling runs the current version through the wrapper and records a change indicator. The digest is informational. Inline scripts are stored with the request and visible in dashboard details. Existing project checks keep their separate configuration.
 
+### Ticket monitor example
+
+Copy [`examples/ticket_poll.py`](../examples/ticket_poll.py) to a local directory such as `/path/to/poller`. Keep the directory, wrapper, configuration, log, Python interpreter, and ticket CLI trusted and protected from untrusted writes. The wrapper accepts exactly `poll-tickets` from its own directory with Python `-I`. It prints a reason and exits 126 on refusal.
+
+Put `ticket_config.json` beside the wrapper and fill in the absolute CLI path, project ID, and ticket prefix.
+
+```json
+{"cli": "/path/to/ticket-cli", "project": "sample", "prefix": "EX"}
+```
+
+The wrapper calls `CLI call tasks tm --cmd=list --type=issue --proj=sample --limit=1000`. The CLI must return a JSON `issues` list with `id` and `project_id` on each issue. Seed `tickets.log` beside the wrapper with one newline-terminated line such as `Baseline EX-1 EX-2`, or `Baseline` if there are no known IDs. Each successful poll appends a `New tickets` line only when it finds IDs absent from the log.
+
+Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `eng config`. From the team's context, first register the log monitor so it starts at the end of the baseline, then register the poller with time for its ten-second CLI timeout.
+
+```sh
+eng monitor add --name ticket-notices --every 10s --cwd /path/to/poller --log tickets.log --match 'New tickets'
+eng monitor add --name ticket-poll --every 15s --cwd /path/to/poller --timeout 12s --wake fail -- poll-tickets
+```
+
+Use `eng monitor list` to find both IDs. Use `eng monitor pause ID` to suspend each monitor and `eng monitor resume ID` to resume it. To remove the setup, cancel both with `eng monitor cancel ID` and remove `meta.shell_gate` from the local settings. Apply that change with `eng config` before switching to an older version that lacks the field.
+
 ## Which pane is whose
 `eng` looks it up each round. It never keeps the number.
 - **Codex** requires exactly one pane carrying `ENG_MEMBER=<id>` on the team's tmux server. A configured `pane` number cannot substitute for that identity. Missing or conflicting identities prevent delivery.
