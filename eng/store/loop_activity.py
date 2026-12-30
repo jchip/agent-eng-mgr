@@ -1,6 +1,8 @@
 """Report, task history, and inbox lookups used by the loop."""
-from .db import col
+from .db import col, note
 from .state import value
+
+_REOPEN = "reopened after notice "
 
 
 def previous_rejections(db, report, related):
@@ -124,6 +126,18 @@ def latest_answer(db, task):
 def latest_return(db, task):
     return db.execute("SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
                       (task,)).fetchone()[0]
+
+
+def record_reopen(db, who, task):
+    """Fence the old run at the last notice already created for this task."""
+    cutoff = db.execute("SELECT coalesce(max(id), 0) FROM notice WHERE task = ?", (task,)).fetchone()[0]
+    note(db, who, task, f"{_REOPEN}{cutoff}")
+
+
+def reopened_after(db, task):
+    row = db.execute("SELECT substr(act, ?) FROM log WHERE task = ? AND act LIKE ? ORDER BY id DESC LIMIT 1",
+                     (len(_REOPEN) + 1, task, _REOPEN + "%")).fetchone()
+    return int(row[0]) if row else 0
 
 
 def recent_lead_edit(db, leads, since):

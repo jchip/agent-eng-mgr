@@ -10,6 +10,7 @@ from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import value
 from . import model_roles, session_activity
+from .delivery import update_handout_key
 from .logs import scan_tracked
 from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
@@ -267,6 +268,8 @@ class Planner:
         restarted = self.panes.restarted(db, seen)
         found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
         actions = rules.batch(db, found + self.panes.notices(seen, restarted) + model_roles.unknown_notices(cfg), now)
+        for n in actions:
+            update_handout_key(db, n)
         checkin, decision = rules.checkin(db, cfg, states, now)
         self.keep(db, actions + ([checkin] if checkin else []), now)
         value(db, "beat", now)

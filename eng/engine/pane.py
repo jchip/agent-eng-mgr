@@ -11,7 +11,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, side_wait
-from .delivery import previous
+from .delivery import previous, reopen_boundary
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ def act(db, cfg, s, key, flow, pane):
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
     timed = key.startswith(flow.timed_wake)
     managed = m.get("manage_context")
-    if not idle_rotation.permits(db, cfg, who, s, now, what, key):
+    if n["id"] <= reopen_boundary(db, n) or not idle_rotation.permits(db, cfg, who, s, now, what, key):
         return []
     if managed and key.startswith(side_wait.PREFIX):
         return []

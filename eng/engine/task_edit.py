@@ -11,6 +11,7 @@ from domain.task import Task
 from domain.team import called, lead_only, names_in
 from store import assignment, tasks as task_store
 from store.db import get, insert, note, put
+from store.loop_activity import record_reopen
 from store.machines import MachineRepo
 from store.reports import message
 from store.state import value
@@ -168,6 +169,8 @@ def new_state(team, held, /, db, who, t, opts):
         machines = held(db, no)
     Task.from_record(t).check_edit(state, called(team(), t["member"]), waits, machines)
     assignment.mark_return(db, no, None)
+    if state == "READY" and t["state"] in ("RED", "DONE", "DROPPED"):
+        record_reopen(db, who, no)
     stops = value(db, "hold_stops") or {}
     if t["state"] == "RUNNING" and opts.get("hold"):
         stops[str(no)] = dict(member=t["member"], key=f"hold-stop {no} {time.time_ns()}")

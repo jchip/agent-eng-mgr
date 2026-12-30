@@ -20,7 +20,17 @@ def previous(db, n, *clears):
     u = (value(db, "untils") or {}).get(str(n["task"])) if n["task"] else None
     until_at = u["ended_at"] if (n["key"].startswith("until ") and u and u.get("ended_at")) else 0
     return loop_notices.last_task_delivery(db, who, what, n["task"], max(cleared, answered, returned, until_at),
-                                            skip_next=n["key"].startswith("remind "))
+                                            skip_next=n["key"].startswith("remind "),
+                                            after_notice=reopen_boundary(db, n))
+
+
+def reopen_boundary(db, n):
+    return loop_activity.reopened_after(db, n["task"]) if n["types"] == Action.NEXT and n["task"] else 0
+
+
+def update_handout_key(db, n):
+    if n["key"].startswith(("next ", "side ")) and (cutoff := reopen_boundary(db, n)):
+        n["key"] += f" reopened {cutoff}"
 
 
 @dataclass(frozen=True)

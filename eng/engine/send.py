@@ -9,7 +9,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, side_wait
-from .delivery import previous
+from .delivery import previous, reopen_boundary
 from .eligibility import uses_send
 from .member_context import external_clear_blocked
 
@@ -20,7 +20,7 @@ def prepare_send(db, cfg, s, key, flow):
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
-    if not idle_rotation.permits(db, cfg, who, s, now, what, key):
+    if n["id"] <= reopen_boundary(db, n) or not idle_rotation.permits(db, cfg, who, s, now, what, key):
         return None, []
     if waiting_side and (m.get("manage_context") or side_wait.claimed(db, key)):
         return None, []
@@ -296,13 +296,17 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     """Claim wakes before sending. Only a guarded busy result releases a claim."""
     if not _ready(job, flow, data, placed, pinned_ready, look, pane_look):
         return
+    n = dict(job["notice"])
+    if n["types"] == Action.NEXT and n["task"]:
+        with data() as db:
+            if n["id"] <= reopen_boundary(db, n):
+                return
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
     who, key = job["who"], job["key"]
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
     ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side)
-    n = dict(job["notice"])
     with data() as db:
         if ok is None and waiting_side:
             side_wait.release(db, key)

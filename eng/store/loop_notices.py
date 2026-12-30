@@ -39,10 +39,10 @@ def latest_typed_since(db, who, kind, after):
                       (who, kind, after)).fetchone()[0]
 
 
-def last_task_delivery(db, who, kind, task, after, *, skip_next):
+def last_task_delivery(db, who, kind, task, after, *, skip_next, after_notice=0):
     key_filter = "AND key NOT LIKE 'next %'" if skip_next else ""
-    return db.execute(f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ?",
-                      (who, kind, task, after)).fetchone()[0]
+    return db.execute(f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ? AND id > ?",
+                      (who, kind, task, after, after_notice)).fetchone()[0]
 
 
 def delivery_counts(db, since):
