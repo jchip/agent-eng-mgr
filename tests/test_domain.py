@@ -8,9 +8,66 @@ from domain.errors import No
 from domain.member import Member
 from domain.notice import notice
 from domain.queue import TaskQueue
+from domain.session import Freshness, Reading, SessionEvidence
 from domain.task import Task, Report
 from domain.timed import Trigger
 from domain.values import ActionKind, FixedLine, TaskState
+
+
+class SessionPolicy(unittest.TestCase):
+    def test_complete_fixed_lines(self):
+        line = "Run: python3 /tools/eng.py next --dir /work --from one"
+        for exact in (line, "/rename one", "/clear", "/compact"):
+            self.assertTrue(FixedLine.is_fixed(exact))
+            for near in (" " + exact, exact + "\n", exact + " more"):
+                self.assertFalse(FixedLine.is_fixed(near))
+        for action in ("restart", "clear", "other"):
+            self.assertFalse(FixedLine.is_fixed(line.replace("next", action)))
+
+    def test_evidence_has_three_outcomes(self):
+        original = SessionEvidence()
+        for prompt, expected in ((None, Freshness.UNKNOWN), (False, Freshness.FRESH), (True, Freshness.USED)):
+            item, status, ids = original.observe(Reading(20, "a", prompt=prompt))
+            self.assertIs(status, expected)
+            self.assertEqual(item.seen, 20)
+            self.assertEqual(ids, ("a",) if prompt else ())
+        self.assertEqual(original, SessionEvidence())
+
+    def test_report_in_previous_session_survives_switch_and_resume(self):
+        first = SessionEvidence(session="one", start=10, floor=10, seen=20)
+        next_item, status, ids = first.observe(Reading(40, "two", started=30, prompt=False), latest=25)
+        self.assertIs(status, Freshness.FRESH)
+        self.assertEqual(ids, ("one",))
+        _, status, _ = next_item.observe(Reading(50, "one", prompt=False), worked=ids)
+        self.assertIs(status, Freshness.USED)
+        _, status, ids = first.observe(Reading(40, "two", started=30, prompt=False), latest=35)
+        self.assertIs(status, Freshness.USED)
+        self.assertEqual(ids, ("two",))
+
+    def test_switch_in_the_same_clock_tick_as_work_keeps_both_sessions_used(self):
+        first = SessionEvidence(session="one", start=10, floor=10, seen=20)
+        _, status, ids = first.observe(Reading(30, "two", prompt=False), latest=30)
+        self.assertIs(status, Freshness.USED)
+        self.assertEqual(ids, ("one", "two"))
+
+    def test_observed_and_verified_resets_differ_without_a_session_id(self):
+        item = SessionEvidence(start=10, floor=10, seen=20, prompted=True)
+        self.assertIs(item.observe(Reading(40, prompt=False), sent=30)[1], Freshness.USED)
+        self.assertIs(item.observe(Reading(40, prompt=False), reset=30)[1], Freshness.FRESH)
+
+    def test_work_in_a_gap_and_missing_identity(self):
+        first = SessionEvidence(session="one", start=10, floor=10, seen=20)
+        item, status, ids = first.observe(Reading(40, "two", prompt=False), latest=25)
+        self.assertIs(status, Freshness.UNKNOWN)
+        self.assertEqual(ids, ("one",))
+        self.assertIs(item.observe(Reading(45, "two", started=30, prompt=False), latest=25)[1], Freshness.FRESH)
+        self.assertIs(first.observe(Reading(35, prompt=False))[1], Freshness.UNKNOWN)
+
+    def test_resume_history_is_bounded(self):
+        old = tuple(str(i) for i in range(64))
+        _, status, ids = SessionEvidence().observe(Reading(40, "new", prompt=True), worked=old)
+        self.assertIs(status, Freshness.USED)
+        self.assertEqual(ids, old[1:] + ("new",))
 
 
 class Domain(unittest.TestCase):

@@ -8,11 +8,10 @@ from datetime import datetime
 from hashlib import sha256
 from typing import NamedTuple, Optional
 
-from domain.values import ActionKind, FixedLine
+from domain.values import FixedLine
 
 SCAN = 32 << 20                 # bytes of new transcript read for prompts in one look
 SCANS = 64                      # transcripts remembered
-_RUN = re.compile(r"Run: python3 (/\S+/eng\.py) ([a-z-]+) --dir (\S+) --from (\S+)")
 _COMMAND = re.compile(r"<command-name>/([\w:-]+)</command-name>\s*<command-message>/?\1</command-message>"
                       r"(?:\s*<command-args>(.*?)</command-args>)?\s*", re.S)
 _NOISE = re.compile(r"<(system-reminder|task-notification|local-command-(?:stdout|stderr|caveat)|bash-(?:stdout|stderr))>.*?</\1>", re.S)
@@ -130,25 +129,24 @@ class Scan(NamedTuple):
 _scans = {}
 
 
-def is_fixed(text):
-    """True only for a complete line that eng itself can type."""
-    try:
-        if match := _RUN.fullmatch(text):
-            program, action, folder, who = match.groups()
-            return FixedLine(action, who, program=program, folder=folder) == text
-        if text.startswith("/rename "):
-            return FixedLine(ActionKind.RENAME, "member", name=text[8:]) == text
-    except ValueError:
+# Exact header, blank separator and footer observed on the local messaging socket.
+# Pin the envelope without embedding another program's instructions in this repository.
+_PEER_WRAPPER = "9dba49287ae581971bda1bda13448b59074ac199ece8d5ce6fa17d70c5541458"
+
+
+def _peer_fixed(text):
+    rows = text.split("\n")
+    if len(rows) != 4 or rows[2] or not rows[1].startswith("Run: ") or not FixedLine.is_fixed(rows[1]):
         return False
-    return text in ("/clear", "/compact")
+    return sha256((rows[0] + "\n\n" + rows[3]).encode("utf-8", "surrogatepass")).hexdigest() == _PEER_WRAPPER
 
 
 def _text_prompt(text, human):
     if match := _COMMAND.fullmatch(text):
-        return not is_fixed(" ".join(filter(None, ("/" + match[1], match[2]))))
+        return not FixedLine.is_fixed(" ".join(filter(None, ("/" + match[1], match[2]))))
     if not human and (text in _INTERRUPTED or not _NOISE.sub("", text).strip()):
         return False
-    return not is_fixed(text)
+    return not FixedLine.is_fixed(text)
 
 
 def _content_prompt(content, origin):
@@ -156,6 +154,11 @@ def _content_prompt(content, origin):
     kind = origin.get("kind") if isinstance(origin, dict) else None
     if kind == "task-notification":
         return False
+    if kind == "peer":
+        if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and content[0].get("type") == "text":
+            content = content[0].get("text")
+        if isinstance(content, str):
+            return not (_peer_fixed(content) or FixedLine.is_fixed(content))
     if isinstance(content, str):
         return _text_prompt(content, kind == "human")
     if not isinstance(content, list):
@@ -175,13 +178,15 @@ def record_prompt(r, begun):
     kind = r.get("type") if isinstance(r, dict) else None
     if not isinstance(kind, str):
         return None
-    if r.get("isSidechain") or r.get("isMeta"):
+    origin = r.get("origin")
+    peer = kind == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
+    if r.get("isSidechain") or (r.get("isMeta") and not peer):
         return False
     if kind == "user":
         if r.get("isCompactSummary"):
             return False if begun else None
         message = r.get("message")
-        return _content_prompt(message.get("content"), r.get("origin")) if isinstance(message, dict) else None
+        return _content_prompt(message.get("content"), origin) if isinstance(message, dict) else None
     if kind == "attachment":
         item = r.get("attachment")
         if not isinstance(item, dict):

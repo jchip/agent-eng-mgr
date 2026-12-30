@@ -1,6 +1,7 @@
 """Tell a real prompt from eng's own lines in invented Claude transcripts."""
 import json
 import os
+from hashlib import sha256
 from unittest.mock import patch
 
 from test_eng import Case
@@ -79,6 +80,25 @@ class SessionPrompts(Case):
                         self.assertEqual(self.seen()["used"], tokens)
         for name, args in (("/clear", ""), ("/compact", ""), ("/rename", "new-name")):
             self.assertIs(self.prompt(user(command(name, args))), False)
+
+    def test_socket_peer_wrapper_requires_exact_envelope_and_fixed_body(self):
+        run = RUN.format("next")
+        queued = {"type": "queue-operation", "operation": "enqueue", "content": run}
+        peer = {"kind": "peer", "from": "other"}
+        header, footer = "Incoming message:", "End of message."
+        wrapper = sha256((header + "\n\n" + footer).encode()).hexdigest()
+        wrapped = f"{header}\n{run}\n\n{footer}"
+        with patch.object(claude_transcript, "_PEER_WRAPPER", wrapper):
+            self.assertIs(self.prompt(queued, user(wrapped, origin=peer)), False)
+            self.assertIs(self.prompt(queued, user(wrapped, origin=peer, isMeta=True)), False)
+            self.assertIs(self.prompt(queued, user(wrapped.replace(run, "work"), origin=peer, isMeta=True)), True)
+            self.assertIs(self.prompt(user("work", origin=peer, isMeta=True, isSidechain=True)), False)
+            self.assertIs(self.prompt(user(text(wrapped), origin=peer)), False)
+            for body in ("other request", run + " now", "prefix " + run, run + "\nkeep going", "/clear"):
+                self.assertIs(self.prompt(queued, user(wrapped.replace(run, body), origin=peer)), True)
+            self.assertIs(self.prompt(queued, user(wrapped + " extra", origin=peer)), True)
+            self.assertIs(self.prompt(queued, user(wrapped, origin={"kind": "human"})), True)
+            self.assertIs(self.prompt(queued, user(wrapped, origin=peer), user("work", origin=peer)), True)
 
     def test_anything_near_a_fixed_line_is_a_prompt(self):
         run = RUN.format("next")

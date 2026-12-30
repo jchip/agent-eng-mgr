@@ -8,10 +8,10 @@ from functools import partial
 from typing import Callable, Mapping, Optional
 
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
-from agents.claude_transcript import is_fixed
 from agents.codex import codex_empty, codex_state
 from domain.assistants import PROFILES, Profile, profile
 from domain.errors import ValidationError
+from domain.values import FixedLine
 
 
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
@@ -48,7 +48,7 @@ def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes):
             following = history[i + 1] if i + 1 < len(history) else ""
             if following.startswith("  ") and body.startswith(("Run:", "/")):
                 start = None  # A wrapped command cannot be classified as an exact fixed line.
-            elif body not in ("", "/resume") and not is_fixed(body):
+            elif body not in ("", "/resume") and not FixedLine.is_fixed(body):
                 return {"user_prompt": True}
     if start is not None and all(not row.strip() or i in prompts
                                  or (i + 1 in prompts and set(row) == {"─"})

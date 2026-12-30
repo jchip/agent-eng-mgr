@@ -7,6 +7,7 @@ from .errors import ValidationError
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 PANE = re.compile(r"%[0-9]+")
 PATH = re.compile(r"/[\w./-]+")
+_RUN = re.compile(r"Run: python3 (/\S+/eng\.py) ([a-z-]+) --dir (\S+) --from (\S+)")
 
 
 class ActionKind(str, Enum):
@@ -45,6 +46,19 @@ class FixedLine(str):
                 raise ValidationError("path has unsupported characters")
             text = f"Run: python3 {program} {action.value} --dir {folder} --from {who}"
         return super().__new__(cls, text)
+
+    @classmethod
+    def is_fixed(cls, text):
+        """True only for a complete line that eng itself can type."""
+        try:
+            if match := _RUN.fullmatch(text):
+                program, action, folder, who = match.groups()
+                return cls(action, who, program=program, folder=folder) == text
+            if text.startswith("/rename "):
+                return cls(ActionKind.RENAME, "member", name=text[8:]) == text
+        except ValueError:
+            return False
+        return text in ("/clear", "/compact")
 
 
 class TaskState(str, Enum):

@@ -136,6 +136,33 @@ class SessionActivity(FakeLive):
         self.assertIs(self.fresh(session_started_at=self.now - 5), True)
         self.assertIs(self.fresh(session_started_at=self.now - 125), False)
 
+    def test_report_then_switch_before_next_observation_keeps_the_reporting_session_used(self):
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.assertIs(self.look(), False)
+        self.now += 1
+        self.assertIs(self.look(session="s2", session_started_at=self.now), True)
+        self.now += 1
+        self.done("ada", task, "GREEN")
+        self.now += 1
+        self.assertIs(self.look(session="s3", session_started_at=self.now), True)
+        self.assertIs(self.look(session="s2"), False)
+        with eng.data() as db:
+            self.assertIs(session_activity.fresh(db, "ben", {"session": "s2", "user_prompt": False}), False)
+
+    def test_evidence_round_trips_existing_storage_and_read_only_checks_do_not_mutate_it(self):
+        with eng.data() as db:
+            original = {"members": {"ada": {"work": self.now}}, "worked": []}
+            value(db, "session_work", original)
+            states = {"ada": dict(session="one", user_prompt=False)}
+            self.assertIs(session_activity.fresh(db, "ada", states["ada"]), False)
+            self.assertEqual(value(db, "session_work"), original)
+            session_activity.observe(db, states, self.now)
+            self.assertEqual(value(db, "session_work"), {
+                "members": {"ada": dict(session="one", agent=None, start=0, floor=0, seen=self.now,
+                                         known=False, prompted=False, work=self.now)},
+                "worked": ["one"]})
+
     def test_clear_dates_the_new_session(self):
         task = self.add(only=["ada"])
         self.look()
