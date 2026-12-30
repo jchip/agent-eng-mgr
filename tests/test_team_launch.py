@@ -1,4 +1,5 @@
 """Launch only stand-in CLIs in a temporary project on its own tmux socket."""
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import patch
 from test_eng import Case, ROOT, eng
 from engine import supervisor
 from domain.values import FixedLine
+import team_launch
 import window
 
 FAKE = r"""
@@ -75,6 +77,143 @@ class Startup(Case):
     def calls(self):
         return [json.loads(row) for row in (self.root / "calls").read_text().splitlines()]
 
+    def worker(self):
+        cfg = eng.team()
+        pane = team_launch._spawn(cfg, "one", None, team_launch.command(cfg, "one"))
+        cfg["members"]["one"]["pane"] = pane
+        new = deepcopy(cfg)
+        new["members"]["one"]["model"] = "large"
+        return cfg, pane, new
+
+    def test_restart_twice_then_remove(self):
+        cfg, pane, new = self.worker()
+        self.tmux("set-option", "-gw", "remain-on-exit", "on")
+        for prior in ("", "on"):
+            if prior:
+                self.tmux("set-option", "-p", "-t", pane, "remain-on-exit", prior)
+            before = team_launch.records()["panes"]["one"]
+            self.assertEqual(team_launch.restart_owned(cfg, "one", pane, new), pane)
+            self.assertTrue(team_launch.owned(new, "one", pane))
+            after = team_launch.records()["panes"]["one"]
+            self.assertEqual(after["window"], before["window"])
+            self.assertNotEqual(after["pid"], before["pid"])
+            self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), prior)
+            self.assertEqual(self.calls()[-1], [pane, "one", str(Path(self.team).resolve()),
+                             [str(self.root / "codex"), "--model", new["members"]["one"]["model"]]])
+            cfg, new = new, cfg
+        self.assertEqual(len(self.calls()), 3)
+        self.assertTrue(team_launch.stop_owned(cfg, "one", pane))
+        self.assertFalse(team_launch.panes(cfg))
+
+    def test_restart_switches_program_and_leaves_neighbor_alone(self):
+        cfg, pane, new = self.worker()
+        other = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "cat").strip()
+        before = self.tmux("display-message", "-pt", other, team_launch.FORM)
+        new["members"]["one"].update(agent="claude", name="second-worker")
+        self.assertEqual(team_launch.restart_owned(cfg, "one", pane, new), pane)
+        self.assertTrue(team_launch.owned(new, "one", pane))
+        self.assertEqual(self.calls()[-1][3], [str(self.root / "claude"), "--name", "second-worker", "--model", "large"])
+        self.assertEqual(self.tmux("display-message", "-pt", other, team_launch.FORM), before)
+
+    def test_restart_failed_program_is_unowned(self):
+        cfg, pane, new = self.worker()
+        (self.root / "agy").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+        new["members"]["one"]["agent"] = "agy"
+        self.no("start", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertFalse(team_launch.owned(new, "one", pane))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_restart_preflight(self):
+        cfg, pane, new = self.worker()
+        restart = team_launch.restart_owned
+        with patch("team_launch.shutil.which", return_value=None):
+            self.no("PATH", restart, cfg, "one", pane, new)
+        for key, value in (("model", "--unsafe"), ("model", "codex-auto-review"),
+                           ("model", ""), ("model", "bad[]"), ("pane", "%99")):
+            wrong = deepcopy(new)
+            wrong["members"]["one"][key] = value
+            self.no("model|pane", restart, cfg, "one", pane, wrong)
+        new["meta"]["repo"] = str(self.root / "missing")
+        self.no("directory", restart, cfg, "one", pane, new)
+        new["meta"]["tmux"] = str(self.root / "other")
+        self.no("server", restart, cfg, "one", pane, new)
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_restart_requires_empty_idle_and_single_pane(self):
+        cfg, pane, new = self.worker()
+        with patch("agents.adapters.Adapter.observe", return_value={"state": "busy"}):
+            self.no("idle", team_launch.restart_owned, cfg, "one", pane, new)
+        with patch("loop.claude", return_value={"state": "idle"}), patch("window.input_line", return_value="draft"):
+            old = deepcopy(cfg)
+            del old["members"]["one"]["agent"]
+            self.no("idle", team_launch.restart_owned, old, "one", pane, new)
+        self.assertIsNotNone(self.tmux("split-window", "-d", "-t", pane, "cat"))
+        self.no("ownership", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertFalse(team_launch.stop_owned(cfg, "one", pane))
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(len(team_launch.panes(cfg)), 2)
+
+    def test_restart_draft(self):
+        (self.root / "codex").write_text(f"#!{sys.executable}\n" + FAKE.replace("› ", "› draft"))
+        cfg, pane, new = self.worker()
+        self.no("idle", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+
+    def test_restart_changed_during_observation(self):
+        cfg, pane, new = self.worker()
+
+        def replace(*args):
+            self.tmux("respawn-pane", "-k", "-t", pane, "cat")
+            return {"state": "idle"}
+
+        with patch("agents.adapters.Adapter.observe", side_effect=replace), patch("os.kill") as kill:
+            self.no("ownership", team_launch.restart_owned, cfg, "one", pane, new)
+            kill.assert_not_called()
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_restart_signal_failure_restores_option(self):
+        cfg, pane, new = self.worker()
+        self.tmux("set-option", "-p", "-t", pane, "remain-on-exit", "off")
+        with patch("team_launch.os.kill", side_effect=PermissionError):
+            self.no("restart", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), "off")
+
+    def test_restart_rechecks_dead_command(self):
+        cfg, pane, new = self.worker()
+        tmux = window.tmux
+
+        def changed(config, *args):
+            if args[-1] == "#{pane_start_command}" and tmux(config, "display-message", "-pt", pane, "#{pane_dead}") == "1\n":
+                return "other"
+            self.assertNotEqual(args[0], "respawn-pane")
+            return tmux(config, *args)
+
+        with patch("window.tmux", side_effect=changed):
+            self.no("dead pane", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_restart_never_forces_respawn(self):
+        cfg, pane, new = self.worker()
+        tmux = window.tmux
+
+        def race(config, *args):
+            if args[0] == "respawn-pane":
+                self.assertNotIn("-k", args)
+                self.assertEqual(tmux(config, "display-message", "-pt", pane, "#{pane_dead}"), "1\n")
+                self.assertIsNotNone(tmux(config, "respawn-pane", "-t", pane, "cat"))
+            return tmux(config, *args)
+
+        with patch("window.tmux", side_effect=race):
+            self.no("restart", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_dead}"), "0\n")
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), "")
+        self.assertEqual(len(self.calls()), 1)
+
     def test_start_repeat_restore(self):
         text = self.start()
         cfg = eng.team()
@@ -119,7 +258,6 @@ class Startup(Case):
         self.assertEqual(len(self.calls()), 4)
 
     def test_live_replacement_is_never_owned_or_replaced(self):
-        import team_launch
         self.start()
         cfg = eng.team()
         pane = cfg["members"]["one"]["pane"]
@@ -141,7 +279,6 @@ class Startup(Case):
         self.assertFalse((self.root / "calls").exists())
 
     def test_resize_requires_owned_idle_and_uses_the_recorded_session(self):
-        import team_launch
         self.start()
         cfg = eng.team()
         worker = cfg["members"]["one"]
@@ -166,7 +303,6 @@ class Startup(Case):
 
     def test_refuse_unsupported_or_unsafe_before_launch(self):
         from agents.adapters import adapter
-        import team_launch
         for name in ("claude", "codex", "agy"):
             build = adapter(name).launch
             self.no("fixed", build, "worker", None, "arbitrary text")
@@ -180,14 +316,12 @@ class Startup(Case):
         self.assertIsNone(self.tmux("list-sessions"))
 
     def test_same_name_is_not_ownership(self):
-        import team_launch
         name = team_launch.session_name(self.cfg)
         self.assertIsNotNone(self.tmux("-f", "/dev/null", "new-session", "-ds", name, "cat"))
         self.start("ownership")
         self.assertFalse((self.root / "calls").exists())
 
     def test_wrong_server_or_moved_window(self):
-        import team_launch
         self.start()
         cfg = eng.team()
         pane = cfg["members"]["one"]["pane"]

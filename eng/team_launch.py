@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import time
 
 from agents.adapters import ProbeIO, adapter
@@ -24,7 +25,7 @@ FORM = "#{pid} #{start_time} #{session_id} #{window_id} #{pane_id} #{pane_pid} #
 
 
 def command(cfg, who):
-    from domain.model_roles import configured_model
+    from domain.model_roles import MODEL_ID, blocked, configured_model
 
     meta, member = cfg["meta"], cfg["members"].get(who)
     if not PLAIN.fullmatch(who) or not PLAIN.fullmatch(called(cfg, who)):
@@ -41,7 +42,12 @@ def command(cfg, who):
     build = adapter(agent).launch
     if not callable(build):
         raise No(f"{who}: no launch adapter")
-    args = build(called(cfg, who), configured_model(cfg, who), prompt)
+    model = configured_model(cfg, who)
+    if member and "model" in member and not member["model"]:
+        raise No(f"{who}: empty model")
+    if model is not None and (not isinstance(model, str) or not MODEL_ID.fullmatch(model) or blocked(model)):
+        raise No(f"{who}: invalid or reserved model")
+    args = build(called(cfg, who), model, prompt)
     path = shutil.which(args[0])
     if not path:
         raise No(f"{who}: cannot find {args[0]} on PATH")
@@ -77,13 +83,15 @@ def session_record(cfg, row):
 
 def same_session(cfg, state, row):
     return (row[:3] == state.get("session") and row[7] == state.get("name")
-            and state.get("server") == cfg["meta"].get("tmux"))
+            and state.get("server") == cfg["meta"].get("tmux") and state.get("project") == cfg["meta"]["project"])
 
 
 def identity(row):
+    if row[6] != "0" or not row[5].isdigit():
+        return None
     pid = int(row[5])
     birth = process_started(pid)
-    if birth and row[6] == "0":
+    if birth:
         try:
             image = _executable(pid)
         except OSError:
@@ -107,30 +115,84 @@ def owned(cfg, who, pane):
         return False
 
 
-def stop_owned(cfg, who, pane):
-    """The caller fences assignments. Check live idle and the exact process again before TERM."""
+def _slot(cfg, state, who, pane):
+    record = state.get("panes", {}).get(who, {})
+    rows = [r for r in panes(cfg) if r[3] == record.get("window")]
+    if (len(rows) == 1 and rows[0][4] == pane == record.get("pane")
+            and same_session(cfg, state, rows[0])):
+        return rows[0]
+
+
+def _stop(cfg, who, pane, keep):
+    state = records()
     member = cfg["members"].get(who)
-    if not member or member.get("pane") != pane or not owned(cfg, who, pane):
-        return False
+    row = _slot(cfg, state, who, pane)
+    if not member or member.get("pane") != pane or not row or not verified(cfg, state, who, pane, [row]):
+        raise No(f"cannot verify ownership of {who} in {pane}")
+    record = state["panes"][who]
+    prior = window.tmux(cfg, "show-options", "-pv", "-t", pane, "remain-on-exit")
+    original = window.tmux(cfg, "display-message", "-pt", pane, "#{pane_start_command}")
     tool = adapter(member.get("agent"))
     seen = tool.observe(ProbeIO(window.tmux, loop.claude), cfg, pane, window.seats(cfg))
-    if not seen or seen.get("state") != "idle":
-        return False
-    if not tool.profile.external and window.input_line(cfg, pane) != "":
-        return False
-    state = records()
-    if not verified(cfg, state, who, pane, panes(cfg)):
-        return False
-    record = state["panes"][who]
+    if (not seen or seen.get("state") != "idle"
+            or (not tool.profile.external and window.input_line(cfg, pane) != "")):
+        raise No(f"cannot verify {who} is idle with empty input")
+    option = ["-t", pane, "remain-on-exit"]
+    if (prior is None or not original
+            or window.tmux(cfg, "set-option", "-p", *option, "on" if keep else "off") is None):
+        raise No(f"cannot set exit behavior for {pane}")
     try:
+        row = _slot(cfg, state, who, pane)
+        if not row or not verified(cfg, state, who, pane, [row]):
+            raise No(f"cannot verify ownership of {who} in {pane}")
         os.kill(record["pid"], signal.SIGTERM)
-    except OSError:
+        for _ in range(40):
+            if process_started(record["pid"]) != record["birth"]:
+                rows = [r for r in panes(cfg) if r[4] == pane]
+                if (not keep and not rows) or (keep and len(rows) == 1 and rows[0][6] == "1"):
+                    return state, original
+            time.sleep(.05)
+        raise No(f"cannot confirm exit of {who} in {pane}")
+    finally:
+        if any(r[4] == pane and same_session(cfg, state, r) for r in panes(cfg)):
+            restore = ["-p", *option, prior.strip()] if prior.strip() else ["-pu", *option]
+            if window.tmux(cfg, "set-option", *restore) is None:
+                raise No(f"cannot restore remain-on-exit for {pane}")
+
+
+def stop_owned(cfg, who, pane):
+    """Remove only a verified idle assistant, even when the server retains dead panes."""
+    try:
+        _stop(cfg, who, pane, False)
+        return True
+    except (No, OSError, ValueError, subprocess.SubprocessError):
         return False
-    for _ in range(40):
-        if process_started(record["pid"]) != record["birth"]:
-            return True
-        time.sleep(.05)
-    return False
+
+
+def restart_owned(old_cfg, who, pane, new_cfg):
+    """The caller holds the team write lock and fences tasks before switching models."""
+    try:
+        if any(old_cfg["meta"].get(k) != new_cfg["meta"].get(k) for k in ("project", "tmux")):
+            raise No("cannot restart across projects or tmux servers")
+        member = new_cfg["members"].get(who)
+        if not member or member.get("pane", pane) != pane:
+            raise No(f"invalid replacement pane for {who}")
+        program = _program(new_cfg, who, command(new_cfg, who))
+        state, original = _stop(old_cfg, who, pane, True)
+        row = _slot(old_cfg, state, who, pane)
+        if (not row or row[6] != "1"
+                or window.tmux(old_cfg, "display-message", "-pt", pane, "#{pane_start_command}") != original):
+            raise No(f"cannot verify dead pane {pane} for {who}")
+        result = window.tmux(new_cfg, "respawn-pane", "-t", pane, *program,
+                             ";", "display-message", "-pt", pane, FORM)
+        if not result:
+            raise No(f"cannot restart {who} in {pane}")
+        started = result.rstrip("\n").split(" ", 7)
+        if started[:5] != row[:5]:
+            raise No(f"cannot verify restart of {who} in {pane}")
+        return _record(new_cfg, state, who, started)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise No(f"cannot restart {who} in {pane}: {exc}") from exc
 
 
 def launch(cfg, who, session):
@@ -153,20 +215,29 @@ def _spawn(cfg, who, session, args, initial=None):
         if any(row[4] == prior and row[6] == "0" for row in rows):
             raise No(f"{who} already has a live pane")
         create = ["new-window", "-t", session + ":"]
-    repo = os.path.abspath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     title = "loop" if who == LOOP else called(cfg, who)
-    marker = who if who in cfg["members"] else ""
-    # tmux treats a single argument as shell source. Always supply a program and arguments.
-    argv = [*create, "-d", "-P", "-F", FORM, "-n", title, "-c", repo,
-            "-e", "ENG_DIR=" + folder(), "--", "/usr/bin/env", "ENG_MEMBER=" + marker, *args]
-    if not os.path.isdir(repo) or "#" in repo or any(";" in word or "\0" in word for word in argv):
-        raise No("invalid project directory or launch arguments")
+    argv = [*create, "-d", "-P", "-F", FORM, "-n", title, *_program(cfg, who, args)]
     result = window.tmux(cfg, *argv)
     if not result:
         raise No(f"cannot start {title} in {name}, check tmux and session ownership")
     row = result.rstrip("\n").split(" ", 7)
     if session is None:
         state = session_record(cfg, row)
+    return _record(cfg, state, who, row)
+
+
+def _program(cfg, who, args):
+    repo = os.path.abspath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
+    marker = who if who in cfg["members"] else ""
+    # tmux treats a single argument as shell source. Always supply a program and arguments.
+    argv = ["-c", repo, "-e", "ENG_DIR=" + folder(), "--", "/usr/bin/env", "ENG_MEMBER=" + marker, *args]
+    if not os.path.isdir(repo) or "#" in repo or any(";" in word or "\0" in word for word in argv):
+        raise No("invalid project directory or launch arguments")
+    return argv
+
+
+def _record(cfg, state, who, row):
+    title = "loop" if who == LOOP else called(cfg, who)
     record = None
     for _ in range(10):  # A launcher may exec more than once before the assistant is running.
         current = identity(row)
@@ -176,9 +247,9 @@ def _spawn(cfg, who, session, args, initial=None):
         time.sleep(.15)
     else:
         raise No(f"{title} did not start")
-    if not same_session(cfg, state, row):
-        raise No(f"cannot verify startup of {title}")
     state["panes"][who] = record
+    if not same_session(cfg, state, row) or not verified(cfg, state, who, row[4], panes(cfg)):
+        raise No(f"cannot verify startup of {title}")
     path = Path(folder(), "launch.json")
     temp = path.with_suffix(".new")
     temp.write_text(json.dumps(state))
