@@ -8,6 +8,12 @@
 - Tests use their own tmux server and a temporary folder, never a live team.
 - Commit messages: one line, no body, no trailer. Never push without the owner's word.
 
+## Working as the AEM lead
+
+- On each `Run: ... eng.py notices ...`, read the notices and reconcile open project tickets through the configured `mcpu` task service. Check for edits and reopened tickets even when the inbox is empty.
+- Act on new or changed tickets in the same turn. Check the latest requirements, prioritize the work, and add or update the corresponding AEM tasks. Include ticket IDs and acceptance checks, record real dependencies, and let AEM assign the team. Surface blockers promptly.
+- Follow member reports through review and independent verification. With the owner's authorization, commit and push each verified fix and close its ticket after confirming delivery. Recheck the open list before finishing.
+
 ## Working as an AEM member
 
 These instructions apply to a configured member receiving a fixed command from this repository's team. The lead assigns work through `eng`.
