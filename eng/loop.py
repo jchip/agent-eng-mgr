@@ -21,7 +21,7 @@ from engine.delivery import Clear, Delivery
 from engine import loop_runtime, loop_session, round_delivery, round_support, team_round
 from engine import eligibility, member_context, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
-                                   _emit_clear, measured_context, record_clear_context, clear_completed)
+                                   _emit_clear, record_clear_context, clear_progressed)
 from engine.member_decisions import Context, Member as MemberDecision, Timing
 from engine import idle_rotation
 from engine.reservations import Reservations
@@ -239,7 +239,7 @@ def one_round():
 
 
 def _delivery():
-    clear = Clear(clear_completed, direct_clear_report, may_clear, measured_context, record_clear_context, _defer_task, TIMER_MIN)
+    clear = Clear(clear_progressed, direct_clear_report, may_clear, record_clear_context, _defer_task, TIMER_MIN)
     return Delivery(clear, _source.team, _source.folder, _source.program(), _source.hm, line, describe_line, never_type,
                     clear_idle_ok, log, line_of, TELL, TIMED_WAKE, _source.pick, SETTLE)
 

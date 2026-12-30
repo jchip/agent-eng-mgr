@@ -36,7 +36,7 @@ def prepare_send(db, cfg, s, key, flow):
     if n["typed"]:
         if n["key"].startswith(("answer ", "remind ", side_wait.PREFIX, idle_rotation.RESUME)):
             return None, []
-        if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.completed(db, n)):
+        if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.progressed(db, n)):
             return None, []
         return trouble(f"sent at {flow.hm(n['typed'])}, and nothing came of it")
     if loop_notices.exists(db, f"not typed {key}"):
@@ -101,8 +101,6 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell):
                who=who, key=key, clear_info=clear_info, defer_timer=defer_timer)
     if (end := request_deadline(cfg, who, s, what, key)) is not None:
         job["cache_deadline"] = end
-    if what == Action.CLEAR:
-        job["clear_used"] = flow.clear.measured(s)
     if assistant(m).external:
         job["external"] = (cfg, m)
     if waiting_side:
@@ -297,7 +295,7 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
         elif key.startswith(idle_rotation.CLEAR):
             _finish_rotation(db, job, n, flow, ok, typed_acts)
         elif ok:
-            flow.record(db, n, job.get("clear_info"), job.get("defer_timer"), used=job.get("clear_used"))
+            flow.record(db, n, job.get("clear_info"), job.get("defer_timer"))
             if typed_acts is not None:
                 typed_acts.append(n)
             try:

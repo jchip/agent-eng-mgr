@@ -159,17 +159,12 @@ def _emit_clear(db, cfg, who, s, episode, reason, direct, tell, types_fn):
     return types_fn(Action.CLEAR.value, key, None, reason)
 
 
-def measured_context(s):
-    if s and s["state"] in ("idle", "busy", "shell", "waiting") and not s.get("context_unknown"):
-        return s.get("used")
-
-
 def _clear_process(db, who):
     identity = (value(db, "claude_models") or {}).get(who, {}).get("identity")
     return identity[:4] if identity else None
 
 
-def record_clear_context(db, n, used):
+def record_clear_context(db, n):
     clears = value(db, "clear_contexts") or {}
     who = n["member"]
     state = (value(db, "states") or {}).get(who, {})
@@ -197,3 +192,8 @@ def clear_completed(db, n):
     who, typed = n["member"], n["typed"]
     clear = (value(db, "clear_contexts") or {}).get(who, {})
     return clear.get("confirmed", 0) >= typed
+
+
+def clear_progressed(db, n):
+    """A later task start is enough to suppress the stale delivery warning."""
+    return clear_completed(db, n) or loop_activity.member_started_after(db, n["member"], n["typed"])

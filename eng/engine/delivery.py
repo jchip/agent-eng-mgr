@@ -25,10 +25,9 @@ def previous(db, n, *clears):
 
 @dataclass(frozen=True)
 class Clear:
-    completed: Callable
+    progressed: Callable
     direct_report: Callable
     allowed: Callable
-    measured: Callable
     record: Callable
     defer: Callable
     timer_min: int
@@ -97,13 +96,11 @@ class Delivery:
     def rotation_source(self, db, who, s, now):
         return idle_rotation.source(db, who, s, now, self.clear.allowed, self.rotation_settle)
 
-    def record(self, db, n, info, timer, *, used=None, observed=None):
+    def record(self, db, n, info, timer):
         n["typed"] = time.time()
         loop_notices.mark_typed(db, n["id"], n["typed"])
         if n["types"] == Action.CLEAR:
-            if observed is not None:
-                used = self.clear.measured(observed)
-            self.clear.record(db, n, used)
+            self.clear.record(db, n)
         if n["types"] in (Action.CLEAR, Action.RESTART):
             self.clear.finish(db, n, self.team, info, timer)
         if n["types"] == Action.NEXT and n["key"].startswith("next "):

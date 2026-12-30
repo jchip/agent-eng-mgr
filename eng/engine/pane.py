@@ -44,7 +44,7 @@ def act(db, cfg, s, key, flow, pane):
     if n["typed"]:
         if what == Action.COMPACT or key.startswith(("remind ", side_wait.PREFIX, idle_rotation.RESUME)):
             return []
-        if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.completed(db, n)):
+        if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.progressed(db, n)):
             return []
         return trouble(f"typed at {flow.hm(n['typed'])}, and nothing came of it")
     if pane.external(m):
@@ -124,7 +124,7 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
         if not idle_rotation.permits(db, cfg, who, {**s, **again}, time.time(), what, n["key"]):
             raise RotationCancelled
         timer = flow.clear.timer(s, now) if what == Action.CLEAR else None
-        flow.record(db, n, info, timer, observed=again)
+        flow.record(db, n, info, timer)
         recorded = True
 
     try:
