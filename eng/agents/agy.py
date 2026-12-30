@@ -106,6 +106,24 @@ def _permission_status(rows, cursor_y, label):
     return result if result and "effort" in result else None
 
 
+def _grant_status(rows, cursor_y, label):
+    match = re.fullmatch(r"(auto · .+) · ⚑ [1-9]\d* needs you · alt\+\[ agents", label)
+    if not match or len(rows) < 12 or cursor_y < len(rows) - 12 or not (result := _model_status(match[1])):
+        return None
+    title, rule, tool, question, *choices, hint = (line.strip() for line in rows[-12:-1])
+    if (title != "Tool" or not _RULE.fullmatch(rule) or not re.fullmatch(r"tool:[\w.-]+", tool)
+            or question != "Grant requested permission?" or hint != "↑/↓ Navigate · tab Amend"
+            or sum(line.startswith("> ") for line in choices) != 1):
+        return None
+    options = ("Yes, grant permission", r"(?:Yes, )?always grant\b.*\bconversation\b.*",
+               r"(?:Yes, )?always grant\b.*\bsettings\b.*", "No, deny permission",
+               r"(?:No, )?always deny\b.*\bconversation\b.*", r"(?:No, )?always deny\b.*\bsettings\b.*")
+    for i, (line, option) in enumerate(zip(choices, options), 1):
+        if not re.fullmatch(rf"(?:> )?{i}\. {option}", line, re.I):
+            return None
+    return {"state": "waiting", "dialog": f"{tool} {question}", **result}
+
+
 def _tool_status(rows):
     """Only a contiguous menu at the active tool footer is a question."""
     footer = rows[-1].strip()
@@ -250,14 +268,22 @@ def observe(text, cursor_y, cursor_x, in_mode, *, styled=None):
     if rows[-1].strip().casefold() == _CONFIRM:
         return {"state": "waiting"}
     if match := _CANCEL_FOOTER.fullmatch(rows[-1].rstrip()):
+        if grant := _grant_status(rows, cursor_y, match[1]):
+            return grant
         if result := _permission_status(rows, cursor_y, match[1]):
             return {"state": "waiting", **result}
         # Auto also shows cancel while working. Only the live, empty composer distinguishes it.
         if cursor_x == 2 and match[1].startswith(_AUTO_PREFIX) and (frame := _frame(rows, cursor_y, cursor_x)):
             top, width, draft, footer = frame
+            label = match[1]
+            if tasks := re.fullmatch(r"(.+) · [1-9]\d* task\(s\) · /tasks", label):
+                if (len(footer) != 3 or footer[1] != rows[top] or cells(footer[0]) > width
+                        or not re.fullmatch(r"  ● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] \S.*", footer[0])):
+                    return {"state": "unreadable"}
+                label, footer = tasks[1], footer[2:]
             if (draft in ([">"], ["> "]) and footer == [rows[-1]] and cells(rows[-1]) == width
                     and (not top or rows[top - 1].strip().casefold() != _CONFIRM)
-                    and (result := _model_status(match[1]))):
+                    and (result := _model_status(label))):
                 return {"state": "busy", **result}
         return {"state": "unreadable"}
     frame = _frame(rows, cursor_y, cursor_x)

@@ -11,7 +11,20 @@ from agents.agy_delivery import Capture
 RULE = "─" * 100
 AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
 AUTO_FOOTER = "? for shortcuts    auto · Example Model · high"
-ACTIVE = "esc to cancel" + "auto · Example Model · high".rjust(len(RULE) - len("esc to cancel"))
+
+
+def cancel(suffix=""):
+    return "esc to cancel" + ("auto · Example Model · high" + suffix).rjust(len(RULE) - len("esc to cancel"))
+
+
+ACTIVE = cancel()
+TASK_ROW = "  ● [14:13:07] sample running"
+TASKS = cancel(" · 1 task(s) · /tasks")
+GRANT = "\n".join(("Tool", RULE, "tool:manage_task", "Grant requested permission?",
+                   "> 1. Yes, grant permission", "  2. Yes, always grant for this conversation",
+                   "  3. Yes, always grant (save to settings)", "  4. No, deny permission",
+                   "  5. No, always deny for this conversation", "  6. No, always deny (save to settings)",
+                   "  ↑/↓ Navigate · tab Amend", cancel(" · ⚑ 1 needs you · alt+[ agents")))
 
 
 def screen(prompt="> ", footer="? for shortcuts                  Example Model · medium", before=(), after=(),
@@ -229,6 +242,41 @@ class AgyObservation(unittest.TestCase):
         self.assertEqual(observe(text, y, 2, 1), {"state": "unreadable"})
         wide = text.replace("Example Model · high", "Sample 模型 · medium")
         self.assertEqual(observe(wide, y, 2, 0), {"state": "busy", "model": "Sample 模型", "effort": "medium"})
+
+    def test_background_task_is_busy_only_with_matching_row_and_footer(self):
+        text, y = screen(footer=TASK_ROW.ljust(len(RULE)), after=(RULE, TASKS))
+        self.assertEqual(observe(text, y, 2, 0), {"state": "busy", "model": "Example Model", "effort": "high"})
+        with self.assertRaises(ValueError):
+            Capture((), y, 2, len(RULE), text).idle()
+        for bad in (text.replace("> ", "> draft"), text.replace("●", "x"), text.replace("14:", "24:"),
+                    text.replace(TASK_ROW, "history"), text.replace(TASK_ROW, TASK_ROW + "x"),
+                    text.replace(RULE + "\n" + TASKS, TASKS),
+                    text.replace(RULE + "\n" + TASKS, RULE[:-1] + "\n" + TASKS),
+                    text.replace(TASKS, ACTIVE), text.replace("1 task", "0 task"), text.replace("/tasks", "/other"),
+                    text.replace("high", "oops"), text.replace(TASK_ROW, "extra\n" + TASK_ROW),
+                    screen(footer=TASKS)[0]):
+            with self.subTest(capture=bad):
+                self.assertEqual(observe(bad, y, 2, 0), {"state": "unreadable"})
+
+    def test_tool_permission_only_at_the_active_menu(self):
+        seen = observe(GRANT, 4, 0, 0)
+        self.assertEqual((seen["state"], seen.get("model"), seen.get("effort")), ("waiting", "Example Model", "high"))
+        for part in ("tool:manage_task", "Grant requested permission?"):
+            self.assertIn(part, seen["dialog"])
+        self.assertEqual(observe(GRANT.replace("> 1.", "  1.").replace("  6.", "> 6."), 11, 0, 0), seen)
+        with self.assertRaises(ValueError):
+            Capture((), 4, 0, len(RULE), GRANT).idle()
+        for old, new in (("Tool", "Other"), (RULE, "text"), ("tool:", "sample:"), ("Grant", "Old"),
+                         ("> 1.", "  1."), ("  3.", "> 3."), ("2.", "3."), ("4. No", "4. Yes"),
+                         ("always grant", "sometimes grant"), ("settings", "other"), ("always deny", "always grant"),
+                         ("tab Amend", "tab Next"), ("⚑", "●"), ("alt+[", "alt+]"), ("high", "oops"),
+                         ("1 needs", "0 needs"), ("auto · ", ""), ("conversation", "other"),
+                         ("tool:", "more\ntool:"), ("↑/↓", "> draft\n↑/↓")):
+            with self.subTest(old=old):
+                self.assertEqual(observe(GRANT.replace(old, new), 4, 0, 0), {"state": "unreadable"})
+        self.assertEqual(observe("earlier\n" + GRANT, 0, 0, 0), {"state": "unreadable"})
+        self.assertEqual(observe(GRANT + "\nmore", 4, 0, 0), {"state": "unreadable"})
+        self.assertEqual(observe(GRANT, 4, 0, 1), {"state": "unreadable"})
 
     def test_auto_cancel_permission_still_needs_a_decision(self):
         menu = permission(footer=ACTIVE)

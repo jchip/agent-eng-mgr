@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from test_agy import screen
+from test_agy import GRANT, screen
 import test_ctx
 from test_eng import eng
 from test_loop import REAL_LOOK
@@ -92,6 +92,19 @@ class ToolQuestion(test_ctx.FakeLive):
         self.assertEqual(len(show(MENU.replace("this step", "another step"), 1)), 2)
         show("Starting\nWorking\nTOOL", 1)
         self.assertEqual(len(show(MENU, 1)), 3)
+        self.assertEqual(self.typed, [])
+
+    def test_grant_menu_overrides_busy_and_notifies_once_without_input(self):
+        self.gets("ada", self.add(only=["ada"]))
+        self.states[self.pane] = self.reading(GRANT, "busy")
+        self.round()
+        self.assertEqual(len(self.lead_notices()), 1)
+        notice, = self.lead_notices()
+        self.assertEqual((notice["mark"], notice["helper"]), ("NOW", "lead"))
+        self.assertIn("tool:manage_task", notice["text"])
+        self.assertIn("Grant requested permission?", notice["text"])
+        self.round(loop.REMIND + 1)
+        self.assertEqual(self.lead_notices(), [notice])
         self.assertEqual(self.typed, [])
 
     def test_timed_and_managed_wakes_cannot_send(self):
