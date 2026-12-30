@@ -32,7 +32,7 @@ def group(t):
 def lead_part(s, now):
     rows = [[("💀 ", ""), (text, "red")] for text in s["dead"]]
     if gap := s.get("loop", {}).get("gap"):
-        rows.append([("⚠️ ", ""), (gap, "yellow")])
+        rows.append([("⏰ ", ""), (gap, "yellow")])
     lw = s.get("lead_wake") or {}
     for who, reason in lw.get("cache_unavailable", {}).items():
         rows.append([("🚫 ", ""), (f"{who}: {reason}", "red")])
