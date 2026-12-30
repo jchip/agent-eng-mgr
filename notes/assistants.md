@@ -10,6 +10,8 @@ A session adapter can register a `message` sender. The [Claude sender](claude-so
 
 An external sender can select a native route after verifying its target. The [Codex sender](codex-context.md) checks the active thread and queue support. Keep slash commands on the guarded composer path. A Codex queue receipt or a new Claude transcript record confirms delivery to the assistant. Only task events establish that work started.
 
+A Claude status-line integration can supply a regular `<transcript>.cache.json` file (up to 64 KiB). Its `lastModified` is the transcript mtime in milliseconds, including any fractional part. The `statusline-input` object must contain the current `session_id`, the exact `transcript_path`, `model.id` and a recognized `effort.level`. The adapter checks the newest transcript, allows one microsecond of mtime rounding, and uses the pair only when it agrees with any known turn model and the turn supplies no effort.
+
 ## Registering an external assistant
 
 1. Add a `Profile` to `PROFILES` in `eng/domain/assistants.py`. Set `external=True` and declare whether the assistant supports a numbered pane and reports context as a percentage. Set a foreground command or cache estimate when the assistant has one. Team settings select the ID of a built-in profile. They cannot load adapter code.

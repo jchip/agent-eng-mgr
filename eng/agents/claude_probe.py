@@ -4,7 +4,13 @@ import ctypes
 import glob
 import json
 import os
+import re
+import stat
 import sys
+
+from agents.claude_transcript import _EFFORT_LEVELS
+
+_STATUSLINE_LIMIT = 64 << 10
 
 
 def sessions(seat):
@@ -41,6 +47,38 @@ def registration(sessions, /, pane, seat):
     return max(found, key=lambda f: f[:3])[3] if found else None
 
 
+def statusline_model(file, session, written, known_model):
+    """Read the optional model and effort pair for this exact transcript revision."""
+    try:
+        with open(file + ".cache.json", "rb", opener=lambda path, flags: os.open(
+                path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as cache:
+            info = os.fstat(cache.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _STATUSLINE_LIMIT:
+                return {}
+            raw = cache.read(_STATUSLINE_LIMIT + 1)
+        if len(raw) > _STATUSLINE_LIMIT:
+            return {}
+        data = json.loads(raw)
+        payload = data["statusline-input"]
+        if payload["session_id"] != session or payload["transcript_path"] != file:
+            return {}
+        model, effort = payload["model"]["id"], payload["effort"]["level"]
+        if (not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", model)
+                or effort not in _EFFORT_LEVELS or (known_model and model != known_model)):
+            return {}
+        modified = data["lastModified"]
+        expected = written.st_mtime_ns / 1_000_000
+        if type(modified) not in (int, float) or not expected - .001 <= modified <= expected + .001:
+            return {}  # milliseconds, allowing one microsecond for producer rounding
+        current = os.stat(file)
+        if (os.path.samestat(written, current) and current.st_mtime_ns == written.st_mtime_ns
+                and current.st_size == written.st_size):
+            return {"model": model, "effort": effort}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return {}
+
+
 def claude(sessions, model_process, last_step, /, pane, seat):
     """The state of the Claude Code session whose program runs in this pane."""
     s = registration(sessions, pane, seat)
@@ -55,13 +93,21 @@ def claude(sessions, model_process, last_step, /, pane, seat):
     identity = model_process(pane, s)
     if identity:
         out["_model_identity"] = identity
-    steps = []
+    steps, transcripts = [], []
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
+        try:
+            transcripts.append((file, os.stat(file)))
+        except OSError:
+            pass  # Incomplete timestamps rule out the cache, even for other files.
         step = last_step(file)
         steps.append(step)
         out.update({k: v for k, v in step.items() if k not in ("model", "effort", "_model_at")}, wrote=os.path.getmtime(file))
     latest = max((step for step in steps if step.get("model")), key=lambda step: step.get("_model_at", 0), default={})
     out.update({k: latest[k] for k in ("model", "effort") if k in latest})
+    if transcripts and len(transcripts) == len(steps) and "effort" not in out:
+        file, written = max(transcripts, key=lambda item: item[1].st_mtime_ns)
+        if sum(info.st_mtime_ns == written.st_mtime_ns for _, info in transcripts) == 1:
+            out.update(statusline_model(file, s["sessionId"], written, out.get("model")))
     for key in ("user_prompt", "session_started_at"):
         out.pop(key, None)
     return {**out, **session_evidence(s, state, steps)}
