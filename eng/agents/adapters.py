@@ -9,6 +9,7 @@ from typing import Callable, Mapping, Optional
 
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
+from agents.codex_layout import observed_frame
 from domain.assistants import PROFILES, Profile, profile
 from domain.errors import ValidationError
 from domain.values import FixedLine
@@ -151,7 +152,7 @@ def _claude_message(session, line, before_send):
 
 ADAPTERS = {
     "claude": Adapter(PROFILES["claude"], message=_claude_message),
-    "codex": Adapter(PROFILES["codex"], partial(codex_state, activity=_pane_activity),
+    "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity),
                      lambda screen, width: not codex_empty(screen, width),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
