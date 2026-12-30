@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
+from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
 from engine import lead_policy, lead_cache, team_observation
@@ -14,7 +15,7 @@ from store.state import read, value
 
 import window
 from agents.claude_probe import process_started
-from agents import member_probe
+from agents import lead_input, member_probe
 
 RETRY_FIRST = 300               # 5 min after first try if still unread
 RETRY_AGAIN = 600               # 10 min between later tries
@@ -208,12 +209,12 @@ def notice_session(who):
 
 def _send_cache_line(cfg, who, seen, kind, expiry):
     import subprocess
-    import sys
     from domain.values import ActionKind, FixedLine
     source = _configured()
     action = ActionKind.COMPACT if kind == "compact" else ActionKind.WAKE_LEAD
     line = FixedLine(action, who, program=os.path.abspath(source.program()), folder=folder())
-    if seen["agent"] == "claude":
+    chosen = PROFILES.get(seen["agent"])
+    if chosen and not chosen.external:
         def recheck():
             current_cfg = source.team()
             with source.data() as db:
@@ -233,23 +234,7 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
             return "uncertain"
         except (ValueError, OSError, subprocess.SubprocessError):
             return "uncertain"
-    program = os.path.dirname(os.path.abspath(source.program()))
-    if seen["agent"] == "codex":
-        args = [sys.executable, os.path.join(program, "agents", "codex_input.py"), "--dir", folder(), "--from", who, "--lead"]
-    else:
-        args = [sys.executable, os.path.join(program, "type_line.py"), "--dir", folder(), "--from", who, "--prompt", ">", "--lead"]
-    try:
-        result = subprocess.run(args, input=str(line), text=True, capture_output=True, timeout=8)
-        if result.returncode == 0:
-            return "sent"
-        if (seen["agent"] == "codex" and kind == "alert" and seen.get("context_left") is None
-                and result.returncode == 2):
-            return "unavailable"
-        if seen["agent"] == "agy" or result.returncode == 5:
-            return "uncertain"
-        return "blocked"
-    except (OSError, subprocess.TimeoutExpired):
-        return "uncertain"
+    return lead_input.send(seen["agent"], line, who, kind, seen.get("context_left"), source.program(), folder())
 
 
 def _cache_step(cfg, now):
@@ -274,7 +259,8 @@ def _external_notice_step(cfg, checks, now):
     for who in cfg["meta"].get("lead_panes", {}):
         claim = lead_cache.claim_notice(source.data, source.team, window.server, window.seats, _observe, checks, now, who)
         if claim:
-            lead_cache.deliver_notice(source.data, source.team, window.server, window.seats, _observe,
-                                      _send_cache_line, checks, time.time, claim)
-            return True
+            result = lead_cache.deliver_notice(source.data, source.team, window.server, window.seats, _observe,
+                                               _send_cache_line, checks, time.time, claim)
+            if result != "unavailable":     # nothing was sent, so another lead may get it
+                return True
     return False

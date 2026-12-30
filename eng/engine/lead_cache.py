@@ -2,6 +2,8 @@
 import os
 import uuid
 
+from agents import lead_input
+from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
 from store.state import read, value
@@ -21,6 +23,8 @@ def request(data, team, observe, server, seats, now, who):
         seen = observe(cfg, who, pane, seats(cfg), pin)
         if not seen or seen["state"] not in ("idle", "busy"):
             raise No("lead pane is not a verified agent")
+        if not lead_input.available(seen["agent"]):
+            raise No(f"no trusted lead sender for {seen['agent']}")
         requests = dict(read(db, "lead_compact_requests") or {})
         prior = requests.get(who, {})
         ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
@@ -171,8 +175,8 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
 def claim_notice(data, team, server, seats, observe, checks, now, who):
     cfg = team()
     pane = cfg["meta"].get("lead_panes", {}).get(who)
-    agent = cfg["meta"].get("lead_agents", {}).get(who)
-    if not pane or who not in cfg["meta"].get("lead", ()) or agent not in ("codex", "agy"):
+    chosen = PROFILES.get(cfg["meta"].get("lead_agents", {}).get(who))
+    if not pane or who not in cfg["meta"].get("lead", ()) or not chosen or not chosen.external:
         return None
     with data() as db:
         pin = read(db, "tmux")
@@ -211,6 +215,8 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
         elif result == "uncertain":
             value(db, "lead_notice_uncertain", {"who": who})
         value(db, "lead_send_active", {})
+    if result == "unavailable":
+        checks.record_blocked(now(), f"no trusted lead sender for {seen['agent']}")
     return result
 
 
