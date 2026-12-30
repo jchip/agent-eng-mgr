@@ -7,6 +7,8 @@ The lead, either a person or an assistant, makes the decisions. AEM never approv
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
 - One supervised loop per team. It schedules team rounds every 15 seconds and timed requests at their own deadlines.
 
+[![AEM dashboard showing five tasks running at once across two Codex members, two Claude Code members and one agy member](notes/images/aem-dashboard.png)](notes/images/aem-dashboard.png)
+
 ## Quick start
 
 You can [mix Claude Code, Codex and agy](#mix-assistants) in any combination. Choose an assistant independently for each lead and member. New assistants become available to both roles when their [adapters](notes/assistants.md) are registered.
