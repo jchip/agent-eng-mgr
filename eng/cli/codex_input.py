@@ -219,20 +219,9 @@ class Delivery:
         fields = tuple(info.split("\t"))
         if fields[:-4] != target.pane:
             raise Refused("tmux pane changed before capture")
-        y, x, width, height = map(int, fields[-4:])
-        if selection:
-            screen, styled, _ = screen.rsplit("\n", 2)
-            screen += "\n"
-        frame = codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
-        frame = codex_layout.verified_frame(frame, lambda: codex_layout.declared(target.processes[-1][0], self.env))
-        if selection:
-            return frame, styled
-        if frame.layout and frame._empty_composer() and frame.rows[y] == codex_input._PLACEHOLDER:
-            current, styled = self.capture(target, selection_y=y)
-            if current != frame:
-                raise Refused("Codex composer changed before the placeholder could be verified", 2)
-            return frame._replace(native_placeholder=codex_layout.dim_placeholder(frame.rows[y], styled))
-        return frame
+        return codex_layout.captured_frame(
+            screen, fields[-4:], self.lead, lambda: codex_layout.declared(target.processes[-1][0], self.env),
+            None if selection else lambda y: self.capture(target, selection_y=y))
 
     def recheck(self, target):
         if self.resolve(target) != target:

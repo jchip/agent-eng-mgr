@@ -152,6 +152,24 @@ def dim_placeholder(row, styled):
     return True
 
 
+def captured_frame(screen, geometry, lead, declaration, recheck):
+    """Read a plain capture, or return the frame and styled row on a selection recheck."""
+    y, x, width, height = map(int, geometry)
+    if recheck is None:
+        screen, styled, _ = screen.rsplit("\n", 2)
+        screen += "\n"
+    frame = codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, lead)
+    frame = verified_frame(frame, declaration)
+    if recheck is None:
+        return frame, styled
+    if frame.layout and frame._empty_composer() and frame.rows[y] == codex_input._PLACEHOLDER:
+        current, styled = recheck(y)
+        if current != frame:
+            raise codex_input.Refused("Codex composer changed before the placeholder could be verified", 2)
+        return frame._replace(native_placeholder=dim_placeholder(frame.rows[y], styled))
+    return frame
+
+
 def observed_frame(tmux, cfg, pane, text, y, x):
     """The verified frame of the foreground Codex in this pane, or None. The capture must not have changed since."""
     rows = tuple(row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n"))

@@ -144,6 +144,22 @@ class QueueDelivery(unittest.TestCase):
         for styled in (plain, "\x1b[2m" + plain, dimmed.replace("[2m", "[7m"), dimmed.replace("[2m", "[38;5;2m")):
             self.assertFalse(codex_layout.dim_placeholder(plain, styled))
 
+    def test_capture_rechecks_the_whole_frame_before_trusting_dim_text(self):
+        del self.delivery.capture  # use the real capture with synthetic tmux output
+        sample = frame(draft="Ask Codex to do anything")
+        header = "\t".join((*self.target.pane, "2", "2", "240", "24"))
+        screen = "\n".join((header, *sample.rows, ""))
+        styled = "› \x1b[2mAsk Codex to do anything\x1b[22m\n"
+        self.delivery.run.side_effect = [screen, screen + styled, screen, screen + sample.rows[2] + "\n"]
+        self.assertEqual(self.delivery.capture(self.target), sample._replace(native_placeholder=True))
+        self.assertEqual(self._invocation.call_args_list, [call(31), call(31)])
+        self.assertEqual(self.delivery.run.call_args.args[-4:], ("-S", "2", "-E", "2"))
+        self.assertEqual(self.delivery.capture(self.target), sample)
+        for changed in (screen.replace("Prior", "Other"), screen.replace("240", "241"), screen.replace("%1", "%2")):
+            self.delivery.run.side_effect = [screen, changed + styled]
+            with self.assertRaises(cli.Refused):
+                self.delivery.capture(self.target)
+
     def test_missing_id_and_uuid_in_history_or_branch_use_the_guarded_route(self):
         frames = (
             frame(FOOTER, history=(THREAD, f"• Thread ID: {OTHER}"), status=False),
