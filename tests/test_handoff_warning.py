@@ -23,7 +23,7 @@ class HandoffWarning(Case):
     def schedule_details(self):
         screen = dash.Screen(False)
         screen.lines(140, 36)
-        screen.keys(b"\t\t\r")
+        screen.keys(b"\t\t ")
         return dash.plain(screen.lines(140, 36))
 
     def test_next_warns_on_missing_file_and_still_resumes_due_task(self):

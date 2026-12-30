@@ -32,30 +32,50 @@ class Navigation(Case):
         self.draw()
         self.draw(b"\x1b[B")
         member = next(iter(eng.team()["members"]))
-        with patch("dash.member_window", return_value=True) as resolve:
-            for key in (b"w", b" "):
+        with patch("dash.member_window", return_value="location") as resolve:
+            for key in (b"\r", b"\n", b"w"):
                 with self.subTest(key=key):
                     resolve.reset_mock()
                     self.draw(key)
                     resolve.assert_called_once_with(member, switch=True)
+                    self.assertIsNone(self.screen.nav.popup)
             resolve.reset_mock()
             self.draw(b"W")
             resolve.assert_not_called()
-        self.assertIn("Space/w window", self.draw().splitlines()[-1])
+        self.assertIn("Space details  Enter/w window", self.draw().splitlines()[-1])
 
     def test_window_shortcuts_ignore_popup_and_other_panes(self):
         self.add("task")
         self.draw()
         with patch("dash.member_window", return_value="location") as resolve:
-            self.draw(b"\r")
+            opened = self.draw(b" ")
+            resolve.assert_called_once_with(("lead", "lead"))
             popup = self.screen.nav.popup
+            self.assertIsNotNone(popup)
+            self.assertEqual(opened.count("Space/Esc close"), 2)
             resolve.reset_mock()
-            self.assertNotIn("Space/w window", self.draw(b"w ").splitlines()[-1])
+            for key in (b"\r", b"\n", b"w"):
+                self.draw(key)
+                self.assertIs(self.screen.nav.popup, popup)
+            self.draw(b" \t")
+            for pane in ("Tasks", "Machines"):
+                self.assertEqual(self.screen.nav.pane, pane)
+                for key in (b"\r", b"\n", b"w"):
+                    self.assertNotIn("Enter/w window", self.draw(key).splitlines()[-1])
+                    self.assertIsNone(self.screen.nav.popup)
+                self.draw(b"\t")
             resolve.assert_not_called()
-            self.assertIs(self.screen.nav.popup, popup)
-            self.draw(b"\x1b\t")
-            self.assertNotIn("Space/w window", self.draw(b"w ").splitlines()[-1])
+
+    def test_action_keys_and_space_in_empty_layout(self):
+        self.new_team("empty", machines={})
+        self.draw()
+        with patch("dash.member_window") as resolve:
+            self.assertIn("No rows", self.draw(b"LL\r\nw "))
+            self.assertIsNone(self.screen.nav.popup)
+            self.assertIsNone(self.screen.nav.pane)
             resolve.assert_not_called()
+            self.draw(b"L")
+            self.assertEqual(self.screen.nav.pane, "Members")
 
     def test_leads_in_members_with_delivery_details(self):
         import json
@@ -68,10 +88,10 @@ class Navigation(Case):
         view = self.draw()
         self.assertIn("lead", view)
         self.assertIn("backup", view)
-        details = self.draw(b"\r")
+        details = self.draw(b" ")
         for text in ("Lead · lead", "%9", "Unread   1", "Attempts   2", "open dialog"):
             self.assertIn(text, details)
-        self.assertIn("Lead · backup", self.draw(b"\x1b\x1b[B\r"))
+        self.assertIn("Lead · backup", self.draw(b"\x1b\x1b[B "))
         self.assertNotIn("backup", eng.status()["members"])
         self.assertEqual(eng.status()["leads"], {"lead": "%9", "backup": None})
         self.assertIn("backup", eng.screen(eng.status()))
@@ -79,43 +99,41 @@ class Navigation(Case):
     def test_popup_scrolls_independently(self):
         self.add("long", done_when="start " + "segment " * 32 + "end")
         self.draw(width=36, height=10)
-        first = self.draw(b"\t\r", 36, 10)
+        first = self.draw(b"\t ", 36, 10)
         self.assertIn("start", first)
         self.assertNotIn("end", first)
         self.assertIn("end", self.draw(b"\x1b[F", 36, 10))
         self.assertIn("start", self.draw(b"\x1b[H", 36, 10))
         self.assertIn("long", self.draw(b"\x1b", 36, 10))
 
-    def test_enter_toggles_selected_details_and_resets_scroll(self):
+    def test_space_toggles_selected_details_and_resets_scroll(self):
         self.add("other row")
         self.add("selected row", done_when="detail start " + "segment " * 33 + "detail end")
-        for key in (b"\r", b"\n"):
-            with self.subTest(key=key):
-                self.screen = dash.Screen(False)
-                self.draw(width=38, height=8)
-                focused = self.draw(b"\t\x1b[B", 38, 8)
-                self.assertIn("Tasks", focused.splitlines()[0])
-                self.assertIn("selected row", next(row for row in focused.splitlines() if row.startswith("> ")))
-                opened = self.draw(key, 38, 8)
-                self.assertIn("detail start", opened)
-                self.assertNotIn("detail end", opened)
-                self.assertIn("detail end", self.draw(b"\x1b[F", 38, 8))
-                self.assertEqual(self.draw(key, 38, 8), focused)
-                self.assertEqual(self.draw(key, 38, 8), opened)
-                self.assertIn("Enter/Esc close", opened)
-                self.assertEqual(self.draw(b"\x1b", 38, 8), focused)
+        self.draw(width=38, height=8)
+        focused = self.draw(b"\t\x1b[B", 38, 8)
+        self.assertIn("Tasks", focused.splitlines()[0])
+        self.assertIn("selected row", next(row for row in focused.splitlines() if row.startswith("> ")))
+        opened = self.draw(b" ", 38, 8)
+        self.assertIn("detail start", opened)
+        self.assertNotIn("detail end", opened)
+        self.assertIn("detail end", self.draw(b"\x1b[F\r\nw", 38, 8))
+        # The compact footer includes a clock.
+        self.assertEqual(self.draw(b" ", 38, 8).splitlines()[:-1], focused.splitlines()[:-1])
+        self.assertEqual(self.draw(b" ", 38, 8).splitlines()[:-1], opened.splitlines()[:-1])
+        self.assertIn("Space/Esc close", opened)
+        self.assertEqual(self.draw(b"\x1b", 38, 8).splitlines()[:-1], focused.splitlines()[:-1])
 
     def test_keys_scroll_and_retain_task_after_insert(self):
         for i in range(18):
             self.add(f"request {i}", done_when=f"result {i}")
         self.assertIn("Tab", self.draw())
         self.assertIn("request 17", self.draw(b"\t" + b"\x1b[B" * 20))
-        self.assertIn("result 17", self.draw(b"\r"))
+        self.assertIn("result 17", self.draw(b" "))
         self.add("first", priority=1)
         self.screen.read = 0
         self.assertIn("result 17", self.draw(width=160, height=40))
         self.assertNotIn("result 17", self.draw(b"\x1b", width=160, height=40))
-        self.assertIn("result 16", self.draw(b"\x1b[A\r"))
+        self.assertIn("result 16", self.draw(b"\x1b[A "))
         for size in ((1, 1), (16, 4), (38, 8), (130, 36)):
             self.draw(b"", *size)
 
@@ -168,13 +186,14 @@ class Navigation(Case):
         self.draw()
         self.assertIn("entry-094", self.draw(b"\t\t"))
         self.assertIn("entry-000", self.draw(b"\x1b[F"))
-        self.assertIn("entry-000", self.draw(b"\r"))
+        self.assertIn("entry-000", self.draw(b"\r\n "))
+        self.assertIsNotNone(self.screen.nav.popup)
         self.draw(b"\x1b")
         self.assertNotIn("entry-000", self.draw(b"\x1b[5~"))
         self.assertIn("entry-000", self.draw(b"\x1b[6~"))
         self.assertIn("entry-094", self.draw(b"\x1b[H"))
         self.draw(b"\x1b[B")
-        self.assertIn("entry-093", self.draw(b"\t\x1b[Z\r"))
+        self.assertIn("entry-093", self.draw(b"\t\x1b[Z "))
 
     def test_timer_and_monitor_details_do_not_modify_team(self):
         a = self.add("scan")
@@ -187,11 +206,11 @@ class Navigation(Case):
         with patch("loop.session_of", return_value={}):
             eng.later("ben", b, later, self.file)
         self.assertIn("Timers", self.draw())
-        details = self.draw(b"\t\t\r")
+        details = self.draw(b"\t\t\r\n ")
         for word in ("Monitor", "ada", when, "ready", "r.md"):
             self.assertIn(word, details)
         self.draw(b"\x1b")
-        details = self.draw(b"\x1b[B\r")
+        details = self.draw(b"\x1b[B ")
         for word in ("Schedule", "ben", later, "resume", "r.md"):
             self.assertIn(word, details)
         with eng.data() as db:
@@ -231,13 +250,13 @@ class Terminal(Case):
             with self.subTest(command=command):
                 p = self.start(command)
                 self.shows("Tab")
-                os.write(self.fd, b"\t\r")
+                os.write(self.fd, b"\t ")
                 self.shows("inside detail")
                 self.seen = b""
-                os.write(self.fd, b"\r")
+                os.write(self.fd, b" ")
                 self.shows("Tab")
                 self.seen = b""
-                os.write(self.fd, b"\r")
+                os.write(self.fd, b" ")
                 self.shows("inside detail")
                 self.seen = b""
                 os.write(self.fd, b"\x1b")
@@ -326,39 +345,46 @@ class TmuxNavigation(Case):
              sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
         self.addCleanup(tmux, "kill-server")
         local = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "dash:", "-n", "worker", "cat").strip()
+        lead = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "dash:", "-n", "lead", "cat").strip()
         tmux("new-session", "-d", "-s", "other", "cat")
         remote = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "other:", "-n", "remote", "cat").strip()
         cfg = eng.team()
-        cfg["meta"]["tmux"] = os.path.join(self.dir, "dash")
+        cfg["meta"].update(tmux=os.path.join(self.dir, "dash"), lead_panes={"lead": lead})
         for m in cfg["members"].values():
             m.pop("pane", None)
         first, second = list(cfg["members"].values())[:2]
         first["pane"], second["pane"] = local, remote
         eng.config("lead", json.dumps(cfg))
         wait_for("Tab pane")
-        tmux("send-keys", "-t", "dash", "Tab", "Down", "Enter")
+        tmux("send-keys", "-t", "dash", "Tab", "Down", "Enter", "C-j", "Space")
         wait_for("popup marker")
-        tmux("send-keys", "-t", "dash", "Escape")
+        tmux("send-keys", "-t", "dash", "Space")
         wait_for("Tab pane")
-        tmux("send-keys", "-t", "dash", "w", "Space", "BTab", "Down", "Down", "Enter")
+        tmux("send-keys", "-t", "dash", "w", "BTab", "Down", "Down", "Space")
         wait_for(f"other:1 remote {remote}")
-        for key in ("w", "Space"):
+        for key in ("Enter", "C-j", "w"):
             with self.subTest(key=key, target="other session"):
                 tmux("send-keys", "-t", "dash", "Escape")
-                wait_for("Space/w window")
+                wait_for("Enter/w window")
                 tmux("send-keys", "-t", "dash", key)
                 wait_for("No window in this session")
                 self.assertNotEqual(tmux("display-message", "-p", "-t", "other:", "#{pane_id}").strip(), remote)
-        tmux("send-keys", "-t", "dash", "Up", "Enter", "w", "Space")
+        tmux("send-keys", "-t", "dash", "Up", "Space", "Enter", "C-j", "w")
         wait_for(f"dash:1 worker {local}")
         tmux("send-keys", "-t", "dash", "Escape")
-        wait_for("Space/w window")
-        for key in ("w", "Space"):
-            with self.subTest(key=key, target="current session"):
-                tmux("send-keys", "-t", "dash:0", key)
-                end = time.monotonic() + 5
-                while tmux("display-message", "-p", "-t", "dash:", "#{pane_id}").strip() != local:
-                    self.assertLess(time.monotonic(), end)
-                    time.sleep(0.05)
-                self.assertFalse(tmux("capture-pane", "-p", "-t", local).strip())
-                tmux("select-window", "-t", "dash:0")
+        wait_for("Enter/w window")
+        for pane in (local, lead):
+            if pane == lead:
+                tmux("send-keys", "-t", "dash:0", "Up")
+            for key in ("Enter", "C-j", "w"):
+                with self.subTest(key=key, target=pane):
+                    tmux("send-keys", "-t", "dash:0", key)
+                    end = time.monotonic() + 5
+                    while tmux("display-message", "-p", "-t", "dash:", "#{pane_id}").strip() != pane:
+                        self.assertLess(time.monotonic(), end)
+                        time.sleep(0.05)
+                    self.assertFalse(tmux("capture-pane", "-p", "-t", pane).strip())
+                    tmux("select-window", "-t", "dash:0")
+        tmux("kill-window", "-t", lead)
+        tmux("send-keys", "-t", "dash:0", "Enter")
+        wait_for("No window in this session")

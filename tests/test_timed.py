@@ -78,11 +78,15 @@ class Timed(Case):
         self.cli("job", "run", "--stdin", "--in", "1h", body="echo hello\n")
         view = dash.Screen(False)
         view.lines(120, 35)
-        view.keys(b"\t\r")
+        view.keys(b"\t")
+        for key in (b"\r", b"\n", b"w"):
+            view.keys(key)
+            self.assertIsNone(view.nav.popup, key)
+        view.keys(b" ")
         first = dash.plain(view.lines(120, 35))
         for part in ("Monitor", "30s", "-V", "Next run", "ada"):
             self.assertIn(part, first)
-        view.keys(b"\x1b\x1b[B\r")
+        view.keys(b"\x1b\x1b[B ")
         second = dash.plain(view.lines(120, 35))
         for part in ("Job", "1h", "Script", "echo hello"):
             self.assertIn(part, second)

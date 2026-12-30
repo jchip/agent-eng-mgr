@@ -36,7 +36,7 @@ class Picture(Loop):
 
     def test_keyboard_footer_follows_panes_with_rows(self):
         s, nav = dash.snapshot(), dash.Navigation()
-        def footer(): return text(dash.picture(s, 80, 24, self.now, nav))[-1].strip()
+        def footer(width=80): return text(dash.picture(s, width, 24, self.now, nav))[-1].strip()
 
         self.assertTrue(footer().startswith("Tab pane"))
         s["machines"] = {}
@@ -44,10 +44,12 @@ class Picture(Loop):
             hint = footer()
             self.assertIn("Tab off (only one pane has rows)", hint)
             self.assertIn("Arrows move", hint)
-            self.assertIn("Enter details", hint)
-        nav.keys(b"\r")
-        for word in ("Enter", "Esc", "close", "↑↓", "scroll"):
+            self.assertIn("Space details", hint)
+            self.assertIn("Enter/w window", footer(100))
+        nav.keys(b" ")
+        for word in ("Space", "Esc", "close", "↑↓", "scroll"):
             self.assertIn(word, footer())
+        self.assertNotIn("Enter", footer())
         nav.keys(b"\x1b")
         s.update(members={}, leads={})
         self.assertEqual(footer(), "No rows")

@@ -2,7 +2,7 @@
 import re
 from .cells import cells, clean, cut
 
-POPUP_HELP = "Enter/Esc close ↑↓ scroll"
+POPUP_HELP = "Space/Esc close ↑↓ scroll"
 _LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed")}
 
 
@@ -95,8 +95,7 @@ class Navigation:
             self.hint = ""
             if key.lower() == b"q":
                 return True
-            enter = key in (b"\r", b"\n")
-            if key == b"\x1b" or (enter and self.popup):
+            if key == b"\x1b" or (key == b" " and self.popup):
                 self.popup = None
                 continue
             if key.lower() == b"l":
@@ -106,6 +105,12 @@ class Navigation:
                 continue
             if not self.panes:
                 continue
+            if key in (b"\r", b"\n", b"w"):
+                if self.popup or self.pane != "Members" or not jump:
+                    continue
+                if not jump(self.panes[self.pane][self.index()].key):
+                    self.hint = "No window in this session"
+                return False
             delta = {b"A": -1, b"D": -1, b"B": 1, b"C": 1}.get(key[-1:], 0) if len(key) > 1 else 0
             if key in (b"\x1b[5~", b"\x1b[6~"):
                 delta = self.page * (-1 if key.endswith(b"5~") else 1)
@@ -122,11 +127,7 @@ class Navigation:
                 rows = self.panes[self.pane]
                 row = rows[min(len(rows) - 1, max(0, self.index() + delta))]
                 self.selected[self.pane] = row.key
-                if key in (b" ", b"w") and self.pane == "Members" and jump:
-                    if not jump(row.key):
-                        self.hint = "No window in this session"
-                    return False
-                if enter:
+                if key == b" ":
                     self.popup, self.scroll = row, 0
         return False
 

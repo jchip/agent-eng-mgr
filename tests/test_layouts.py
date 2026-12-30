@@ -57,20 +57,45 @@ class Layouts(Case):
         self.assertEqual(list(self.screen.nav.panes), ["Machines"])
         self.draw(b"lL\t", width=48, height=8)
         self.assertEqual(self.screen.nav.pane, "Tasks")
-        self.assertIn("selected detail", "\n".join(self.draw(b"\r", width=48, height=8)))
+        self.assertIn("selected detail", "\n".join(self.draw(b" ", width=48, height=8)))
 
     def test_layout_key_and_window_keys_do_not_act_inside_details(self):
         self.add("task", done_when="example detail")
         self.draw()
-        with patch("dash.member_window", return_value=True) as jump:
+        with patch("dash.member_window", return_value="example window") as jump:
+            def assert_actionless(keys):
+                popup, layout = self.screen.nav.popup, self.screen.nav.layout
+                for key in keys:
+                    self.draw(key)
+                    self.assertIs(self.screen.nav.popup, popup, key)
+                    self.assertEqual(self.screen.nav.layout, layout, key)
+                    jump.assert_not_called()
+
             self.draw(b"Lw")
-            jump.assert_called_once()
+            jump.assert_called_once_with(("lead", "lead"), switch=True)
+            for key in (b"\r", b"\n"):
+                with self.subTest(key=key):
+                    jump.reset_mock()
+                    self.draw(key)
+                    jump.assert_called_once_with(("lead", "lead"), switch=True)
+                    self.assertIsNone(self.screen.nav.popup)
+
+            self.draw(b" ")
+            self.assertIsNotNone(self.screen.nav.popup)
             jump.reset_mock()
-            opened = self.draw(b"\t\r")
+            assert_actionless((b"\r", b"\n", b"w", b"L", b"l"))
+            self.draw(b" ")
+            self.assertIsNone(self.screen.nav.popup)
+
+            self.draw(b"\t")
+            assert_actionless((b"\r", b"\n", b"w"))
+            opened = self.draw(b" ")
             self.assertIn("example detail", "\n".join(opened))
-            self.assertEqual(self.draw(b"Ll w"), opened)
-            self.draw(b"\x1b\x1b[ZLw ")
+            assert_actionless((b"L", b"l", b"\r", b"\n", b"w"))
+            self.draw(b"\x1b\x1b[ZL\r")
             jump.assert_not_called()
+            self.assertIsNone(self.screen.nav.popup)
+            assert_actionless((b"\r", b"\n", b"w"))
         self.assertEqual(self.screen.nav.pane, "Machines")
 
     def test_compact_layout_tabs_between_panes_and_expands_on_resize(self):

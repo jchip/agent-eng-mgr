@@ -277,8 +277,8 @@ def navigation_footer(nav, width, height, now):
             return [line([(badge.rjust(width), "dim")], width), line([(" " + help_text, "dim")], width)]
     else:
         tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
-        jump = "  Space/w window" if nav.pane == "Members" else ""
-        help_text = f"{tabs}  Arrows move  Enter details{jump}  PgUp/Dn  Home/End"
+        jump = "  Enter/w window" if nav.pane == "Members" else ""
+        help_text = f"{tabs}  Arrows move  Space details{jump}  PgUp/Dn  Home/End"
     room = max(0, width - len(badge) - 1)
     hint = cut(" " + (nav.hint or help_text), room) + (" " if room else "")
     return [line([(hint + badge, "dim")], width)]
