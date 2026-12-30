@@ -437,7 +437,7 @@ class RealSocket(Sessions):
 
     def named(self):
         project = eng.team()["meta"]["project"]
-        return [f'<cross-session-message from-name="AEM ({project})">', self.line("next"), "</cross-session-message>"]
+        return ['<cross-session-message from-name="AEM">', f'({project}) {self.line("next")}', "</cross-session-message>"]
 
     def test_receipt_confirms_one_delivery(self):
         for later in (130, 60):

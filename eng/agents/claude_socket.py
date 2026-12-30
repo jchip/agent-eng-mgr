@@ -17,20 +17,22 @@ RECEIPT_TIMEOUT = 5             # seconds for the session to record the message
 READ_MOST = 4 << 20             # bytes of new transcript searched for the receipt
 _SESSION = re.compile(r"[A-Za-z0-9-]{1,80}")
 _SAME = ("pid", "procStart", "sessionId", "messagingSocketPath", "peerProtocol", "kind", "jobId", "parkedJobId")
-_NAMED = re.compile(r'<cross-session-message from-name="AEM \([\w .-]+\)">\n(Run: [^\n]+)\n</cross-session-message>')
+_PROJECT = r"\([\w .-]{1,60}\)"
+_NAMED = re.compile(rf'<cross-session-message from-name="AEM(?:">\n{_PROJECT} | {_PROJECT}">\n)'
+                    r'(Run: [^\n]+)\n</cross-session-message>')
 UNCERTAIN = "sent to the Claude socket, but the session recorded no receipt"
 
 
 def named(line, project):
     """The line in Claude's own envelope for peer messages. It names AEM and claims no address, session or mode."""
     name = re.sub(r"[^\w .-]", "-", project)[:60]
-    return f'<cross-session-message from-name="AEM ({name})">\n{line}\n</cross-session-message>'
+    return f'<cross-session-message from-name="AEM">\n({name}) {line}\n</cross-session-message>'
 
 
 def unnamed(text):
-    """The line in AEM's envelope. Any other text stays as it is."""
+    """Read current and historical envelopes for session evidence. Leave other text alone."""
     match = _NAMED.fullmatch(text)
-    return match[1] if match else text
+    return match[1] if match and FixedLine.is_fixed(match[1]) else text
 
 
 def send(session, line, before_send, project):

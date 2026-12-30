@@ -22,21 +22,21 @@ Claude marks the text as coming **from another session, not from the user**. It 
 
 ### Sender label
 
-AEM names itself. An interactive session shows one collapsed line, and `Ctrl+O` shows the full text under `AEM (sample)`:
+AEM uses the same sender name for leads and members. The project appears in parentheses before the fixed command. For a project named `sample`, the collapsed message should look like this.
 
 ```text
-› Message from @AEM-sample: Run: python3 … (ctrl+o to expand)
+› Message from @AEM: (sample) Run: python3 … (ctrl+o to expand)
 ```
 
-The name is not a JSON field. It stands in an envelope inside `message.content`, which `SendMessage` in Claude Code 2.1.358 writes too:
+The sender name is an attribute of the peer envelope inside `message.content`. A single space separates the project label from the unchanged `Run:` line.
 
 ```text
-<cross-session-message from-name="AEM (sample)">
-Run: python3 …
+<cross-session-message from-name="AEM">
+(sample) Run: python3 …
 </cross-session-message>
 ```
 
-This comes from a real `SendMessage` frame, caught on a test's own socket from an isolated, logged-out session. That frame has more fields. AEM leaves these out:
+The envelope format comes from a `SendMessage` frame captured on a private test socket in an isolated, logged-out session. AEM omits the following fields.
 
 | Field | Why AEM leaves it out |
 |---|---|
@@ -46,8 +46,8 @@ This comes from a real `SendMessage` frame, caught on a test's own socket from a
 
 - The name is only a claim, and Claude treats it so. The record keeps `origin.kind` `peer`, `origin.from` `unknown` and `origin.verifiedPeerPid`, the real process. The text that says it does not come from the user stays.
 - `crossSessionInbound` works as before. A held message says "peer claims name".
-- `<project>` is `meta.project`. Characters other than letters, digits, `_`, `.`, `-` and space become `-`, and 60 characters are kept. So a project's name cannot add a field.
-- The receipt must hold the whole envelope. The session evidence knows only this envelope with a fixed line in it. Any other counts as somebody's prompt.
+- AEM takes the project label from `meta.project`, replaces each character outside letters, numbers, `_`, `.`, `-` and space with `-`, then keeps the first 60 characters. The label cannot add markup or another command line.
+- A receipt must contain the exact envelope sent, including the project label. When checking session history, AEM also recognizes the previous `from-name="AEM (sample)"` form with the fixed `Run:` line alone in the body. Both forms require a valid fixed command. A historical envelope cannot confirm a new delivery.
 
 ## `send(session, line, before_send, project)`
 
