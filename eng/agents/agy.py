@@ -11,8 +11,8 @@ _CANCEL_FOOTER = re.compile(r"esc to cancel\s{2,}(\S.*)", re.I)
 _PERMISSION = re.compile(r"\s*Requesting permission for:\s*(.*)", re.I)
 _CHOICE = re.compile(r"(>\s+)?([1-4])\.\s+(.+)")
 _MOVE = r"↑|↓|\barrows?\b|\bnavigate\b"
-_SELECT = r"\benter\b|↵|⏎"
-_NAVIGATION = re.compile(rf"{_MOVE}|{_SELECT}|\besc\b", re.I)
+_MENU_KEY = r"\benter\b|↵|⏎|\btab\s+amend\b|\bctrl\+g\s+edit/expand\s+command\b"
+_NAVIGATION = re.compile(rf"{_MOVE}|{_MENU_KEY}|\besc\b", re.I)
 _LEVELS = r"low|medium|high|xhigh|max"
 _EFFORT = re.compile(_LEVELS, re.I)
 _PAREN_EFFORT = re.compile(rf"(.+?)\s+\(({_LEVELS})\)", re.I)
@@ -69,7 +69,7 @@ def _permission_status(rows, cursor_y, label):
     if sum(choice[1] is not None for choice in choices) != 1 or any(matched[split:]):
         return None
     controls = " ".join(hints)
-    if (not re.search(_MOVE, controls, re.I) or not re.search(_SELECT, controls, re.I)
+    if (not re.search(_MOVE, controls, re.I) or not re.search(_MENU_KEY, controls, re.I)
             or not all(_NAVIGATION.search(hint) for hint in hints)):
         return None
     result = _model_status(label)
