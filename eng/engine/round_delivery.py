@@ -13,8 +13,10 @@ def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send
     for n in acts_found:
         if n["types"]:
             acts_by_member.setdefault(n["member"], []).append(n)
-    for cands in acts_by_member.values():
-        cands.sort(key=lambda n: not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR)))
+    for who, cands in acts_by_member.items():
+        if cfg["members"].get(who, {}).get("manage_context"):
+            cands.sort(key=lambda n: (n["types"] != "stop", not n["key"].startswith("hold-stop "),
+                                      not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR))))
     typed_acts = []
     send_jobs = collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep,
                              cfg, states, restarted, acts_by_member, now)
@@ -63,7 +65,7 @@ def collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare
                             claimed.add(n["task"])
                         send_jobs.append(job)
                         break
-            if not n["key"].startswith("remind "):
+            if not (n["key"].startswith("remind ") or (m.get("manage_context") and n["types"] == "stop")):
                 break
     return send_jobs
 
@@ -93,5 +95,5 @@ def perform_direct(data, team, signs, placed, is_codex, is_agy, uses_send, keep,
             if not was_typed and now_typed:
                 typed_acts.append(n)
                 break
-            if not n["key"].startswith("remind "):
+            if not (n["key"].startswith("remind ") or (m.get("manage_context") and n["types"] == "stop")):
                 break

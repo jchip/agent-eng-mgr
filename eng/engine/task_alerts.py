@@ -47,7 +47,6 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
             pos = len(out)
             of_member(db, cfg, who, s, now, tell)
             if (key and idle_rotation.permits(db, cfg, who, s, now, Action.NEXT, key)
-                    and not idle_rotation.waiting_on_log(db, who)
                     and not never_type(db, who, s["state"], what=Action.NEXT, answer=True)
                     and not loop_notices.was_typed(db, key)):
                 out.insert(pos, notice("ACT", key, who, None, "a timed result is ready", "", Action.NEXT.value))

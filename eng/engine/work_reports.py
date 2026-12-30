@@ -13,6 +13,7 @@ from store.db import get, insert, note, put
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import value
+from . import idle_rotation
 
 RED_KEEP_LABEL = "RED (going on)"
 
@@ -31,6 +32,13 @@ def store(db, no, state, who, line, file):
 
 
 def still(cfg, who): return who if who in cfg["members"] else None
+
+
+def rotation_hold(db, cfg, who):
+    if cfg["members"].get(who, {}).get("manage_context"):
+        state = (value(db, "states") or {}).get(who, {})
+        if idle_rotation.pause_for_checkpoint(db, cfg, who, state, time.time()):
+            return "Context rotation must finish before eng offers more work"
 
 
 @dataclass(frozen=True)
@@ -69,6 +77,7 @@ class WorkReports:
             t = get(db, no)
             task = Task.from_record(t, is_look(db, t))
             outcome = task.report(submitted, who, called(cfg, task.member))
+            rotation = rotation_hold(db, cfg, who) if outcome.offer_next else None
             wait_hm, stored_state = outcome.wait, outcome.stored
             rid = self.store_report(db, no, stored_state, who, line, file)
             if escalate:
@@ -101,7 +110,7 @@ class WorkReports:
                 out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in self.held(db, no)]
             elif outcome.target is not None:
                 out += self.settle_report(db, cfg, t, state, line, file, outcome.target.value)
-            big = more and self.context_limit(db, cfg, who)         # no gap, unless its context must be cleared first
+            big = more and (rotation or self.context_limit(db, cfg, who))
             out += [self.give(db, cfg, who)] if more and not big else self.messages(db, who)
             out += [big] if big else []
         return "\n".join(out)
@@ -110,10 +119,13 @@ class WorkReports:
         """A line when this member's context must be cleared before the next task. Else None.
         A member that waits for an answer is never cleared, so it goes on at once."""
         m = cfg["members"][who]
+        if pause := rotation_hold(db, cfg, who):
+            return pause
+        state = (value(db, "states") or {}).get(who, {})
         if self.is_codex(m) or self.is_agy(m):
             return None
         limit = m.get("context")
-        used = (value(db, "states") or {}).get(who, {}).get("used", 0)
+        used = state.get("used", 0)
         if self.never_type(db, who, "idle"):
             return None
         if limit and used >= limit:

@@ -99,7 +99,7 @@ def apply_observations(team, dead, model_config, retain_models, end_wait_at, set
         value(db, "awake", now)
     before = value(db, "states") or {}
     apply_models(team, model_config, retain_models, db, states, configured, model_epochs)
-    apply_busy_transitions(end_wait_at, settle, db, states, before, now)
+    apply_busy_transitions(end_wait_at, settle, db, states, before, now, configured["members"])
     value(db, "states", record_timers(states, before, readings, now))
     observe_clear_contexts(db, states)
     value(db, "lead_context", lead_context)
@@ -120,15 +120,19 @@ def apply_models(team, model_config, retain_models, db, states, configured, mode
         value(db, "claude_models", saved_models)
 
 
-def apply_busy_transitions(end_wait_at, settle, db, states, before, now):
+def apply_busy_transitions(end_wait_at, settle, db, states, before, now, members):
     busy_after = dict(value(db, "busy_after_idle") or {})
     ew_seen = dict(value(db, "end_wait_busy") or {})
     busy_changed = ew_changed = False
     for who, s in states.items():
         old = before.get(who, {})
+        managed = members.get(who, {}).get("manage_context")
         if s["since"] is None:
-            s["since"] = old["since"] if old.get("state") == s["state"] else now
-        if s["state"] == "busy" and old.get("state") in ("idle", "shell"):
+            same = old.get("state") == s["state"] and (not managed or old.get("session") == s.get("session"))
+            s["since"] = old["since"] if same else now
+            if managed and s["state"] == "idle":
+                s["idle_since_estimated"] = old.get("idle_since_estimated", True) if same else old.get("state") != "busy"
+        if s["state"] == "busy" and (old.get("state") in ("idle", "shell") or (managed and old.get("state") != "busy")):
             ew_at = end_wait_at(db, who, max(ew_seen.get(who, 0), now - settle))
             if ew_at and ew_at > ew_seen.get(who, 0):
                 ew_seen[who] = ew_at

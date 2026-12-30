@@ -35,14 +35,16 @@ def waiting_on_log(db, who):
     return any(u["member"] == who and not u.get("ended") for u in (value(db, "untils") or {}).values())
 
 
-def used(s):
+def measurement(m, s):
+    """True for measured use, False for measured empty, None without a reading."""
     left = s.get("context_left")
-    return ((not s.get("context_unknown") and (s.get("used") or 0) > 0)
-            or (type(left) is int and 0 <= left < 100))
-
-
-def empty(s):
-    return not used(s) and (s.get("context_left") == 100 or (s.get("used") == 0 and not s.get("context_unknown")))
+    tokens = None if s.get("context_unknown") else s.get("used")
+    if tokens is not None and tokens > 0:
+        return True
+    if type(left) is int and 0 <= left <= 100:
+        return left < 100
+    if tokens == 0 and (m.get("agent") not in ("agy", "codex") or m.get("state")):
+        return False
 
 
 def new_session(item, s):
@@ -53,27 +55,77 @@ def episode(who, s):
     return f"{who} {int(s['since'])} {s.get('session', '')}"
 
 
-def cutoff(cfg, who, s, item):
-    end, _ = deadline(cfg, who, s)
-    ends = [t for t in (end, item.get("deadline")) if t is not None]
-    return min(ends) if ends else None
+def activity(db, who, s, item):
+    after = max(item.get("epoch", 0), loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART))
+    started, reported = loop_activity.member_work_times(db, who)
+    prompted = max(started, loop_notices.latest_work_prompt(db, who),
+                   (value(db, "busy_after_idle") or {}).get(who, 0), s.get("asked") or 0, s.get("wrote") or 0)
+    if prompted > after:
+        return prompted
+    return reported if reported > after else 0
 
 
-def due(cfg, who, s, item, now):
+def window(db, cfg, who, s, item):
+    """Return the checkpoint time and earliest usable cache deadline."""
+    reading = measurement(cfg["members"][who], s)
     since = s.get("since")
-    if since is None or not used(s):
-        return False
-    if item.get("phase") == "cleared" and not new_session(item, s):
-        if max(since, s.get("asked") or 0, s.get("wrote") or 0) <= item["at"]:
-            return False
-    end = cutoff(cfg, who, s, item)
-    return now >= since + min(IDLE, (end - since) / 2 if end is not None else IDLE)
+    pending_end = item.get("deadline")
+    if since is None or reading is False:
+        return None, pending_end
+    if reading is None or item.get("phase") == "cleared" or s.get("idle_since_estimated"):
+        work = activity(db, who, s, item)
+        if not work and (reading is None or item.get("phase") == "cleared"):
+            return None, pending_end
+        if work and s.get("idle_since_estimated"):
+            since = work
+    end, _ = deadline(cfg, who, {**s, "since": since})
+    if end is None and reading is None:
+        end = since + IDLE
+    if pending_end is not None:
+        end = min(pending_end, end) if end is not None else pending_end
+    return since + min(IDLE, (end - since) / 2 if end is not None else IDLE), end
+
+
+def pause_for_checkpoint(db, cfg, who, s, now):
+    item = entry(db, who)
+    if item.get("phase") in ("saving", "clearing", "blocked"):
+        return True
+    begin, _ = window(db, cfg, who, s, item)
+    return s.get("state") == "idle" and begin is not None and now >= begin
 
 
 def resume_pending(db, who, item):
     return (item.get("phase") == "cleared" and item.get("key")
             and loop_notices.latest_typed(db, who, Action.NEXT) < item["at"]
             and loop_activity.has_clear_message(db, who))
+
+
+def resume_prefix(item):
+    return RESUME + item["key"][len(CLEAR):] + " "
+
+
+def resume_target(db, cfg, who, pick):
+    return running(db, who) or side_running(db, who) or pick(db, cfg, who)[0]
+
+
+def resume_matches(db, cfg, n, pick):
+    task = resume_target(db, cfg, n["member"], pick)
+    return task is not None and task["id"] == n["task"]
+
+
+def recovery_key(db, who, item):
+    saved = (value(db, "saved") or {}).get(who)
+    if saved and saved["at"] > item["at"]:
+        return f"{CLEAR}{who} recovery {saved['at']}"
+
+
+def urgent_stop(db, who, key):
+    if key.startswith("hold-stop "):
+        return True
+    if key.startswith(f"stop {who} "):
+        reservation = (value(db, "reservations") or {}).get(key.rsplit(" ", 1)[-1], {})
+        return reservation.get("member") == who
+    return False
 
 
 def permits(db, cfg, who, s, now, what, key):
@@ -88,31 +140,34 @@ def permits(db, cfg, who, s, now, what, key):
     phase = item.get("phase")
     wait = loop_tasks.waiting_for_member(db, who)
     held = wait and wait["hold"]
-    stop = what == Action.STOP and key.startswith("hold-stop ")
-    if phase in ("clearing", "blocked"):
+    if what == Action.STOP:
+        return phase != "clearing" and urgent_stop(db, who, key)
+    if phase == "blocked":
+        return (what == Action.CLEAR and key == recovery_key(db, who, item) and not held
+                and not s.get("timer_end") and measurement(m, s) is not False)
+    if phase == "clearing":
         return False
+    begin, end = window(db, cfg, who, s, item)
+    due = begin is not None and now >= begin
     if what == Action.CLEAR and key.startswith(CLEAR):
         expected = item["key"][len(SAVE):] if phase == "saving" else episode(who, s)
-        return (key == CLEAR + expected and used(s) and not held and not s.get("timer_end")
-                and (phase == "saving" or due(cfg, who, s, item, now)))
-    if stop:
-        end = cutoff(cfg, who, s, item)
-        return end is None or now < end or not used(s)
+        return (key == CLEAR + expected and begin is not None and not held and not s.get("timer_end")
+                and (phase == "saving" or due))
     if phase == "saving":
         return False
     if what == Action.SAVE and key.startswith(SAVE):
-        end = cutoff(cfg, who, s, item)
-        return not held and due(cfg, who, s, item, now) and key == SAVE + episode(who, s) and (end is None or now < end)
-    if rotation and not (what == Action.NEXT and resume_pending(db, who, item)
-                         and key == RESUME + item["key"][len(CLEAR):]):
+        return not held and due and key == SAVE + episode(who, s) and (end is None or now < end)
+    if rotation and not (what == Action.NEXT and resume_pending(db, who, item) and key.startswith(resume_prefix(item))):
         return False
     if what in (Action.SAVE, Action.CLEAR, Action.RESTART, Action.END_WAIT, Action.LATER_CMD, Action.COMPACT):
         return False
     if s.get("timer_end"):
         return False
+    if what == Action.NEXT and key.startswith("remind ") and (begin is not None or phase == "cleared"):
+        return False
     if what == Action.NEXT and key.startswith(("next ", "remind ", "side ", "side-wait ", RESUME)) and waiting_on_log(db, who):
         return False
-    return not due(cfg, who, s, item, now)
+    return not due
 
 
 def file_fresh(path, since=0):
@@ -138,17 +193,22 @@ def source(db, who, s, now, allowed, settle):
     cleared = loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART)
     since = max(item.get("epoch", 0), cleared)
     tasks = [t for t in (running(db, who), side_running(db, who), loop_tasks.waiting_for_member(db, who)) if t]
-    if not tasks:
+    if not tasks and item.get("phase") != "blocked":
         path = direct_clear_report(db, who, s, now, settle, managed=True, since=since)
         if path:
             return "report", path
     saved = (value(db, "saved") or {}).get(who)
     if item.get("phase") == "saving":
         since = max(since, item["at"])
+    elif item.get("phase") == "blocked":
+        if not recovery_key(db, who, item):
+            return None
+        since = max(since, item["at"])
     for t in tasks:
         since = max(since, loop_activity.member_start_including_answers(db, t["id"], who) or 0)
     if (saved and saved["at"] > cleared and saved["at"] >= since
             and (not s.get("session") or saved.get("session") == s["session"])
+            and loop_notices.latest_typed(db, who, Action.NEXT) <= saved["at"]
             and file_fresh(saved["file"], since) and allowed(saved, s, now, db, who)):
         return "handoff", saved["file"]
 
@@ -156,10 +216,11 @@ def source(db, who, s, now, allowed, settle):
 def claim(db, cfg, who, s, now, key, info):
     item = entry(db, who)
     identity = s.get("_model_identity")
+    _, end = window(db, cfg, who, s, item)
     attempt = {**item, "phase": "clearing" if info else "saving", "at": now,
                "session": s.get("session"), "pane": cfg["members"][who].get("pane"),
                "process": identity[:4] if identity else None,
-               "deadline": cutoff(cfg, who, s, item), "key": key}
+               "deadline": end, "key": key}
     if info:
         stamp = file_identity(info[1])
         if not stamp:
@@ -168,15 +229,15 @@ def claim(db, cfg, who, s, now, key, info):
     return remember(db, who, attempt)
 
 
-def blocked(db, who, item, why):
-    return remember(db, who, {**item, "phase": "blocked", "why": why})
+def blocked(db, who, item, why, now):
+    return remember(db, who, {**item, "phase": "blocked", "why": why, "at": now})
 
 
 def verified(db, who, item, s, now, n, clear, team):
     """Record a verified reset and publish its handoff in the same transaction."""
     kind, path = item["info"]
     if file_identity(path) != item["file_identity"]:
-        return blocked(db, who, item, "the handoff changed or disappeared during the reset")
+        return blocked(db, who, item, "the handoff changed or disappeared during the reset", now)
     n["typed"] = now
     loop_notices.mark_typed(db, n["id"], now)
     clear.finish(db, n, team, (kind, path), None, rotation_at=item["at"])
@@ -191,11 +252,12 @@ def observe(db, cfg, who, s, now, clear, team):
         process = s.get("_rotation_process")
         same_process = not item.get("process") or (process and process[:4] == item["process"])
         target_matches = item.get("pane") == cfg["members"][who].get("pane")
-        if target_matches and same_process and new_session(item, s) and screen_idle(s) and empty(s):
+        if target_matches and same_process and new_session(item, s) and screen_idle(s) and measurement(cfg["members"][who], s) is False:
             n = dict(loop_notices.by_key(db, item["key"]))
             return verified(db, who, item, s, now, n, clear, team)
         if not target_matches or now >= item["at"] + VERIFY:
-            return blocked(db, who, {**item, "session": s.get("session") or item.get("session")}, "the context reset could not be verified")
+            return blocked(db, who, {**item, "session": s.get("session") or item.get("session")},
+                           "the context reset could not be verified", now)
     elif new_session(item, s):
         return remember(db, who, {"session": s["session"], "epoch": min(now, s.get("since") or now)})
     elif not item:
@@ -215,20 +277,18 @@ def review(member, flow):
     if phase == "clearing":
         return True
     if phase == "blocked":
-        alert(member, item)
-        return True
-    if not (phase == "saving" or (s.get("state") == "idle" and due(cfg, who, s, item, now))):
+        return recover(member, flow, item)
+    begin, end = window(db, cfg, who, s, item)
+    if not (phase == "saving" or (screen_idle(s) and begin is not None and now >= begin)):
         return resume(member, item)
-    if phase == "saving" and screen_idle(s) and empty(s):
-        alert(member, blocked(db, who, item, "the context changed before the reset could be verified"))
-        return True
+    if phase == "saving" and screen_idle(s) and measurement(cfg["members"][who], s) is False:
+        alert(member, blocked(db, who, item, "the context changed before the reset could be verified", now))
+        return not member.pending_stop(db, who)[0]
     info = flow.rotation_source(db, who, s, now)
-    end = cutoff(cfg, who, s, item)
     if not info and ((end is not None and now >= end) or (end is None and phase == "saving" and now >= item["at"] + IDLE)):
-        item = blocked(db, who, {**item, "at": item.get("at", now), "session": s.get("session")},
-                       "no fresh handoff before the idle context deadline")
+        item = blocked(db, who, {**item, "session": s.get("session")}, "no fresh handoff before the idle context deadline", now)
         alert(member, item)
-        return True
+        return not member.pending_stop(db, who)[0]
     if member.pending_stop(db, who)[0]:
         return False
     if screen_idle(s) and member.context.can_type(cfg["members"][who]):
@@ -237,6 +297,18 @@ def review(member, flow):
             member.types(Action.CLEAR, CLEAR + idle_key, None, f"read the {info[0]} after the context reset")
         elif not info and phase != "saving":
             member.types(Action.SAVE, SAVE + idle_key, None, "save a handoff before the idle context expires")
+    return True
+
+
+def recover(member, flow, item):
+    alert(member, item)
+    db, who, s, now = member.db, member.who, member.s, member.now
+    if member.pending_stop(db, who)[0]:
+        return False
+    if screen_idle(s) and member.context.can_type(member.cfg["members"][who]):
+        key = recovery_key(db, who, item)
+        if key and flow.rotation_source(db, who, s, now):
+            member.types(Action.CLEAR, key, None, "verify a reset using the new handoff")
     return True
 
 
@@ -251,7 +323,7 @@ def resume(member, item):
         return False
     if waiting_on_log(db, who) or s.get("timer_end") or member.pending_stop(db, who)[0]:
         return False
-    task = running(db, who) or side_running(db, who) or member.pick(db, cfg, who)[0]
+    task = resume_target(db, cfg, who, member.pick)
     if not task:
         return False
-    return member.types(Action.NEXT, RESUME + item["key"][len(CLEAR):], None, "continue from the saved context")
+    return member.types(Action.NEXT, resume_prefix(item) + str(task["id"]), task["id"], "continue from the saved context")

@@ -64,6 +64,12 @@ def member_started_after(db, who, after):
                       (who, after)).fetchone() is not None
 
 
+def member_work_times(db, who):
+    started = db.execute("SELECT max(at) FROM log WHERE who = ? AND task IS NOT NULL AND act = 'started'", (who,)).fetchone()[0]
+    reported = db.execute("SELECT max(at) FROM report WHERE member = ? AND state NOT IN ('ANSWER', 'ANSWER_KEEP')", (who,)).fetchone()[0]
+    return started or 0, reported or 0
+
+
 def latest_member_report(db, task, who, since):
     return db.execute("SELECT state, file, at FROM report WHERE task = ? AND member = ? AND at >= ? ORDER BY id DESC LIMIT 1",
                       (task, who, since)).fetchone()

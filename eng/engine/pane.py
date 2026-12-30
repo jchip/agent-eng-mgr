@@ -32,7 +32,7 @@ def act(db, cfg, s, key, flow, pane):
     managed = m.get("manage_context")
     if not idle_rotation.permits(db, cfg, who, s, now, what, key):
         return []
-    if managed and (key.startswith(side_wait.PREFIX) or (timed and idle_rotation.waiting_on_log(db, who))):
+    if managed and key.startswith(side_wait.PREFIX):
         return []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or m.get("send")):
         return []
@@ -86,6 +86,8 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
     if flow.never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key):
         return []
     if key.startswith(side_wait.PREFIX) and not side_wait.matches(db, cfg, again, n, now, flow.pick):
+        return []
+    if key.startswith(idle_rotation.RESUME) and not idle_rotation.resume_matches(db, cfg, n, flow.pick):
         return []
     info = None
     if what == Action.CLEAR:

@@ -28,6 +28,11 @@ def latest_typed(db, who, *types):
                       (who, *types)).fetchone()[0]
 
 
+def latest_work_prompt(db, who):
+    return db.execute("SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = 'next' "
+                      "AND key NOT LIKE 'idle-resume %' AND key NOT LIKE 'remind %'", (who,)).fetchone()[0]
+
+
 def latest_typed_since(db, who, kind, after):
     return db.execute("SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ? AND typed >= ?",
                       (who, kind, after)).fetchone()[0]

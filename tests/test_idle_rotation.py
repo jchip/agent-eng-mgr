@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from test_ctx import FakeLive
 from test_eng import Case, eng
+from test_loop import REAL_LOOK
 from test_window import Windows
 import loop
 from domain.values import FixedLine
@@ -69,6 +70,246 @@ class Rotation(FakeLive):
     def save(self):
         os.utime(self.file, (self.now, self.now))
         loop.save("ada", self.file)
+
+    def native_external(self, agent, **screen):
+        self.configure(agent=agent, send=["start"], answer_send=["answer"])
+        self.screen = {"state": "idle", **screen}
+        other_look = loop.look
+        for target, replacement in (
+            ("loop.look", lambda m, seat: REAL_LOOK(m, seat) if m.get("agent") == agent else other_look(m, seat)),
+            (f"loop.{agent}_state", lambda cfg, pane: dict(self.screen)),
+            ("loop.session_of", lambda cfg, who: {}),
+        ):
+            p = patch(target, replacement)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_agy_without_metrics_checkpoints_running_work_without_reminder_turns(self):
+        self.native_external("agy")
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round()
+            self.round(480)
+            send.assert_not_called()
+            task = self.add(only=["ada"], machines=["bench"])
+            self.gets("ada", task)
+            before = self.task(task)
+            self.round(120)
+            self.round(29)
+            send.assert_not_called()
+            self.round(1)
+            self.assertEqual(self.phase(), "saving")
+            self.now += 1
+            self.save()
+            self.round()
+            self.assertEqual(self.phase(), "cleared")
+            self.round(1)
+            self.round(600)
+            self.assertEqual(self.phase(), "cleared")
+        self.assertEqual([call.args for call in send.call_args_list],
+                         [(["answer"], loop.line(loop.SAVE, "ada")), (["answer"], "/clear"),
+                          (["answer"], loop.line(loop.NEXT, "ada"))])
+        self.assertEqual(self.task(task), before)
+        self.assertEqual(self.used(), {"bench": task})
+
+    def test_cold_agy_report_waits_for_reset_before_unrelated_work(self):
+        self.native_external("agy")
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        unrelated = self.add(only=["ada"])
+        self.round()
+        self.now += 301
+        os.utime(self.file, (self.now, self.now))
+        self.assertIn("Context rotation must finish", self.done("ada", task))
+        self.assertEqual(self.task(unrelated)["state"], "READY")
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round()
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+            self.assertEqual(self.task(unrelated)["state"], "READY")
+            self.round(1)
+            self.round(120)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_args.args, (["answer"], loop.line(loop.NEXT, "ada")))
+        self.assertIn(f"Your last report: {self.file}", eng.next_task("ada"))
+
+    def test_opaque_reset_does_not_reuse_work_from_before_reset(self):
+        self.native_external("agy")
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.round()
+        self.now += 1
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", task)
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(149)
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+            self.round(600)
+            self.assertEqual(self.phase(), "cleared")
+            send.assert_called_once()
+            followup = self.add(only=["ada"])
+            self.gets("ada", followup)
+            self.round(150)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_args.args, (["answer"], loop.line(loop.SAVE, "ada")))
+
+    def test_resume_reselects_when_the_prepared_task_changes(self):
+        self.native_external("agy")
+        first = self.add(only=["ada"])
+        self.gets("ada", first)
+        self.round()
+        self.now += 1
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", first)
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(149)
+            removed = self.add(only=["ada"])
+            stale = []
+            with patch("loop.run_send", side_effect=lambda job, now, typed: stale.append(job)):
+                self.round(1)
+            self.assertEqual(stale[0]["notice"]["task"], removed)
+            self.edit(removed, state="DROPPED")
+            replacement = self.add(only=["ada"])
+            loop.run_send(stale[0], self.now)
+            self.round(1)
+        self.assertEqual([call.args[1] for call in send.call_args_list], ["/clear", loop.line(loop.NEXT, "ada")])
+        self.assertIn(f"Task {replacement} ", eng.next_task("ada"))
+
+    def test_expired_opaque_work_allows_a_real_hold_stop(self):
+        self.native_external("agy")
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        with patch("loop.invoke_send", return_value=(True, "delivered")) as send:
+            self.round(301)
+            self.assertEqual(self.phase(), "blocked")
+            send.assert_not_called()
+            self.edit(task, hold="pause")
+            self.round(1)
+            self.round(1)
+        send.assert_called_once_with(["answer"], loop.line(loop.STOP, "ada"), retry_busy=False)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_expired_opaque_work_allows_a_timed_reservation_stop(self):
+        self.native_external("agy")
+        work = self.add(priority=3, only=["ada"])
+        self.gets("ada", work)
+        timed = self.add(priority=1, only=["ada"])
+        with eng.data() as db:
+            eng.put(db, timed, not_before=self.now + 350)
+        with patch("loop.invoke_send", return_value=(True, "delivered")) as send:
+            self.round(301)
+            self.round(1)
+        send.assert_called_once_with(["answer"], loop.line(loop.STOP, "ada"), retry_busy=False)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(self.task(work)["state"], "RUNNING")
+        self.assertEqual(self.task(timed)["state"], "READY")
+
+    def test_opaque_member_recovers_only_after_registering_new_handoff(self):
+        self.native_external("agy")
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        with patch("loop.invoke_send", return_value=(False, "verification failed")) as send:
+            self.round(150)
+            self.now += 1
+            self.save()
+            self.round()
+            self.round(10)
+        self.assertEqual([call.args[1] for call in send.call_args_list], [loop.line(loop.SAVE, "ada"), "/clear"])
+        self.assertEqual(self.phase(), "blocked")
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(300)
+            send.assert_not_called()
+            self.save()
+            self.round()
+            self.assertEqual(self.phase(), "cleared")
+            self.round(1)
+        self.assertEqual([call.args[1] for call in send.call_args_list], ["/clear", loop.line(loop.NEXT, "ada")])
+        self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
+
+    def test_opaque_long_busy_turn_starts_clock_when_it_returns_to_idle(self):
+        self.native_external("agy", state="busy")
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        with patch("loop.invoke_send", return_value=(True, "delivered")) as send:
+            self.round()
+            self.round(1000)
+            self.screen["state"] = "idle"
+            self.round()
+            self.round(149)
+            send.assert_not_called()
+            self.round(1)
+        send.assert_called_once_with(["answer"], loop.line(loop.SAVE, "ada"), retry_busy=False)
+
+    def test_cold_opaque_wait_preserves_timed_result_and_wait_until_reset(self):
+        self.native_external("agy")
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        log = os.path.join(self.team, "activity.log")
+        with open(log, "w") as f:
+            f.write("waiting\n")
+        with eng.data() as db:
+            loop.value(db, "untils", {str(task): dict(id=1, task=task, member="ada", file=log,
+                       matches=["matched"], at=self.now, by=self.now + 1000, pos=os.path.getsize(log))})
+            loop.value(db, "timed_wakes", {"ada": "timed wake warm"})
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(1)
+            send.assert_called_once_with(["answer"], loop.line(loop.NEXT, "ada"), retry_busy=True)
+            with eng.data() as db:
+                loop.value(db, "timed_wakes", {"ada": "timed wake pending"})
+            self.round(150)
+            with eng.data() as db:
+                self.assertEqual(loop.value(db, "timed_wakes")["ada"], "timed wake pending")
+            self.now += 1
+            self.save()
+            self.round()
+            self.round(1)
+            with eng.data() as db:
+                self.assertFalse(loop.value(db, "untils")[str(task)].get("ended"))
+                self.assertIsNone(loop.value(db, "timed_wakes")["ada"])
+            with open(log, "a") as f:
+                f.write("matched\n")
+            self.round(1)
+        self.assertEqual([str(call.args[1]) for call in send.call_args_list],
+                         [loop.line(loop.NEXT, "ada"), loop.line(loop.SAVE, "ada"), "/clear",
+                          loop.line(loop.NEXT, "ada"), loop.line(loop.NEXT, "ada")])
+        self.assertIn("WAIT ENDED", eng.next_task("ada"))
+
+    def test_codex_percentage_checkpoint_and_interrupted_reset(self):
+        self.native_external("codex", context_left=37)
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.round()
+        with patch("loop.invoke_send", return_value=(True, "delivered")) as send:
+            self.round(300)
+            send.assert_called_once_with(["answer"], loop.line(loop.SAVE, "ada"), retry_busy=False)
+        self.now += 1
+        self.save()
+        with patch("loop.invoke_send", side_effect=SystemExit):
+            self.round()
+        self.assertEqual(self.phase(), "clearing")
+        self.screen["context_left"] = 100
+        with patch("loop.invoke_send") as send:
+            self.round(61)
+            self.round(1)
+            send.assert_not_called()
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertEqual(self.inbox(), [])
+
+    def test_codex_resumes_from_a_verified_reset_with_the_fixed_line(self):
+        self.native_external("codex", context_left=73)
+        task = self.add(only=["ada"], machines=["bench"])
+        self.gets("ada", task)
+        self.round()
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(300)
+            self.now += 1
+            self.save()
+            self.round()
+            self.screen["context_left"] = 100
+            self.round(1)
+        self.assertEqual([call.args[1] for call in send.call_args_list],
+                         [loop.line(loop.SAVE, "ada"), "/clear", loop.line(loop.NEXT, "ada")])
+        self.assertEqual(self.used(), {"bench": task})
+        self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
 
     def test_unfinished_main_and_side_save_once_then_resume_with_handoff(self):
         main = self.add(machines=["bench"], minutes=30)
@@ -258,6 +499,8 @@ class Rotation(FakeLive):
         with patch("loop.invoke_send", return_value=(True, "verified")) as invoke:
             stale_jobs = []
             self.now += 120
+            with eng.data() as db:
+                loop.value(db, "timed_wakes", {"ada": "timed wake result"})
             with patch("loop.run_send", side_effect=lambda job, now, typed: stale_jobs.append(job)):
                 self.round()
             self.assertEqual(len(stale_jobs), 1)

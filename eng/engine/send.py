@@ -19,7 +19,7 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
     waiting_side = key.startswith(side_wait.PREFIX)
     if not idle_rotation.permits(db, cfg, who, s, now, what, key):
         return None, []
-    if m.get("manage_context") and (waiting_side or (timed and idle_rotation.waiting_on_log(db, who))):
+    if m.get("manage_context") and waiting_side:
         return None, []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or not m.get("answer_send")):
         return None, []
@@ -112,7 +112,7 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, exte
 
 def _task_current(db, n, must_run, stop_key):
     who, key = n["member"], n["key"]
-    if not n["task"] or stop_key or key.startswith(side_wait.PREFIX):
+    if not n["task"] or stop_key or key.startswith((side_wait.PREFIX, idle_rotation.RESUME)):
         return True
     t = loop_tasks.dispatch_target(db, n["task"])
     if must_run:
@@ -207,9 +207,9 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
                 or not _task_current(db, n, not key.startswith(("next ", "side ")), stop_key)):
             return False
         if timed:
-            return not idle_rotation.waiting_on_log(db, who) and _claim_timed(db, who, key, member)
+            return _claim_timed(db, who, key, member)
         if key.startswith(idle_rotation.RESUME):
-            return not idle_rotation.waiting_on_log(db, who)
+            return not idle_rotation.waiting_on_log(db, who) and idle_rotation.resume_matches(db, cfg, n, flow.pick)
         if key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR)):
             info = flow.rotation_source(db, who, state, now) if what == Action.CLEAR else None
             if what == Action.CLEAR and not info:
@@ -280,7 +280,7 @@ def _finish_rotation(db, job, n, flow, ok, typed_acts):
     if idle_rotation.entry(db, who) != attempt:
         return
     if not ok:
-        idle_rotation.blocked(db, who, attempt, "the reset command did not verify a context reset")
+        idle_rotation.blocked(db, who, attempt, "the reset command did not verify a context reset", time.time())
         return
     result = idle_rotation.verified(db, who, attempt, job["managed"][2], time.time(), n, flow.clear, flow.team)
     if result["phase"] == "cleared":

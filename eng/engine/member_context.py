@@ -49,8 +49,10 @@ def direct_clear_report(db, who, s, now, settle, *, managed=False, since=0):
         return None
     if s.get("asked") is not None and s["asked"] > rep["at"]:
         return None
+    if managed and loop_notices.latest_typed(db, who, Action.NEXT) > rep["at"]:
+        return None
     settle_from = max(rep["at"], _end_wait_at(db, who, rep["at"]))
-    if s.get("since") is not None and s["since"] > settle_from + settle:
+    if s.get("since") is not None and s["since"] > settle_from + settle and not (managed and s.get("idle_since_estimated")):
         return None
     if (value(db, "busy_after_idle") or {}).get(who, 0) > rep["at"]:
         return None
