@@ -28,6 +28,18 @@ class Navigation(Case):
             self.assertIn("Members", focused[0])
             self.assertTrue(focused[1].startswith("> "))
 
+    def test_window_shortcut_ignores_popup_and_other_panes(self):
+        self.add("task")
+        self.draw()
+        with patch("dash.member_window", return_value="location") as resolve:
+            self.draw(b"\r")
+            resolve.reset_mock()
+            self.draw(b"w")
+            resolve.assert_not_called()
+            self.draw(b"\x1b\t")
+            self.draw(b"w")
+            resolve.assert_not_called()
+
     def test_leads_in_members_with_delivery_details(self):
         import json
         cfg = eng.team()
@@ -197,6 +209,56 @@ class Terminal(Case):
 
 
 class TmuxNavigation(Case):
+    def test_member_and_lead_windows_and_stale_targets(self):
+        import json
+        import subprocess
+
+        socket = os.path.join(self.dir, "windows")
+        def tmux(*args):
+            return subprocess.run(["tmux", "-S", socket, *args], text=True,
+                                  capture_output=True, timeout=5, check=True).stdout.strip()
+
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", "home", "cat")
+        self.addCleanup(tmux, "kill-server")
+        here = tmux("display-message", "-p", "-t", "home:", "#{pane_id}")
+        local = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "home:", "-n", "worker", "cat")
+        lead = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "home:", "-n", "lead", "cat")
+        tmux("new-session", "-d", "-s", "away", "cat")
+        remote = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "away:", "-n", "remote", "cat")
+        pid, session = tmux("display-message", "-p", "-t", here, "#{pid} #{session_id}").split()
+        cfg = eng.team()
+        cfg["meta"].update(tmux=socket, lead_panes={"lead": lead})
+        for member in cfg["members"].values():
+            member.pop("pane", None)
+        names = list(cfg["members"])
+        cfg["members"][names[0]]["pane"] = local
+        cfg["members"][names[1]]["pane"] = remote
+        eng.config("lead", json.dumps(cfg))
+        env = {"TMUX": f"{socket},{pid},{session[1:]}", "TMUX_PANE": here}
+        with patch.dict(os.environ, env):
+            for key, pane, location in ((names[0], local, "1 worker"), (("lead", "lead"), lead, "2 lead")):
+                self.assertIn(f"home:{location} {pane}", dash.member_window(key))
+                self.assertTrue(dash.member_window(key, switch=True))
+                self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), pane)
+                tmux("select-window", "-t", "home:0")
+            self.assertIn(f"away:1 remote {remote}", dash.member_window(names[1]))
+            self.assertFalse(dash.member_window(names[1], switch=True))
+            self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), here)
+            with patch("dash.eng.team", return_value={**cfg, "meta": {**cfg["meta"], "lead": []}}):
+                self.assertIsNone(dash.member_window(("lead", "lead"), switch=True))
+            with eng.data() as db:
+                loop.value(db, "tmux", ["0", "0"])
+            self.assertIsNone(dash.member_window(names[0], switch=True))
+            self.assertIsNone(dash.member_window(("lead", "lead")))
+            with eng.data() as db:
+                loop.value(db, "tmux", dash.window.server(cfg))
+            tmux("kill-window", "-t", local)
+            self.assertIsNone(dash.member_window(names[0]))
+            tmux("kill-window", "-t", lead)
+            self.assertFalse(dash.member_window(("lead", "lead"), switch=True))
+            self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), here)
+            self.assertFalse(tmux("capture-pane", "-p", "-t", remote))
+
     def test_detail_and_escape_on_private_server(self):
         import json
         import subprocess
@@ -236,9 +298,20 @@ class TmuxNavigation(Case):
         wait_for("popup marker")
         tmux("send-keys", "-t", "dash", "Escape")
         wait_for("Tab pane")
-        tmux("send-keys", "-t", "dash", "BTab", "Down", "Down", "Enter")
+        tmux("send-keys", "-t", "dash", "w", "BTab", "Down", "Down", "Enter")
         wait_for(f"other:1 remote {remote}")
         tmux("send-keys", "-t", "dash", "Escape")
-        wait_for("Tab pane")
-        tmux("send-keys", "-t", "dash", "Up", "Enter")
+        wait_for("w window")
+        tmux("send-keys", "-t", "dash", "w")
+        wait_for("No window in this session")
+        self.assertNotEqual(tmux("display-message", "-p", "-t", "other:", "#{pane_id}").strip(), remote)
+        tmux("send-keys", "-t", "dash", "Up", "Enter", "w")
         wait_for(f"dash:1 worker {local}")
+        tmux("send-keys", "-t", "dash", "Escape")
+        wait_for("w window")
+        tmux("send-keys", "-t", "dash", "w")
+        end = time.monotonic() + 5
+        while tmux("display-message", "-p", "-t", "dash:", "#{pane_id}").strip() != local:
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.05)
+        self.assertFalse(tmux("capture-pane", "-p", "-t", local).strip())

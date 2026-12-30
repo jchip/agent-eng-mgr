@@ -263,11 +263,11 @@ def picture(s, width, height, now, nav=None):
                 help_text = "Esc close   Arrows scroll"
             elif not nav.panes:
                 help_text = "No rows"
-            elif len(nav.panes) == 1:
-                help_text = "Tab off (only one pane has rows)  Arrows move  PgUp/Dn  Home/End  Enter details"
             else:
-                help_text = "Tab pane  Arrows move  PgUp/Dn  Home/End  Enter details  Esc cancel"
-            footer = [line([(" " + help_text, "dim")], width)]
+                tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
+                jump = "w window  " if nav.pane == "Members" else ""
+                help_text = f"{tabs}  {jump}Arrows move  Enter details  PgUp/Dn  Home/End"
+            footer = [line([(" " + (nav.hint or help_text), "dim")], width)]
         if height < 17 and nav.panes:
             part = next(p for p in parts if p[1] == nav.pane)
             room = max(0, height - len(footer) - 1)
@@ -307,22 +307,27 @@ def plain(lines):
 
 
 # --- the window
-def member_window(key):
+def member_window(key, switch=False):
     """Resolve the selected ID on demand, using a read-only copy of the team's pins."""
     try:
         cfg = eng.team()
         with copied() as db:
             if isinstance(key, tuple):
-                pane = cfg["meta"].get("lead_panes", {}).get(key[1])
+                pane = cfg["meta"].get("lead_panes", {}).get(key[1]) if key[1] in cfg["meta"]["lead"] else None
                 numbered = True
             else:
                 placed = loop.placed(cfg, db)
                 pane = placed["members"].get(key, {}).get("pane")
                 numbered = key in placed["numbered"]
-            if not pane or (numbered and window.server(cfg) != loop.value(db, "tmux")):
+            server = loop.value(db, "tmux")
+            if not pane or (numbered and (not server or window.server(cfg) != server)):
                 return None
-        return window.tmux(cfg, "display-message", "-p", "-t", pane,
-                           "#{session_name}:#{window_index} #{window_name} #{pane_id}")
+        if switch:
+            return window.select_window(cfg, pane)
+        location = window.tmux(cfg, "display-message", "-p", "-t", pane,
+                               "#{pane_dead} #{session_name}:#{window_index} #{window_name} #{pane_id}")
+        if location and location.startswith("0 ") and location.rstrip().endswith(" " + pane):
+            return location[2:]
     except (eng.No, eng.DatabaseError, OSError, subprocess.SubprocessError):
         return None
 
@@ -335,7 +340,7 @@ class Screen:
 
     def keys(self, data):
         before = self.nav.popup
-        quit_now = self.nav.keys(data)
+        quit_now = self.nav.keys(data, lambda key: member_window(key, switch=True))
         row = self.nav.popup
         if row and row is not before and self.nav.pane == "Members":
             location = (member_window(row.key) or "").strip() or "unavailable"

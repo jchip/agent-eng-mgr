@@ -60,6 +60,7 @@ class Navigation:
         self.panes = {}
         self.selected = {}
         self.popup = None
+        self.hint = ""
         self.scroll = 0
         self.page = 1
 
@@ -75,9 +76,10 @@ class Navigation:
             return rows.positions.get(key, 0)
         return next((i for i, row in enumerate(rows) if row.key == key), 0)
 
-    def keys(self, data):
+    def keys(self, data, jump=None):
         """Return True only for an explicit quit. Never forward input to a member."""
         for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
+            self.hint = ""
             if key.lower() == b"q":
                 return True
             if key == b"\x1b":
@@ -101,6 +103,10 @@ class Navigation:
                 rows = self.panes[self.pane]
                 row = rows[min(len(rows) - 1, max(0, self.index() + delta))]
                 self.selected[self.pane] = row.key
+                if key == b"w" and self.pane == "Members" and jump:
+                    if not jump(row.key):
+                        self.hint = "No window in this session"
+                    return False
                 if key in (b"\r", b"\n"):
                     self.popup, self.scroll = row, 0
         return False

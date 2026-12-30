@@ -26,6 +26,21 @@ def server(cfg):
     return words if len(words) == 2 else None
 
 
+def select_window(cfg, pane):
+    """Select only a window listed in the dashboard's own session and server."""
+    here = os.environ.get("TMUX_PANE")
+    parts = os.environ.get("TMUX", "").rsplit(",", 2)
+    if not here or len(parts) != 3 or not parts[2].isdigit():
+        return False
+    session = "$" + parts[2]
+    rows = tmux(cfg, "list-panes", "-s", "-t", session, "-F", "#{pid} #{pane_id} #{window_id} #{pane_dead}")
+    windows = {p: w for pid, p, w, dead in map(str.split, (rows or "").splitlines())
+               if pid == parts[1] and dead == "0"}
+    if here not in windows or pane not in windows:
+        return False
+    return tmux(cfg, "select-window", "-t", session + ":" + windows[pane]) is not None
+
+
 def seats(cfg):
     """Finds the window of a program: seat(pid) is (pane, steps up to the pane's first program) or (None, 0).
     Pane numbers of two servers can be the same, a program's parents can't."""
