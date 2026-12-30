@@ -111,8 +111,9 @@ def lead_rows(s, names):
 
 def members_part(s, now, width):
     names = min(max([cells(clean(n)) for n in s["names"].values()] or [4]), 22 if width >= 100 else 12)
+    # Only native rows share the abbreviated model column.
     models = {w: re.sub(r"^claude-", "", seen.get("model") or "") for w in s["members"]
-              if (seen := s["states"].get(w) or {}).get("agent") != "agy"}
+              if (seen := s["states"].get(w) or {}).get("agent") != "agy" and seen.get("model_source") != "state"}
     wide = max(map(cells, models.values()), default=0) if width >= 100 else 0
     title, rows = {t["id"]: t["title"] for t in s["tasks"]}, lead_rows(s, names)
     for who, has in s["members"].items():
@@ -134,18 +135,20 @@ def members_part(s, now, width):
         elif codex or (agy and not used):
             brain = "🧠   - "
         row = [(sign + " ", ""), (cut(s["names"][who], names) + " ", "bold")]
-        metrics = [(cut(word, 8), colour), (f"{since:>6} ", "dim"),
+        if seen.get("model_source") != "state":
+            since = since.rjust(6)
+        metrics = [(cut(word, 8), colour), (since + " ", "dim"),
                    (brain, "red" if not codex and limit and used >= limit else ""),
                    (f"🔋{left:>3.0f}% " if left is not None and left >= loop.QUOTA else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
                     "red" if left is not None and left < loop.QUOTA else "")]
         model, effort = seen.get("model"), seen.get("effort")
-        if agy and model:
+        if who not in models and model:
             model = clean(model)
             # Leave space for the frame, selection marker, and model separator.
             room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
             if room > 0:
                 row.append((cut(model, min(cells(model), room)) + " ", "blue"))
-        elif not agy and wide:
+        elif who in models and wide:
             row.append((cut(models[who], wide) + " ", "blue"))
         row += metrics + [(text, "" if has else "dim")]
         rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",

@@ -165,6 +165,8 @@ def look(m, seat):
             if seen is not None:
                 if seen["state"] == "idle" and observed["state"] != "idle":
                     seen["state"] = observed["state"]
+                if seen.get("model") and seen["model"] != observed.get("model"):
+                    return seen  # The footer's effort belongs to a different model.
                 return {**seen, **{k: observed[k] for k in ("model", "effort") if k in observed}}
             return dict(since=None, used=0, **observed)
         if m.get("state"):
@@ -177,11 +179,16 @@ def look(m, seat):
 
 
 def asked(command):
-    """A member whose tool has a status command. It prints: STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT, ? is unknown."""
+    """Read STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT [MODEL]. A ? means unknown."""
     try:
-        words = subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.split()
+        words = subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.split(None, 3)
         number = lambda n: None if words[n] == "?" else float(words[n])
-        return dict(state=words[0], since=None, used=int(number(1) or 0), quota=number(2))
+        seen = dict(state=words[0], since=None, used=int(number(1) or 0), quota=number(2))
+        if len(words) == 4:
+            model = "".join(c if c.isprintable() else " " for c in words[3]).strip()
+            if model and model != "?":
+                seen.update(model=model, model_source="state")
+        return seen
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
         return dict(state="unreadable", since=None, used=0)
 

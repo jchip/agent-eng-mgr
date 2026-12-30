@@ -1376,6 +1376,8 @@ def screen(s):
                 context = "  ".join(items)
             else:
                 context = f"{seen['used'] // 1000:>4}k"
+            if seen.get("model_source") == "state" and seen.get("agent") != "agy":
+                context += "  " + terminal_text(seen["model"])
             look = f"{seen['state']:<8}{context}  "
         else:
             look = ""
