@@ -10,7 +10,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `meta.project` | yes | The project's name |
 | `meta.lead` | yes | Names that may add tasks, edit them and change the settings |
 | `meta.repo` | no | The repo, for people who read the file |
-| `meta.lead_panes.<name>` | no | The tmux pane of a lead, so that the lead's commands need no `--from` |
+| `meta.lead_panes.<name>` | no | The tmux pane of a lead, so that the lead's commands need no `--from`. In `live` mode, if a notice for the lead is older than 5 minutes and no `eng wait` is alive, the loop types one fixed wake line (`eng: N notices wait, no eng wait is running. Run: ...`) into this pane when it is idle with an empty prompt, at most once every 10 minutes, and logs it to `loop.log` |
 | `meta.tmux` | no | The team's tmux server: a name (`tmux -L`) or the path of its socket. Without it: the default server |
 | `levels` | yes | How hard a task can be, easy ones first |
 | `kinds.<name>.level` | yes | The level of a task of this kind, when the lead gives none |

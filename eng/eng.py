@@ -1027,6 +1027,10 @@ def give(db, cfg, who, only=None):
         t, why = pick(db, cfg, who)
         if not t:
             out += consume_untils(db, who, None)
+            side_run = side_running(db, who)
+            if side_run:
+                present(db, who, side_run, "YOUR TASK", out)
+                return "\n".join(out + (["NO OTHER TASK FITS"] + why if why else []))
             until = rest_until(db, cfg, who)
             empty = [f"  rests until {hm(until)}"] if until else ["  no task is READY"]
             return "\n".join(out + ["NO TASK FITS"] + (why or empty))
@@ -1597,9 +1601,10 @@ def status(source=None):
         plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         busy = loop.busy_resources(db, cfg, now)
         held_m, _ = loop.machine_holds_state(db, cfg, now)
+        lead_unheard = loop.lead_not_listening(db, now)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
-    return {"project": cfg["meta"]["project"], "dead": dead,
+    return {"project": cfg["meta"]["project"], "dead": dead, "lead_unheard": lead_unheard,
             "loop": {"mode": of_loop.get("mode", "dry"), "beat": of_loop.get("beat")},
             "states": of_loop.get("states", {}), "plain": plain,
             "names": {i: loop.shown(m, of_loop.get("states", {}).get(i), of_loop.get("shuffled"))

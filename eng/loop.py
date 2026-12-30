@@ -12,6 +12,9 @@ STUCK = 1500                    # busy, but nothing written for so long
 LATER = 1800                    # what can wait is told after so long (oldest batch item)
 FREE_WAIT = 300                 # a free member waited so long and only the lead can give it work (5 min default)
 FREE_AGAIN = 1200               # a free member that was told to the lead is told again after so long (20 min default)
+LEAD_WAKE_WAIT = 300            # unread lead notice older than 5 min with no live eng wait -> wake lead
+LEAD_WAKE_AGAIN = 600           # wake lead at most once every 10 min
+WAIT_ALIVE = 60                 # max seconds since eng wait's last heartbeat before it counts as dead
 P1_WAIT = 600                   # a finished result that a priority 1 task waits for is so old
 UNBLOCK_SOON = 900              # a task or look becomes free for a member within so long
 ONLY_SOON = 1200                # 20 min: skip idle-ok task hint if an --only member is free or gets free within this
@@ -978,12 +981,13 @@ def of_member(db, cfg, who, s, now, tell):
         return False
     untils = value(db, "untils") or {}
     mine = eng.running(db, who)
+    side_mine = eng.side_running(db, who)
     mine_u = untils.get(str(mine["id"])) if mine else None
     waits_task = db.execute(
         "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
         f"AND NOT (state = 'RED' AND {eng.LOOK}) ORDER BY hold = '', id",
         (who,)).fetchone()
-    has_task = mine or waits_task
+    has_task = mine or side_mine or waits_task
     until_ended = any(u["member"] == who and u.get("ended") for u in untils.values())
     clearing = compacting = False
     timer_end = s.get("timer_end")
@@ -1116,6 +1120,18 @@ def of_member(db, cfg, who, s, now, tell):
             t, _ = eng.pick(db, cfg, who)
             if t:
                 types(NEXT, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
+            elif side_mine and idle >= REMIND and eng.col(
+                db, "SELECT 1 FROM message WHERE member = ? AND text LIKE 'Your context was cleared%' LIMIT 1", who
+            ):
+                side_u = untils.get(str(side_mine["id"]))
+                if not (side_u and not side_u.get("ended")):
+                    handed = int(eng.col(db, "SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act = 'started'", side_mine["id"])[0])
+                    open_question = bool(db.execute(
+                        "SELECT 1 FROM task WHERE member = ? AND state = 'WAITS' AND hold = '' LIMIT 1", (who,)).fetchone())
+                    can_remind = not m.get("send") or bool(m.get("answer_send"))
+                    if can_remind and not open_question:
+                        types(NEXT, f"remind {episode} {side_mine['id']} {handed}", side_mine["id"],
+                              f"idle for {mins(idle)} with a task")
 
 
 # --- jam detection: lockf queues, mostly-waiting members, short-turn spinning
@@ -1409,7 +1425,7 @@ def away_line(cfg, idle_ok):
 
 def busy_with_work(db, who):
     """True when member runs a task, holds a machine on a running task, or has an active eng until wait."""
-    if eng.running(db, who):
+    if eng.running(db, who) or eng.side_running(db, who):
         return True
     if any(u["member"] == who and not u.get("ended") for u in (value(db, "untils") or {}).values()):
         return True
@@ -1618,7 +1634,7 @@ def plain(db, cfg, who, s, now=None):
     m = cfg["members"][who]
     if m.get("out"):
         return f"out: {m['out']}"
-    mine = eng.running(db, who)
+    mine = eng.running(db, who) or eng.side_running(db, who)
     task = f" on task {mine['id']}" if mine else ""
     state = s["state"] if s else None
     since = eng.hm(s["since"]) if s and s.get("since") else "?"
@@ -2277,6 +2293,7 @@ def one_round():
     finally:
         for t in threads:
             t.join()
+    wake_lead(cfg, seat, now)
     with eng.data() as db:
         log_round(db, cfg, states, typed_acts, decision, out, now)
 
@@ -2878,43 +2895,156 @@ def mode(who, new):
 
 
 # --- the lead waits
+def pid_alive(pid):
+    """True when a process with this PID exists."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def waiter_alive(db, now=None):
+    """True only when the current eng wait has a fresh heartbeat and a living process."""
+    now = time.time() if now is None else now
+    w = value(db, "waiter_live")
+    if not isinstance(w, dict) or not w.get("id") or w.get("id") != value(db, "waiter"):
+        return False
+    at = w.get("at")
+    if not isinstance(at, (int, float)):
+        return False
+    ttl = max(WAIT_ALIVE, (w.get("every") or 5) * 4)
+    if not -5 <= now - at <= ttl:
+        return False
+    return pid_alive(w.get("pid"))
+
+
+def lead_waiting(db, now=None):
+    """(count, oldest_at) of unread notices waiting for the lead right now."""
+    now = time.time() if now is None else now
+    mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
+    rows = eng.col(db, f"SELECT at FROM notice WHERE {mine} AND (mark <> 'LATER' OR at <= ?)", now - LATER)
+    return (len(rows), min(rows)) if rows else (0, None)
+
+
+def lead_not_listening(db, now=None):
+    """{"count": n, "oldest": ts} when notices wait for the lead and no eng wait is alive, else None."""
+    now = time.time() if now is None else now
+    count, oldest = lead_waiting(db, now)
+    if count and not waiter_alive(db, now):
+        return {"count": count, "oldest": oldest}
+    return None
+
+
+def wake_lead(cfg, seat, now):
+    """If lead notices have waited >= 5 min and no eng wait is alive, type one fixed line into an idle lead pane."""
+    lead_panes = cfg["meta"].get("lead_panes") or {}
+    if not lead_panes or not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
+        return False
+    with eng.data() as db:
+        if value(db, "mode") != "live" or waiter_alive(db, now):
+            return False
+        if now - (value(db, "lead_woke") or 0) < LEAD_WAKE_AGAIN:
+            return False
+        count, oldest = lead_waiting(db, now)
+        if not count or now - oldest < LEAD_WAKE_WAIT:
+            return False
+        want = value(db, "tmux")
+    srv = window.server(cfg)
+    if want and srv and srv != want:
+        return False
+    members = {o["name"] for o in cfg["members"].values()} | set(cfg["members"])
+    leads = [n for n in cfg["meta"].get("lead", []) if n in lead_panes]
+    leads += [n for n in lead_panes if n not in leads]
+    for name in leads:
+        pane = lead_panes.get(name)
+        if not pane or not PLAIN.fullmatch(name):
+            continue
+        st = claude(pane, seat)
+        if st.get("state") != "idle" or (st.get("name") and st["name"] in members):
+            continue
+        with eng.data() as db:
+            if value(db, "mode") != "live" or waiter_alive(db, now):
+                return False
+            if now - (value(db, "lead_woke") or 0) < LEAD_WAKE_AGAIN:
+                return False
+            count, oldest = lead_waiting(db, now)
+            if not count or now - oldest < LEAD_WAKE_WAIT:
+                return False
+            again = claude(pane, window.seats(cfg))
+            if (again.get("state") != "idle" or again.get("session") != st.get("session")
+                    or again.get("since") != st.get("since")
+                    or (again.get("name") and again["name"] in members)):
+                continue
+            text = f"eng: {count} notices wait, no eng wait is running. Run: {eng.command('wait', name)}"
+            recorded = []
+
+            def record():
+                value(db, "lead_woke", now)
+                db.execute("COMMIT")
+                recorded.append(True)
+
+            why = window.type_line(cfg, pane, text, before_enter=record)
+            if why:
+                continue
+            if not recorded:
+                record()
+        log(now, f"WAKE-LEAD {name} ({pane}): {text}")
+        return True
+    return False
+
+
 def wait(who, hours=10, every=5):
     """What the lead must know: [notices]. They come again until they are told(). What came before comes at once,
     then all but LATER, which is collected for half an hour. Reports come also when no loop runs.
     A dry loop types nothing, so the lead gets that too."""
     cfg = eng.team()
     eng.lead_only(cfg, who, "wait")                     # what is told once isn't told again
+    now, first = time.time(), True
     with eng.data() as db:
         value(db, "waiter", ME)
-    now, first = time.time(), True
+        value(db, "waiter_live", {"id": ME, "pid": os.getpid(), "at": now, "every": every})
     began = moved = time.monotonic()                    # this clock stands still in sleep, and nobody sets it
     seen = None
     problem = dict(mark="NOW", member=None, task=None, helper="lead", types=None,
                    text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
-    while True:
-        with eng.data() as db:
-            if value(db, "waiter") != ME:
-                raise eng.No("another eng wait of this team has taken over")
-            beat = value(db, "beat") or 0
-            if not (beat and abs(now - beat) <= DEAD and value(db, "mode") != "off"):
-                keep(db, of_reports(db, cfg, now), now)
-            mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
-            new = [dict(r) for r in db.execute(
-                f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', mark = 'ACT', id")]
-            if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
-                return new
-        tick = time.monotonic()
-        if first and now - beat > DEAD:                 # a loop that starts now gets a moment
-            moved = tick - DEAD + EVERY + 10
-        elif beat != seen:
-            moved = tick
-        seen = beat
-        if tick - moved > DEAD:
-            return [problem]
-        if tick >= began + hours * 3600:
-            return [dict(mark="LATER", member=None, task=None, text=f"nothing in {hours} hours", helper="", types=None)]
-        time.sleep(every)
-        now, first = time.time(), False
+    try:
+        while True:
+            with eng.data() as db:
+                if value(db, "waiter") != ME:
+                    raise eng.No("another eng wait of this team has taken over")
+                value(db, "waiter_live", {"id": ME, "pid": os.getpid(), "at": now, "every": every})
+                beat = value(db, "beat") or 0
+                if not (beat and abs(now - beat) <= DEAD and value(db, "mode") != "off"):
+                    keep(db, of_reports(db, cfg, now), now)
+                mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
+                new = [dict(r) for r in db.execute(
+                    f"SELECT * FROM notice WHERE {mine} ORDER BY mark = 'LATER', mark = 'ACT', id")]
+                if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - LATER):
+                    return new
+            tick = time.monotonic()
+            if first and now - beat > DEAD:                 # a loop that starts now gets a moment
+                moved = tick - DEAD + EVERY + 10
+            elif beat != seen:
+                moved = tick
+            seen = beat
+            if tick - moved > DEAD:
+                return [problem]
+            if tick >= began + hours * 3600:
+                return [dict(mark="LATER", member=None, task=None, text=f"nothing in {hours} hours", helper="", types=None)]
+            time.sleep(every)
+            now, first = time.time(), False
+    finally:
+        try:
+            with eng.data() as db:
+                if value(db, "waiter") == ME:
+                    value(db, "waiter_live", {})
+        except Exception:
+            pass
 
 
 def told(notices):
