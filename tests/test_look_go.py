@@ -158,7 +158,7 @@ class LookGoNoGo(Case):
         self.assertIn("NOGO", readme)
 
     def test_old_database_tasks_go_on_without_version_bump(self):
-        self.assertEqual(eng.VERSION, 6)
+        self.assertEqual(eng.VERSION, 7)
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])
         self.gets("ada", a); self.done("ada", a)
         look1 = a + 1

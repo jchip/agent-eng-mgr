@@ -1,0 +1,86 @@
+"""Render a text status from a supplied snapshot."""
+from domain.machine import holder_label
+from .timed import terminal_text
+
+
+def members(s, title, hm):
+    out = []
+    for name, pane in s.get("leads", {}).items():
+        left = s.get("lead_context", {}).get(name, {}).get("context_left")
+        context = f"  {left}% context left" if left is not None else ""
+        out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread{context}")
+    for who, has in s["members"].items():
+        seen = s["states"].get(who)
+        if seen:
+            if seen.get("agent") == "codex":
+                remaining = seen.get("context_left")
+                context = f"{remaining}% left" if remaining is not None else "-"
+            elif seen.get("agent") == "agy":
+                used = seen.get("used")
+                items = [f"{used // 1000:>4}k" if used else "-", "agy"]
+                items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
+                if (quota := seen.get("quota")) is not None:
+                    items.append(f"quota {quota:g}%")
+                context = "  ".join(items)
+            else:
+                context = f"{seen['used'] // 1000:>4}k"
+            if seen.get("model_source") == "state" and seen.get("agent") != "agy":
+                context += "  " + terminal_text(seen["model"])
+            elif not seen.get("agent") and seen.get("model"):
+                context += "  " + terminal_text(seen["model"]).replace("\n", " ").replace("\t", " ")
+            look = f"{seen['state']:<8}{context}  "
+        else:
+            look = ""
+        work = "; ".join(title[n] for n in has) or "-"
+        tags = []
+        if who in s["out"]:
+            tags.append(f"out: {s['out'][who]}")
+        if who in s.get("idle_ok", {}):
+            q = s["idle_ok"][who]
+            tags.append(f"idle-ok since {hm(q['since'])} until {hm(q['until'])}: {q['why']}")
+        if who in s.get("rest", {}):
+            tags.append(f"rests until {hm(s['rest'][who])}")
+        tag = f" ({'; '.join(tags)})" if tags else ""
+        out.append(f"  {s['names'][who]:<18}{look}{work}{tag}")
+        out.append(f"      {s['plain'][who]}")
+    return out
+
+
+def machines(s, hm):
+    out = []
+    for m, u in s["machines"].items():
+        until = f" until {hm(u['until'])}" if u["until"] else ""
+        if u["task"]:
+            tail = f"{holder_label(u['task'])}{until}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
+        elif u.get("hold"):
+            tail = f"held{until}: {u['hold']}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
+        elif u.get("busy"):
+            tail = f"busy: {u['busy']}"
+        else:
+            tail = "free"
+        observed = u.get("observation")
+        if observed:
+            reach = observed["reachability"]
+            usage = "in use by " + observed["in_use_by"] if observed["in_use"] else "free" if reach == "reachable" else "use unknown"
+            tail = (tail + "; reported " if u["task"] or u.get("hold") or u.get("busy") else "") + f"{reach}, {usage}"
+            if observed.get("conflict"):
+                tail += " (conflicting reports)"
+        out.append(f"  {m:<18}{tail}")
+    return out
+
+
+def render(s, hm, away):
+    title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
+    out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}"]
+    out += s["dead"] + ["MEMBERS"]
+    out += members(s, title, hm)
+    if away:
+        out.append(away)
+    out.append("TASKS")
+    for t in s["tasks"]:
+        if t["state"] != "RUNNING":
+            why = f" ({t['why'][:80]})" if t["why"] else ""
+            out.append(f"  {t['state']:<6}{t['id']:>5} P{t['priority']} {t['title'][:60]}{why}")
+    out += [f"  {s['ended'].get('DONE', 0)} done, {s['ended'].get('DROPPED', 0)} dropped", "MACHINES"]
+    out += machines(s, hm)
+    return "\n".join(out)

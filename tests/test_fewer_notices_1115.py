@@ -11,7 +11,7 @@ MIN = 60
 
 class FewerNoticesConfigAndWait(Case):
     def test_config_validation_quiet_and_nogo_now(self):
-        self.assertEqual(eng.VERSION, 6)
+        self.assertEqual(eng.VERSION, 7)
         cfg = eng.team()
         cfg["limits"]["quiet"] = "00:30-07:30"
         cfg["limits"]["nogo_now"] = ["release", "live DB", "schema"]

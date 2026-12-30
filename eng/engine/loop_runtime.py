@@ -1,0 +1,125 @@
+"""Finite rounds, event scheduling and supervised worker progress."""
+
+import fcntl
+import os
+import signal
+import time
+from contextlib import closing
+
+from domain.errors import No
+from domain.notice import notice
+from engine import supervisor
+from engine.event_queue import EventQueue, PROBE_EVERY, TimedEvents
+from store.db import DatabaseError
+from store.state import value
+
+
+def run_timed(runner_factory, data, team, scan_log, /, now, runner=None):
+    runner = runner or runner_factory()
+    if not runner.pending(now, scan_log):
+        return
+    with data() as db:
+        live = value(db, "mode") == "live"
+        runner.tick(db, team(), now, live)
+
+
+def run(team, folder, runner_factory, run_events, check_loop_lock, one_round, run_timed, round_failed, /,
+        rounds, every, *, lock=None, progress=None):
+    """Until it is stopped, or for so many rounds. A round that fails is written down, and the next one comes."""
+    team()
+    with (lock if lock is not None else supervisor.team_lock(folder())) as active:
+        runner = runner_factory()
+        if rounds is None:
+            return run_events(active, runner, every, progress)
+        next_round = 0
+        for _ in range(rounds):
+            time.sleep(max(0, next_round - time.monotonic()))
+            next_round = time.monotonic() + every
+            check_loop_lock(active)
+            try:
+                one_round()
+                run_timed(time.time(), runner)
+            except Exception as e:
+                round_failed(e)
+            if progress:
+                progress()
+
+
+def check_loop_lock(folder, /, lock):
+    folder = folder()
+    if os.path.isdir(folder) and not supervisor.same_lock(folder, lock.fileno()):
+        raise No("loop.lock is another file now, so a second loop could run. This one ends")
+
+
+def round_failed(log, /, error):
+    text = f"{type(error).__name__}: {error}"
+    for say in (lambda: log(time.time(), f"FAILED {text}"),
+                lambda: print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)):
+        try:
+            say()
+        except (OSError, No):
+            pass
+
+
+def run_events(team, check_ttl, check_loop_lock, one_round, run_timed, round_failed, /, lock, runner, every, progress):
+    queue = EventQueue()
+    start = time.monotonic()
+    queue.set("round", start)
+    queue.set("probe", start)
+    with closing(TimedEvents(runner.folder, team, check_ttl)) as timed:
+        while True:
+            event = queue.wait()
+            check_loop_lock(lock)
+            mono = time.monotonic()
+            try:
+                if event == "round":
+                    queue.set("round", mono + every)
+                    one_round()
+                    queue.sooner("probe", time.monotonic())
+                elif event == "probe":
+                    queue.set("probe", mono + PROBE_EVERY)
+                    timed.probe(queue, runner, mono, time.time())
+                else:
+                    timed.last_attempt = time.time()
+                    run_timed(timed.last_attempt, runner)
+                    timed.retry_after = 0
+                    queue.sooner("probe", time.monotonic())
+            except Exception as e:
+                if event == "timed":
+                    timed.retry_after = time.monotonic() + PROBE_EVERY
+                round_failed(e)
+            if progress:
+                progress()
+
+
+def engine_child(data, keep, run, /, lock_fd, beat, recovery):
+    """Run under the supervisor's inherited lock and report progress after each poll."""
+    def progress():
+        nonlocal recovery
+        pulse = b"."
+        if recovery:
+            key, reason = recovery
+            now = time.time()
+            when = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now))
+            try:
+                with data() as db:
+                    keep(db, [notice("NOW", "engine restart " + key, None, None,
+                                     f"Engine restarted at {when}. {reason.capitalize()}.", "lead")], now)
+            except (OSError, No, DatabaseError):
+                pass  # keep trying until the notice commits
+            else:
+                recovery, pulse = None, b"R"
+        os.write(beat, pulse)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        with os.fdopen(lock_fd, "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run(lock=lock, progress=progress)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return
+    finally:
+        os.close(beat)

@@ -1,0 +1,123 @@
+"""Command-line argument definitions and basic value parsing."""
+import argparse
+
+from domain.member import SENIORITY
+from domain.values import LoopMode
+from . import timed
+
+
+def words(text):
+    return [word for word in text.split(",") if word]
+
+
+def numbers(text):
+    return [int(word) for word in words(text)]
+
+
+def whole(text):
+    """A number that the database and a clock can hold."""
+    if not 0 <= int(text) < 10**7:
+        raise ValueError(text)
+    return int(text)
+
+
+def member_commands(add):
+    timed.register(add)
+    c = add("plugin")
+    c.add_argument("operation", choices=("try",))
+    c.add_argument("name")
+    add("next").add_argument("--task", type=whole, default=None)
+    add("stats").add_argument("--hours", type=float, default=24)
+    add("show", "task")
+    add("init")
+    add("dash")
+    add("take", "machine", "task", "until")
+    c = add("until", "task")
+    c.add_argument("--file", required=True)
+    c.add_argument("--match", action="append", required=True)
+    c.add_argument("--by", required=True)
+    c = add("report", "task", "state", "line")
+    c.add_argument("--file", default="")
+    c.add_argument("--keep", action="store_true")
+    c.add_argument("--escalate", action="store_true")
+    c = add("answer", "task", "line")
+    c.add_argument("--file", default="", help="attach a file with more detail")
+    c.add_argument("--to", metavar="MEMBER", help="hand the task and its machines to a free fitting member")
+
+
+def management_commands(add):
+    c = add("out", "member")
+    c.add_argument("why", nargs="?", default="")
+    c.add_argument("--keep-context", action="store_true")
+    c = add("idle-ok", "member")
+    c.add_argument("--until", dest="until", default=None)
+    c.add_argument("--off", action="store_true")
+    c.add_argument("why", nargs="?", default="")
+    c = add("hold-machine", "machine")
+    c.add_argument("--until", dest="until", default=None)
+    c.add_argument("--off", action="store_true")
+    c.add_argument("why", nargs="?", default="")
+    add("save").add_argument("--file", default="")
+    c = add("later")
+    c.add_argument("task", nargs="?", type=whole, default=None)
+    c.add_argument("when", nargs="?", default=None)
+    c.add_argument("--file", default="")
+    add("stop")
+    add("end-wait")
+    c = add("free", "what")
+    c.add_argument("why", nargs="?")
+    c.add_argument("--force", action="store_true")
+    add("config").add_argument("file", nargs="?")
+    run_mode = add("run").add_mutually_exclusive_group()
+    run_mode.add_argument("--rounds", type=int)
+    run_mode.add_argument("--stop", action="store_true")
+    c = add("team")
+    c.add_argument("what", choices=("plan", "apply", "back"))
+    c.add_argument("file", nargs="?")
+    add("mode").add_argument("mode", choices=[mode.value for mode in LoopMode])
+    for name in ("status", "wait", "notices"):
+        c = add(name)
+        c.add_argument("--json", action="store_true")
+        if name == "status":
+            c.add_argument("--last", type=whole, default=None)
+
+
+def task_commands(add):
+    edit = add("edit", "task")
+    for c, new in ((add("add", "title"), True), (edit, False)):
+        def opt(name, **options):
+            c.add_argument(name, default=argparse.SUPPRESS, **options)
+        opt("--kind", required=new)
+        opt("--priority", type=int, choices=(1, 2, 3))
+        opt("--seniority", choices=SENIORITY if new else (*SENIORITY, ""))
+        opt("--minutes", type=whole)
+        opt("--continues", type=whole)
+        for name in ("--level", "--look-level", "--job", "--done-when", "--hold", "--not-before", "--quiet"):
+            opt(name)
+        for name in ("--after", "--look-at"):
+            opt(name, type=numbers)
+        for name in ("--machines", "--only", "--never", "--look-by"):
+            opt(name, type=words)
+        for name in ("--needs-look", "--side", "--escalate"):
+            opt(name, action=argparse.BooleanOptionalAction)
+    edit.add_argument("--title", default=argparse.SUPPRESS)
+    edit.add_argument("--state", choices=("READY", "WAITS", "DROPPED"), default=argparse.SUPPRESS)
+
+
+def parser(description=None):
+    p = argparse.ArgumentParser(prog="eng", description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name, *places):
+        c = sub.add_parser(name)
+        for place in places:
+            c.add_argument(place, **({"type": whole} if place == "task" else {}))
+        c.add_argument("--from", dest="who")
+        c.add_argument("--dir")
+        return c
+
+    member_commands(add)
+    management_commands(add)
+    task_commands(add)
+    p.subcommands = sub.choices
+    return p

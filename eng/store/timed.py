@@ -21,13 +21,18 @@ class TimedRepo:
         if not path.exists():
             return []
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("BEGIN")
             if not cls(db).exists():
                 return []
+            # The read-only scheduler probe can precede the first writer.
+            if db.execute("PRAGMA user_version").fetchone()[0] == 6:
+                live = db.execute("SELECT 1 FROM loop WHERE name='mode' AND value=?", (json.dumps("live"),)).fetchone()
+            else:
+                live = db.execute("SELECT 1 FROM engine_state WHERE mode='live'").fetchone()
             return db.execute("""
                 SELECT id, due, spec FROM timed WHERE status IN ('running','cancelling')
-                OR (status IN ('active','waiting') AND due <= ?
-                    AND (SELECT value FROM loop WHERE name='mode') = ?) ORDER BY due, id""",
-                (now, json.dumps("live"))).fetchall()
+                OR (status IN ('active','waiting') AND due <= ? AND ?) ORDER BY due, id""",
+                (now, bool(live))).fetchall()
 
     def add(self, kind, name, owner, due, spec):
         self.db.execute("""CREATE TABLE IF NOT EXISTS timed (

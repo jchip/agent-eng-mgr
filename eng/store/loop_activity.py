@@ -1,0 +1,102 @@
+"""Report, task history, and inbox lookups used by the loop."""
+from .db import col
+
+
+def previous_rejections(db, report, related):
+    if related:
+        marks = ",".join("?" for _ in related)
+        return db.execute(
+            "SELECT count(*) FROM report WHERE id < ? AND state IN ('NOGO','RED') "
+            f"AND (task = ? OR task IN (SELECT task FROM task_looks_at WHERE other IN ({marks})))",
+            (report["id"], report["task"], *related),
+        ).fetchone()[0]
+    return db.execute("SELECT count(*) FROM report WHERE id < ? AND state IN ('NOGO','RED') AND task = ?",
+                      (report["id"], report["task"])).fetchone()[0]
+
+
+def unnotified_reports(db):
+    return db.execute("""SELECT report.*, kind, priority, title FROM report JOIN task ON task.id = task
+                      WHERE report.state NOT IN ('ANSWER', 'ANSWER_KEEP')
+                      AND 'report ' || report.id NOT IN (SELECT key FROM notice) ORDER BY report.id""").fetchall()
+
+
+def duplicate_reports(db, report, since):
+    return col(db, "SELECT id FROM report AS old WHERE id < ? AND task = ? AND state = ? AND member = ? AND line = ? "
+                   "AND file = ? AND at >= ? AND NOT EXISTS (SELECT 1 FROM log WHERE task = old.task "
+                   "AND act = 'started' AND at > old.at AND at <= ?)",
+               report["id"], report["task"], report["state"], report["member"], report["line"],
+               report["file"], since, report["at"])
+
+
+def completed_report(db, task, who, since):
+    row = db.execute("SELECT state FROM report WHERE task = ? AND member = ? AND state IN ('DONE','GO') AND at >= ? LIMIT 1",
+                     (task, who, since)).fetchone()
+    return row[0] if row else None
+
+
+def latest_start(db, task, *, include_answer=False):
+    acts = "act IN ('started', 'answer started')" if include_answer else "act = 'started'"
+    return db.execute(f"SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND {acts}", (task,)).fetchone()[0]
+
+
+def latest_start_entry(db, task):
+    return db.execute("SELECT who, act FROM log WHERE task = ? AND act IN ('started', 'answer started') "
+                      "ORDER BY id DESC LIMIT 1", (task,)).fetchone()
+
+
+def member_start_including_answers(db, task, who):
+    return db.execute("SELECT max(at) FROM log WHERE task = ? AND who = ? AND act IN ('started', 'answer started')",
+                      (task, who)).fetchone()[0]
+
+
+def member_start(db, task, who):
+    return col(db, "SELECT at FROM log WHERE task = ? AND who = ? AND act = 'started' ORDER BY id DESC LIMIT 1",
+               task, who)
+
+
+def handed_back_since(db, task, who, since):
+    return db.execute("SELECT 1 FROM log WHERE task = ? AND who = ? AND act LIKE 'handed back:%' AND at >= ? LIMIT 1",
+                      (task, who, since)).fetchone() is not None
+
+
+def member_started_after(db, who, after):
+    return db.execute("SELECT 1 FROM log WHERE who = ? AND act = 'started' AND at > ? LIMIT 1",
+                      (who, after)).fetchone() is not None
+
+
+def latest_member_report(db, task, who, since):
+    return db.execute("SELECT state, file, at FROM report WHERE task = ? AND member = ? AND at >= ? ORDER BY id DESC LIMIT 1",
+                      (task, who, since)).fetchone()
+
+
+def report_files_since(db, task, since):
+    return db.execute("SELECT file FROM report WHERE task = ? AND at >= ?", (task, since)).fetchall()
+
+
+def latest_report(db, task):
+    return db.execute("SELECT state, at, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", (task,)).fetchone()
+
+
+def latest_answer(db, task):
+    return db.execute("SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
+                      (task,)).fetchone()[0]
+
+
+def latest_return(db, task):
+    return db.execute("SELECT coalesce(max(at), 0) FROM log WHERE task = ? AND act LIKE 'back to %'",
+                      (task,)).fetchone()[0]
+
+
+def recent_lead_edit(db, leads, since):
+    marks = ",".join("?" for _ in leads)
+    return db.execute(f"SELECT max(at) FROM log WHERE who IN ({marks}) AND (act = 'added' OR act LIKE 'edited:%') AND at > ?",
+                      (*leads, since)).fetchone()[0]
+
+
+def has_clear_message(db, who):
+    return db.execute("SELECT 1 FROM message WHERE member = ? AND text LIKE 'Your context was cleared%' LIMIT 1",
+                      (who,)).fetchone() is not None
+
+
+def old_names(db, who):
+    return col(db, "SELECT name FROM old_name WHERE member = ?", who)

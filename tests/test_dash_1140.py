@@ -7,6 +7,7 @@ from unittest import mock
 from test_eng import ROOT, Case, eng
 from test_loop import Loop
 import dash, loop
+from views import dashboard_layout, dashboard_parts
 
 SIZES = ((80, 24), (200, 50))
 
@@ -105,7 +106,8 @@ class Picture(Loop):
         self.assertEqual(len({tuple(cell(x, "🧠")) for x in small}), 1)
 
     def test_each_sign_takes_two_cells(self):
-        with open(dash.__file__, encoding="utf-8") as f: source = f.read()
+        source = "\n".join(Path(module.__file__).read_text(encoding="utf-8")
+                           for module in (dash, dashboard_layout, dashboard_parts))
         signs = {c for c in source if unicodedata.category(c) == "So" and c not in "─│╭╮╰╯"}
         self.assertGreater(len(signs), 30)
         self.assertEqual([c for c in signs if unicodedata.east_asian_width(c) != "W"], [])

@@ -1,12 +1,53 @@
 """New names, windows, members: eng team plan, apply and back. Everything in the database hangs on a member's fixed id,
 the key in team.json, so a new name moves nothing. The loop then types /rename where a session has another name."""
 import json, os, time
+from dataclasses import dataclass
+from typing import Callable
 
+from domain.errors import No
 from domain.shuffle_plan import member, heard_of
+from domain.team import called, lead_only
+from domain.values import ActionKind
+from store import shuffle as roster_store
+from store.db import folder, get, note, put
+from store.machines import MachineRepo
+from store.notices import retire_action
+from store.state import read, value
 
-import eng, loop, window
+import window
 
 BEFORE = "team.before.json"
+
+
+@dataclass(frozen=True)
+class ShuffleSource:
+    data: Callable
+    faults: Callable
+    missed: Callable
+    team: Callable
+    write: Callable
+    invalidate_models: Callable
+    placed: Callable
+    remember_tmux: Callable
+    external: Callable
+    pin: Callable
+    tops: Callable
+    clear_messages: Callable
+    misfit: Callable
+
+
+_source = None
+
+
+def bind(source):
+    global _source
+    _source = source
+
+
+def _configured():
+    if _source is None:
+        raise No("changing the team needs eng startup")
+    return _source
 
 
 class Planned(Exception):
@@ -20,11 +61,11 @@ def apply(who, text): return shuffle(who, text, True)
 def back(who):
     """The team before the last apply. Who is out now stays out."""
     try:
-        with open(os.path.join(eng.folder(), BEFORE), encoding="utf-8") as f:
+        with open(os.path.join(folder(), BEFORE), encoding="utf-8") as f:
             cfg = json.load(f)
     except FileNotFoundError:
-        raise eng.No("there was no eng team apply yet") from None
-    now = eng.team()["members"]
+        raise No("there was no eng team apply yet") from None
+    now = _configured().team()["members"]
     for i, m in cfg["members"].items():
         if i in now:
             m.pop("out", None)
@@ -33,113 +74,127 @@ def back(who):
 
 
 def shuffle(who, text, do):
+    source = _configured()
+    cfg, hands = _parse(text)
+    lead_only(source.team(), who, "change the team")
+    wrong = source.faults(cfg)
+    _check(wrong)
     try:
-        cfg = json.loads(text)
-        hands = cfg.pop("hands", {})
-        hands = {i: hands[i] for i in hands}
-    except (ValueError, AttributeError, TypeError) as e:
-        raise eng.No(f"this is not a team as JSON: {e}") from None
-    eng.lead_only(eng.team(), who, "change the team")
-    wrong, out = eng.faults(cfg), []
-    if wrong:
-        raise eng.No("nothing was changed\n  " + "\n  ".join(wrong))
-    try:
-        with eng.data() as db:
-            old = eng.team()
-            was, new = old["members"], cfg["members"]
-            for i, to in hands.items():
-                if i not in was or i in new or to not in new:
-                    wrong.append(f"hands.{i}: must be the id of a member that leaves, to one that stays")
-            if wrong:
-                raise eng.No("nothing was changed\n  " + "\n  ".join(wrong))
-            for i in {**was, **new}:
-                out += member(i, was.get(i), new.get(i))
-            rest = {k for k in {**old, **cfg} if k != "members" and old.get(k) != cfg.get(k)}
-            out += [f"changed too: {', '.join(sorted(rest))}"] if rest else []
-            for i in was:
-                if i not in new:
-                    out += leaves(db, cfg, i, was[i]["name"], hands.get(i), wrong)
-            loop.value(db, "pins", pins(db, old, cfg))
-            moves, taken = window.moves(loop.placed(cfg, db))
-            wrong += eng.missed(db, old, cfg) + taken
-            if wrong:
-                raise eng.No("nothing was changed\n  " + "\n  ".join(wrong))
+        with source.data() as db:
+            old = source.team()
+            out, moves = _plan(source, db, old, cfg, hands, wrong)
             if not do:
                 raise Planned
-            loop.invalidate_models(db, old, cfg)
-            for i in was:
-                if i not in new or new[i]["name"] != was[i]["name"]:
-                    db.execute("INSERT OR IGNORE INTO old_name VALUES (?,?)", (was[i]["name"], i))
-            for i, m in new.items():
-                db.execute("DELETE FROM old_name WHERE name = ? AND member = ?", (m["name"], i))
-            heard = {i: heard_of(old, i) for i in was}
-            loop.value(db, "heard", {**heard, **(loop.value(db, "heard") or {})})
-            now = max(time.time(), (loop.value(db, "shuffled") or 0) + 0.001)
-            loop.value(db, "shuffled", now)
-            db.execute("UPDATE notice SET told = ? WHERE types = ? AND told IS NULL", (now, loop.RENAME))
-            eng.note(db, who, None, "new team: " + "; ".join(out))
-            loop.remember_tmux(db, cfg)
-            eng.write(old, BEFORE)
-            eng.write(cfg)
+            _save(source, db, old, cfg, who, out)
     except Planned:
         return "\n".join(["PLAN, nothing was changed"] + (out or ["the team is the same"]))
     window.move(cfg, moves)
-    now = loop.placed(cfg)
+    now = source.placed(cfg)
     window.title(now)
-    left = [f"NOT MOVED: window of {eng.called(cfg, i)}" for i in window.wanted(now)[0]]
-    left += [f"NOT FOUND: {eng.called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
+    left = [f"NOT MOVED: window of {called(cfg, i)}" for i in window.wanted(now)[0]]
+    left += [f"NOT FOUND: {called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
     return "\n".join(["DONE. The way back: eng team back"] + (out or ["the team is the same"]) + left)
+
+
+def _parse(text):
+    try:
+        cfg = json.loads(text)
+        hands = cfg.pop("hands", {})
+        return cfg, {i: hands[i] for i in hands}
+    except (ValueError, AttributeError, TypeError) as e:
+        raise No(f"this is not a team as JSON: {e}") from None
+
+
+def _check(wrong):
+    if wrong:
+        raise No("nothing was changed\n  " + "\n  ".join(wrong))
+
+
+def _plan(source, db, old, cfg, hands, wrong):
+    was, new = old["members"], cfg["members"]
+    for i, to in hands.items():
+        if i not in was or i in new or to not in new:
+            wrong.append(f"hands.{i}: must be the id of a member that leaves, to one that stays")
+    _check(wrong)
+    out = [line for i in {**was, **new} for line in member(i, was.get(i), new.get(i))]
+    rest = {k for k in {**old, **cfg} if k != "members" and old.get(k) != cfg.get(k)}
+    if rest:
+        out.append(f"changed too: {', '.join(sorted(rest))}")
+    for i in was:
+        if i not in new:
+            out += leaves(db, cfg, i, was[i]["name"], hands.get(i), wrong)
+    value(db, "pins", pins(db, old, cfg))
+    moves, taken = window.moves(source.placed(cfg, db))
+    wrong += source.missed(db, old, cfg) + taken
+    _check(wrong)
+    return out, moves
+
+
+def _save(source, db, old, cfg, who, out):
+    source.invalidate_models(db, old, cfg)
+    roster_store.update_old_names(db, old["members"], cfg["members"])
+    heard = {i: heard_of(old, i) for i in old["members"]}
+    value(db, "heard", {**heard, **(read(db, "heard") or {})})
+    now = max(time.time(), (read(db, "shuffled") or 0) + 0.001)
+    value(db, "shuffled", now)
+    retire_action(db, ActionKind.RENAME.value, now)
+    note(db, who, None, "new team: " + "; ".join(out))
+    source.remember_tmux(db, cfg)
+    source.write(old, BEFORE)
+    source.write(cfg)
 
 
 def pins(db, old, cfg):
     """{member: its session} for each session that has another name than its member will have. A new pane number in the
     plan says which session it is, otherwise it is the one that the member has now."""
-    before, seat = loop.placed(old, db)["members"], window.seats(cfg)
-    here, out = loop.tops(seat), {}
+    source = _configured()
+    before, seat = source.placed(old, db)["members"], window.seats(cfg)
+    here, out = source.tops(seat), {}
     moved = old["meta"].get("tmux") != cfg["meta"].get("tmux")
     for i, m in cfg["members"].items():
         fresh = moved or i not in before or old["members"][i].get("pane") != m.get("pane")
         pane = m["pane"] if fresh and m.get("pane") else None if moved else before.get(i, {}).get("pane")
         s = here.get(pane)
-        if s and not loop.external(m) and s.get("name") != m["name"]:
-            out[i] = loop.pin(s)
+        if s and not source.external(m) and s.get("name") != m["name"]:
+            out[i] = source.pin(s)
     return out
 
 
 def leaves(db, cfg, i, name, to, wrong):
     """The open tasks of a member that leaves go to the member of the plan, or to anybody. A stop stays a stop."""
+    source = _configured()
     out = []
     if to:
-        db.execute("INSERT OR IGNORE INTO task_who SELECT task, ?, what FROM task_who WHERE who = ?", (to, i))
-        db.execute("DELETE FROM task_who WHERE who = ?", (i,))
+        roster_store.transfer_rules(db, i, to)
     else:
-        nevers = eng.col(db, f"SELECT task FROM task_who JOIN task ON task = id WHERE who = ? AND what = 'never' AND {eng.OPEN} ORDER BY task", i)
+        nevers = roster_store.remove_open_exclusions(db, i)
         if nevers:
-            db.execute(f"DELETE FROM task_who WHERE who = ? AND what = 'never' AND task IN (SELECT id FROM task WHERE {eng.OPEN})", (i,))
             out.append(f"{name} taken out of --never on task {', '.join(map(str, nevers))}")
-    for t in db.execute(f"SELECT * FROM task WHERE member = ? AND {eng.OPEN} ORDER BY id", (i,)).fetchall():
-        if eng.held(db, t["id"]):
-            wrong.append(f"task {t['id']} of {name} holds {', '.join(eng.held(db, t['id']))}: first eng free --force")
+    machines = MachineRepo(db)
+    for t in roster_store.open_tasks(db, i):
+        held = machines.held(t["id"])
+        if held:
+            wrong.append(f"task {t['id']} of {name} holds {', '.join(held)}: first eng free --force")
         ready = dict(state="READY", due=None, note=f"{name} left. {t['note']}".strip())
         new = dict(member=to) if t["hold"] else dict(member=to, **ready)
-        eng.put(db, t["id"], **new)
-        why = to and eng.misfit(db, cfg, eng.get(db, t["id"]), to)
+        put(db, t["id"], **new)
+        why = to and source.misfit(db, cfg, get(db, t["id"]), to)
         if why:
-            wrong.append(f"task {t['id']} can't go to {eng.called(cfg, to)}: {why}")
-        out.append(f"task {t['id']} of {name} goes to {eng.called(cfg, to) if to else 'anybody'}"
+            wrong.append(f"task {t['id']} can't go to {called(cfg, to)}: {why}")
+        out.append(f"task {t['id']} of {name} goes to {called(cfg, to) if to else 'anybody'}"
                    + (", still stopped" if t["hold"] else ""))
-        eng.note(db, "eng", t["id"], out[-1])
-    eng.clear_messages(db, i)
+        note(db, "eng", t["id"], out[-1])
+    source.clear_messages(db, i)
     return out
 
 
 # --- what a member hears of it
 def news(db, i):
     """Its own new name or the lead's, in one line, once. Nothing before the first eng team apply."""
-    heard, cfg = loop.value(db, "heard"), eng.team()
+    heard, cfg = read(db, "heard"), _configured().team()
     if heard is None or i not in cfg["members"] or heard.get(i) == heard_of(cfg, i):
         return []
     before, (name, lead) = (heard.get(i) or [None])[0], heard_of(cfg, i)
-    loop.value(db, "heard", {**heard, i: [name, lead]})
+    value(db, "heard", {**heard, i: [name, lead]})
     changed = f" now (before: {before})" if before not in (None, name) else ""
     return [f"Your name is {name}{changed}. The lead is {lead}"]

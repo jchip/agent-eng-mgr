@@ -1,0 +1,147 @@
+"""Recheck and deliver a fixed lead wake under the caller's write lock."""
+from collections.abc import Callable
+from dataclasses import dataclass
+import os
+import re
+
+from domain.values import ActionKind, FixedLine, PLAIN
+from store.state import read, value
+from .lead_policy import pane_obstacle, reset_attempts
+
+
+@dataclass(frozen=True)
+class DeliveryIO:
+    data: Callable
+    team: Callable
+    folder: Callable
+    program: str
+    server: Callable
+    seats: Callable
+    probe: Callable
+    type_line: Callable
+    log: Callable
+
+
+@dataclass(frozen=True)
+class WakeChecks:
+    lead_order: Callable
+    waiter_alive: Callable
+    waiting_notices: Callable
+    due: Callable
+    record_blocked: Callable
+
+
+def member_names(cfg):
+    return set(cfg["members"]) | {m["name"] for m in cfg["members"].values()}
+
+
+class LeadDelivery:
+    def __init__(self, io, checks):
+        self.io, self.checks = io, checks
+
+    def step(self, cfg, seat, now):
+        panes = cfg["meta"].get("lead_panes") or {}
+        if not panes:
+            return False
+        with self.io.data() as db:
+            if read(db, "mode") != "live":
+                return False
+            pin = read(db, "tmux")
+            state = dict(read(db, "lead_wake") or {})
+        server = self.io.server(cfg)
+        probed = [(name, pane, self.io.probe(pane, seat)) for name in self.checks.lead_order(cfg, panes)
+                  if (pane := panes.get(name)) and PLAIN.fullmatch(name)]
+        if not probed or not self.track_availability(probed, state, now) or not self.ready(state, now):
+            return False
+        if not re.fullmatch(r"[\w./-]+", self.io.folder() + self.io.program):
+            self.checks.record_blocked(now, "path has unsupported characters")
+            return False
+        if not server or server != pin:
+            self.checks.record_blocked(now, "tmux restarted")
+            return False
+        return self.try_panes(cfg, probed, pin, now)
+
+    def track_availability(self, probed, state, now):
+        if all(info.get("state") == "gone" for _, _, info in probed):
+            name, pane, _ = probed[0]
+            if not state.get("gone") or state.get("pane") != pane:
+                state.update(gone=True, pane=pane)
+                with self.io.data() as db:
+                    value(db, "lead_wake", state)
+                self.io.log(now, f"LEAD-GONE {name} ({pane}): lead pane is gone or its agent has ended")
+            return False
+        if state.get("gone"):
+            name, pane, _ = next((n, p, i) for n, p, i in probed if i.get("state") != "gone")
+            state.update(gone=False, pane=pane)
+            with self.io.data() as db:
+                value(db, "lead_wake", state)
+            self.io.log(now, f"LEAD-BACK {name} ({pane}): lead pane is back")
+        return True
+
+    def ready(self, state, now):
+        with self.io.data() as db:
+            alive = self.checks.waiter_alive(db, now)
+            count, _ = self.checks.waiting_notices(db, now)
+            if alive or not count:
+                if reset_attempts(state):
+                    value(db, "lead_wake", state)
+                return False
+            return self.checks.due(state, now)
+
+    def recheck_inbox(self, db, now):
+        if read(db, "mode") != "live" or self.checks.waiter_alive(db, now):
+            return None
+        count, _ = self.checks.waiting_notices(db, now)
+        current = dict(read(db, "lead_wake") or {})
+        if not count or not self.checks.due(current, now):
+            return None
+        return current
+
+    def try_panes(self, cfg, probed, pin, now):
+        last_why = ""
+        members = member_names(cfg)
+        for name, pane, info in probed:
+            last_why = pane_obstacle(pane, info, members)
+            if last_why:
+                continue
+            with self.io.data() as db:
+                state = self.recheck_inbox(db, now)
+                if state is None:
+                    return False
+                current = self.io.team()
+                if current["meta"] != cfg["meta"] or name not in current["meta"]["lead"]:
+                    last_why = "lead settings changed"
+                    break
+                if read(db, "tmux") != pin or self.io.server(current) != pin:
+                    last_why = "tmux restarted"
+                    break
+                members = member_names(current)
+                delivered, last_why = self.deliver(db, cfg, name, pane, info.get("session"), members, state, now)
+            if delivered:
+                text, tries = delivered
+                self.io.log(now, f"WAKE-LEAD {name} ({pane}) try {tries}: {text}")
+                return True
+        self.checks.record_blocked(now, last_why or "no lead pane ready")
+        return False
+
+    def deliver(self, db, cfg, name, pane, session, members, state, now):
+        again = self.io.probe(pane, self.io.seats(cfg))
+        why = pane_obstacle(pane, again, members, expected_session=session)
+        if why:
+            return None, why
+        text = FixedLine(ActionKind.WAKE_LEAD, name, program=os.path.abspath(self.io.program), folder=self.io.folder())
+        recorded = []
+
+        def record():
+            tries = (state.get("tries") or 0) + 1
+            state.update(tries=tries, last_at=now, gone=False, pane=pane, blocked_since=0, blocked_why="")
+            value(db, "lead_wake", state)
+            db.commit()
+            recorded.append(tries)
+
+        why = self.io.type_line(cfg, pane, text, before_enter=record)
+        if why:
+            return None, why
+        if not recorded:
+            record()
+        return (text, recorded[0]), ""

@@ -1,6 +1,8 @@
 # Rewrite review
 
-The separation in [architecture.md](architecture.md) is useful. Task decisions can be tested without tmux or SQLite, storage can enforce machine exclusion across teams, and the dashboard can stay read-only. The numbered migration plan still needs changes before it can replace a running installation.
+This review covers behavior through database version 7. The [architecture plan](architecture.md) describes the broader rewrite, which is still in progress.
+
+**Before upgrading**, stop writers and hosted jobs across teams sharing leases. Take a consistent offline backup of the team folder, machine database, SQLite sidecars and referenced files. Preserve it and rehearse on isolated copies. For [offline rollback](state-v7.md), quiesce writers and jobs again, convert a separate v7 copy into a new v6 file and verify integrity, work and leases. Restore with the original team identity, matching machine database and v6 client.
 
 ## Findings and decisions
 
@@ -11,23 +13,25 @@ The separation in [architecture.md](architecture.md) is useful. Task decisions c
 | Restarting an answered task | The old code kept the waiting task in memory after saving it as ready. The new transition check exposed that stale record. The answer path now reloads it before starting work. |
 | Running untrusted work | A command may include a script or interpreter. Hosting requires a lead-configured wrapper that enforces policy on the final arguments. Exit 126 signals refusal. |
 | Stopping someone else's process | A stale PID or heartbeat cannot establish ownership. A detached helper supervises only the process group it starts. Recovery checks a per-run lock and exit record. If ownership is uncertain, the lead gets a notice and any lease stays reserved for manual investigation. |
-| Losing data in the proposed v7 conversion | Section 4.4 omits the request ID, member, request time and end time used by log waits. Old `seen` entries lack timestamps. Expired idle markers can outlive the corresponding details. Preserve these fields and allow unknown historical values before removing `loop`. |
-| Sending a lead wake on a database fault | The proposed no-commit wake cannot confirm current mode, pin and delivery state. Keep those checks mandatory. Surface database failures through the dashboard and logs. |
+| Losing data during conversion | The first write copies runtime state into typed tables and verifies it before dropping `loop`. This preserves log wait identifiers and times, old `seen` entries without timestamps and idle markers without details. Failure rolls back the transaction. The dashboard converts v6 in memory. |
+| Sending a lead wake on a database fault | Delivery requires current mode, pin and delivery state. Keep these checks mandatory during recovery. |
 
 ## What is running
 
 - `domain/` contains task and report transitions, queue ordering, member eligibility and rest, lease and machine checks, config validation, notice constraints, timing and fixed input. Existing commands call these rules.
-- `store/` owns transactions, migrations, dashboard copies and machine and timed-request storage. The team database remains at version 6 with `loop` intact. The first request adds `timed` and `job_run`. Opening the shared database for writing adds `job_machine_use` and the exclusion triggers while retaining all five columns of `machine_use`.
-- `eng run` polls for pending work between team rounds. The scheduler reads log files before taking a write lock, rechecks live mode and state under the lock, and commits a command claim before launching it. One request has at most one active run. Log monitors report one match per matching scan. A restart catches up once per due request.
-- The [dashboard](../README.md#dashboard) supports keyboard navigation, scrollable details, leads, and a combined Timers pane. A screen timer without recorded command metadata shows the observed deadline only. The terminal view still runs in a separate process.
-- `tests/test_arch.py` checks imports, purity, SQL placement and size in migrated modules. It checks the tmux send site across the program. The original modules still contain SQL and cross-imports.
+- `store/` owns transactions, migrations, dashboard copies and lease storage. The shared database retains the five-column task lease format alongside job leases and exclusion triggers.
+- The detached [supervisor](../README.md#engine-recovery) holds the team lock through terminal loss and engine restarts. On exit or 45 seconds without progress it waits for the old engine to exit before replacing it. Recovery sends the lead one notice. Use `eng run --stop` to shut down.
+- Continuous `eng run` queues [deadlines](event-queue.md) for team rounds every 15 seconds and timed work as due. A one-second probe detects changes to the database, configuration, leases and job results. Restart rebuilds deadlines and catches up once per due request. Finite runs check timed work once per round.
+- The scheduler scans logs before taking the write lock, rechecks live mode and state under lock and commits a claim before launch. Each request has at most one active run. Hosted output is capped at 1 MiB per run. `log ID` reads the last 64 KiB. Literal wake matching continues past truncation.
+- In live mode, a team round can wake an eligible idle member with one guarded `eng next` for pending job or monitor results. External senders require `answer_send`. Results remain available through normal task interaction. Lead requests and uncertain outcomes go to the lead inbox.
+- [Machine plugins](../README.md#project-checks) are opt-in, display-only JSON. Limits are eight plugins, 64 KiB per file, 128 machines per snapshot and 64 statuses per mapping. Observations older than five minutes expire. Trusted project checks run unsandboxed and can block allocation.
+- The [dashboard](../README.md#dashboard) groups timers and shows plugin status. The Tasks summary shares space across open groups, filling spare rows with today's completions since local midnight, newest first. Focus Tasks with `b` to browse every row. Selection follows remaining open work on completion, preserves open details and respects a manually selected history row.
+- `tests/test_arch.py` checks imports, purity, SQL placement and size in migrated modules and the tmux send site across the program.
 
 ## Remaining work
 
-1. Complete the v6 data inventory and rehearse v7 against populated temporary databases. Include queued notifications, expired markers, active waits, hosted jobs and old clients sharing machines. Verify rollback before retiring the old accessors.
-2. Finish moving task storage, agent discovery, rules, delivery and CLI commands out of the original modules. Replace polling with the planned event queue. Keep `eng wait` and project checks usable until their replacements cover current callers.
-3. Require proof of ownership for supervisor recovery and report faults outside member panes. Define an enforceable plugin isolation boundary before loading team code.
-4. Member completion messages currently wait for normal task interaction. Immediate job wakes still need a fixed, guarded delivery path for each agent type. Add run history, skipped-run accounting, and a retention policy consistent with the repository's prohibition on automatic deletion. Logs and scripts currently accumulate.
+1. Continue separating remaining CLI and loop responsibilities while preserving existing callers and the populated migration rehearsal.
+2. Monitor disk use across runs. Per-run caps leave total storage unbounded. Use [manual archival](../README.md#timed-requests) for eligible files listed by `eng job archive-list --from lead`. The command leaves the files in place.
 
 ## Verification
 

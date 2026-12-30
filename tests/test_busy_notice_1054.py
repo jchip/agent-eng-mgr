@@ -15,7 +15,7 @@ class HoldMachineCommand(Case):
         return time.strftime("%H:%M", time.localtime(time.time() + offset_sec))
 
     def test_hold_machine_validation_and_off(self):
-        self.assertEqual(eng.VERSION, 6)
+        self.assertEqual(eng.VERSION, 7)
         until = self.hhmm(90 * MIN)
 
         self.no("only lead", eng.hold_machine, "ada", "bench", until, "maintenance")

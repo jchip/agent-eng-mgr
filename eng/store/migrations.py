@@ -1,7 +1,10 @@
 """Initial schema and forward migrations, always inside the caller's transaction."""
+import json
 from domain.errors import No
+from . import state
 
-VERSION = 6             # of the tables. Change it with them, and add a step to UPGRADE
+VERSION = 7
+# Base schema through v6. Fresh and existing teams take the same final step.
 SCHEMA = """
 CREATE TABLE task (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, priority INTEGER NOT NULL, level TEXT NOT NULL,
@@ -58,18 +61,36 @@ def shared_schema(db):
                            BEGIN SELECT RAISE(ABORT, 'machine already leased'); END""")
 
 
+def migrate_state(db):
+    """Cut over in the existing write transaction. Verify before retiring the source."""
+    if not db.in_transaction:
+        raise No("state migration requires a transaction")
+    old = dict(db.execute("SELECT name, value FROM main.loop"))
+    if len(old) != db.execute("SELECT count(*) FROM main.loop").fetchone()[0]:
+        raise No("duplicate legacy state keys")
+    state.create(db)
+    for name, raw in old.items():
+        state.write_raw(db, name, raw)
+    new = state.export(db)
+    if old.keys() != new.keys() or any(old[k] != new[k] and json.loads(old[k]) != json.loads(new[k]) for k in old):
+        raise No("state migration did not round-trip")
+    db.execute("DROP TABLE main.loop")
+    db.execute("PRAGMA main.user_version = 7")
+
+
 def upgrade(db, d):
     shared_schema(db)
     version = db.execute("PRAGMA main.user_version").fetchone()[0]
     if not db.execute("SELECT 1 FROM main.sqlite_master").fetchone():
         for one in SCHEMA.split(";")[:-1]:
             db.execute(one)
-        db.execute(f"PRAGMA main.user_version = {VERSION}")
-        version = VERSION
+        version = 6
     while version in UPGRADE:
         for one in UPGRADE[version]:
             db.execute(one)
         version += 1
         db.execute(f"PRAGMA main.user_version = {version}")
-    if version != VERSION:
+    if version == 6:
+        migrate_state(db)
+    elif version != VERSION:
         raise No(f"{d}/eng.db has version {version}, this eng needs {VERSION}")

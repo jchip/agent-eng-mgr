@@ -471,7 +471,7 @@ class ContinuesCLIAndMigration(Case):
         self.no("no task 99", self.add, continues=99)
         self.no("cannot continue itself", self.edit, 2, continues=2)
 
-    def test_v5_database_copy_upgrades_to_v6_and_preserves_data(self):
+    def test_v5_database_copy_upgrades_to_current_and_preserves_data(self):
         a = self.add("old task", only=["ada"], look_level="high")
         self.gets("ada", a)
         self.done("ada", a)
@@ -481,6 +481,9 @@ class ContinuesCLIAndMigration(Case):
         shutil.copytree(self.team, v5_dir)
         db_path = os.path.join(v5_dir, "eng.db")
         conn = sqlite3.connect(db_path)
+        from store.rollback import restore_v6
+        conn.execute("BEGIN EXCLUSIVE")
+        restore_v6(conn)
         conn.execute("ALTER TABLE task DROP COLUMN continues")
         conn.execute("PRAGMA user_version = 5")
         conn.commit()

@@ -75,7 +75,7 @@ class RedKeep(Case):
             self.assertIn("retry this check", eng.next_task("ada"))
 
     def test_red_keep_keeps_task_and_machines_until_done_or_free(self):
-        self.assertEqual(eng.VERSION, 6)
+        self.assertEqual(eng.VERSION, 7)
         a = self.add("multi-part run", machines=["bench"], minutes=30, only=["ada"])
         b = self.add("needs bench", machines=["bench"], only=["ben"])
         c = self.add("next for ada", only=["ada"])

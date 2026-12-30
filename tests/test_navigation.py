@@ -137,6 +137,25 @@ class Navigation(Case):
         for size in ((1, 1), (16, 4), (38, 8), (130, 36)):
             self.draw(b"", *size)
 
+    def test_motion_keys_move_selection_and_scroll_popup_on_long_task_list(self):
+        nav = dash.Navigation()
+        rows = dash.Rows([{"id": i} for i in range(1, 101)],
+                         lambda task: dash.Row([("sample", "head")], task["id"], "sample task"))
+        nav.bind([("", "Tasks", "", "", rows)])
+        nav.page = 7
+        for key, selected in ((b"\x1bOB", 2), (b"\x1b[6~", 9), (b"\x1b[1;5C", 10),
+                              (b"\x1b[7~", 1), (b"\x1bOF", 100), (b"\x1b[5~", 93),
+                              (b"\x1b[D", 92), (b"\x1b[2~", 92)):
+            with self.subTest(key=key):
+                self.assertFalse(nav.keys(key))
+                self.assertEqual(nav.selected["Tasks"], selected)
+        nav.keys(b" \x1b[6~\x1b[D")
+        self.assertEqual(nav.scroll, 6)
+        self.assertEqual(nav.popup.key, 92)
+        self.assertEqual(nav.selected["Tasks"], 92)
+        nav.keys(b"\x1b[1~")
+        self.assertEqual(nav.scroll, 0)
+
     def test_tab_cycles_nonempty_panes_across_refreshes(self):
         import json
 
@@ -305,7 +324,7 @@ class TmuxNavigation(Case):
             self.assertIn(f"away:1 remote {remote}", dash.member_window(names[1]))
             self.assertFalse(dash.member_window(names[1], switch=True))
             self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), here)
-            with patch("dash.eng.team", return_value={**cfg, "meta": {**cfg["meta"], "lead": []}}):
+            with patch("eng.team", return_value={**cfg, "meta": {**cfg["meta"], "lead": []}}):
                 self.assertIsNone(dash.member_window(("lead", "lead"), switch=True))
             with eng.data() as db:
                 loop.value(db, "tmux", ["0", "0"])

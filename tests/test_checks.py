@@ -34,7 +34,7 @@ sys.stdout.write(json.dumps(ctrl.get("out", {})))
 
 class ChecksConfig(Case):
     def test_config_validation_and_no_db_bump(self):
-        self.assertEqual(eng.VERSION, 6)
+        self.assertEqual(eng.VERSION, 7)
         cfg = eng.team()
         cfg["checks"] = [{"name": "lab", "run": [sys.executable, "-c", "print('{}')"], "every": 60, "timeout": 10}]
         eng.config("lead", json.dumps(cfg))

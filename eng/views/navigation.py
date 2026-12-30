@@ -62,6 +62,19 @@ def fragment(row, first, last):
     return out
 
 
+def _motion_delta(key, page):
+    """Translate a terminal motion key into a row or popup scroll offset."""
+    if key == b"\x1b[5~":
+        return -page
+    if key == b"\x1b[6~":
+        return page
+    if key in (b"\x1b[H", b"\x1bOH", b"\x1b[1~", b"\x1b[7~"):
+        return -10**12
+    if key in (b"\x1b[F", b"\x1bOF", b"\x1b[4~", b"\x1b[8~"):
+        return 10**12
+    return {b"A": -1, b"D": -1, b"B": 1, b"C": 1}.get(key[-1:], 0) if len(key) > 1 else 0
+
+
 class Navigation:
     labels = {title: f"[{key.decode()}]" for key, title in _SHORTCUTS.items()}
 
@@ -148,13 +161,7 @@ class Navigation:
                 if not jump(self.panes[self.pane][self.index()].key):
                     self.hint = "No window in this session"
                 return False
-            delta = {b"A": -1, b"D": -1, b"B": 1, b"C": 1}.get(key[-1:], 0) if len(key) > 1 else 0
-            if key in (b"\x1b[5~", b"\x1b[6~"):
-                delta = self.page * (-1 if key.endswith(b"5~") else 1)
-            if key in (b"\x1b[H", b"\x1bOH", b"\x1b[1~", b"\x1b[7~"):
-                delta = -10**12
-            if key in (b"\x1b[F", b"\x1bOF", b"\x1b[4~", b"\x1b[8~"):
-                delta = 10**12
+            delta = _motion_delta(key, self.page)
             if self.popup:
                 self.scroll = max(0, self.scroll + delta)
             else:

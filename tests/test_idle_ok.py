@@ -11,7 +11,7 @@ class IdleOkCommand(Case):
         return time.strftime("%H:%M", time.localtime(time.time() + offset_sec))
 
     def test_idle_ok_validation_45_min_cap_and_off(self):
-        self.assertEqual(eng.VERSION, 6)
+        self.assertEqual(eng.VERSION, 7)
         ok_time = self.hhmm(30 * 60)
         too_far = self.hhmm(46 * 60)
         past = self.hhmm(-5 * 60)

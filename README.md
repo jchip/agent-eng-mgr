@@ -5,7 +5,21 @@ A lead (a person or an agent) decides. `eng` never approves, judges, pushes or d
 
 - Python 3.9 or newer, standard library only. Apple's `/usr/bin/python3` is enough.
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
-- One loop per team. It checks the team every 15 seconds and polls for timed requests between rounds.
+- One supervised loop per team. It schedules team rounds every 15 seconds and timed requests at their own deadlines.
+
+## Upgrading from v6
+
+**Before the first v7 write**, stop all writers and hosted jobs, including writers sharing the machine database. Make a consistent offline backup of the team folder, configuration, logs, referenced files and matching machine database. Include SQLite sidecars. Keep the original backup untouched and rehearse on isolated copies.
+
+The first write converts runtime state to typed tables and verifies it before committing. A failed conversion leaves v6 intact. The dashboard can read v6 using an in-memory copy.
+
+For rollback, stop writers and hosted jobs again. Follow the [v7 rollback and verification steps](notes/state-v7.md) on a separate offline copy of the current v7 database. From the repository root, with `OFFLINE` set to the copy's absolute directory and a new destination name, run
+
+```sh
+(cd eng && python3 -B -m store.rollback "$OFFLINE/eng.db" "$OFFLINE/restored.db")
+```
+
+Verify version 6, integrity, foreign keys, outstanding work, jobs, notices and leases before restoring. The tool leaves the machine database alone. Use the matching leases, original team folder identity and a v6 client. A v7 writer upgrades the restored database again.
 
 ## Use
 ```
@@ -76,7 +90,11 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | Esc | Close details and return to the selection |
 | q | Quit standalone `eng dash` |
 
-Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Tasks includes open work and today's completions. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
+Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
+
+The Tasks summary counts each group and shares rows among running, ready, waiting, red and held work. Spare rows show today's completions since local midnight, newest first.
+
+Press `b` to focus Tasks and scroll through all open work and today's completions. If the selected task finishes, selection moves to remaining open work. Open details stay visible until closed. The last open task can stay selected in history. A completion you select yourself stays selected when new work arrives.
 
 Timers brings together member timers, deferred tasks, log watches, enabled project checks, schedules and hosted commands. Ordinary log and command monitors appear only in Timers. Select a row and press Space for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
 
@@ -91,7 +109,7 @@ eng job run --at 14:00 --name version --from m1 -- python3 -V
 eng monitor add --every 1m --max-runs 3 --from m1 -- python3 -V
 eng job list --all --from m1
 eng job show 3 --from m1
-eng job log 3 --from m1
+eng job log 3 --from m1                       # once the job has a log
 eng job archive-list --from lead
 ```
 
@@ -99,12 +117,12 @@ Restart with `eng run --dir TEAM_DIR` using the same team directory. AEM restore
 
 After downtime, overdue work resumes when eligible. A repeating request catches up once and skips missed intervals. AEM checks running hosted commands for results. If a wrapper disappears, AEM reports the uncertain outcome to the lead and avoids replaying the command. For a timer seen on a member's screen, AEM can show the last known deadline as unconfirmed until it sees the timer again. It cannot recreate the external command.
 
-Polling normally takes up to two seconds between rounds. A slow round can delay a run.
+Continuous `eng run` sleeps until the next [queued deadline](notes/event-queue.md). A one-second probe checks for changes to requests, mode, configuration, machine availability and job results. A waiting job can also retry when a hold or busy report expires. A slow round can delay events. With `--rounds N`, timed work runs once per round.
 
 - Schedules send messages. Jobs run now by default. Use one of `--in 5m`, `--at HH:MM`, `--daily HH:MM` or `--every 1m`. Times use the local clock. Limit repeats with `--until HH:MM` or `--max-runs N`.
 - Monitors require `--every` with a minimum of 10 seconds. Other repeats require at least a minute. A log monitor checks new bytes for any `--match` string. Each scan with a match counts as one run. Use `eng until` for a one-time watch tied to a task.
 - Jobs and command monitors require a trusted [command wrapper](notes/team-json.md). Put `--from`, `--dir` and other options before `--`. Use `--file FILE -- ARG ...` for an executable file, or `--stdin` for an inline shell script. Optional settings include `--cwd`, `--machine`, `--timeout` and either `--wake always|fail|never` or `--wake-match TEXT` for a literal output match.
-- A member gets results through the normal task flow, including `eng next`. In live mode, a job or monitor with a result to deliver wakes its idle owner with the fixed `eng next` line. Members with a `send` command need `answer_send` for this wake. The wake line carries only the command to fetch the result. Lead requests go to the lead inbox.
+- Members can read pending results with `eng next`. In live mode the team round can wake an eligible idle owner for job or monitor results. One guarded, fixed `eng next` line fetches all pending results without typing their text. Members with a `send` command need `answer_send` for this wake. Member schedules leave a message. Lead requests and uncertain outcomes go to the lead inbox.
 - Each request has an ID. Use `list`, `list --all` or `show ID` with its command. The owner or a lead can `pause ID`, `resume ID` or `cancel ID`. For commands, `log ID` reads the last 64 KiB of the latest output.
 - Each hosted run keeps up to 1 MiB of combined output, including a marker if the output is truncated. The runner continues reading discarded output for `--wake-match`.
 

@@ -256,7 +256,7 @@ class Wait(Loop):
 
     def test_a_question_from_before_needs_no_loop(self):
         self.beats = False
-        with eng.data() as db: db.execute("DELETE FROM loop WHERE name = 'beat'")
+        with eng.data() as db: loop.discard(db, "beat")
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "A or B?")
         new = self.waits("lead"); self.assertEqual((self.slept, len(new), new[0]["mark"], new[0]["task"]), (0, 1, "NOW", a))
         self.assertIn("A or B?", new[0]["text"])

@@ -1,0 +1,90 @@
+"""Resolve current member panes from sessions, environment markers and saved pins."""
+
+import json
+
+from agents.member_probe import external, is_agy, is_codex
+from store.state import value
+
+
+def needs_pane(commands, /, m):
+    return any("{pane}" in word for key in commands for word in m.get(key, []))
+
+
+def numbered(needs_pane, /, m):
+    """A pane number in team.json that eng would type by."""
+    return bool(m.get("pane") and not is_codex(m) and (is_agy(m) or not m.get("state") or needs_pane(m)))
+
+
+def signs(seats, tops, carriers, /, cfg):
+    """Who carries which sign now: ({pane: session}, {pane: ids}). It runs ps, so not while the database is locked."""
+    seat = seats(cfg)
+    outside = any(external(m) or m.get("send") for m in cfg["members"].values())
+    return tops(seat), carriers(seat) if outside else {}
+
+
+def placed(data, signs, pin, needs_pane, commands, /, cfg, db=None, seen=None):
+    """The settings with each member's pane as it is now, and {pane} in its commands filled in. Never written to a file.
+    A Claude Code member is found by its session's name, any other by ENG_MEMBER=<id>. The number in team.json counts
+    only when nobody carries the name, and for ENG_MEMBER only until the member had it once.
+    cfg["lost"]: {member: why eng doesn't know its pane}. cfg["numbered"]: who was found only by the number."""
+    seen = seen or signs(cfg)
+    if db is None:
+        with data() as db:
+            return place_members(cfg, db, seen, pin, needs_pane, commands)
+    return place_members(cfg, db, seen, pin, needs_pane, commands)
+
+
+def pane_claims(members, here, carried, others, pins, pin):
+    # after eng team apply a session has its old name, maybe another member's, until /rename came: it is known by its pid
+    pins = {i: p for i, p in pins.items() if i in members and i not in others}
+    owner = {at: i for at, s in here.items() for i, p in pins.items() if pin(s) == p}
+    names = {m["name"]: i for i, m in members.items() if i not in others}
+    claims = {}
+    for at, s in here.items():
+        name = s.get("name") if isinstance(s.get("name"), str) else None
+        who = owner.get(at) or names.get(name)
+        if who:
+            claims.setdefault(who, set()).add(at)
+    for at, ids in carried.items():
+        for who in ids & others:
+            claims.setdefault(who, set()).add(at)
+    return claims
+
+
+def place_members(cfg, db, seen, pin, needs_pane, commands):
+    cfg = json.loads(json.dumps(cfg))
+    members, (here, carried) = cfg["members"], seen
+    others = {i for i, m in members.items() if external(m) or m.get("send")}
+    had = value(db, "had_env") or []
+    claims = pane_claims(members, here, carried, others, value(db, "pins") or {}, pin)
+    cfg["lost"], cfg["numbered"], cfg["env"] = {}, [], sorted(i for i in others if i in claims)
+    for who, m in members.items():
+        at, number = sorted(claims.get(who, ())), m.pop("pane", None)
+        sign = f"ENG_MEMBER={who}" if who in others else f"the session name {m['name']}"
+        taken = [i for i, panes in claims.items() if i != who and number in panes]
+        if len(at) > 1 or (at and [i for i, panes in claims.items() if i != who and at[0] in panes]):
+            cfg["lost"][who] = f"more than one claim: {sign} is in {', '.join(at)}" if len(at) > 1 else \
+                f"pane {at[0]} carries the signs of two members"
+        elif at and (is_codex(m) or is_agy(m)) and (carried[at[0]] != {who} or at[0] in cfg["meta"].get("lead_panes", {}).values()):
+            cfg["lost"][who] = f"pane {at[0]} has conflicting identities"
+        elif at:
+            m["pane"] = at[0]
+        elif number and not taken and who not in had and not is_codex(m) and not (is_agy(m) and
+                (number in carried or number in here or number in cfg["meta"].get("lead_panes", {}).values())):
+            m["pane"] = number
+            cfg["numbered"].append(who)
+        elif is_codex(m) or is_agy(m) or who not in others or needs_pane(m):
+            cfg["lost"][who] = f"no pane has {sign}" + (f", and {number} is {members[taken[0]]['name']}'s" if taken else "")
+        for k in commands:
+            if k in m and "pane" in m:
+                m[k] = [w.replace("{pane}", m["pane"]) for w in m[k]]
+    return cfg
+
+
+def session_of(placed, seats, claude, /, cfg, who):
+    """The Claude Code session of this member, or {}."""
+    if external(cfg["members"][who]):
+        return {}
+    cfg = placed(cfg)
+    m = cfg["members"][who]
+    return claude(m["pane"], seats(cfg)) if m.get("pane") else {}

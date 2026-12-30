@@ -4,6 +4,8 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from .state import read
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -18,7 +20,11 @@ def read_plan(db, check_ttl):
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'timed'").fetchone():
             return Plan()
-        live = db.execute("SELECT value FROM loop WHERE name = 'mode'").fetchone() == (json.dumps("live"),)
+        legacy = db.execute("PRAGMA main.user_version").fetchone()[0] == 6
+        if legacy:
+            live = db.execute("SELECT value FROM loop WHERE name = 'mode'").fetchone() == (json.dumps("live"),)
+        else:
+            live = read(db, "mode") == "live"
         due = {status: [] for status in ("active", "waiting")}
         jobs = []
         for status, at, log in db.execute("""
@@ -32,8 +38,11 @@ def read_plan(db, check_ttl):
                 jobs.append((status, log))
         expiry = []
         if due["waiting"]:
-            settings = {name: json.loads(raw) for name, raw in db.execute(
-                "SELECT name, value FROM loop WHERE name IN ('machine_holds', 'checks')")}
+            if legacy:
+                settings = {name: json.loads(raw) for name, raw in db.execute(
+                    "SELECT name, value FROM loop WHERE name IN ('machine_holds', 'checks')")}
+            else:
+                settings = {name: read(db, name) for name in ("machine_holds", "checks")}
             expiry.extend(h["until"] for h in (settings.get("machine_holds") or {}).values() if h.get("until"))
             expiry.extend(c["ok_at"] + check_ttl + .001 for c in (settings.get("checks") or {}).values()
                           if c.get("ok_at") is not None and c.get("busy"))

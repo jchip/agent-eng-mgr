@@ -1,0 +1,190 @@
+"""CLI identity, command dispatch and main entry point."""
+import os
+import signal
+import sys
+
+from domain.errors import No
+from store.db import DatabaseError
+
+
+def me(b, given):
+    def here():
+        """Who sits in the pane that this command comes from."""
+        pane = os.environ.get("TMUX_PANE")
+        if not pane:
+            return None
+        cfg = b.placed(b.team())
+        panes = {m["pane"]: n for n, m in cfg["members"].items() if m.get("pane")}
+        panes.update({p: n for n, p in cfg["meta"].get("lead_panes", {}).items()})
+        return panes.get(pane)
+    who = b.whose(given, here) if given else here()
+    if not who:
+        raise No("who are you? Add --from NAME")
+    return who
+
+
+def basic(b, cmd, who, a):
+    if cmd == "init":
+        return b.init()
+    if cmd == "plugin":
+        cfg = b.team()
+        item = next((p for p in cfg.get("machine_plugins", []) if p["name"] == a["name"]), None)
+        if item is None:
+            raise No("no such configured machine plugin")
+        result = b.plugin_run(b.folder(), item["name"], list(cfg.get("machines", {})), b.now(), item.get("timeout", 2))
+        if not result["ok"]:
+            raise No(result["error"])
+        return b.as_json(result)
+    if cmd == "show":
+        return b.show(a["task"])
+    if cmd == "stats":
+        return b.stats(a["hours"])
+
+
+def view(b, cmd, who, a):
+    if cmd == "run":
+        try:
+            if a["rounds"] is not None:
+                with b.beside():
+                    return b.loop_run(a["rounds"])
+            b.team()
+            if a["stop"]:
+                return b.request_stop(b.folder())
+            if b.supervisor_run(b.folder(), b.program(), b.beside) == signal.SIGINT:
+                print("eng run interrupted", file=sys.stderr)
+        except KeyboardInterrupt:
+            print("eng run interrupted", file=sys.stderr)
+            raise SystemExit(130) from None
+        return
+    if cmd == "dash":
+        return b.watch()
+    if cmd == "status":
+        if a["last"] is not None:
+            return b.last_rounds(a["last"])
+        return b.as_json(b.status()) if a["json"] else b.screen(b.status())
+    if cmd == "config":
+        if not a["file"]:
+            return b.as_json(b.team())
+        if not who and os.path.exists(os.path.join(b.folder(), "team.json")):
+            who = b.me(None)
+        with open(0 if a["file"] == "-" else a["file"], encoding="utf-8") as f:
+            return b.config(who, f.read())
+
+
+def work(b, cmd, who, a):
+    if cmd in ("schedule", "job", "monitor"):
+        return b.terminal_text(b.timed_run(cmd, who, a, b.team(), b.data))
+    if cmd == "next":
+        return b.next_task(who, a["task"])
+    if cmd == "report":
+        return b.report(who, a["task"], a["state"], a["line"], a["file"], a["keep"], a["escalate"])
+    if cmd == "answer":
+        return b.answer(who, a["task"], a["line"], a["file"], to=a["to"])
+    if cmd == "team":
+        if a["what"] == "back":
+            return b.team_back(who)
+        if not a["file"]:
+            raise No(f"eng team {a['what']} needs a FILE, - is stdin")
+        with open(0 if a["file"] == "-" else a["file"], encoding="utf-8") as f:
+            if a["what"] not in ("plan", "apply"):
+                raise AttributeError(f"module 'shuffle' has no attribute {a['what']!r}")
+            return (b.team_plan if a["what"] == "plan" else b.team_apply)(who, f.read())
+
+
+def resource(b, cmd, who, a):
+    if cmd == "take":
+        return b.take(who, a["machine"], a["task"], a["until"])
+    if cmd == "until":
+        return b.until(who, a["task"], a["file"], a["match"], a["by"])
+    if cmd == "free":
+        if a["why"] is not None:
+            if a["force"]:
+                raise No("--force is only for freeing a machine")
+            try:
+                no = b.whole(a["what"])
+            except ValueError:
+                if a["what"] in b.team().get("machines", {}):
+                    raise No(f"to free this machine, use {b.free_hint(who, [a['what']])}") from None
+                raise No(f"not a task number: {a['what']}") from None
+            return b.free_task(who, no, a["why"])
+        if a["what"].isdigit() and a["what"] not in b.team().get("machines", {}):
+            cfg = b.team()
+            with b.data() as db:
+                t = b.task_owner(db, a["what"])
+                machines = b.held(db, t["id"]) if t and (who in cfg["meta"]["lead"] or t["member"] == who) else []
+            hint = f". To free its machines: {b.free_hint(who, machines)}" if machines else ""
+            raise No('eng free TASK "WHY" needs a reason' + hint)
+        return b.free(who, a["what"], a["force"])
+
+
+def member(b, cmd, who, a):
+    if cmd == "out":
+        return b.out(who, a["member"], a["why"].strip(), keep_context=a["keep_context"])
+    if cmd == "idle-ok":
+        return b.idle_ok(who, a["member"], a["until"], a["why"], a["off"])
+    if cmd == "hold-machine":
+        return b.hold_machine(who, a["machine"], a["until"], a["why"], a["off"])
+    if cmd == "save":
+        return b.save(who, a["file"])
+    if cmd == "later":
+        return b.later(who, a["task"], a["when"], a["file"])
+    if cmd == "stop":
+        return b.stop_msg(who)
+    if cmd == "end-wait":
+        return b.end_wait_msg(who)
+    if cmd == "mode":
+        return b.mode(who, a["mode"])
+    if cmd == "wait":
+        new = b.wait(who)
+        text, shown = (b.as_json(new), new) if a["json"] else b.short(new)
+        print(text, flush=True)
+        return b.told(shown)
+    if cmd == "notices":
+        new = b.read_notices(who)
+        if not new:
+            return "[]" if a["json"] else "nothing waiting"
+        text, shown = (b.as_json(new), new) if a["json"] else b.short(new)
+        print(text, flush=True)
+        return b.mark_read(shown)
+
+
+def do(b, cmd, who, a):
+    if cmd in ("init", "plugin", "show", "stats"):
+        return basic(b, cmd, who, a)
+    if cmd in ("run", "dash", "status", "config"):
+        return view(b, cmd, who, a)
+    who = b.me(who)
+    if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):
+        return work(b, cmd, who, a)
+    if cmd in ("take", "until", "free"):
+        return resource(b, cmd, who, a)
+    if cmd in ("out", "idle-ok", "hold-machine", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
+        return member(b, cmd, who, a)
+    if a.get("only"):
+        print("WARNING: --only can leave a task waiting. Consider --seniority instead.", file=sys.stderr)
+    return b.change(who, a.pop("task", None), a)
+
+
+def main(b, argv):
+    p = b.parser()
+    command = []
+    if argv and argv[0] in ("job", "monitor", "schedule") and "--" in argv:
+        index = argv.index("--")
+        argv, command = argv[:index], argv[index + 1:]
+    if argv and argv[0] in ("idle-ok", "hold-machine", "out", "later") and "-h" not in argv and "--help" not in argv:
+        a = {"cmd": argv[0], **vars(p.subcommands[argv[0]].parse_intermixed_args(argv[1:]))}
+    else:
+        a = vars(p.parse_args(argv))
+    cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")
+    if where:
+        os.environ["ENG_DIR"] = where
+    try:
+        if command:
+            a["argv"] = command
+        text = b.do(cmd, who, a)
+    except DatabaseError as e:
+        sys.exit(f"NOT DONE: the database: {e}")
+    except (No, OSError, UnicodeDecodeError) as e:
+        sys.exit(f"NOT DONE: {e}")
+    if text:
+        print(text)

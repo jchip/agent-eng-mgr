@@ -1,0 +1,104 @@
+"""Guards for member commands and timed reservations."""
+import subprocess
+
+from domain.errors import No
+from domain.values import ActionKind as Action
+from store import loop_activity, loop_tasks
+from store.db import DatabaseError, get
+from store.queue import running
+from store.state import value
+
+
+def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pending_stop):
+    """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
+    does not keep the next line from a member: eng next then gives a second task. Not with a send command: that
+    may clear the context first. An answer line never clears. /compact never starts or continues work."""
+    if what == Action.COMPACT.value:
+        return None
+    typed_next = what == Action.NEXT.value and (answer or not team()["members"].get(who, {}).get("send"))
+    if state == "shell" and not allow_shell:
+        return "a command of its own still runs"
+    if what == Action.STOP.value and stop_key:
+        if state != "idle" or pending_stop(db, who)[1] != stop_key:
+            return "no matching idle stop request"
+        return None
+    waits = loop_tasks.waiting_for_member(db, who, skip_questions=typed_next)
+    if waits:
+        return f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"
+    mine = running(db, who)
+    if mine:
+        started = loop_activity.latest_start(db, mine["id"])
+        done_rep = loop_activity.completed_report(db, mine["id"], who, started)
+        if done_rep:
+            return f"task {mine['id']} already has a {done_rep} report"
+    return None
+
+
+def can_type_ctx(m, is_codex, is_agy):
+    """True when eng can send /clear and save to this member (Claude Code, or external member with answer_send)."""
+    return not (is_codex(m) or is_agy(m)) and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
+
+
+def uses_send(m, what, is_codex, is_agy):
+    """True when eng delivers this action through the member's send/answer_send/restart command rather than act()."""
+    if (is_codex(m) or is_agy(m)) and what not in (Action.NEXT.value, Action.STOP.value):
+        return False
+    if what == Action.RESTART.value:
+        return bool(m.get("restart"))
+    return bool(m.get("send") and (what == Action.NEXT.value or (m.get("answer_send") and what in (Action.SAVE.value, Action.CLEAR.value, Action.STOP.value, Action.LATER_CMD.value, Action.END_WAIT.value))))
+
+
+def agy_ready(who, cfg, member, idle, data, team, server, tmux, placed, look):
+    """Recheck the pin, current placement and foreground before delivery."""
+    try:
+        with data() as db:
+            saved = value(db, "tmux")
+        if not saved or server(cfg) != saved:
+            return False
+        current = placed(team())
+        if (current["meta"].get("tmux") != cfg["meta"].get("tmux") or current["members"].get(who) != member
+                or who not in (*current.get("env", ()), *current.get("numbered", ())) or not member.get("pane")):
+            return False
+        if idle:
+            return look(member, None)["state"] == "idle"
+        where = tmux(cfg, "display-message", "-p", "-t", member["pane"],
+                            "#{pane_in_mode} #{pane_dead} #{pane_current_command}")
+        return bool(where and where.split() == ["0", "0", "agy"])
+    except (No, DatabaseError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def _blocked_except_time(db, cfg, t, no_machine):
+    """True when READY task t is blocked by anything other than not_before."""
+    looks_at = loop_tasks.looks_at(db, t["id"])
+    for n in loop_tasks.needs(db, t["id"]):
+        if get(db, n)["state"] != "DONE":
+            return True
+        if n not in looks_at and loop_tasks.has_open_review(db, n):
+            return True
+    if no_machine(db, cfg, t["id"], loop_tasks.machines(db, t["id"])):
+        return True
+    most = cfg.get("limits", {}).get("running_at_most", {}).get(str(t["priority"]))
+    if most is not None:
+        running = loop_tasks.running_at_priority(db, t["priority"])
+        if running >= most:
+            return True
+    return False
+
+
+def _can_reserve(db, cfg, states, t, w, misfit, never_type):
+    """True when member w is eligible to be reserved for timed task t."""
+    m = cfg["members"].get(w)
+    if not m or m.get("out"):
+        return False
+    s = states.get(w)
+    if s:
+        if s.get("state") not in ("idle", "shell", "busy"):
+            return False
+        if s.get("quota") is not None and s["quota"] < 1:
+            return False
+    if misfit(db, cfg, t, w) is not None:
+        return False
+    if never_type(db, w, s["state"] if s else "idle", allow_shell=True, what=Action.STOP.value) is not None:
+        return False
+    return True

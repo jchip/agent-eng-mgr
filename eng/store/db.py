@@ -1,11 +1,12 @@
 """Team location, transactions and read-only copies."""
-import json, os, sqlite3, subprocess, time
+import os, sqlite3, subprocess, time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 from domain.errors import No
 from . import assignment
-from .migrations import VERSION, MACHINE_USE, JOB_USE, upgrade
+from .migrations import VERSION, MACHINE_USE, JOB_USE, upgrade, migrate_state
+from . import state
 
 DatabaseError = sqlite3.Error
 
@@ -51,12 +52,12 @@ def transaction(d, shared, timeout):
 
 def tidy(db, d):
     """This team's folder was moved: its machines come along."""
-    before = col(db, "SELECT value FROM loop WHERE name = 'folder'")
-    if before != [json.dumps(d)]:
-        if before and not os.path.exists(json.loads(before[0])):
+    before = state.read(db, "folder")
+    if before != d:
+        if before and not os.path.exists(before):
             for table in ("machine_use", "job_machine_use"):
-                db.execute(f"UPDATE {table} SET team = ? WHERE team = ?", (d, json.loads(before[0])))
-        db.execute("INSERT OR REPLACE INTO loop VALUES ('folder', ?)", (json.dumps(d),))
+                db.execute(f"UPDATE {table} SET team = ? WHERE team = ?", (d, before))
+        state.value(db, "folder", d)
 
 
 def col(db, sql, *a): return [r[0] for r in db.execute(sql, a)]
@@ -98,7 +99,11 @@ def snapshot_db(d, shared):
         with read(file) as real:
             real.backup(db)
         version = col(db, "PRAGMA user_version")[0]
-        if version != VERSION:
+        if version == 6:
+            db.execute("BEGIN")
+            migrate_state(db)
+            db.commit()
+        elif version != VERSION:
             raise No(f"eng.db has version {version}, this eng needs {VERSION}")
         assignment.ensure(db)
         with read(os.path.join(d, os.path.expanduser(shared or "machines.db"))) as real:

@@ -1,0 +1,72 @@
+"""Notice storage for the loop. The caller owns the transaction."""
+from .db import col
+
+
+def keys(db):
+    return col(db, "SELECT key FROM notice")
+
+
+def exists(db, key):
+    return db.execute("SELECT 1 FROM notice WHERE key = ?", (key,)).fetchone() is not None
+
+
+def was_typed(db, key):
+    return db.execute("SELECT 1 FROM notice WHERE key = ? AND typed IS NOT NULL", (key,)).fetchone() is not None
+
+
+def typed_at(db, key):
+    return col(db, "SELECT typed FROM notice WHERE key = ?", key)[0]
+
+
+def by_key(db, key):
+    return db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()
+
+
+def latest_typed(db, who, *types):
+    marks = ",".join("?" for _ in types)
+    return db.execute(f"SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types IN ({marks})",
+                      (who, *types)).fetchone()[0]
+
+
+def latest_typed_since(db, who, kind, after):
+    return db.execute("SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ? AND typed >= ?",
+                      (who, kind, after)).fetchone()[0]
+
+
+def last_task_delivery(db, who, kind, task, after, *, skip_next):
+    key_filter = "AND key NOT LIKE 'next %'" if skip_next else ""
+    return db.execute(f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ?",
+                      (who, kind, task, after)).fetchone()[0]
+
+
+def delivery_counts(db, since):
+    return db.execute("SELECT types, count(*) FROM notice WHERE typed > ? AND types IS NOT NULL GROUP BY types ORDER BY types",
+                      (since,)).fetchall()
+
+
+def insert(db, at, notice):
+    return db.execute("""INSERT OR IGNORE INTO notice (at, mark, key, member, task, text, helper, types)
+                      VALUES (:at, :mark, :key, :member, :task, :text, :helper, :types)""",
+                      {"at": at, **notice}).rowcount
+
+
+def mark_typed(db, notice_id, at):
+    db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (at, at, notice_id))
+
+
+def commit_delivery(db):
+    """Commit the delivery fence before yielding to the action."""
+    db.execute("COMMIT")
+
+
+def mark_actions_told(db, at):
+    db.execute("UPDATE notice SET told = ? WHERE types IS NOT NULL AND told IS NULL", (at,))
+
+
+def unread(db, *, live):
+    actions = " AND types IS NULL" if live else ""
+    return db.execute(f"SELECT * FROM notice WHERE told IS NULL{actions} ORDER BY mark = 'LATER', mark = 'ACT', id")
+
+
+def mark_told(db, notice_id, at):
+    db.execute("UPDATE notice SET told = ? WHERE id = ?", (at, notice_id))
