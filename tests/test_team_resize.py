@@ -5,7 +5,7 @@ from unittest import mock
 from test_eng import Case, eng
 from test_window import FAKE
 from domain.model_roles import assign_roles, model_target
-from domain.team_size import same_model
+from domain.team_size import require_managed, resized, restored, same_model
 import loop, shuffle, team_resize, window
 
 OPUS, SONNET, HAIKU, TERRA = "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "gpt-6.1-terra"
@@ -346,6 +346,19 @@ class Three(Managed):
         file = os.path.join(self.dir, "new.json")
         with open(file, "w") as f: json.dump(cfg, f)
         return file
+
+
+class Empty(unittest.TestCase):
+    def test_a_team_without_members_is_refused_and_back_still_works(self):
+        meta = {"lead": ["lead"], "lead_panes": {"lead": "%1"}, "loop_pane": "%2"}
+        cfg = {"meta": meta, "members": {}}
+        for model in (OPUS, TERRA):
+            with self.assertRaisesRegex(eng.No, "first member.*group and levels"):
+                resized(cfg, 3, model)
+        self.assertEqual(cfg, {"meta": meta, "members": {}})
+        before = {"members": {"m1": {"name": "m1", "group": "red", "levels": ["low"], "model": OPUS}}}
+        require_managed(cfg)
+        self.assertEqual(restored(cfg, before)["members"], before["members"])
 
 
 class SameModel(unittest.TestCase):

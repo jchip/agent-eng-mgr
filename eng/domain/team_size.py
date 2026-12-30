@@ -49,6 +49,8 @@ def resized(cfg, count, model, agent=None):
     """The first members stay, in the order of team.json. New ones get the lowest free ids."""
     if count < 1:
         raise No("--count must be 1 or more")
+    if not cfg["members"]:
+        raise No("the team has no member. Add the first member to team.json: new ones copy its group and levels")
     agent, was = assistant_for(cfg, model, agent), cfg["members"]
     donor = next((m for m in was.values() if runs(m)[0] == agent), {})
     new = deepcopy(cfg)
