@@ -7,7 +7,8 @@ from typing import Callable
 from domain.errors import No
 from domain.machine import holder_label
 from domain.team import called
-from store.dashboard import done_since, look_tasks
+from engine.lead_items import open_items
+from store.dashboard import done_since
 from store.db import DatabaseError, folder, snapshot_db
 from store.notices import typed_history
 from store.state import read
@@ -30,7 +31,6 @@ READ_EVERY = 2          # seconds between two looks at the data. The clocks move
 class DashboardSource:
     team: Callable
     status: Callable
-    pending_red_keep: Callable
     placed: Callable
     log: Callable
     hm: Callable
@@ -71,14 +71,10 @@ def snapshot():
         s["machine_plugin_state"] = read(db, "machine_plugins") or {}
         s["done"] = done_since(db, day)
         s["typed"] = typed_history(db)
-        going = {t["id"] for t in s["tasks"] if source.pending_red_keep(db, t)}
-        looks = look_tasks(db)
+        s["lead"] = open_items(db, s["tasks"])
     s["folder"] = folder()
     s["called"] = {w: called(cfg, w) for w in cfg["members"]}
     s["context"] = {w: m.get("context") for w, m in cfg["members"].items()}
-    s["lead"] = [t for t in s["tasks"] if not t["hold"] and (
-        t["state"] == "WAITS" or (t["state"] == "RED" and t["id"] not in looks)
-        or t["id"] in going)]
     return s
 
 

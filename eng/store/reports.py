@@ -10,7 +10,7 @@ def add(db, at, no, state, who, line, file):
 
 
 def latest(db, no):
-    return db.execute("SELECT state, member, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1",
+    return db.execute("SELECT id, state, member, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1",
                       (no,)).fetchone()
 
 

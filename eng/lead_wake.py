@@ -8,7 +8,7 @@ from typing import Callable
 from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
-from engine import lead_policy, lead_cache, team_observation
+from engine import lead_items, lead_policy, lead_cache, team_observation
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
 from store import notices as notice_store
 from store.db import folder
@@ -165,6 +165,7 @@ class LeadWake:
         """Marks notices as told and resets wake retries once the lead reads them."""
         now = time.time()
         with _configured().data() as db:
+            lead_items.record_reads(db, notices, now)
             notice_store.mark_read(db, (n.get("id") for n in notices), now)
             value(db, "lead_notice_uncertain", {})
             st = dict(read(db, "lead_wake") or {})

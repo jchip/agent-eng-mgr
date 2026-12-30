@@ -77,7 +77,7 @@ class Picture(Loop):
             with self.subTest(size=(w, h), picture=all_):
                 self.assertIn("🚀 live", got[0]); self.assertIn("next: now", got[0]); self.assertIn("📁", got[0])
                 self.assertIn("🔥 NEEDS THE LEAD  1", got[1])
-                self.assertRegex(got[2], rf"❓ #{self.ask} ben 0s Keep the old format\? ")
+                self.assertRegex(got[2], rf"❓ #{self.ask} ben 0s unread Keep the old format\? ")
                 self.assertRegex(all_, rf"🟢 ada +(opus-9 )?working +2m 🧠 136k 🔋 97% #{self.run_} Repair")
                 self.assertRegex(all_, r"⏳ ben +waiting +2h00 🧠   1k 🆘  3% ")
                 self.assertRegex(all_, rf"🏃 #{self.run_} +P\d ")
@@ -152,7 +152,7 @@ class Picture(Loop):
         eng.report("ada", a, "GREEN", "good again")
         self.assertIn("Nothing needs", text(self.draw(80, 24))[1])
         eng.report("ben", b, "RED", "no way", self.file)
-        got = "\n".join(text(self.draw(200, 50))); self.assertRegex(got, rf"🚨 #{b} ben 0s no way"); self.assertIn("🚨 1 red", got)
+        got = "\n".join(text(self.draw(200, 50))); self.assertRegex(got, rf"🚨 #{b} ben 0s unread no way"); self.assertIn("🚨 1 red", got)
         eng.answer("lead", b, "try again"); self.assertIn("Nothing needs", text(self.draw(80, 24))[1])
 
     def test_a_long_group_leaves_a_row_for_the_others(self):

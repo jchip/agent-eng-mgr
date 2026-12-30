@@ -26,9 +26,11 @@ def unnotified_reports(db):
 def duplicate_reports(db, report, since):
     return col(db, "SELECT id FROM report AS old WHERE id < ? AND task = ? AND state = ? AND member = ? AND line = ? "
                    "AND file = ? AND at >= ? AND NOT EXISTS (SELECT 1 FROM log WHERE task = old.task "
-                   "AND act = 'started' AND at > old.at AND at <= ?)",
+                   "AND act = 'started' AND at > old.at AND at <= ?) "
+                   "AND NOT EXISTS (SELECT 1 FROM report WHERE old.state = 'RED_KEEP' AND task = old.task "
+                   "AND state = 'ANSWER_KEEP' AND id > old.id AND id < ?)",
                report["id"], report["task"], report["state"], report["member"], report["line"],
-               report["file"], since, report["at"])
+               report["file"], since, report["at"], report["id"])
 
 
 def completed_report(db, task, who, since):

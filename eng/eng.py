@@ -307,7 +307,6 @@ def _bind_entry_points():
     ))
     dash.bind(dash.DashboardSource(
         team=lambda: team(), status=lambda source: status(source),
-        pending_red_keep=lambda db, task: pending_red_keep(db, task),
         placed=lambda cfg, db: loop.placed(cfg, db), log=lambda at, text: loop.log(at, text),
         hm=lambda at: hm(at), quota=lambda: loop.QUOTA, cadence=lambda: loop.EVERY,
     ))

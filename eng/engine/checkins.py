@@ -7,6 +7,7 @@ from domain.notice import notice
 from domain.team import called
 from engine.free_members import busy_with_work
 from engine.idle_holds import idle_ok_state
+from engine.lead_items import link_checkin
 from store import loop_activity, loop_notices, loop_tasks
 from store.state import value
 
@@ -186,7 +187,8 @@ class Checkins:
             task = f"task {b['task']}:" if b["task"] else ""
             return " ".join(x for x in (who, task, b["text"]) if x)
 
-        decide = [item_line(b) for b in d["urgent"]] + [item_line(b) for b in d["collected"] if b["text"].startswith(("RED:", "RED ("))]
+        decisions = d["urgent"] + [b for b in d["collected"] if b["text"].startswith(("RED:", "RED ("))]
+        decide = [item_line(b) for b in decisions]
         give = []
         if d["free"] and d.get("free_urgent"):
             give = [f"{called(cfg, f['who'])} free {mins(f['idle'])} ({f['why']}, levels: {', '.join(f['levels'])})"
@@ -217,6 +219,8 @@ class Checkins:
             keep_n = max(1, self.max_lines - len(tail) - 1)
             more = len(lines) - keep_n
             lines = lines[:keep_n] + [f"... and {more} more in loop.log"]
+            decisions = decisions[:keep_n]
+        d["visible_decisions"] = decisions
         lines.extend(tail)
         return "\n".join(lines)
 
@@ -258,6 +262,7 @@ class Checkins:
             d["idle_ok_tasks"] = self.of_idle_ok_tasks(db, cfg, states, now)
         text = self.format(db, cfg, d, now)
         if text != row["text"]:
+            link_checkin(db, pending["key"], d["visible_decisions"])
             loop_notices.revise(db, row["id"], text)
         if d["free"]:
             current = {f["who"]: f["idle"] for f in d["free"]}
@@ -282,6 +287,8 @@ class Checkins:
         d["activity"] = self._activity(db)
         text = self.format(db, cfg, d, now)
         seq = (value(db, "checkin_seq") or 0) + 1
+        key = f"checkin {seq}"
+        link_checkin(db, key, d["visible_decisions"])
         value(db, "checkin_seq", seq)
         value(db, "batch", [])
         value(db, "free_told", {**d["told"], **{f["who"]: now for f in d["free"]}})
@@ -290,8 +297,8 @@ class Checkins:
             value(db, "idle_ok_expired", rem)
         value(db, "checkin_skip", "")
         if d["free"] or d["idle_ok"] or any(m.get("out") for m in cfg["members"].values()):
-            d["snapshot"]["pending"] = dict(key=f"checkin {seq}", urgent=d["urgent"], collected=d["collected"],
+            d["snapshot"]["pending"] = dict(key=key, urgent=d["urgent"], collected=d["collected"],
                                              free_urgent=d["free_urgent"], activity=d["activity"])
         value(db, "checkin_last", d["snapshot"])
         self.log(now, f"BATCH {d['count']} items, oldest {mins(d['oldest'])}, reason: {d['reason']}")
-        return notice("NOW", f"checkin {seq}", None, None, text, "lead"), d
+        return notice("NOW", key, None, None, text, "lead"), d

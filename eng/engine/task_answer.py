@@ -14,10 +14,10 @@ from .task_blocking import held
 from .work_reports import RED_KEEP_LABEL, store
 
 
-def pending_red_keep(db, t):
+def pending_red_keep(db, t, latest=None):
     if t["state"] != "RUNNING" or t["hold"] or not t["member"]:
         return False
-    latest = reports.latest(db, t["id"])
+    latest = latest or reports.latest(db, t["id"])
     if not latest or latest["state"] != "RED_KEEP" or latest["member"] != t["member"]:
         return False
     # Log order distinguishes a restart even when its timestamp equals the report's.

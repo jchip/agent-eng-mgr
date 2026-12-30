@@ -6,7 +6,7 @@ import os
 import re
 import time
 
-from engine import lead_cache
+from engine import lead_cache, lead_items
 from domain.clock import mins
 from domain.errors import No
 from domain.team import called, lead_only
@@ -128,8 +128,10 @@ def told(data, me, /, notices):
     with data() as db:
         if value(db, "waiter") != me:
             return
+        now = time.time()
+        lead_items.record_reads(db, notices, now)
         for n in notices:
-            loop_notices.mark_told(db, n.get("id"), time.time())
+            loop_notices.mark_told(db, n.get("id"), now)
 
 
 def short(data, team, folder, line_of, idle_ok_state, away_line, /, notices):

@@ -46,10 +46,12 @@ def lead_part(s, now):
     for who, seen in s["states"].items():
         if seen.get("state") == "waiting" and who in s["members"] and who not in s["out"]:
             rows.append([("💬 ", ""), (s["called"][who], "bold"), (" has an open dialog in its window", "yellow")])
-    for t in sorted(s["lead"], key=lambda t: (t["priority"], t["changed"])):
+    for t in s["lead"]:
+        read = (time.strftime("read %H:%M", time.localtime(t["read_at"])) + f" {t['read_count']}x"
+                if t.get("read_at") is not None else "unread")
         sign, colour = ("❓ ", "yellow") if t["state"] == "WAITS" else ("🚨 ", "red")
         rows.append([(sign, ""), (f"#{t['id']} ", "bold"), (s["called"].get(t["member"], "-"), colour),
-                     (f" {ago(now - t['changed'])} ", "dim"), (t["note"] or t["title"], colour)])
+                     (f" {ago(now - t['changed'])} {read} ", "dim"), (t["note"] or t["title"], colour)])
     for i, row in enumerate(rows):
         text = "".join(t for t, _ in row)
         rows[i] = Row(row, (row[0][0], row[1][0] if len(row) > 2 or row[0][0] == "💀 " else ""), "Needs the lead", text)
