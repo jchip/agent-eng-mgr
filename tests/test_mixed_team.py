@@ -25,8 +25,8 @@ from engine import eligibility
 from engine.model_cache import model_config
 import team_launch
 
-# A shell keeps one process image. A Python launcher may exec again while startup looks at it.
-FAKE = r"""#!/bin/sh
+# bash keeps one process image. Python and macOS sh exec again, maybe while startup looks at them.
+FAKE = r"""#!/bin/bash
 printf '%s\n' "$ENG_MEMBER" "$0" "$@" > "call-$TMUX_PANE"
 printf '› \r\n\r\n? for shortcuts\033[1;3H'
 while read -r _; do :; done
