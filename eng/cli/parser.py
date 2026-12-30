@@ -73,8 +73,10 @@ def management_commands(add):
     run_mode.add_argument("--rounds", type=int)
     run_mode.add_argument("--stop", action="store_true")
     c = add("team")
-    c.add_argument("what", choices=("plan", "apply", "back"))
+    c.add_argument("what", choices=("plan", "apply", "back", "reshuffle"))
     c.add_argument("file", nargs="?")
+    c.add_argument("--apply", action="store_true")
+    c.add_argument("--loop-pane")
     add("mode").add_argument("mode", choices=[mode.value for mode in LoopMode])
     for name in ("status", "wait", "notices"):
         c = add(name)

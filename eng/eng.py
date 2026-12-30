@@ -46,6 +46,8 @@ The lead:
   eng team apply FILE             does it. FILE is a whole team.json, the ids stay. "hands": {"ID": "ID"} in it
                                   gives the open tasks of a member that leaves to another one
   eng team back                   the team before the last apply
+  eng team reshuffle [--apply] [--loop-pane %N]
+                                  the team's windows first: leads, loop, members. Without --apply: only the plan
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
   eng run                         the supervised loop, once per team. One round every 15 seconds.
@@ -273,6 +275,7 @@ _dispatch = DispatchBindings(
     read_notices=lambda *a, **kw: lead_wake.LeadWake.read_notices(*a, **kw), mark_read=lambda *a, **kw: lead_wake.LeadWake.mark_read(*a, **kw),
     placed=lambda *a, **kw: loop.placed(*a, **kw), team_back=lambda *a, **kw: shuffle.back(*a, **kw),
     team_plan=lambda *a, **kw: shuffle.plan(*a, **kw), team_apply=lambda *a, **kw: shuffle.apply(*a, **kw),
+    team_reshuffle=lambda *a, **kw: shuffle.reshuffle(*a, **kw),
     task_owner=lambda *a, **kw: task_store.owner(*a, **kw), now=lambda *a, **kw: time.time(*a, **kw),
     whole=lambda *a, **kw: whole(*a, **kw), program=lambda: os.path.abspath(__file__),
 )

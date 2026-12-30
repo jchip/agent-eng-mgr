@@ -14,7 +14,7 @@ from store.db import folder, get, note, put
 from store.machines import MachineRepo
 from store.state import read, value
 
-import window
+import team_windows, window
 
 BEFORE = "team.before.json"
 
@@ -96,6 +96,54 @@ def shuffle(who, text, do):
     left = [f"NOT MOVED: window of {called(cfg, i)}" for i in window.wanted(now)[0]]
     left += [f"NOT FOUND: {called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
     return "\n".join(["DONE. The way back: eng team back"] + (out or ["the team is the same"]) + left)
+
+
+def reshuffle(who, do=False, loop_pane=None):
+    """Puts the team's windows first, in one order, and keeps their numbers in team.json."""
+    source = _configured()
+    lead_only(source.team(), who, "change the team")
+    cfg = source.team()
+    now = source.placed(cfg)
+    if loop_pane:
+        saved = cfg["meta"].get("loop_pane")
+        if saved and saved != loop_pane:
+            raise No(f"meta.loop_pane is {saved}, not {loop_pane}. If the loop moved, change it first: eng config")
+        now["meta"]["loop_pane"] = loop_pane
+    with source.data() as db:
+        pin = read(db, "tmux")
+        if pin and pin != window.server(cfg):
+            raise No("tmux restarted, so the panes may be others now. Confirm them first: eng config")
+        if do:
+            lead_cache.require_unfenced(db)
+        if source.team() != cfg:
+            raise No("the settings changed meanwhile. Run it again")
+        new, lines = team_windows.reshuffle(now, do)
+        changed = [line for line in lines if not line.endswith(", left out")]
+        if do and changed:
+            _numbers(cfg, new)
+            source.write(cfg)
+            _renumber_back(source, new)
+            note(db, who, None, "windows in order: " + "; ".join(changed))
+    head = "DONE" if do else "PLAN, nothing was changed. To do it: --apply"
+    return "\n".join([head, *lines] + ([] if changed else ["the windows are in order"]))
+
+
+def _numbers(cfg, new):
+    for i, m in cfg["members"].items():
+        if i in new["members"]:
+            m.pop("window", None)
+            m.update({"window": new["members"][i]["window"]} if "window" in new["members"][i] else {})
+
+
+def _renumber_back(source, new):
+    """eng team back brings the old names and members, but not numbers that other windows have now."""
+    try:
+        with open(os.path.join(folder(), BEFORE), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        return
+    _numbers(cfg, new)
+    source.write(cfg, BEFORE)
 
 
 def _parse(text):

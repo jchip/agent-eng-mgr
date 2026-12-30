@@ -81,6 +81,12 @@ def work(b, cmd, who, a):
     if cmd == "answer":
         return b.answer(who, a["task"], a["line"], a["file"], to=a["to"])
     if cmd == "team":
+        if a["what"] == "reshuffle":
+            if a["file"]:
+                raise No("eng team reshuffle takes no FILE")
+            return b.team_reshuffle(who, a["apply"], a["loop_pane"])
+        if a.get("apply") or a.get("loop_pane"):
+            raise No("--apply and --loop-pane are only for eng team reshuffle")
         if a["what"] == "back":
             return b.team_back(who)
         if not a["file"]:
