@@ -231,7 +231,11 @@ class SendStandIn(Case):
         return r.stdout.strip()
 
     def settings(self, change):
-        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "own"); change(cfg); eng.config("lead", json.dumps(cfg))
+        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "own"); change(cfg)
+        for who, m in cfg["members"].items():             # who has no window in a test isn't expected
+            if who != "ada" and not m.get("pane") and not m.get("state"): m["out"] = "no window"
+            elif m.get("out") == "no window": del m["out"]
+        eng.config("lead", json.dumps(cfg))
 
     def until(self, f, msg="nothing came"):
         end = time.monotonic() + 20

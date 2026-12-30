@@ -40,7 +40,7 @@ class Team(Case):
         a = self.add(only=["cleo"]); self.eng("next", "--from", "cleo"); before = (self.rows(), self.cfg())
         cfg = named(self.cfg(), m1="ben", m2="ada"); del cfg["members"]["m3"]; cfg["hands"] = {"m3": "m4"}; cfg["members"]["m5"] = {**cfg["members"]["m2"], "name": "eve"}
         out = shuffle.plan("lead", json.dumps(cfg))
-        for text in ("PLAN, nothing was changed", "renamed: ada -> ben (m1). eng can't type", "renamed: ben -> ada (m2)", "new: eve (m5)", "leaves: cleo (m3). Its session stays open", f"task {a} of cleo goes to dora"): self.assertIn(text, out)
+        for text in ("PLAN, nothing was changed", "renamed: ada -> ben (m1)\n", "renamed: ben -> ada (m2)", "new: eve (m5)", "leaves: cleo (m3). Its session stays open", f"task {a} of cleo goes to dora"): self.assertIn(text, out)
         self.assertEqual((self.rows(), self.cfg()), before); self.assertFalse(os.path.exists(os.path.join(self.team, "team.before.json")))
 
     def test_a_swap_moves_no_task_and_each_hears_its_name_once(self):
@@ -118,7 +118,7 @@ class Team(Case):
         self.no("only lead can change the team", shuffle.apply, "m1", json.dumps(self.cfg())); self.no("not a team", shuffle.apply, "lead", "[1]"); self.no("not a team", shuffle.apply, "lead", "{")
         self.no("members.m1.name: changes only with eng team apply", eng.config, "lead", json.dumps(named(self.cfg(), m1="zoe")))
         for pane in ("1", "%", "%1 ;x", "t:1"): cfg = self.cfg(); cfg["members"]["m1"]["pane"] = pane; self.no("m1.pane: must be the number", self.apply, cfg)
-        cfg = self.cfg(); cfg["members"]["m1"]["window"] = 3; self.no("m1.window: needs the pane", self.apply, cfg)
+        cfg = self.cfg(); cfg["members"]["m1"]["window"] = 3; self.no("ada: no pane has the session name ada", self.apply, cfg)
 
 
 class Moves(Windows):

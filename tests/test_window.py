@@ -60,7 +60,7 @@ class Windows(Case):
 
 class Live(Windows):
     def test_next(self):
-        a = self.add(); self.assertIn("It types to ada. The way back: eng mode dry", self.live())
+        a = self.add(); self.assertIn("It types to ada. Not found: ben (no pane has the session name ben)", self.live())
         self.round(60); self.assertEqual(self.got(), [])
         self.round(70); self.assertEqual(self.got(), [self.line("next")]); self.assertRegex(self.log(), f'TYPED to ada task {a}: "Run: python3 .* next --dir .* --from ada": idle for 2 min')
         self.assertNotIn("WOULD", self.log()); self.assertEqual([n["text"] for n in loop.wait("lead", hours=0) if n["types"]], [])
@@ -385,9 +385,9 @@ class Live(Windows):
             with open(p) as h: s = json.load(h)
             s["name"] = "ben"
             with open(p, "w") as h: json.dump(s, h)
-        got = self.round(200)
+        self.round(200); got = self.round(130)
         self.assertEqual(self.got(), [])
-        self.assertIn("ben's session", got[0])
+        self.assertIn(f"no pane has the session name ada, and {self.pane()} is ben's. eng types nothing to it", got[0])
 
     def test_lead_named_session_in_pane_is_refused(self):
         self.add(only=["ada"]); self.live()

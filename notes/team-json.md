@@ -20,13 +20,13 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.name` | yes | Today's name. It changes only with `eng team apply` |
 | `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
 | `members.<id>.levels` | yes | The levels this member can do |
-| `members.<id>.pane` | no | Its tmux pane, like `%7`. `eng` knows by it who is asking, and types there |
-| `members.<id>.window` | no | The number its tmux window should have. `eng team apply` moves it there |
+| `members.<id>.pane` | no | A fallback: its tmux pane, like `%7`, while no pane carries its sign. See "Which pane is whose" |
+| `members.<id>.window` | no | The number its tmux window should have. `eng team apply` moves it there. It also gives each window the member's name |
 | `members.<id>.first` | no | true: when others could do a task too, they leave it to this member |
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
-| `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown |
+| `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown. `{pane}` in this and the next three commands is the member's pane, filled in by `eng` |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
-| `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with a fixed line on stdin (`next`, `save`, `/clear`, `stop`, `later`, `end-wait`), without clearing first on `next`. `eng` uses it for answers, ended `until` waits, 2-minute reminders with a running task, timed-task stops, timer prompts, and context saves/clears. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only those fixed lines into the pane of the team file, and not into a menu or a half-typed line. Without it the lead gets a NOW notice on answers and ended waits, and types the line by hand |
+| `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with a fixed line on stdin (`next`, `save`, `/clear`, `stop`, `later`, `end-wait`), without clearing first on `next`. `eng` uses it for answers, ended `until` waits, 2-minute reminders with a running task, timed-task stops, timer prompts, and context saves/clears. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only those fixed lines into the member's pane, which it looks up itself, and not into a menu or a half-typed line. Without it the lead gets a NOW notice on answers and ended waits, and types the line by hand |
 | `members.<id>.restart` | no | Optional command as a list to restart an external member (exit, then start again) when its context must be cleared while a timer or background command is still active. Default off |
 | `members.<id>.context` | no | Tokens. Above it, an idle member is to be cleared before its next task |
 | `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
@@ -49,4 +49,10 @@ The loop takes new settings at its next round.
 
 The file for `eng team plan` and `eng team apply` is a whole `team.json`: take `eng config`, change it, keep the ids. It can have one more field, `hands`: `{"m3": "m1"}` gives the open tasks of m3, which leaves, to m1.
 
-A Claude Code member needs only its `pane`. The loop reads the session's own files: its state, the size of its context, the end of its cache. A member without `pane` and `state` is not watched.
+## Which pane is whose
+`eng` looks it up each round. It never keeps the number.
+- **Claude Code:** the session whose name is the member's `name`, from `~/.claude/sessions/*.json`. Such a member needs no other field. The loop also reads the state, the context and the end of the cache from the session's files.
+- **Any other tool:** start it with `ENG_MEMBER=<id>`, for example `ENG_MEMBER=m4 mytool`. `eng` reads the variables of the pane's programs with `ps -E` (macOS). A shell of the system hides its own, the tool below it doesn't.
+- **Two panes have the sign, or none has it:** `eng` types nothing there and tells the lead after 2 minutes.
+- **`pane`** counts only when nobody has the sign. For `ENG_MEMBER` it stops counting once the member had the variable. `eng config` and `eng team apply` make it count again.
+- A tmux restart stops typing only for members that are found by the number.

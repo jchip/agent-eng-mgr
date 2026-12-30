@@ -45,6 +45,7 @@ ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact"
 STOP, LATER_CMD, END_WAIT, RESTART = "stop", "later", "end-wait", "restart"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT, STOP, LATER_CMD, END_WAIT)
+COMMANDS = ("state", "send", "answer_send", "restart")      # of a member. {pane} in them is its pane
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
@@ -86,18 +87,106 @@ def asked(command):
         return dict(state="unreadable", since=None, used=0)
 
 
-def claude(pane, seat):
-    """The Claude Code session whose program runs in this pane. One that it started itself is further from the pane."""
-    found = []
+def sessions(seat):
+    """All Claude Code sessions in the team's panes: (pane, steps up to the pane's first program, session)."""
     for file in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
         try:
             with open(file, encoding="utf-8") as f:
                 s = json.load(f)
             at, steps = seat(s["pid"])
-            if at == pane:
-                found.append((-steps, s.get("statusUpdatedAt") or 0, s["sessionId"], s))
+            s["sessionId"], s.get
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
+        if at:
+            yield at, steps, s
+
+
+def tops(seat):
+    """{pane: its session}. One that a session started itself is further from the pane and doesn't count."""
+    best = {}
+    for at, steps, s in sessions(seat):
+        if at not in best or steps < best[at][0]:
+            best[at] = (steps, s)
+    return {at: s for at, (_, s) in best.items()}
+
+
+def pin(s): return [s["pid"], s.get("procStart")]       # a pid alone can come again
+
+
+def needs_pane(m): return any("{pane}" in w for k in COMMANDS for w in m.get(k, []))
+
+
+def numbered(m):
+    """A pane number in team.json that eng would type by."""
+    return bool(m.get("pane") and (not m.get("state") or needs_pane(m)))
+
+
+def signs(cfg):
+    """Who carries which sign now: ({pane: session}, {pane: ids}). It runs ps, so not while the database is locked."""
+    seat = window.seats(cfg)
+    outside = any(m.get("state") or m.get("send") for m in cfg["members"].values())
+    return tops(seat), window.carriers(seat) if outside else {}
+
+
+def placed(cfg, db=None, seen=None):
+    """The settings with each member's pane as it is now, and {pane} in its commands filled in. Never written to a file.
+    A Claude Code member is found by its session's name, any other by ENG_MEMBER=<id>. The number in team.json counts
+    only when nobody carries the name, and for ENG_MEMBER only until the member had it once.
+    cfg["lost"]: {member: why eng doesn't know its pane}. cfg["numbered"]: who was found only by the number."""
+    seen = seen or signs(cfg)
+    if db is None:
+        with eng.data() as db:
+            return placed(cfg, db, seen)
+    cfg = json.loads(json.dumps(cfg))
+    members, (here, carried) = cfg["members"], seen
+    others = {i for i, m in members.items() if m.get("state") or m.get("send")}
+    had = value(db, "had_env") or []
+    # after eng team apply a session has its old name, maybe another member's, until /rename came: it is known by its pid
+    pins = {i: p for i, p in (value(db, "pins") or {}).items() if i in members and i not in others}
+    owner = {at: i for at, s in here.items() for i, p in pins.items() if pin(s) == p}
+    names = {m["name"]: i for i, m in members.items() if i not in others}
+    claims = {}
+    for at, s in here.items():
+        name = s.get("name") if isinstance(s.get("name"), str) else None
+        who = owner.get(at) or names.get(name)
+        if who:
+            claims.setdefault(who, set()).add(at)
+    for at, ids in carried.items():
+        for who in ids & others:
+            claims.setdefault(who, set()).add(at)
+    cfg["lost"], cfg["numbered"], cfg["env"] = {}, [], sorted(i for i in others if i in claims)
+    for who, m in members.items():
+        at, number = sorted(claims.get(who, ())), m.pop("pane", None)
+        sign = f"ENG_MEMBER={who}" if who in others else f"the session name {m['name']}"
+        taken = [i for i, panes in claims.items() if i != who and number in panes]
+        if len(at) > 1 or (at and [i for i, panes in claims.items() if i != who and at[0] in panes]):
+            cfg["lost"][who] = f"more than one claim: {sign} is in {', '.join(at)}" if len(at) > 1 else \
+                f"pane {at[0]} carries the signs of two members"
+        elif at:
+            m["pane"] = at[0]
+        elif number and not taken and who not in had:
+            m["pane"] = number
+            cfg["numbered"].append(who)
+        elif who not in others or needs_pane(m):
+            cfg["lost"][who] = f"no pane has {sign}" + (f", and {number} is {members[taken[0]]['name']}'s" if taken else "")
+        for k in COMMANDS:
+            if k in m and "pane" in m:
+                m[k] = [w.replace("{pane}", m["pane"]) for w in m[k]]
+    return cfg
+
+
+def session_of(cfg, who):
+    """The Claude Code session of this member, or {}."""
+    if cfg["members"][who].get("state"):
+        return {}
+    cfg = placed(cfg)
+    m = cfg["members"][who]
+    return claude(m["pane"], window.seats(cfg)) if m.get("pane") else {}
+
+
+def claude(pane, seat):
+    """The Claude Code session whose program runs in this pane. One that it started itself is further from the pane."""
+    found = [(-steps, s.get("statusUpdatedAt") or 0, s["sessionId"], s) for at, steps, s in sessions(seat) if at == pane]
     if not found:
         return dict(state="gone", since=None, used=0)
     s = max(found, key=lambda f: f[:3])[3]
@@ -840,7 +929,8 @@ def of_member(db, cfg, who, s, now, tell):
     if state not in ("idle", "shell", "busy"):          # shell: idle, but a command of its own runs in the background
         if idle >= REMIND:
             tell("NOW", f"{state} {episode}", who, None,
-                 f"{state} for {mins(idle)}. Look at its window, a question may be open")
+                 f"{state} for {mins(idle)}. " + (f"{s['why']}. eng types nothing to it" if s.get("why") else
+                                                  "Look at its window, a question may be open"))
         return
     quiet = now - max(s.get("wrote", now), value(db, "awake") or 0)
     if state == "busy" and quiet >= STUCK:
@@ -1935,7 +2025,8 @@ def keep(db, notices, now):
 
 def remember_tmux(db, cfg):
     """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
-    srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
+    db.execute("DELETE FROM loop WHERE name = 'had_env'")           # the lead looked at the numbers: they count again
+    srv = window.server(cfg) if any(map(numbered, cfg["members"].values())) else None
     if srv:
         value(db, "tmux", srv)
     else:
@@ -2019,9 +2110,11 @@ def one_round():
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
         active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
+    srv = window.server(cfg) if any(map(numbered, cfg["members"].values())) else None
+    cfg = placed(cfg)
     seat = window.seats(cfg)
-    srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
-    states = {who: s for who, m in cfg["members"].items() if (s := look(m, seat))}      # slow, so outside of the lock
+    lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
+    states = {who: s for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
     now = time.time()
     for who, s in states.items():
         m = cfg["members"][who]
@@ -2070,11 +2163,18 @@ def one_round():
             if fok:
                 log(now, f"WARNING: free_ok ({', '.join(fok)}) is removed and has no effect; use eng idle-ok")
         want = value(db, "tmux")
-        restarted = bool(want and srv and srv != want)
+        by_number = {i for i in cfg["numbered"] if numbered(cfg["members"][i]) or needs_pane(eng.team()["members"].get(i, {}))}
+        restarted = by_number if want and srv and srv != want else set()
+        value(db, "had_env", sorted({*(value(db, "had_env") or []), *cfg["env"]}))
+        pins = value(db, "pins") or {}
+        left = {i: p for i, p in pins.items() if i in cfg["members"] and states.get(i, {}).get("name") != cfg["members"][i]["name"]}
+        if left != pins:
+            value(db, "pins", left)
         found = judge(db, cfg, states, now) + of_jams(db, cfg, states, seat, now) + check_notices
         if restarted:
             found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
-                                "tmux restarted, panes may have changed. Confirm them: eng config or eng team apply", "lead"))
+                                f"tmux restarted, the panes of {', '.join(eng.called(cfg, i) for i in sorted(restarted))} may have changed. "
+                                "Confirm them: eng config or eng team apply", "lead"))
         acts_found = collect_batch(db, found, now)
         out, decision = checkin(db, cfg, states, now)
         keep(db, acts_found + ([out] if out else []), now)
@@ -2084,8 +2184,11 @@ def one_round():
         if n["types"]:
             acts_by_member.setdefault(n["member"], []).append(n)
     typed_acts, send_jobs, claimed = [], [], set()
+    seen = signs(cfg) if acts_by_member else None
     for who, cands in acts_by_member.items():
         m = cfg["members"].get(who, {})
+        if who in restarted:
+            continue
         for n in cands:
             if not uses_send(m, n["types"]):
                 continue
@@ -2094,7 +2197,9 @@ def one_round():
             with eng.data() as db:
                 if value(db, "mode") != "live":
                     break
-                cur = eng.team()
+                cur = placed(eng.team(), db, seen)
+                if cur["members"].get(who, {}).get("pane") != m.get("pane"):        # it moved since the round began
+                    break
                 is_out = bool(cur["members"].get(who, {}).get("out"))
                 if who in cur["members"] and (not is_out or n["types"] in (SAVE, CLEAR, END_WAIT, RESTART)):
                     job, notices = prepare_send(db, cur, states[who], n["key"])
@@ -2114,15 +2219,18 @@ def one_round():
     try:
         for who, cands in acts_by_member.items():
             m = cfg["members"].get(who, {})
-            if restarted and not m.get("state"):
+            if who in restarted:
                 continue
             for n in cands:
                 if uses_send(m, n["types"]):
                     continue
+                seen = signs(cfg)
                 with eng.data() as db:                      # it holds the lock while it types: after a switch nothing comes
                     if value(db, "mode") != "live":
                         break
-                    cur = eng.team()                        # as it is now: eng out waits for the same lock
+                    cur = placed(eng.team(), db, seen)      # as it is now: eng out waits for the same lock
+                    if cur["members"].get(who, {}).get("pane") != m.get("pane"):
+                        break
                     is_out = bool(cur["members"].get(who, {}).get("out"))
                     if who not in cur["members"] or (is_out and n["types"] not in (SAVE, CLEAR, END_WAIT)):
                         break
@@ -2576,7 +2684,7 @@ def act(db, cfg, seat, s, key):
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
     srv, want = window.server(cfg), value(db, "tmux")
-    if not srv or srv != want:
+    if who in cfg.get("numbered", [who]) and (not srv or srv != want):
         return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
     allow_shell = (s.get("state") == "shell"
                    and (what in (COMPACT, LATER_CMD, END_WAIT)
@@ -2664,8 +2772,7 @@ def save(who, file):
     _, file = eng.checked("-", file)
     if time.time() - os.path.getmtime(file) > LATER:
         raise eng.No(f"this file is older than {mins(LATER)}. Write down where you are now")
-    m = cfg["members"][who]
-    cur = claude(m["pane"], window.seats(cfg)) if m.get("pane") and not m.get("state") else {}
+    cur = session_of(cfg, who)
     entry = dict(at=time.time(), file=file, **({"session": cur["session"]} if cur.get("session") else {}))
     with eng.data() as db:
         mine = eng.running(db, who)
@@ -2714,20 +2821,21 @@ def mode(who, new):
     if new == "live":
         if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
             raise eng.No("eng types its own path and the team's folder: they can have only letters, digits and ._-/")
+        cfg = placed(cfg)
         seat = window.seats(cfg)
-        sits = {w: look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
-                if m.get("pane") and not m.get("state") and not m.get("out")}
+        sits = {w: w not in cfg["lost"] and look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
+                if (w in cfg["lost"] or m.get("pane") and not m.get("state")) and not m.get("out")}
         sends = [eng.called(cfg, w) for w, m in cfg["members"].items() if m.get("send") and not m.get("out")]
         more = f". It types to {', '.join(eng.called(cfg, w) for w in sits if sits[w]) or 'nobody'}"
         more += f". It sends to {', '.join(sends)}" if sends else ""
-        lost = [eng.called(cfg, w) for w in sits if not sits[w]]
+        lost = [eng.called(cfg, w) + (f" ({cfg['lost'][w]})" if w in cfg["lost"] else "") for w in sits if not sits[w]]
         more += f". Not found: {', '.join(lost)}" if lost else ""
         more += ". The way back: eng mode dry"
     with eng.data() as db:
         if new == "live":
-            srv = window.server(cfg) if any(m.get("pane") and not m.get("state") for m in cfg["members"].values()) else None
+            srv = window.server(cfg) if any(numbered(m) for m in eng.team()["members"].values()) else None
             want = value(db, "tmux")
-            if want and srv and srv != want:
+            if want and srv and srv != want and cfg["numbered"]:
                 raise eng.No("tmux restarted since the panes were set. Check them and run eng config or eng team apply")
             if not want and srv:
                 value(db, "tmux", srv)

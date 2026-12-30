@@ -57,7 +57,8 @@ def shuffle(who, text, do):
             for i in was:
                 if i not in new:
                     out += leaves(db, cfg, i, was[i]["name"], hands.get(i), wrong)
-            moves, taken = window.moves(cfg)
+            loop.value(db, "pins", pins(db, old, cfg))
+            moves, taken = window.moves(loop.placed(cfg, db))
             wrong += eng.missed(db, old, cfg) + taken
             if wrong:
                 raise eng.No("nothing was changed\n  " + "\n  ".join(wrong))
@@ -80,8 +81,26 @@ def shuffle(who, text, do):
     except Planned:
         return "\n".join(["PLAN, nothing was changed"] + (out or ["the team is the same"]))
     window.move(cfg, moves)
-    left = [f"NOT MOVED: window of {eng.called(cfg, i)}" for i in window.wanted(cfg)[0]]
+    now = loop.placed(cfg)
+    window.title(now)
+    left = [f"NOT MOVED: window of {eng.called(cfg, i)}" for i in window.wanted(now)[0]]
+    left += [f"NOT FOUND: {eng.called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
     return "\n".join(["DONE. The way back: eng team back"] + (out or ["the team is the same"]) + left)
+
+
+def pins(db, old, cfg):
+    """{member: its session} for each session that has another name than its member will have. A new pane number in the
+    plan says which session it is, otherwise it is the one that the member has now."""
+    before, seat = loop.placed(old, db)["members"], window.seats(cfg)
+    here, out = loop.tops(seat), {}
+    moved = old["meta"].get("tmux") != cfg["meta"].get("tmux")
+    for i, m in cfg["members"].items():
+        fresh = moved or i not in before or old["members"][i].get("pane") != m.get("pane")
+        pane = m["pane"] if fresh and m.get("pane") else None if moved else before.get(i, {}).get("pane")
+        s = here.get(pane)
+        if s and not m.get("state") and s.get("name") != m["name"]:
+            out[i] = loop.pin(s)
+    return out
 
 
 def member(i, was, new):
@@ -90,7 +109,7 @@ def member(i, was, new):
         return [f"new: {new['name']} ({i})"]
     if not new:
         return [f"leaves: {was['name']} ({i}). Its session stays open"]
-    out = [f"renamed: {was['name']} -> {new['name']} ({i})" + ("" if new.get("pane") and not new.get("state") else
+    out = [f"renamed: {was['name']} -> {new['name']} ({i})" + ("" if not new.get("state") else
            ". eng can't type into its window: rename its session yourself")] if was["name"] != new["name"] else []
     rest = [k for k in {**was, **new} if k != "name" and was.get(k) != new.get(k)]
     return out + [f"{new['name']}: {k} {json.dumps(was.get(k))} -> {json.dumps(new.get(k))}" for k in rest]

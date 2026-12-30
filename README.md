@@ -36,7 +36,7 @@ eng status                                    # per member in plain words: works
 eng status --last 5                           # prints the last 5 minutes from rounds.log
 eng stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only
 ```
-`eng --help` lists all commands. `--from` is only needed when the tmux pane isn't in `team.json`.
+`eng --help` lists all commands. `--from` is only needed when `eng` can't tell from the tmux pane who is asking.
 
 ## Tell the members
 Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `eng next`, reads its task and asks whether it may do it.

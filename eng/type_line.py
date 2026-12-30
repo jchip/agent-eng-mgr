@@ -19,9 +19,9 @@ def stop(code, why):
     sys.exit(code)
 
 
-cfg = eng.team()
+cfg = loop.placed(eng.team())
 m = cfg["members"].get(a.who) or stop(4, f"{a.who} is not a member")
-pane = m.get("pane") or stop(4, f"{a.who} has no pane in the team file")
+pane = m.get("pane") or stop(4, cfg["lost"].get(a.who) or f"no pane has ENG_MEMBER={a.who}")
 text = sys.stdin.read().strip()
 allowed = {loop.line(what, a.who) for what in (loop.NEXT, loop.SAVE, loop.CLEAR, loop.STOP, loop.LATER_CMD, loop.END_WAIT)}
 if text not in allowed:

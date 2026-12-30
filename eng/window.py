@@ -42,6 +42,34 @@ def seats(cfg):
     return seat
 
 
+def carriers(seat):
+    """{pane: ids} of the programs that carry ENG_MEMBER=<id>. macOS: ps -E puts a program's variables behind its command.
+    The plain ps gives the command alone, so that a command that only names the variable doesn't count. ps hides the
+    variables of Apple's own programs, such as the shell, but the member's tool below it shows them."""
+    def ps(*what):
+        r = subprocess.run(["ps", "-ww", *what, "-o", "pid=,command="], capture_output=True, text=True, errors="replace", timeout=10)
+        return dict(row.split(None, 1) for row in r.stdout.splitlines() if len(row.split(None, 1)) == 2)
+    full = {pid: row for pid, row in ps("-ax", "-E").items() if "ENG_MEMBER=" in row}
+    bare, out = ps("-p", ",".join(full)) if full else {}, {}
+    for pid, row in full.items():
+        pane = seat(pid)[0]
+        if pane and pid in bare and row.startswith(bare[pid].rstrip()):
+            for who in re.findall(r"(?<!\S)ENG_MEMBER=(\S+)", row[len(bare[pid].rstrip()):]):
+                out.setdefault(pane, set()).add(who)
+    return out
+
+
+def title(cfg):
+    """Gives each member's window the member's name. Two members in one window: both names."""
+    names = {}
+    for who, m in cfg["members"].items():
+        at = m.get("pane") and tmux(cfg, "display-message", "-p", "-t", m["pane"], "#{window_id}")
+        if at and at.strip():
+            names.setdefault(at.strip(), []).append(m["name"])
+    for w, both in names.items():
+        tmux(cfg, "rename-window", "-t", w, "+".join(both))
+
+
 def wanted(cfg):
     """({member: (window, session, number)} where the number isn't the one that "window" says, all windows by pane)"""
     form = "#{pane_id} #{window_id} #{session_id} #{window_index} #{window_active}"
@@ -50,7 +78,7 @@ def wanted(cfg):
     want = {}
     for who, m in cfg["members"].items():
         if "window" in m:
-            w, s, i, _ = at.get(m["pane"], (None, None, None, None))
+            w, s, i, _ = at.get(m.get("pane"), (None, None, None, None))
             if i != m["window"]:
                 want[who] = (w, s, m["window"])
     return want, at
@@ -63,7 +91,7 @@ def moves(cfg):
     for who, (w, s, n) in want.items():
         name, other = cfg["members"][who]["name"], has.get((s, n))
         if not w:
-            wrong.append(f"{name}: its pane {cfg['members'][who]['pane']} isn't there")
+            wrong.append(f"{name}: " + (cfg.get("lost", {}).get(who) or f"its pane {cfg['members'][who].get('pane')} isn't there"))
         elif goes[w] != n:
             wrong.append(f"{name}: it shares its window with another member, and they want two numbers")
         elif other and other not in goes:

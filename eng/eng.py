@@ -247,8 +247,6 @@ def faults(cfg):
             out.append(f"members.{name}.name: {m['name']} is the id of another member, or a lead")
         if m.get("pane") and not re.fullmatch(r"%\d+", m["pane"]):
             out.append(f"members.{name}.pane: must be the number of a tmux pane, like %7")
-        if "window" in m and not m.get("pane"):
-            out.append(f"members.{name}.window: needs the pane")
         words(f"members.{name}.levels", m.get("levels", []), levels)
         words(f"members.{name}.state", m.get("state", []))
         words(f"members.{name}.send", m.get("send", []))
@@ -331,7 +329,7 @@ def called(cfg, who):
     return cfg["members"].get(who, {}).get("name", who)
 
 
-def whose(given, pane=None):
+def whose(given, here=None):
     """The id behind a name: today's or an old one. If two members had the name, the window it comes from decides."""
     cfg = team()
     if given in cfg["members"] or given in names_in(cfg) or given in cfg["meta"]["lead"]:
@@ -339,8 +337,10 @@ def whose(given, pane=None):
     with data() as db:
         ids = {i for i, m in cfg["members"].items() if m["name"] == given}
         ids |= set(col(db, "SELECT member FROM old_name WHERE name = ?", given))
-    if pane in ids or len(ids) < 2:
-        return pane if pane in ids else [*ids, given][0]
+    if len(ids) < 2:
+        return [*ids, given][0]
+    if here and (who := here()) in ids:
+        return who
     which = " or --from ".join(sorted(ids))
     raise No(f"{given} is a name that {len(ids)} members had. Who is it: --from {which}?")
 
@@ -1146,8 +1146,7 @@ def later(who, no=None, when=None, file=""):
     if now - os.path.getmtime(file) > loop.LATER:
         raise No(f"this file is older than {loop.mins(loop.LATER)}. Write down where you are now")
     not_before = None if when.lower() == "now" else clock(when)
-    m = cfg["members"][who]
-    cur = loop.claude(m["pane"], loop.window.seats(cfg)) if m.get("pane") and not m.get("state") else {}
+    cur = loop.session_of(cfg, who)
     entry = dict(at=now, file=file, deferred_task=no, **({"session": cur["session"]} if cur.get("session") else {}))
     with data() as db:
         t = get(db, no)
@@ -1610,10 +1609,16 @@ def screen(s):
 
 # --- the command line
 def me(given):
-    pane, cfg = os.environ.get("TMUX_PANE"), team()
-    panes = {m["pane"]: n for n, m in cfg["members"].items() if m.get("pane")}
-    panes.update({p: n for n, p in cfg["meta"].get("lead_panes", {}).items()})
-    who = whose(given, panes.get(pane)) if given else panes.get(pane)
+    def here():
+        """Who sits in the pane that this command comes from."""
+        pane = os.environ.get("TMUX_PANE")
+        if not pane:
+            return None
+        cfg = loop.placed(team())
+        panes = {m["pane"]: n for n, m in cfg["members"].items() if m.get("pane")}
+        panes.update({p: n for n, p in cfg["meta"].get("lead_panes", {}).items()})
+        return panes.get(pane)
+    who = whose(given, here) if given else here()
     if not who:
         raise No("who are you? Add --from NAME")
     return who
