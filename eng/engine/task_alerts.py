@@ -10,6 +10,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.db import get
 from store.machines import MachineRepo
+from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation
 
@@ -39,8 +40,9 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
         m, key = cfg["members"][who], wakes.get(who)
         risk = assess(cfg, who, s, now)
         if risk and risk["warn"]:
-            episode = f"{who} {float(s['since'])} {s.get('session', '')}"
-            tell("NOW", f"idle-cache {episode}", who, None, risk["message"])
+            key_of_risk = _idle_cache_key(db, who, s)
+            if key_of_risk:
+                tell("NOW", key_of_risk, who, None, risk["message"])
         if m.get("out"):
             of_out_member(db, cfg, who, s, now, tell)
         elif m.get("manage_context"):
@@ -57,6 +59,15 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
         else:
             of_member(db, cfg, who, s, now, tell)
     return out
+
+
+def _idle_cache_key(db, who, s):
+    """One warning per running task, or per idle episode without one. None during a log wait, until its member picks up the end."""
+    task = running(db, who) or side_running(db, who)
+    if not task:
+        return f"idle-cache {who} {float(s['since'])} {s.get('session', '')}"
+    if str(task["id"]) not in (value(db, "untils") or {}):
+        return f"idle-cache task {task['id']}"
 
 
 def _nogo_urgent(db, cfg, r, now, risk):

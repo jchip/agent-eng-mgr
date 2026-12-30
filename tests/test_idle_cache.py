@@ -152,7 +152,8 @@ class CacheLoop(FakeLive):
         self.set("ada", ago=600, used=50000)
         with patch("window.carriers", return_value={"%1": {"ada"}}):
             self.round()
-        self.assertIn("unknown", self.alerts()[0]["text"])
+        self.assertFalse(self.alerts())
+        self.assertIn("unknown", eng.status()["idle_cache"]["ada"]["message"])
         self.assertIn("waits for log", eng.status()["plain"]["ada"])
         self.assertEqual(self.typed_to(), [])
 
@@ -230,7 +231,7 @@ class CacheLoop(FakeLive):
         self.round(15)
         self.assertEqual(self.typed_to(), [loop.line(loop.NEXT, "ada")])
         self.assertIn("WAIT ENDED", eng.next_task("ada"))
-        self.assertEqual(len(self.alerts()), 1)
+        self.assertFalse(self.alerts())
 
 
 class CacheSettings(Case):

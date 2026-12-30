@@ -12,6 +12,12 @@ def group_idle_limit(cfg, who, default=DEFAULT_TOKENS):
     return cfg.get("limits", {}).get("idle_context", {}).get(group, default)
 
 
+def group_warning_limit(cfg, who):
+    """Tokens that raise a warning. Clearing and typing guards keep the group's idle_context."""
+    group = cfg["members"][who]["group"]
+    return cfg.get("limits", {}).get("idle_warning", {}).get(group, group_idle_limit(cfg, who))
+
+
 def group_cache_ttl(cfg, who):
     """Configured lifetime in seconds, independent of any agent defaults."""
     group = cfg["members"][who]["group"]
@@ -37,13 +43,13 @@ def cache_left(cfg, who, s, now):
     return end - now if end is not None else None
 
 
-def large_context(cfg, who, state):
+def large_context(cfg, who, state, limit=group_idle_limit):
     tokens = None if state.get("context_unknown") else state.get("used") or None
     left = state.get("context_left")
     percent = 100 - left if type(left) is int and 0 <= left <= 100 else None
     group = cfg["members"][who]["group"]
     threshold = cfg.get("limits", {}).get("idle_context_percent", {}).get(group, 30)
-    if (tokens or 0) >= group_idle_limit(cfg, who) or (percent or 0) >= threshold:
+    if (tokens or 0) >= limit(cfg, who) or (percent or 0) >= threshold:
         return tokens, percent
 
 
@@ -59,7 +65,7 @@ def assess(cfg, who, state, now):
     if not member or member.get("out") or not state or state.get("state") != "idle" or state.get("draft"):
         return None
     since = state.get("since")
-    metrics = large_context(cfg, who, state)
+    metrics = large_context(cfg, who, state, group_warning_limit)
     if since is None or since > now or not metrics:
         return None
     tokens, percent = metrics
