@@ -28,16 +28,31 @@ class Navigation(Case):
             self.assertIn("Members", focused[0])
             self.assertTrue(focused[1].startswith("> "))
 
-    def test_window_shortcut_ignores_popup_and_other_panes(self):
+    def test_window_shortcuts_use_selected_member(self):
+        self.draw()
+        self.draw(b"\x1b[B")
+        member = next(iter(eng.team()["members"]))
+        with patch("dash.member_window", return_value=True) as resolve:
+            for key in (b"w", b" "):
+                with self.subTest(key=key):
+                    resolve.reset_mock()
+                    self.draw(key)
+                    resolve.assert_called_once_with(member, switch=True)
+            resolve.reset_mock()
+            self.draw(b"W")
+            resolve.assert_not_called()
+        self.assertIn("Space/w window", self.draw().splitlines()[-1])
+
+    def test_window_shortcuts_ignore_popup_and_other_panes(self):
         self.add("task")
         self.draw()
         with patch("dash.member_window", return_value="location") as resolve:
             self.draw(b"\r")
             resolve.reset_mock()
-            self.draw(b"w")
+            self.assertNotIn("Space/w window", self.draw(b"w ").splitlines()[-1])
             resolve.assert_not_called()
             self.draw(b"\x1b\t")
-            self.draw(b"w")
+            self.assertNotIn("Space/w window", self.draw(b"w ").splitlines()[-1])
             resolve.assert_not_called()
 
     def test_leads_in_members_with_delivery_details(self):
@@ -298,20 +313,25 @@ class TmuxNavigation(Case):
         wait_for("popup marker")
         tmux("send-keys", "-t", "dash", "Escape")
         wait_for("Tab pane")
-        tmux("send-keys", "-t", "dash", "w", "BTab", "Down", "Down", "Enter")
+        tmux("send-keys", "-t", "dash", "w", "Space", "BTab", "Down", "Down", "Enter")
         wait_for(f"other:1 remote {remote}")
-        tmux("send-keys", "-t", "dash", "Escape")
-        wait_for("w window")
-        tmux("send-keys", "-t", "dash", "w")
-        wait_for("No window in this session")
-        self.assertNotEqual(tmux("display-message", "-p", "-t", "other:", "#{pane_id}").strip(), remote)
-        tmux("send-keys", "-t", "dash", "Up", "Enter", "w")
+        for key in ("w", "Space"):
+            with self.subTest(key=key, target="other session"):
+                tmux("send-keys", "-t", "dash", "Escape")
+                wait_for("Space/w window")
+                tmux("send-keys", "-t", "dash", key)
+                wait_for("No window in this session")
+                self.assertNotEqual(tmux("display-message", "-p", "-t", "other:", "#{pane_id}").strip(), remote)
+        tmux("send-keys", "-t", "dash", "Up", "Enter", "w", "Space")
         wait_for(f"dash:1 worker {local}")
         tmux("send-keys", "-t", "dash", "Escape")
-        wait_for("w window")
-        tmux("send-keys", "-t", "dash", "w")
-        end = time.monotonic() + 5
-        while tmux("display-message", "-p", "-t", "dash:", "#{pane_id}").strip() != local:
-            self.assertLess(time.monotonic(), end)
-            time.sleep(0.05)
-        self.assertFalse(tmux("capture-pane", "-p", "-t", local).strip())
+        wait_for("Space/w window")
+        for key in ("w", "Space"):
+            with self.subTest(key=key, target="current session"):
+                tmux("send-keys", "-t", "dash:0", key)
+                end = time.monotonic() + 5
+                while tmux("display-message", "-p", "-t", "dash:", "#{pane_id}").strip() != local:
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.05)
+                self.assertFalse(tmux("capture-pane", "-p", "-t", local).strip())
+                tmux("select-window", "-t", "dash:0")

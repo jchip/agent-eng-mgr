@@ -103,7 +103,7 @@ class Navigation:
                 rows = self.panes[self.pane]
                 row = rows[min(len(rows) - 1, max(0, self.index() + delta))]
                 self.selected[self.pane] = row.key
-                if key == b"w" and self.pane == "Members" and jump:
+                if key in (b" ", b"w") and self.pane == "Members" and jump:
                     if not jump(row.key):
                         self.hint = "No window in this session"
                     return False

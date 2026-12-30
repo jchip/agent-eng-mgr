@@ -269,7 +269,7 @@ def picture(s, width, height, now, nav=None):
                 help_text = "No rows"
             else:
                 tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
-                jump = "w window  " if nav.pane == "Members" else ""
+                jump = "Space/w window  " if nav.pane == "Members" else ""
                 help_text = f"{tabs}  {jump}Arrows move  Enter details  PgUp/Dn  Home/End"
             footer = [line([(" " + (nav.hint or help_text), "dim")], width)]
         if height < 17 and nav.panes:

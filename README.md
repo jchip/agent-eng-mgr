@@ -53,7 +53,7 @@ Tab skips empty panes. If only Members has rows, focus stays there. Add a task a
 | Page Up / Page Down | Scroll one page |
 | Home / End | Jump to the first or last row |
 | Enter | Open details for the selected row. The same movement keys scroll long details |
-| w | In Members, switch to the selected member's or lead's tmux window in this session. Enter shows the session, window and pane ID even for another session; missing or stale locations show as unavailable |
+| Space / w | With Members focused and details closed, switch to the selected member's or lead's tmux window in this session. Enter shows the session, window and pane ID even for another session. Missing or stale locations show as unavailable |
 | Esc | Close details and return to the selection |
 | q | Quit standalone `eng dash` |
 
