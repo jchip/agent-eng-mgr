@@ -59,7 +59,7 @@ The lead:
                                   In a terminal it shows the dashboard. Use aem run --stop to stop it.
   aem dash                        the dashboard alone, in any window. It only reads. q ends it
   aem wait [--json]               ends when the lead is needed, and says why in ten lines at most
-  aem notices [--json]            prints waiting notices for the lead, marks them read, and ends at once
+  aem notices [--json]            prints open decisions and new notices, marks them read, and ends at once
   aem compact                     asks the loop to compact the idle lead session once
   aem mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
                                   dry: it only says what it would type
@@ -318,7 +318,7 @@ def _bind_entry_points():
         data=lambda: data(), team=lambda: team(), program=lambda: __file__,
         probe=lambda pane, seat: loop.claude(pane, seat), log=lambda at, text: loop.log(at, text),
         notice_age=lambda: loop.LATER, beat_age=lambda: loop.DEAD,
-        refresh_checkin=loop.refresh_checkin,
+        refresh_checkin=loop.refresh_checkin, command=command,
         report_notices=lambda db, cfg, now: loop.keep(db, loop.of_reports(db, cfg, now), now),
     ))
     shuffle.bind(shuffle.ShuffleSource(

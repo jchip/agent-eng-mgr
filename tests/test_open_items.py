@@ -90,9 +90,9 @@ class OpenItems(FakeLive):
             loop.collect_batch(db, notices, self.now)
         self.red()
         self.round()
-        batch = LeadWake.read_notices("lead")
+        batch = loop.wait("lead")
         self.assertNotIn("check failed", batch[0]["text"])
-        LeadWake.mark_read(batch)
+        loop.told(batch)
         self.assertIn("unread", self.row()[1])
 
     def test_refresh_counts_the_report_that_became_visible(self):
@@ -104,9 +104,9 @@ class OpenItems(FakeLive):
         self.red()
         self.assertNotIn("check failed", str(self.round()))
         eng.out("lead", "ben", "")
-        batch = LeadWake.read_notices("lead")
+        batch = loop.wait("lead")
         self.assertIn("check failed", batch[0]["text"])
-        LeadWake.mark_read(batch)
+        loop.told(batch)
         self.assertEqual(self.row()[0]["read_at"], self.now)
 
     def test_plain_red_read_count_tracks_displays_and_ignores_empty_wait(self):

@@ -135,9 +135,12 @@ def told(data, me, /, notices):
 
 
 def short(data, team, folder, line_of, idle_ok_state, away_line, /, notices):
-    """(at most ten lines, the notices in them)"""
+    """Show every open decision before the bounded list of new events."""
+    opened = [n for n in notices if n["mark"] == "STILL OPEN"]
+    notices = notices[len(opened):]
     shown = notices if len(notices) < 10 else notices[:8]
-    lines = [line_of(n) for n in shown]
+    lines = ["STILL OPEN"] + [line_of(dict(n, mark="")) for n in opened] if opened else []
+    lines.extend(line_of(n) for n in shown)
     if shown != notices:
         lines.append(f"and {len(notices) - 8} more: aem wait again")
     if not any("idle-ok/out:" in ln for ln in lines):
@@ -147,7 +150,7 @@ def short(data, team, folder, line_of, idle_ok_state, away_line, /, notices):
         away = away_line(cfg, idle_ok)
         if away:
             lines.append(away)
-    return "\n".join(lines + [f"All: {os.path.join(folder(), 'loop.log')}"]), shown
+    return "\n".join(lines + [f"All: {os.path.join(folder(), 'loop.log')}"]), opened + shown
 
 
 def dead(dead_after, /, db):

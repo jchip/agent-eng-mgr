@@ -30,6 +30,7 @@ class LeadSource:
     data: Callable
     team: Callable
     program: Callable
+    command: Callable
     probe: Callable
     log: Callable
     notice_age: Callable
@@ -107,11 +108,13 @@ class LeadWake:
 
     @staticmethod
     def waiting_notices(db, now=None):
-        """(count, oldest_at) of unread notices waiting for the lead right now."""
+        """(count, oldest_at) of unread notices or due open decisions."""
         now = time.time() if now is None else now
         source = _configured()
-        source.refresh_checkin(db, source.team(), now)
-        return notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age())
+        cfg = source.team()
+        source.refresh_checkin(db, cfg, now)
+        waiting = notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age())
+        return waiting if waiting[0] else lead_items.reminders(db, cfg, now)
 
     @staticmethod
     def due(state, now):
@@ -147,7 +150,7 @@ class LeadWake:
 
     @classmethod
     def read_notices(cls, who):
-        """Returns unread lead notices immediately without waiting or taking over aem wait."""
+        """Return open decisions first, followed by unread events, without taking over aem wait."""
         source = _configured()
         cfg = source.team()
         lead_only(cfg, who, "read notices")
@@ -159,7 +162,7 @@ class LeadWake:
             if not (beat and abs(now - beat) <= source.beat_age() and mode != "off"):
                 source.report_notices(db, cfg, now)
             source.refresh_checkin(db, cfg, now, delivering=True)
-            return notice_store.unread(db, mode != "live")
+            return lead_items.inbox(db, notice_store.unread(db, mode != "live"), now, source.command, who)
 
     @classmethod
     def mark_read(cls, notices):

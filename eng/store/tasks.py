@@ -54,6 +54,11 @@ def open_dependents(db, no):
     return col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND {OPEN}", no)
 
 
+def follow_ups(db, no):
+    return col(db, f"SELECT id FROM task WHERE {OPEN} AND "
+               "(continues = ? OR id IN (SELECT task FROM needs WHERE after = ?)) ORDER BY id", no, no)
+
+
 def look_ids(db, no):
     return col(db, "SELECT task FROM task_looks_at WHERE other = ?", no)
 

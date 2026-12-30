@@ -16,6 +16,7 @@ from store.machines import MachineRepo
 from store.reports import message
 from store.state import value
 from store.tasks import LINKS, names, set_lists
+from .lead_items import follows, open_items
 
 
 @dataclass
@@ -43,8 +44,9 @@ def change(team, data, clock, whose, known, member_lists, new_state, held, hold,
                 message(db, before["member"], f"STOPPED: task {no} was dropped. Don't go on with it")
             elif not get(db, no)["member"]:
                 message(db, before["member"], f"STOPPED: task {no} is for somebody else now. Don't go on with it")
+        closing = before and open_items(db, [before])
         note(db, who, no, act)
-        return f"{act.split(':')[0]}\n" + describe(db, get(db, no))
+        return f"{act.split(':')[0]}\n" + describe(db, get(db, no)) + (follows(db, no) if closing else "")
 
 
 def parse_options(clock, whose, known, member_lists, cfg, no, opts):

@@ -290,6 +290,7 @@ def retire_notice(db, key, now):
 
 
 def mark_wake(db, who, now):
+    value(db, "last_lead_prompt", now)
     episodes = dict(read(db, "lead_cache_episodes") or {})
     if who in episodes:
         episodes[who]["wake_until"] = now + 30

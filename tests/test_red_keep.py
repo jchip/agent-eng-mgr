@@ -1,5 +1,5 @@
 """992 (finding 19): RED --keep keeps the task and its machines while notifying the lead at once."""
-import os, subprocess, sys, time, unittest
+import json, os, subprocess, sys, time, unittest
 from unittest import mock
 
 from test_eng import ROOT, Case, eng
@@ -25,7 +25,8 @@ class RedKeep(Case):
                         eng.col(db, "SELECT act FROM log WHERE task = ? AND act IN ('started', 'answer started')", a))
 
         self.assertIn("part 1 failed", cli("notices", "--from", "lead"))
-        self.assertEqual(cli("notices", "--from", "lead", "--json").strip(), "[]")
+        item, = json.loads(cli("notices", "--from", "lead", "--json"))
+        self.assertEqual((item["mark"], item["task"]), ("STILL OPEN", a))
         self.assertEqual([t["id"] for t in dash.snapshot()["lead"]], [a])
         before = self.task(a), leases_and_starts()
         line = "continue with part 2"

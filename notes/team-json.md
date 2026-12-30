@@ -43,6 +43,7 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `members.<id>.manage_context` | no | Set to `true` to checkpoint idle work and verify a reset before resuming. External members need `send` and a reset-verifying `answer_send`. See [Idle context rotation](idle-rotation.md). |
 | `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
 | `limits.free_wait_minutes` | no | Minutes a free member waits before the first notice to the lead (default 5) |
+| `limits.open_again_minutes` | no | Minutes between reminders to the lead about open decisions when otherwise quiet (default 30, minimum 1) |
 | `limits.free_again_minutes` | no | Minutes between repeat notices while a member stays free (default 20) |
 | `limits.prepare_minutes` | no | Minutes before a timed task (`--not-before`) to reserve a fitting member (2 to 5, default 5) |
 | `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). Switches off immediate "half team free" alerts |

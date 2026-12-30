@@ -10,8 +10,15 @@ def add(db, at, no, state, who, line, file):
 
 
 def latest(db, no):
-    return db.execute("SELECT id, state, member, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1",
+    return db.execute("SELECT id, at, state, member, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1",
                       (no,)).fetchone()
+
+
+def edited_after_report(db, no):
+    """Use log order even when an edit and a report have the same timestamp."""
+    return col(db, "SELECT act LIKE 'edited:%' FROM log WHERE task = ? AND (act LIKE 'edited:%' "
+               "OR act LIKE 'RED:%' OR act LIKE 'RED (going on):%' OR act LIKE 'QUESTION:%') "
+               "ORDER BY id DESC LIMIT 1", no) == [1]
 
 
 def questions_and_answers(db, no):

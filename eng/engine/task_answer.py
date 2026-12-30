@@ -11,17 +11,8 @@ from store.state import value
 from .lease_admin import free_hint
 from .member_choice import answered_own_task
 from .task_blocking import held
-from .work_reports import RED_KEEP_LABEL, store
-
-
-def pending_red_keep(db, t, latest=None):
-    if t["state"] != "RUNNING" or t["hold"] or not t["member"]:
-        return False
-    latest = latest or reports.latest(db, t["id"])
-    if not latest or latest["state"] != "RED_KEEP" or latest["member"] != t["member"]:
-        return False
-    # Log order distinguishes a restart even when its timestamp equals the report's.
-    return reports.since_start(db, t["id"], f"{RED_KEEP_LABEL}: {latest['line']}")
+from .lead_items import follows, pending_red_keep
+from .work_reports import store
 
 
 @dataclass(frozen=True)
@@ -85,7 +76,7 @@ class TaskAnswers:
                 reply = f"Lead's answer to task {no}: {text}" + (f" ({file})" if file else "")
                 reports.message(db, old, reply)
                 reports.expect_reading(db, t, old, rid)
-                return f"stored. Task {no} keeps running with {called(cfg, old)}"
+                return f"stored. Task {no} keeps running with {called(cfg, old)}" + follows(db, no)
             queued = to is not None and t["state"] == "READY" and answered_own_task(db, t, old)
             if (t["state"] not in ("WAITS", "RED") and not queued) or t["hold"] or not old:
                 raise No(f"nobody waits for an answer to task {no}: it is {t['state']}")
@@ -99,9 +90,9 @@ class TaskAnswers:
                     reports.message(db, old, f"STOPPED: task {no} was handed to {called(cfg, target)}. Don't go on with it")
                     note(db, who, no, f"handed over from {called(cfg, old)} to {called(cfg, target)}")
             elif result := self.routing.defer(db, cfg, ready, who):
-                return result
+                return result + follows(db, no)
             self.start(db, cfg, ready, target)
             note(db, target, no, "answer started")
             reports.expect_reading(db, ready, target, rid)
             verb = "runs again" if target == old else "runs"
-            return f"stored. Task {no} {verb} with {called(cfg, target)}"
+            return f"stored. Task {no} {verb} with {called(cfg, target)}" + follows(db, no)
