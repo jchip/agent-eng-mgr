@@ -96,16 +96,21 @@ Put `ticket_config.json` beside the wrapper and fill in the absolute CLI path, p
 {"cli": "/path/to/ticket-cli", "project": "sample", "prefix": "EX"}
 ```
 
-The wrapper calls `CLI call tasks tm --cmd=list --type=issue --proj=sample --limit=1000`. The CLI must return a JSON `issues` list with `id` and `project_id` on each issue. Seed `tickets.log` beside the wrapper with one newline-terminated line such as `Baseline EX-1 EX-2`, or `Baseline` if there are no known IDs. Each successful poll appends a `New tickets` line only when it finds IDs absent from the log.
+The wrapper calls `CLI call tasks tm --cmd=list --type=issue --proj=sample --limit=1000`. Each entry in the JSON `issues` list needs `id`, `project_id` and an ISO timestamp in `updated_at`, such as `2025-01-01T00:00:00Z`. Times without an offset are treated as UTC. The wrapper rejects errors, malformed results, truncated lists and lists that reach the 1,000-issue limit.
 
-Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `eng config`. From the team's context, first register the log monitor so it starts at the end of the baseline, then register the poller with time for its ten-second CLI timeout.
+For a new installation, seed `tickets.log` beside the wrapper with one newline-terminated line such as `Baseline EX-1 EX-2`, or `Baseline` if there are no known IDs. **On upgrade, keep the existing log.** The first successful observation of a known ID records its timestamp silently. A previously unseen ID appears on a `New tickets` line. A later timestamp for a known ID produces a separate `Updated tickets` line. Both lines contain only IDs, in numeric order.
+
+Keep `tickets.state.json` beside the log and protect both files. The poller creates this file automatically to remember the latest timestamps and finish an interrupted append on the next successful poll. Missing IDs retain their history. Older observations cannot roll timestamps back. If the state file is lost, the poller learns timestamps again and cannot detect edits made before that first observation.
+
+Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `eng config`. Register two log monitors before starting the poller. Each monitor reports the first match in a scan, so separate monitors let the lead see both lines from the same poll. On upgrade, add only the update monitor if the other two are already registered. Allow time for the poller's ten-second CLI timeout.
 
 ```sh
 eng monitor add --name ticket-notices --every 10s --cwd /path/to/poller --log tickets.log --match 'New tickets'
+eng monitor add --name ticket-updates --every 10s --cwd /path/to/poller --log tickets.log --match 'Updated tickets'
 eng monitor add --name ticket-poll --every 15s --cwd /path/to/poller --timeout 12s --wake fail -- poll-tickets
 ```
 
-Use `eng monitor list` to find both IDs. Use `eng monitor pause ID` to suspend each monitor and `eng monitor resume ID` to resume it. To remove the setup, cancel both with `eng monitor cancel ID` and remove `meta.shell_gate` from the local settings. Apply that change with `eng config` before switching to an older version that lacks the field.
+Use `eng monitor list` to find all three IDs. Use `eng monitor pause ID` to suspend each monitor and `eng monitor resume ID` to resume it. To remove the setup, cancel all three with `eng monitor cancel ID` and remove `meta.shell_gate` from the local settings. Apply that change with `eng config` before switching to an older version that lacks the field.
 
 ## Which pane is whose
 `eng` looks it up each round. It never keeps the number.
