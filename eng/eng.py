@@ -64,7 +64,7 @@ To give it to another: --only.
 
 --from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
 .temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
-import argparse, json, os, re, shlex, sys, time
+import argparse, json, os, re, shlex, signal, sys, time
 
 from domain.errors import No
 from domain.clock import ClockTime, quiet_window
@@ -1667,13 +1667,19 @@ def do(cmd, who, a):
     if cmd == "stats":
         return stats(a["hours"])
     if cmd == "run":
-        if a["rounds"] is not None:
-            with dash.beside():
-                return loop.run(a["rounds"])
-        team()
-        if a["stop"]:
-            return supervisor.request_stop(folder())
-        return supervisor.run(folder(), os.path.abspath(__file__), dash.beside)
+        try:
+            if a["rounds"] is not None:
+                with dash.beside():
+                    return loop.run(a["rounds"])
+            team()
+            if a["stop"]:
+                return supervisor.request_stop(folder())
+            if supervisor.run(folder(), os.path.abspath(__file__), dash.beside) == signal.SIGINT:
+                print("eng run interrupted", file=sys.stderr)
+        except KeyboardInterrupt:
+            print("eng run interrupted", file=sys.stderr)
+            raise SystemExit(130) from None
+        return
     if cmd == "dash":
         return dash.watch()
     if cmd == "status":

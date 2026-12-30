@@ -65,11 +65,11 @@ def request_stop(folder):
 
 @contextmanager
 def stopping():
-    asked = False
+    asked = None
 
-    def ask(*_):
+    def ask(signum, _frame):
         nonlocal asked
-        asked = True
+        asked = signum
 
     old = {sig: signal.signal(sig, ask) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -91,7 +91,7 @@ def stop_child(child, grace):
 
 
 def run(folder, program, beside, timing=Timing()):
-    """Launch a detached supervisor while the caller presents the dashboard."""
+    """Run beside a detached supervisor and return the caller's stop signal, if any."""
     token = uuid.uuid4().hex
     with stopping() as asked:
         with team_lock(folder) as lock, open(Path(folder, "loop.log"), "ab") as log:
@@ -110,6 +110,7 @@ def run(folder, program, beside, timing=Timing()):
                     pass
             # The supervisor gives its own engine time to exit before escalating.
             stop_child(child, timing.grace + 2 * timing.poll + 1)
+        return asked()
 
 
 def supervise(folder, program, fd, token, timing):

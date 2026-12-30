@@ -1,5 +1,5 @@
 """The loop. Most tests give it the members' states. Sources reads them from files of the real shape, but not from a real session."""
-import json, os, re, subprocess, sys, time, unittest
+import json, os, re, signal, subprocess, sys, time, unittest
 from unittest import mock
 
 from test_eng import ROOT, Case, eng
@@ -411,11 +411,26 @@ class Program(Case):
 
     def beat(self): return eng.status()["loop"]["beat"]
 
+    def test_run_interrupt_with_piped_output(self):
+        for args, status in ((("--rounds", "2"), 130), ((), 0)):
+            with self.subTest(args=args):
+                self.new_team(f"team{status}")
+                p = self.start("run", *args)
+                self.until(self.beat)
+                p.send_signal(signal.SIGINT)
+                self.assertEqual(p.communicate(timeout=10), ("", "eng run interrupted\n"))
+                self.assertEqual(p.returncode, status)
+
+    def test_other_commands_propagate_interrupts(self):
+        with mock.patch("eng.status", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            eng.main(["status"])
+
     def test_one_loop_per_team(self):
         first = self.start("run"); self.until(self.beat)
         out = self.start("run", "--rounds", "1").communicate(timeout=20); self.assertIn("NOT DONE: the loop of this team runs already", out[1])
         self.new_team("two"); other = self.start("run", "--rounds", "1"); other.communicate(timeout=20); self.assertEqual(other.returncode, 0)
-        os.environ["ENG_DIR"] = self.team; first.terminate(); first.wait(timeout=20)
+        os.environ["ENG_DIR"] = self.team; first.terminate()
+        self.assertEqual(first.communicate(timeout=20), ("", ""))
         again = self.start("run", "--rounds", "1"); again.communicate(timeout=20); self.assertEqual(again.returncode, 0)
 
     def test_a_failed_round_is_written_down_and_the_next_comes(self):

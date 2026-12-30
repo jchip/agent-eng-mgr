@@ -215,6 +215,12 @@ class Windows(Case):
         os.write(self.fd, b"q"); self.seen = b""; self.shows("🧪 dry"); self.assertIsNone(p.poll())     # q ends only eng dash
         os.killpg(p.pid, signal.SIGINT); self.restored(p)
 
+    def test_interrupt_restores_the_terminal_during_finite_run(self):
+        p = self.start("run", "--rounds", "2")
+        self.shows("👥 Members"); self.until(self.beat)
+        os.killpg(p.pid, signal.SIGINT); self.restored(p)
+        self.assertEqual(p.returncode, 130)
+
     def test_the_picture_goes_when_the_loop_is_killed(self):
         def unlocked():
             with open(os.path.join(self.team, "loop.lock"), "a+b") as lock:
