@@ -2,6 +2,8 @@
 import re
 from .cells import cells, clean, cut
 
+POPUP_HELP = "Enter/Esc close ↑↓ scroll"
+
 
 class Rows:
     """Format only the visible slice of a long list."""
@@ -82,7 +84,8 @@ class Navigation:
             self.hint = ""
             if key.lower() == b"q":
                 return True
-            if key == b"\x1b":
+            enter = key in (b"\r", b"\n")
+            if key == b"\x1b" or (enter and self.popup):
                 self.popup = None
                 continue
             if not self.panes:
@@ -107,7 +110,7 @@ class Navigation:
                     if not jump(row.key):
                         self.hint = "No window in this session"
                     return False
-                if key in (b"\r", b"\n"):
+                if enter:
                     self.popup, self.scroll = row, 0
         return False
 
@@ -136,7 +139,7 @@ class Navigation:
         pos = f"  {self.scroll + 1}-{self.scroll + room}/{len(lines)}" if len(lines) > room else ""
         box = [("  " + cut(self.popup.title, inner) + "  ", "head")]
         box.extend(("│ " + cut(t, inner) + " │", "popup") for t in lines[self.scroll:self.scroll + room])
-        box.append(("  " + cut("Esc close   Arrows scroll" + pos, inner) + "  ", "focus"))
+        box.append(("  " + cut(POPUP_HELP + pos, inner) + "  ", "focus"))
         x = (width - inner - 4) // 2
         y = max(0, (len(frame) - len(box)) // 2)
         for j, item in enumerate(box[:len(frame)], y):

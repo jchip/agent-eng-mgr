@@ -6,7 +6,7 @@ from store.db import snapshot_db
 from store.timed import TimedRepo
 from views.timed import dashboard_item
 from views.cells import ago, cells, clean, cut, line
-from views.navigation import Navigation, Row, Rows
+from views.navigation import POPUP_HELP, Navigation, Row, Rows
 from views.timers import stamp, timers_part
 
 import eng, loop, window
@@ -264,7 +264,7 @@ def picture(s, width, height, now, nav=None):
         nav.bind(parts)
         if height >= 5:
             if nav.popup:
-                help_text = "Esc close   Arrows scroll"
+                help_text = POPUP_HELP
             elif not nav.panes:
                 help_text = "No rows"
             else:

@@ -46,7 +46,8 @@ class Picture(Loop):
             self.assertIn("Arrows move", hint)
             self.assertIn("Enter details", hint)
         nav.keys(b"\r")
-        self.assertEqual(footer(), "Esc close   Arrows scroll")
+        for word in ("Enter", "Esc", "close", "↑↓", "scroll"):
+            self.assertIn(word, footer())
         nav.keys(b"\x1b")
         s.update(members={}, leads={})
         self.assertEqual(footer(), "No rows")

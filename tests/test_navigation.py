@@ -48,9 +48,11 @@ class Navigation(Case):
         self.draw()
         with patch("dash.member_window", return_value="location") as resolve:
             self.draw(b"\r")
+            popup = self.screen.nav.popup
             resolve.reset_mock()
             self.assertNotIn("Space/w window", self.draw(b"w ").splitlines()[-1])
             resolve.assert_not_called()
+            self.assertIs(self.screen.nav.popup, popup)
             self.draw(b"\x1b\t")
             self.assertNotIn("Space/w window", self.draw(b"w ").splitlines()[-1])
             resolve.assert_not_called()
@@ -83,6 +85,25 @@ class Navigation(Case):
         self.assertIn("end", self.draw(b"\x1b[F", 36, 10))
         self.assertIn("start", self.draw(b"\x1b[H", 36, 10))
         self.assertIn("long", self.draw(b"\x1b", 36, 10))
+
+    def test_enter_toggles_selected_details_and_resets_scroll(self):
+        self.add("other row")
+        self.add("selected row", done_when="detail start " + "segment " * 33 + "detail end")
+        for key in (b"\r", b"\n"):
+            with self.subTest(key=key):
+                self.screen = dash.Screen(False)
+                self.draw(width=38, height=8)
+                focused = self.draw(b"\t\x1b[B", 38, 8)
+                self.assertIn("Tasks", focused.splitlines()[0])
+                self.assertIn("selected row", next(row for row in focused.splitlines() if row.startswith("> ")))
+                opened = self.draw(key, 38, 8)
+                self.assertIn("detail start", opened)
+                self.assertNotIn("detail end", opened)
+                self.assertIn("detail end", self.draw(b"\x1b[F", 38, 8))
+                self.assertEqual(self.draw(key, 38, 8), focused)
+                self.assertEqual(self.draw(key, 38, 8), opened)
+                self.assertIn("Enter/Esc close", opened)
+                self.assertEqual(self.draw(b"\x1b", 38, 8), focused)
 
     def test_keys_scroll_and_retain_task_after_insert(self):
         for i in range(18):
@@ -211,6 +232,12 @@ class Terminal(Case):
                 p = self.start(command)
                 self.shows("Tab")
                 os.write(self.fd, b"\t\r")
+                self.shows("inside detail")
+                self.seen = b""
+                os.write(self.fd, b"\r")
+                self.shows("Tab")
+                self.seen = b""
+                os.write(self.fd, b"\r")
                 self.shows("inside detail")
                 self.seen = b""
                 os.write(self.fd, b"\x1b")
