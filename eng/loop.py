@@ -6,6 +6,7 @@ from datetime import datetime
 from agents import codex
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
 from domain.errors import ValidationError
+from domain.member import Member
 from domain.notice import notice
 from domain.values import FixedLine
 from engine import supervisor
@@ -1741,12 +1742,12 @@ def free_members_info(db, cfg, states, now):
         elif not why:
             reason = "no READY tasks"
         else:
-            reason = no_fit(why)
+            reason = no_fit(db, cfg, why)
         free.append(dict(who=who, idle=now - s["since"], state=s["state"], levels=m["levels"], why=reason))
     return free, skipped
 
 
-def no_fit(why):
+def no_fit(db, cfg, why):
     """The short reason from the long ones that eng.pick gives, why no READY task fits a member."""
     joined = " ".join(why)
     if "rests until " in joined:
@@ -1757,8 +1758,24 @@ def no_fit(why):
         return next((w.strip().split(": ", 1)[1] for w in why if "reserved for " in w), "reserved")
     if "its level is" in joined:
         return "level"
-    if "somebody else" in joined or "belongs to" in joined:
-        return "--only"
+    for line in why:
+        no, _, reason = line.strip().partition(": ")
+        owned = reason.startswith("it belongs to ")
+        if not owned and reason != "it is for somebody else":
+            continue
+        t = eng.get(db, int(no))
+        if owned:
+            members = [t["member"]]
+        else:
+            only = eng.names(db, t["id"], "only")
+            if not only:
+                continue
+            never = eng.names(db, t["id"], "never")
+            members = [w for w, m in cfg["members"].items()
+                       if not Member.from_config(w, m).not_for(t["level"], only, never)]
+        title = " ".join(terminal_text(t["title"]).split())[:60]
+        who = ", ".join(eng.called(cfg, w) for w in members)
+        return f"--only task {no} ({title}) " + (f"waits for {who}" if who else "has no eligible member")
     if "waits for task" in joined:
         return next((w.strip().split(": ", 1)[1] for w in why if "waits for task" in w), "waits")
     return f"{len(why)} READY don't fit"
@@ -1809,7 +1826,7 @@ def plain(db, cfg, who, s, now=None):
     q_note = f" (idle-ok since {eng.hm(q['since'])} until {eng.hm(q['until'])}: {q['why']})" if q else ""
     if t:
         return head + f"task {t['id']} fits and is not handed out yet" + q_note
-    return head + (f"no task fits: {no_fit(why)}" if why else "no task is READY") + q_note
+    return head + (f"no task fits: {no_fit(db, cfg, why)}" if why else "no task is READY") + q_note
 
 
 def unblock_hint(db, cfg, free_list):

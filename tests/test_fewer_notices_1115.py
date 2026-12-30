@@ -106,7 +106,7 @@ class FewerNoticesLoop(Loop):
 
     # --- Rule 1: Free members
     def test_1_single_free_member_one_line_in_summary_no_repeat_when_unchanged(self):
-        self.add("high only", level="high", only=["ada"], priority=3)
+        no = self.add("high only", level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
         # 1 of 4 free -> silent at 5 min and 20 min, appears on one line in 30-min summary.
         self.set("cleo", "idle", 5 * MIN)
@@ -114,7 +114,7 @@ class FewerNoticesLoop(Loop):
         self.assertEqual(self.round(15 * MIN), [])
         got = self.round(10 * MIN)
         self.assertEqual(len(got), 1, got)
-        self.assertIn("give work: free: cleo (30 min, --only)", got[0][3])
+        self.assertIn(f"give work: free: cleo (30 min, --only task {no} (high only) waits for ada)", got[0][3])
         # Nothing changed over the next 60 min -> silent!
         self.assertEqual(self.round(30 * MIN), [])
         self.assertEqual(self.round(30 * MIN), [])
