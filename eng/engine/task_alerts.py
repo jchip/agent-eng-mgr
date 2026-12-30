@@ -39,6 +39,9 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
     wakes = (value(db, "timed_wakes") or {}) if value(db, "mode") == "live" else {}
     for who, s in states.items():
         m, key = cfg["members"][who], wakes.get(who)
+        if s["state"] == "waiting" and s.get("dialog") and not m.get("out"):
+            tell("NOW", f"dialog {who} {s['since']}", who, None, f"Open dialog — {s['dialog']}")
+            continue
         risk = assess(cfg, who, s, now)
         if risk and risk["warn"]:
             key_of_risk = _idle_cache_key(db, who, s)

@@ -14,6 +14,10 @@ _FOOTER = re.compile(r"\s*(\? for shortcuts|esc to interrupt)\s{2,}(\S.*)", re.I
 _CANCEL_FOOTER = re.compile(r"esc to cancel\s{2,}(\S.*)", re.I)
 _PERMISSION = re.compile(r"\s*Requesting permission for:\s*(.*)", re.I)
 _CHOICE = re.compile(r"(>\s+)?([1-4])\.\s+(.+)")
+_TOOL = re.compile(r"(?:^|[|│·]\s*|\s{2,})(?:(?i:status|state):\s*)?(?:TOOL|\[TOOL\])(?=$|\s*[|│·]|\s{2,})")
+_QUESTION = re.compile(r"Question [1-9]\d*/[1-9]\d*:\s*\S.*", re.I)
+_OPTION = re.compile(r"[>❯›]?\s*([1-9]\d*\.\s+.+)")
+_CONTROLS = re.compile(r"[↑↓/ ]*(?:to )?navigate[, ·]+enter (?:to )?select[, ·]+esc (?:to )?skip", re.I)
 _MOVE = r"↑|↓|\barrows?\b|\bnavigate\b"
 _MENU_KEY = r"\benter\b|↵|⏎|\btab\s+amend\b|\bctrl\+g\s+edit/expand\s+command\b"
 _NAVIGATION = re.compile(rf"{_MOVE}|{_MENU_KEY}|\besc\b", re.I)
@@ -78,6 +82,33 @@ def _permission_status(rows, cursor_y, label):
         return None
     result = _model_status(label)
     return result if result and "effort" in result else None
+
+
+def _tool_status(rows):
+    """Only a contiguous menu at the active tool footer is a question."""
+    footer = rows[-1].strip()
+    controls_last = _CONTROLS.fullmatch(footer) and len(rows) > 1
+    if controls_last:
+        footer = rows[-2].strip()
+    status = _TOOL.search(footer)
+    if not status:
+        return None
+    result = {"state": "busy", **(_custom_status([footer]) or {})}
+    body = [line.strip() for line in rows[:(-2 if controls_last else -1)] if line.strip()]
+    if not controls_last and not _CONTROLS.fullmatch(footer[:status.start()].strip()):
+        if not body or not _CONTROLS.fullmatch(body.pop()):
+            return result
+    choices = []
+    while body and (option := _OPTION.fullmatch(body[-1])):
+        choices.append(option[1])
+        body.pop()
+    choices.reverse()
+    if (len(choices) >= 2 and body and _QUESTION.fullmatch(body[-1])
+            and all(choice.startswith(f"{i}.") for i, choice in enumerate(choices, 1))):
+        text = " ".join([body[-1], *choices])
+        clean = "".join(c if c.isprintable() else " " for c in text)
+        result.update(state="waiting", dialog=" ".join(clean.split()))
+    return result
 
 
 def cells(text):
@@ -176,6 +207,8 @@ def observe(text, cursor_y, cursor_x, in_mode):
     rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
     if cursor_y >= len(rows):
         return {"state": "unreadable"}
+    if tool := _tool_status(rows):
+        return tool
     if rows[-1].strip().casefold() == _CONFIRM:
         return {"state": "waiting"}
     if match := _CANCEL_FOOTER.fullmatch(rows[-1]):
@@ -238,7 +271,9 @@ def _agy_nonempty(screen, _width):
 
 
 def _agy_merge(seen, observed):
-    if seen["state"] == "idle" and observed["state"] != "idle":
+    if observed.get("dialog"):
+        seen.update(state="waiting", dialog=observed["dialog"])
+    elif seen["state"] == "idle" and observed["state"] != "idle":
         seen["state"] = observed["state"]
     if "user_prompt" in observed:
         seen["user_prompt"] = observed["user_prompt"]
