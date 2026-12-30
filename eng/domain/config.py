@@ -61,7 +61,7 @@ class ConfigValidator:
         check_names = set()
         for n, item in enumerate(c.get("checks", [])):
             place = f"checks[{n}]"
-            ck = self.fields(place, item, {"name": str, "run": list}, {"every": int, "timeout": int})
+            ck = self.fields(place, item, {"name": str, "run": list}, {"every": int, "timeout": int, "enabled": bool})
             if "name" in ck:
                 if ck["name"] in check_names:
                     self.errors.append(f"{place}.name: {ck['name']} is already used")

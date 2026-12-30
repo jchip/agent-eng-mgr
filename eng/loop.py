@@ -2588,6 +2588,8 @@ def due_checks(checks, saved, now):
     """Checks in team.json that are due to run at now."""
     due = []
     for c in checks:
+        if not c.get("enabled", True):
+            continue
         last = (saved.get(c["name"]) or {}).get("last_run")
         every = c.get("every", CHECK_EVERY)
         if last is None or now - last >= every or now < last:
@@ -2695,6 +2697,8 @@ def busy_resources(db, cfg, now=None):
     saved = value(db, "checks") or {}
     out = {}
     for c in checks:
+        if not c.get("enabled", True):
+            continue
         name = c["name"]
         st = saved.get(name)
         if not st or st.get("ok_at") is None or now - st["ok_at"] > CHECK_TTL:
@@ -2713,8 +2717,9 @@ def apply_checks(db, cfg, results, now):
     """Stores check results, drops expired busy answers, and returns lead notices only (never ACT)."""
     checks = cfg.get("checks", [])
     orig = value(db, "checks") or {}
-    active_names = [c["name"] for c in checks]
-    saved = {k: json.loads(json.dumps(v)) for k, v in orig.items() if k in active_names}
+    configured = {c["name"] for c in checks}
+    active_names = [c["name"] for c in checks if c.get("enabled", True)]
+    saved = {k: json.loads(json.dumps(v)) for k, v in orig.items() if k in configured}
     if not active_names:
         if saved != orig:
             value(db, "checks", saved)
@@ -2724,12 +2729,20 @@ def apply_checks(db, cfg, results, now):
     notices = []
     for res in results:
         name = res["name"]
+        if name not in active_names:
+            continue
         st = saved.setdefault(name, dict(seq=0, ok_at=None, busy={}, tell_active={}, busy_seen={}, err_seq=None))
         st["last_run"] = now
         if not res["ok"]:
             busy, tell, err = None, None, res["error"]
         else:
             busy, tell, err = parse_check_output(res["stdout"], known)
+        if err:
+            # Validation errors can quote stdout. Keep only their category.
+            summary = err.partition(":")[0] if res["ok"] else " ".join(terminal_text(err).split())[:120]
+        else:
+            summary = f"{len(busy)} busy, {len(tell)} notice{'s' if len(tell) != 1 else ''}"
+        st["history"] = st.get("history", [])[-4:] + [dict(at=now, ok=not err, summary=summary)]
         if err:
             if st.get("err_seq") is None:
                 st["seq"] = st.get("seq", 0) + 1
