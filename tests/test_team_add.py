@@ -8,6 +8,7 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from test_team_launch import PYTHON
 from engine import lead_cache
 from store.state import read, value
 import lead_wake
@@ -52,7 +53,7 @@ class AddMember(Case):
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
             for name in ("agy", "claude", "codex"):
                 fake = self.root / name
-                fake.write_text(f"#!{sys.executable}\n" + ASSISTANT)
+                fake.write_text(f"#!{PYTHON}\n" + ASSISTANT)
                 fake.chmod(0o700)
             lead = self.root / "lead.py"
             lead.write_text(LEAD)
@@ -73,6 +74,15 @@ class AddMember(Case):
         result = window.tmux(self.cfg, *args)
         self.assertIsNotNone(result, args)
         return result
+
+    def calls(self, count, folder=None):
+        """A verified process may not have run its first line yet, so wait for its call."""
+        log, end = (folder or self.root) / "calls", time.monotonic() + 10
+        while len(rows := log.read_text().splitlines() if log.exists() else []) < count:
+            self.assertLess(time.monotonic(), end, "a stand-in did not record its call")
+            time.sleep(0.03)
+        self.assertEqual(len(rows), count)
+        return [json.loads(row) for row in rows]
 
     def request(self, *args, command=None, team_dir=None):
         command = command or [self.program]
@@ -154,14 +164,15 @@ class AddMember(Case):
         self.assertEqual(actual, json.loads(before))
         self.assertEqual(self.panes()[:len(panes)], panes)
         self.assertTrue(team_launch.owned(eng.team(), "helper", member["pane"]))
+        self.assertEqual(team_launch.records()["panes"]["helper"]["image"], PYTHON)
+        self.assertEqual((self.root / "agy").read_text().splitlines()[0], "#!" + PYTHON)
         self.assertEqual((member["levels"], member["group"], member["agent"], member["model"]),
                          (["low"], "workers", "agy", "sample"))
         self.assertTrue(member["manage_context"])
         self.assertEqual(member["send"], member["answer_send"])
         self.assertEqual(member["send"][1:], [str(Path(ROOT, "eng", "type_line.py")), "--dir", str(Path(self.team).resolve()),
                                               "--from", "helper", "--prompt", ">"])
-        call = json.loads((self.root / "calls").read_text())
-        self.assertEqual(call, [member["pane"], "helper", ["--model", "sample"]])
+        self.assertEqual(self.calls(1), [[member["pane"], "helper", ["--model", "sample"]]])
         refused = subprocess.run(member["send"], input="ordinary draft\n", capture_output=True, text=True, timeout=10)
         self.assertEqual(refused.returncode, 6, refused.stdout + refused.stderr)
         code, out, err = self.add_assistant("--apply")
@@ -209,7 +220,7 @@ class AddMember(Case):
                 self.assertEqual(self.panes(), opened)
                 self.assertEqual(eng.team()["members"][member]["pane"], opened[-1].split()[0])
                 panes = opened
-        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
+        self.calls(2)
 
     def test_invalid_arguments_a_different_lead_and_a_stale_pin_leave_no_window(self):
         panes = self.panes()
@@ -268,6 +279,7 @@ class AddMember(Case):
         self.assertTrue(native["manage_context"])
         self.assertNotIn("send", native)
         self.assertEqual((native["group"], native["levels"]), ("workers", cfg["levels"]))
+        self.calls(1)
 
         code, _, err = self.request("external", "--agent", "codex", "--model", "sample", "--apply")
         self.assertEqual(code, 0, err)
@@ -275,9 +287,8 @@ class AddMember(Case):
         self.assertEqual(external["send"], external["answer_send"])
         self.assertTrue(external["manage_context"])
         self.assertEqual(external["send"][1], str(Path(ROOT, "eng", "agents", "codex_input.py")))
-        calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
-        self.assertEqual(calls, [[native["pane"], "native", ["--name", native["name"], "--model", "sample"]],
-                                 [external["pane"], "external", ["--model", "sample"]]])
+        self.assertEqual(self.calls(2), [[native["pane"], "native", ["--name", native["name"], "--model", "sample"]],
+                                         [external["pane"], "external", ["--model", "sample"]]])
 
     def test_existing_settings_and_quoted_project_directory_are_preserved(self):
         project = self.root / "sample's project"
@@ -292,8 +303,7 @@ class AddMember(Case):
         actual = json.loads(settings.read_text())
         member = actual["members"].pop("helper")
         self.assertEqual(actual, cfg)
-        self.assertEqual(json.loads((project / "calls").read_text()),
-                         [member["pane"], "helper", ["--model", "sample"]])
+        self.assertEqual(self.calls(1, project), [[member["pane"], "helper", ["--model", "sample"]]])
 
     def test_tmux_rechecks_the_target_at_window_creation(self):
         panes = self.panes()

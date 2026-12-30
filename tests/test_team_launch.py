@@ -9,11 +9,21 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from agents.codex_input import _executable
 from engine import supervisor
 from domain.values import FixedLine
 import team_launch
 import window
 
+# On macOS, python3 execs its real binary, maybe while startup looks at it. The real one keeps one process image.
+PYTHON = _executable(os.getpid())
+# eng.py starts the loop pane with sys.executable.
+RUN = f"""
+import runpy, sys
+sys.executable, sys.argv = {PYTHON!r}, sys.argv[1:]
+sys.path.insert(0, {str(Path(ROOT, "eng"))!r})
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 FAKE = r"""
 import json, os, sys, time
 with open('calls', 'a') as log:
@@ -30,7 +40,7 @@ class Startup(Case):
         self.program = str(Path(ROOT, "eng", "eng.py"))
         for name in ("claude", "agy", "codex"):
             exe = self.root / name
-            exe.write_text(f"#!{sys.executable}\n" + FAKE)
+            exe.write_text(f"#!{PYTHON}\n" + FAKE)
             exe.chmod(0o700)
         env = patch.dict(os.environ, HOME=self.dir, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
         env.start()
@@ -65,7 +75,7 @@ class Startup(Case):
             time.sleep(.05)
 
     def start(self, error=None):
-        p = subprocess.run([sys.executable, self.program, "start", "--dir", self.team],
+        p = subprocess.run([PYTHON, "-c", RUN, self.program, "start", "--dir", self.team],
                            text=True, capture_output=True, timeout=20)
         if error:
             self.assertNotEqual(p.returncode, 0, p.stdout)
@@ -75,20 +85,37 @@ class Startup(Case):
         return p.stdout
 
     def calls(self):
-        return [json.loads(row) for row in (self.root / "calls").read_text().splitlines()]
+        log = self.root / "calls"
+        return [json.loads(row) for row in log.read_text().splitlines()] if log.exists() else []
+
+    def ready(self, count, *shown):
+        """A verified process may not have run its first line yet. Wait for all calls and these panes' prompts."""
+        self.until(lambda: len(self.calls()) == count and all(
+            "? for shortcuts" in (self.tmux("capture-pane", "-pt", pane) or "") for pane in shown))
 
     def worker(self):
         cfg = eng.team()
         pane = team_launch._spawn(cfg, "one", None, team_launch.command(cfg, "one"))
         cfg["members"]["one"]["pane"] = pane
+        self.ready(1, pane)
         new = deepcopy(cfg)
         new["members"]["one"]["model"] = "large"
         return cfg, pane, new
 
+    def test_stand_ins_and_loop_keep_one_process_image(self):
+        self.start()
+        self.assertEqual({who: record["image"] for who, record in team_launch.records()["panes"].items()},
+                         dict.fromkeys(("one", "two", "lead", team_launch.LOOP), PYTHON))
+        for file in ("claude", "agy", "codex"):
+            self.assertEqual((self.root / file).read_text().splitlines()[0], "#!" + PYTHON)
+        cfg = eng.team()
+        started = self.tmux("display-message", "-pt", cfg["meta"]["loop_pane"], "#{pane_start_command}")
+        self.assertIn(PYTHON, started)
+
     def test_restart_twice_then_remove(self):
         cfg, pane, new = self.worker()
         self.tmux("set-option", "-gw", "remain-on-exit", "on")
-        for prior in ("", "on"):
+        for count, prior in enumerate(("", "on"), 2):
             if prior:
                 self.tmux("set-option", "-p", "-t", pane, "remain-on-exit", prior)
             before = team_launch.records()["panes"]["one"]
@@ -98,6 +125,7 @@ class Startup(Case):
             self.assertEqual(after["window"], before["window"])
             self.assertNotEqual(after["pid"], before["pid"])
             self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), prior)
+            self.ready(count, pane)
             self.assertEqual(self.calls()[-1], [pane, "one", str(Path(self.team).resolve()),
                              [str(self.root / "codex"), "--model", new["members"]["one"]["model"]]])
             cfg, new = new, cfg
@@ -112,12 +140,13 @@ class Startup(Case):
         new["members"]["one"].update(agent="claude", name="second-worker")
         self.assertEqual(team_launch.restart_owned(cfg, "one", pane, new), pane)
         self.assertTrue(team_launch.owned(new, "one", pane))
+        self.ready(2, pane)
         self.assertEqual(self.calls()[-1][3], [str(self.root / "claude"), "--name", "second-worker", "--model", "large"])
         self.assertEqual(self.tmux("display-message", "-pt", other, team_launch.FORM), before)
 
     def test_restart_failed_program_is_unowned(self):
         cfg, pane, new = self.worker()
-        (self.root / "agy").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+        (self.root / "agy").write_text("#!/missing\n")        # Under load, even a program that ends at once can look alive
         new["members"]["one"]["agent"] = "agy"
         self.no("start", team_launch.restart_owned, cfg, "one", pane, new)
         self.assertFalse(team_launch.owned(new, "one", pane))
@@ -155,7 +184,7 @@ class Startup(Case):
         self.assertEqual(len(team_launch.panes(cfg)), 2)
 
     def test_restart_draft(self):
-        (self.root / "codex").write_text(f"#!{sys.executable}\n" + FAKE.replace("› ", "› draft"))
+        (self.root / "codex").write_text(f"#!{PYTHON}\n" + FAKE.replace("› ", "› draft"))
         cfg, pane, new = self.worker()
         self.no("idle", team_launch.restart_owned, cfg, "one", pane, new)
         self.assertTrue(team_launch.owned(cfg, "one", pane))
@@ -218,7 +247,7 @@ class Startup(Case):
         text = self.start()
         cfg = eng.team()
         meta = cfg["meta"]
-        self.until(lambda: len(self.calls()) == 3)
+        self.ready(3)
         lead, worker, second = meta["lead_panes"]["lead"], cfg["members"]["one"]["pane"], cfg["members"]["two"]["pane"]
         calls = {pane: (who, where, argv) for pane, who, where, argv in self.calls()}
         for pane in (lead, worker, second, meta["loop_pane"]):
@@ -244,7 +273,7 @@ class Startup(Case):
         self.tmux("kill-pane", "-t", worker)
         self.tmux("kill-pane", "-t", meta["loop_pane"])
         self.start()
-        self.until(lambda: len(self.calls()) == 4)
+        self.ready(4)
         after = eng.team()
         self.assertNotEqual(after["members"]["one"]["pane"], worker)
         self.assertNotEqual(after["meta"]["loop_pane"], meta["loop_pane"])
@@ -262,6 +291,7 @@ class Startup(Case):
         cfg = eng.team()
         pane = cfg["members"]["one"]["pane"]
         self.assertTrue(team_launch.owned(cfg, "one", pane))
+        self.ready(3)
         self.tmux("respawn-pane", "-k", "-t", pane, "cat")
         before = self.tmux("display-message", "-pt", pane, "#{pane_pid}")
         self.assertFalse(team_launch.owned(cfg, "one", pane))
@@ -284,6 +314,7 @@ class Startup(Case):
         worker = cfg["members"]["one"]
         pane = worker["pane"]
         session = self.tmux("display-message", "-pt", pane, "#{session_id}").strip()
+        self.ready(3, pane)
         self.assertFalse(team_launch.owned(cfg, "two", pane))
         with patch("team_launch._executable", return_value="other"):
             self.assertFalse(team_launch.owned(cfg, "one", pane))
@@ -335,7 +366,7 @@ class Startup(Case):
         self.assertIsNotNone(self.tmux("move-window", "-s", pane, "-t", "other:"))
         self.assertFalse(team_launch.owned(cfg, "one", pane))
         self.start("ownership")
-        self.assertEqual(len(self.calls()), 3)
+        self.ready(3)
 
     def current(self):
         conf = self.root / "config"
@@ -366,8 +397,10 @@ class Startup(Case):
         self.assertEqual([r.split()[1:] for r in now[-2:]], prior)
         self.assertEqual([r.split()[1] for r in now[:4]], [cfg["meta"]["lead_panes"]["lead"], cfg["meta"]["loop_pane"],
                                                          *[m["pane"] for m in cfg["members"].values()]])
+        self.ready(3)
         calls = self.calls()
-        self.assertEqual(calls[-1][3][1:4], ["--model", "lead-default", "-i"])
+        lead = next(call for call in calls if call[0] == cfg["meta"]["lead_panes"]["lead"])
+        self.assertEqual(lead[3][1:4], ["--model", "lead-default", "-i"])
         self.assertIn(["--model", "member-default"], [call[3][1:] for call in calls])
         self.assertIn("live", self.start())
         self.assertEqual(rows(), now)
@@ -378,7 +411,7 @@ class Startup(Case):
         self.assertEqual([r.split()[1:] for r in restored[-2:]], prior)
         self.assertEqual(restored[:2] + restored[3:], now[:2] + now[3:])
         self.assertNotEqual(restored[2], now[2])
-        self.assertEqual(len(self.calls()), 4)
+        self.ready(4)
         with eng.data() as db:
             import loop
             self.assertEqual(loop.value(db, "tmux"), window.server(cfg))
