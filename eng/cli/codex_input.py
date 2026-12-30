@@ -16,8 +16,9 @@ from typing import NamedTuple
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agents import codex_input
+from agents import codex_input, codex_queue
 from agents.claude_probe import pin as claude_pin, process_started
+from agents.codex_input import Refused
 from agents.guard import InputLineGuard
 from domain.config import ConfigValidator
 from domain.errors import No
@@ -38,12 +39,6 @@ _PANE_FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "pane_tty", "pane_de
                 "pane_in_mode", "pane_active", "pane_current_command")
 _FRAME_FIELDS = ("cursor_y", "cursor_x", "pane_width", "pane_height")
 _MAX_LINE = 4096
-
-
-class Refused(Exception):
-    def __init__(self, message, code=4):
-        super().__init__(message)
-        self.code = code
 
 
 def _format(fields):
@@ -154,6 +149,8 @@ class Delivery:
     def placement(self, panes, cfg, expected):
         leads, members = cfg["meta"].get("lead_panes", {}), cfg["members"]
         if self.lead:
+            if cfg["meta"].get("lead_agents", {}).get(self.who) not in (None, "codex"):
+                raise Refused("configured lead assistant is not Codex")
             pane = leads.get(self.who)
             if pane not in panes or self.who not in cfg["meta"]["lead"] or list(leads.values()).count(pane) != 1:
                 raise Refused("lead has no unique configured pane pin")
@@ -164,6 +161,8 @@ class Delivery:
 
         if self.who not in members:
             raise Refused("unknown member")
+        if members[self.who].get("agent") not in (None, "codex"):
+            raise Refused("configured member assistant is not Codex")
         probes, matches, missing = self.member_placement(panes, members, expected)
         if missing and expected:
             missing.intersection_update((expected.pane[2],))
@@ -223,8 +222,17 @@ class Delivery:
         y, x, width, height = map(int, fields[-4:])
         if selection:
             screen, styled, _ = screen.rsplit("\n", 2)
-            return codex_input.Frame(tuple((screen + "\n").splitlines()), y, x, width, height, self.lead), styled
-        return codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
+            screen += "\n"
+        frame = codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
+        frame = codex_queue.verified_frame(frame, target, self.env)
+        if selection:
+            return frame, styled
+        if frame.native_status and frame._empty_composer() and frame.rows[y] == codex_input._PLACEHOLDER:
+            current, styled = self.capture(target, selection_y=y)
+            if current != frame:
+                raise Refused("Codex composer changed before the placeholder could be verified", 2)
+            return frame._replace(native_placeholder=codex_queue.dim_placeholder(frame.rows[y], styled))
+        return frame
 
     def recheck(self, target):
         if self.resolve(target) != target:
@@ -239,8 +247,11 @@ class Delivery:
 
     def deliver(self, line, target):
         idle = self.capture(target)
-        if not idle.idle():
+        footer = idle.idle()
+        if not footer:
             raise Refused("Codex composer is not recognizably idle and empty", 2)
+        if codex_queue.deliver(self, target, idle, footer, line):
+            return True
         end_x = 2 + cells(line)
         if end_x >= idle.width - 1:
             raise Refused("fixed line may wrap in this pane")
@@ -253,28 +264,13 @@ class Delivery:
         if self.remaining() <= _PASTE_SETTLE:
             raise Refused("not enough time to settle Codex paste input before Enter")
         time.sleep(_PASTE_SETTLE)
-        selected, until = None, min(self.deadline, time.monotonic() + 1.5)
-        while True:
-            echoed = self.capture(target)
-            if echoed.echo(idle, line, end_x):
-                if selected is not None and echoed != selected._replace(x=end_x):
-                    raise Refused("Codex echo changed after End")
-                break
-            if selected is None and echoed.recoverable_echo(idle, line, end_x):
-                self.recheck(target)
-                current, styled = self.capture(target, selection_y=echoed.y)
-                if current != echoed or cells(current.selection_prefix(styled)) != echoed.x:
-                    raise Refused("exact Codex suffix selection could not be verified before End")
-                self.send(target, echoed, end=True)
-                selected = echoed
-            if echoed != (selected or idle) or time.monotonic() >= until:
-                raise Refused("exact Codex echo or selected slash command could not be verified")
-            time.sleep(0.04)
+        echoed = codex_input.wait_for_echo(self, target, idle, line, end_x, cells)
         self.recheck(target)
         if self.capture(target) != echoed:
             raise Refused("Codex echo changed before Enter")
         self.send(target, echoed)
         self.verify_submission(target, clearing=line == "/clear")
+        return False
 
     def verify_submission(self, target, *, clearing):
         check = codex_input.Frame.fresh if clearing else codex_input.Frame.submitted
@@ -331,7 +327,7 @@ def main():
         line = fixed_line(raw, delivery.folder, args.who, args.lead)
         target = delivery.resolve()
         with _pane_lock(*target.pane[:3]):
-            delivery.deliver(line, target)
+            queued = delivery.deliver(line, target)
     except (Refused, No, OSError, ValueError, TypeError, DatabaseError, subprocess.SubprocessError) as error:
         if isinstance(error, Refused):
             message, code = str(error), error.code
@@ -342,7 +338,7 @@ def main():
             return 5
         print(message)
         return code
-    print("typed")
+    print("queued" if queued else "typed")
     return 0
 
 

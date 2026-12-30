@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import NamedTuple, Optional
 
 
@@ -15,6 +16,7 @@ if __name__ == "__main__":
 
 from agents import codex
 from agents.codex_startup import without_art
+from domain.values import FixedLine
 
 
 _PROMPT = "› "
@@ -33,6 +35,14 @@ _NATIVE = re.compile(r"codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux
 _BANNER = re.compile(r">_ OpenAI Codex \(v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?\)")
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _SGR_PARAMETER = re.compile(r"(?:38|48|58);(?:2;[0-9]+;[0-9]+;[0-9]+|5;[0-9]+)|[0-9]+")
+THREAD_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_UUID = re.compile(THREAD_ID)
+
+
+class Refused(Exception):
+    def __init__(self, message, code=4):
+        super().__init__(message)
+        self.code = code
 
 
 class Footer(NamedTuple):
@@ -40,6 +50,8 @@ class Footer(NamedTuple):
     context_left: Optional[int]
     location: tuple
     shortcuts: bool
+    thread_id: Optional[str] = None
+    ready: bool = False
 
 
 class Frame(NamedTuple):
@@ -49,9 +61,13 @@ class Frame(NamedTuple):
     width: int
     height: int
     lead: bool = False
+    native_status: bool = False
+    native_placeholder: bool = False
 
     def footer(self):
         """Read known status fields immediately below the composer."""
+        if self.native_status and (ready := self.ready_footer()):
+            return ready
         if not 0 <= self.y < len(self.rows):
             return None
         tail = list(self.rows[self.y + 1:])
@@ -72,6 +88,14 @@ class Frame(NamedTuple):
             fields = fields[:-2]
         else:
             fields = [field for field in fields if field.lower() != codex._SHORTCUTS]
+        threads = [field for field in fields if _UUID.fullmatch(field)]
+        if len(threads) > 1:
+            return None
+        thread = None
+        # In the legacy location/branch layout, the branch itself can look like a UUID.
+        if threads and not (len(fields) == 4 and _LOCATION.fullmatch(fields[1]) and threads[0] == fields[2]):
+            thread = threads[0]
+            fields.remove(thread)
         location = ()
         if len(fields) == 4 and _LOCATION.fullmatch(fields[1]) and _BRANCH.fullmatch(fields[2]):
             location = tuple(fields[1:3])
@@ -79,18 +103,44 @@ class Frame(NamedTuple):
         models = [field.lower() for field in fields if codex._MODEL.fullmatch(codex._EFFORT.sub("", field.lower()))]
         contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
         if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
-            return Footer(models[0], contexts[0], location, bool(shortcuts))
+            return Footer(models[0], contexts[0], location, bool(shortcuts), thread)
         if (self.lead is True and len(fields) == len(models) == 1 and not contexts
                 and _AGENTS_HINT not in hints):
-            return Footer(models[0], None, (), bool(shortcuts))
+            return Footer(models[0], None, (), bool(shortcuts), thread)
         return None
+
+    def ready_footer(self):
+        """Read the declared built-in Ready layout, which replaces the shortcut hint."""
+        if not 0 <= self.y < len(self.rows):
+            return None
+        tail = [row.strip() for row in self.rows[self.y + 1:] if row.strip()]
+        if len(tail) != 1:
+            return None
+        left, *right = re.split(r" {2,}", tail[0], maxsplit=1)
+        if right and right[0] != "Local" and not _LOCAL_MODE.fullmatch(right[0]):
+            return None
+        model, *fields = left.split(" · ")
+        name = codex._MODEL.fullmatch(codex._EFFORT.sub("", model.lower()))
+        if not name or not fields or fields.pop() != "Ready":
+            return None
+        context = codex._CONTEXT.fullmatch(fields[0].lower()) if fields else None
+        percent = int(context[1] or context[2]) if context else None
+        if context:
+            fields.pop(0)
+        if (percent is None and not self.lead) or (percent is not None and percent > 100):
+            return None
+        if fields and (len(fields) != 1 or not _UUID.fullmatch(fields[0])):
+            return None
+        return Footer(name[1], percent, (), False, fields[0] if fields else None, True)
 
     def _empty_composer(self):
         return 0 <= self.y < len(self.rows) and self.x == 2 and self.rows[self.y] in ("›", _PLACEHOLDER)
 
     def idle(self):
         footer = self.footer()
-        if not footer or not footer.shortcuts or not self._empty_composer():
+        if not footer or not (footer.shortcuts or footer.ready) or not self._empty_composer():
+            return None
+        if footer.ready and self.rows[self.y] == _PLACEHOLDER and not self.native_placeholder:
             return None
         # Only the UI directly above the composer can describe an active job.
         above = [row.strip() for row in self.rows[max(0, self.y - 3):self.y] if row.strip()]
@@ -98,7 +148,8 @@ class Frame(NamedTuple):
             above.pop()
         if above and _ACTIVE_STATUS.fullmatch(above[-1]):
             return None
-        return footer if codex.observe("\n".join(self.rows), self.y, self.x, False)["state"] == "idle" else None
+        rows = (*self.rows[:self.y], "›", *self.rows[self.y + 1:]) if footer.ready else self.rows
+        return footer if codex.observe("\n".join(rows), self.y, self.x, False)["state"] == "idle" else None
 
     def submitted(self):
         if not self._empty_composer():
@@ -128,8 +179,8 @@ class Frame(NamedTuple):
         return labels in ([], ["model"], ["directory"], ["model", "directory"])
 
     def echo(self, previous, line, end_x):
-        footer = self.footer()
-        if (not footer or footer[:-1] != previous.idle()[:-1] or self.width != previous.width
+        footer, before = self.footer(), previous.idle()
+        if (not footer or not before or footer._replace(shortcuts=before.shortcuts) != before or self.width != previous.width
                 or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line):
             return False
         top = self.y
@@ -175,6 +226,29 @@ class Frame(NamedTuple):
         return prefix
 
 
+def wait_for_echo(delivery, target, idle, line, end_x, cells):
+    """Prove the exact echo and recover a selected suffix with one guarded End."""
+    if type(line) is not FixedLine:
+        raise TypeError("expected a fixed line")
+    selected, until = None, min(delivery.deadline, time.monotonic() + 1.5)
+    while True:
+        echoed = delivery.capture(target)
+        if echoed.echo(idle, line, end_x):
+            if selected is not None and echoed != selected._replace(x=end_x):
+                raise Refused("Codex echo changed after End")
+            return echoed
+        if selected is None and echoed.recoverable_echo(idle, line, end_x):
+            delivery.recheck(target)
+            current, styled = delivery.capture(target, selection_y=echoed.y)
+            if current != echoed or cells(current.selection_prefix(styled)) != echoed.x:
+                raise Refused("exact Codex suffix selection could not be verified before End")
+            delivery.send(target, echoed, end=True)
+            selected = echoed
+        if echoed != (selected or idle) or time.monotonic() >= until:
+            raise Refused("exact Codex echo or selected slash command could not be verified")
+        time.sleep(0.04)
+
+
 def _ancestors(pid, parents):
     seen = set()
     while pid in parents and pid not in seen:
@@ -198,12 +272,12 @@ def _mac_args(pid):
     args = raw[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
     if not 1 <= argc < len(args):
         raise OSError("unreadable process arguments")
-    return args[argc:]
+    return args[:argc], args[argc:]
 
 
 def member_markers(pid):
     if sys.platform == "darwin":
-        env = _mac_args(pid)
+        _, env = _mac_args(pid)
     elif sys.platform.startswith("linux"):
         env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     else:
