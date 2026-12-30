@@ -1,6 +1,6 @@
 """The loop of eng: looks at every member every 15 seconds, reminds it, has it cleared, tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
-import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
+import ctypes, fcntl, fnmatch, glob, json, os, re, signal, subprocess, sys, threading, time, uuid
 from contextlib import closing
 from datetime import datetime
 
@@ -312,9 +312,96 @@ def claude(pane, seat):
     state = s.get("status") if isinstance(s.get("status"), str) and s.get("status") else "unknown"
     name = s.get("name") if isinstance(s.get("name"), str) else None
     out = dict(state=state, since=since, used=0, session=s["sessionId"], name=name)
+    identity = model_process(pane, s)
+    if identity:
+        out["_model_identity"] = identity
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         out.update(last_step(file), wrote=os.path.getmtime(file))
     return out
+
+
+class ProcessInfo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        "flags", "status", "xstatus", "pid", "ppid", "uid", "gid", "ruid", "rgid", "svuid", "svgid", "reserved")]
+    _fields_ += [("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32)]
+    _fields_ += [(name, ctypes.c_uint32) for name in ("nfiles", "pgid", "pjobc", "tdev", "tpgid", "nice")]
+    _fields_ += [("start_sec", ctypes.c_uint64), ("start_usec", ctypes.c_uint64)]
+
+
+def process_started(pid):
+    """Return a kernel process-birth token, or None when it cannot be verified."""
+    try:
+        if sys.platform == "darwin":
+            info = ProcessInfo()
+            proc = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+            size = proc(ctypes.c_int(pid), ctypes.c_int(3), ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info))
+            return [info.start_sec, info.start_usec] if size == ctypes.sizeof(info) and info.pid == pid and info.start_sec else None
+        if sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/stat", encoding="ascii") as f:
+                started = f.read().rsplit(")", 1)[1].split()[19]
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+                boot = f.read().strip()
+            return [boot, started] if boot and started.isdigit() else None
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+    return None
+
+
+def model_process(pane, session):
+    """A live process and birth token distinguish a clear from a replacement."""
+    pid = session.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return None
+    started = process_started(pid)
+    return [pid, started, session.get("procStart"), pane, session.get("name")] if started else None
+
+
+def model_config(member):
+    """Only a configured native Claude member can own a retained model."""
+    if not member or external(member) or member.get("send") or member.get("restart") or not member.get("name"):
+        return None
+    return [member["name"], member.get("pane")]
+
+
+def retain_models(cfg, states, cache):
+    members = cfg["members"]
+    saved = {who: item for who, item in cache.items() if model_config(members.get(who)) is not None
+             and item.get("config") == model_config(members[who])}
+    for who, state in states.items():
+        identity = state.pop("_model_identity", None)
+        config = model_config(members.get(who))
+        if not config:
+            continue
+        model = state.get("model")
+        old = saved.get(who)
+        if old and ((identity and old.get("identity") != identity) or (not identity and model)):
+            saved.pop(who)
+        if not identity:
+            continue
+        if isinstance(model, str) and model.strip() and model != "<synthetic>":
+            saved[who] = dict(config=config, identity=identity, model=model)
+        elif (old := saved.get(who)) and old.get("identity") == identity:
+            state["model"] = old["model"]
+    return saved
+
+
+def invalidate_models(db, old, new):
+    """Forget models when a configured member or its agent identity changes."""
+    before, after = old.get("members", {}), new.get("members", {})
+    changed = {who for who in before.keys() | after.keys() if model_config(before.get(who)) != model_config(after.get(who))}
+    if not changed:
+        return
+    epochs = value(db, "claude_model_epochs") or {}
+    value(db, "claude_model_epochs", {**epochs, **{who: epochs.get(who, 0) + 1 for who in changed}})
+    cache = value(db, "claude_models") or {}
+    kept = {who: item for who, item in cache.items() if who not in changed}
+    if kept != cache:
+        value(db, "claude_models", kept)
+    states = value(db, "states") or {}
+    updated = {who: ({k: v for k, v in state.items() if k not in ("model", "model_source", "effort")} if who in changed else state)
+               for who, state in states.items()}
+    if updated != states:
+        value(db, "states", updated)
 
 
 def _is_compact_user(r, content):
@@ -2402,11 +2489,13 @@ def record_timers(states, before, readings, now):
 
 def one_round():
     cfg = eng.team()
+    configured = cfg
     with eng.data() as db:
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
         active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
         lead_server = value(db, "tmux")
+        model_epochs = value(db, "claude_model_epochs") or {}
     lead_context = read_lead_context(cfg, lead_server)
     srv = window.server(cfg) if any(numbered(m) or is_agy(m) for m in cfg["members"].values()) else None
     cfg = placed(cfg)
@@ -2439,6 +2528,17 @@ def one_round():
         if not 0 <= now - (value(db, "beat") or now) <= DEAD:       # the computer slept, or the clock was set
             value(db, "awake", now)
         before = value(db, "states") or {}
+        models = value(db, "claude_models") or {}
+        current_members = eng.team()["members"]
+        current_epochs = value(db, "claude_model_epochs") or {}
+        for who, state in states.items():
+            if (model_config(configured["members"].get(who)) != model_config(current_members.get(who))
+                    or model_epochs.get(who, 0) != current_epochs.get(who, 0)):
+                state.pop("model", None)
+                state.pop("_model_identity", None)
+        saved_models = retain_models({"members": current_members}, states, models)
+        if saved_models != models:
+            value(db, "claude_models", saved_models)
         busy_after = dict(value(db, "busy_after_idle") or {})
         ew_seen = dict(value(db, "end_wait_busy") or {})
         busy_changed = ew_changed = False

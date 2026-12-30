@@ -93,9 +93,9 @@ class ExternalModel(Case):
         self.assertIn("x" * 100, " ".join(selected.details))
         self.assertIn("🔋  9%", dash.cut(member, 80))
 
-    def test_unchanged_native_display(self):
+    def test_native_model_in_status_and_wide_dashboard(self):
         native = {"model": "claude-sample", "used": 4200, "state": "idle"}
-        self.assertNotIn("sample", self.status_text(native))
+        self.assertIn("claude-sample", self.status_text(native))
         self.assertNotIn("sample", "".join(t for t, _ in row(native, 80)))
         self.assertIn("sample", "".join(t for t, _ in row(native, 140)))
         self.assertNotIn("claude-", "".join(t for t, _ in row(native, 140)))

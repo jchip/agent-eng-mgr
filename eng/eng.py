@@ -211,6 +211,7 @@ def config(who, text):
             wrong = missed(db, current, cfg)
             if wrong:
                 raise No("nothing was changed\n  " + "\n  ".join(wrong))
+            loop.invalidate_models(db, current, cfg)
             write(cfg)
     else:
         write(cfg)
@@ -1487,6 +1488,8 @@ def screen(s):
                 context = f"{seen['used'] // 1000:>4}k"
             if seen.get("model_source") == "state" and seen.get("agent") != "agy":
                 context += "  " + terminal_text(seen["model"])
+            elif not seen.get("agent") and seen.get("model"):
+                context += "  " + terminal_text(seen["model"]).replace("\n", " ").replace("\t", " ")
             look = f"{seen['state']:<8}{context}  "
         else:
             look = ""

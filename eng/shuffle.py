@@ -66,6 +66,7 @@ def shuffle(who, text, do):
                 raise eng.No("nothing was changed\n  " + "\n  ".join(wrong))
             if not do:
                 raise Planned
+            loop.invalidate_models(db, old, cfg)
             for i in was:
                 if i not in new or new[i]["name"] != was[i]["name"]:
                     db.execute("INSERT OR IGNORE INTO old_name VALUES (?,?)", (was[i]["name"], i))
