@@ -59,9 +59,34 @@ class Team(Case):
         cfg = self.cfg(); cfg["members"]["m1"]["pane"] = "%1"; eng.config("lead", json.dumps(cfg)); a = self.add(only=["ada"]); self.eng("next", "--from", "ada")
         self.apply(named(self.cfg(), m1="zoe")); self.assertIn("stored", self.eng("report", a, "GREEN", "one", "--from", "ada"))       # nobody else has it
         with mock.patch("window.moves", lambda cfg: ([], [])): self.apply(named(self.cfg(), m2="ada"))
-        self.no("ada is a name that 2 members had. Who is it: --from m1 or --from m2", self.eng, "report", a, "GREEN", "two", "--from", "ada")
+        b = self.add(only=["ada"]); self.assertIn(f"Task {b} ", self.eng("next", "--from", "ada")); self.assertEqual(self.task(b)["member"], "m2")   # who has it now
         self.assertIn("stored", self.eng("report", a, "GREEN", "two", "--from", "ada", pane="%1"))                                      # its window says who
         with eng.data() as db: self.assertEqual(eng.col(db, "SELECT member FROM report"), ["m1", "m1"])
+
+    def test_a_name_that_a_removed_member_had(self):
+        cfg = self.cfg(); del cfg["members"]["m3"]; self.apply(cfg); self.no("cleo is not a member", self.eng, "next", "--from", "cleo")
+        self.apply(named(self.cfg(), m4="cleo")); a = self.add(only=["cleo"])
+        self.assertIn(f"Task {a} ", self.eng("next", "--from", "cleo")); self.assertIn("stored", self.eng("report", a, "GREEN", "one", "--from", "cleo"))
+        with eng.data() as db: self.assertEqual(eng.col(db, "SELECT member FROM report"), ["m4"])
+        self.assertIn("cleo is out", self.eng("out", "cleo", "rests", "--from", "lead")); self.assertEqual(self.cfg()["members"]["m4"]["out"], "rests")
+        # The new holder gives it up too. It is the only one left who had it, so the old name still leads to it.
+        self.apply(named(self.cfg(), m4="eve")); self.assertEqual(sorted(self.rows()["old_name"]), [("cleo", "m3"), ("cleo", "m4"), ("dora", "m4")])
+        self.assertEqual([eng.whose(n) for n in ("cleo", "dora", "eve", "m4")], ["m4"] * 4)
+
+    def test_which_member_had_an_old_name(self):
+        for new in (dict(m1="x1", m2="ada"), dict(m2="x2", m3="ada"), dict(m3="x3")): self.apply(named(self.cfg(), **new))
+        self.no("ada is a name that 3 members had. Who is it: --from m1 or --from m2 or --from m3?", eng.whose, "ada")
+        self.assertEqual([eng.whose("ada", lambda: who) for who in ("m1", "m3")], ["m1", "m3"])                                        # the window decides
+        for other in (None, "m4", "lead"): self.no("Who is it", eng.whose, "ada", lambda: other)
+        cfg = self.cfg(); del cfg["members"]["m1"]; self.apply(cfg)
+        self.no("ada is a name that 2 members had. Who is it: --from m2 or --from m3?", eng.whose, "ada", lambda: "m1")
+        self.apply(named(self.cfg(), m4="ada"))
+        self.assertEqual([eng.whose("ada", here) for here in (None, lambda: None, lambda: "m1", lambda: "lead", lambda: "m2")], ["m4"] * 4 + ["m2"])
+
+    def test_ids_groups_and_leads_come_before_names(self):
+        with eng.data() as db: db.executemany("INSERT INTO old_name VALUES (?, 'm1')", [("m2",), ("lead",), ("red",)])
+        here = mock.Mock(return_value="m1")
+        self.assertEqual([eng.whose(n, here) for n in ("m2", "lead", "red", "nobody")], ["m2", "lead", "red", "nobody"]); here.assert_not_called()
 
     def test_who_leaves(self):
         a, b, c = self.add(only=["cleo"]), self.add(), self.add(); self.eng("next", "--from", "cleo"); eng.start
@@ -72,7 +97,7 @@ class Team(Case):
         out = self.apply(new); self.assertIn(f"task {a} of cleo goes to anybody, still stopped", out)
         t = self.task(a); self.assertEqual((t["state"], t["hold"], t["member"]), ("WAITS", "stop it", None))
         t = self.task(b); self.assertEqual((t["state"], t["note"], t["member"]), ("READY", "cleo left.", None))
-        self.no("m3 is not a member", self.eng, "next", "--from", "cleo"); self.assertEqual(self.task(c)["state"], "READY")
+        self.no("cleo is not a member", self.eng, "next", "--from", "cleo"); self.assertEqual(self.task(c)["state"], "READY")
 
     def test_who_leaves_only_in_never_is_dropped_and_taken_out(self):
         a = self.add(never=["cleo"])

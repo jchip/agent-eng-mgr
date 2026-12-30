@@ -83,7 +83,7 @@ One Python program, standard library only. The product is AEM, the command is `a
 
 ## New names and members
 - **A member is not its name.** Its key in `team.json` is a fixed id. Tasks, reports, stops and messages hang on the id. A new name moves nothing.
-- **An old name stays known.** When two members had a name, the pane that a report comes from decides. Without a pane AEM asks: it doesn't guess.
+- **An old name stays known.** A name belongs to the member who has it today. If nobody has it, it leads to the member who had it. The pane that a command comes from decides first, because a session can still use an old name. If several members of today had the name and no pane helps, AEM asks: it doesn't guess. Removed members never count.
 - `aem team plan FILE` says what would change. `aem team apply FILE` does it, or refuses with every reason and changes nothing. `aem config` can't change names or windows.
 - **Windows** move by their ids, first to free numbers. The window that somebody looks at stays selected. A number that another window has is refused.
 - **`/rename`** is typed by a live loop, with all the checks above. The session's own file says which name it has. Until that is the new one, `aem status` shows both, and AEM knows the session by its pid: in a swap it still has the other member's name.

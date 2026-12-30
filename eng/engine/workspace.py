@@ -76,17 +76,18 @@ def missed(b, db, old, cfg):
 
 
 def whose(b, given, here=None):
-    """The id behind a name: today's or an old one. If two members had the name, the window it comes from decides."""
+    """The id behind a name: whose it is today, else who had it. Only members of today count.
+    The window a command comes from decides first: a session may still use the old name of its member."""
     cfg = b.team()
     if given in cfg["members"] or given in names_in(cfg) or given in cfg["meta"]["lead"]:
         return given
+    owner = [i for i, m in cfg["members"].items() if m["name"] == given]
     with b.data() as db:
-        ids = {i for i, m in cfg["members"].items() if m["name"] == given}
-        ids |= set(task_store.old_members(db, given))
-    if len(ids) < 2:
-        return [*ids, given][0]
-    if here and (who := here()) in ids:
+        ids = {*owner, *cfg["members"].keys() & task_store.old_members(db, given)}
+    if len(ids) > 1 and here and (who := here()) in ids:
         return who
+    if owner or len(ids) < 2:
+        return [*owner, *ids, given][0]
     which = " or --from ".join(sorted(ids))
     raise No(f"{given} is a name that {len(ids)} members had. Who is it: --from {which}?")
 
