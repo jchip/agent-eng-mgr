@@ -1002,10 +1002,8 @@ def until(who, no, file, matches, by):
         raise No("--match must not be empty")
     path = os.path.abspath(os.path.expanduser(file))
     end = clock(by)
-    try:
-        pos = os.path.getsize(path) if os.path.isfile(path) else 0
-    except OSError:
-        pos = 0
+    found = loop.log_anchor(path)
+    pos, anchor = found if found else (0, None)
     with data() as db:
         t = get(db, no)
         if t["member"] != who or t["state"] != "RUNNING":
@@ -1013,7 +1011,7 @@ def until(who, no, file, matches, by):
         now = time.time()
         untils = dict(loop.value(db, "untils") or {})
         untils[str(no)] = dict(id=int(now * 1000), task=no, member=who, file=path, matches=list(matches),
-                               by=end, pos=pos, at=now, ended=None, ended_at=None, matched=None, line=None)
+                               by=end, pos=pos, anchor=anchor, at=now, ended=None, ended_at=None, matched=None, line=None)
         loop.value(db, "untils", untils)
         note(db, who, no, f"waits for {path} until {hm(end)}")
     return f"watching {path} for {', '.join(matches)} until {hm(end)}"

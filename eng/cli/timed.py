@@ -1,6 +1,5 @@
 """Member requests for scheduled messages, commands, and scripts."""
 from dataclasses import asdict
-import os
 from pathlib import Path
 import sys
 import time
@@ -9,6 +8,7 @@ from domain.clock import ClockTime
 from domain.errors import No
 from domain.timed import Trigger, duration
 from engine.job_shim import digest as file_digest
+from engine.logs import log_anchor, open_log
 from store.timed import TimedRepo
 from views.timed import details
 from views.timers import stamp
@@ -87,7 +87,9 @@ def log_spec(args):
     path = (Path(args["cwd"]) / args["log"]).resolve()
     if path.exists() and not path.is_file():
         raise No("expected a regular file")
-    return dict(log=str(path), pos=path.stat().st_size if path.is_file() else 0,
+    found = log_anchor(path)
+    pos, anchor = found if found else (0, None)
+    return dict(log=str(path), pos=pos, anchor=anchor,
                 matches=args["match"], wake="always")
 
 
@@ -132,8 +134,8 @@ def run(kind, who, args, cfg, data):
         path = row["last"].get("log")
     if not path:
         raise No("no log yet")
-    with open(path, "rb") as f:
-        f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+    with open_log(path) as (f, info):
+        f.seek(max(0, info.st_size - 65536))
         return f.read().decode(errors="replace")
 
 

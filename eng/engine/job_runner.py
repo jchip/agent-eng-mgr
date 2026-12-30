@@ -8,6 +8,7 @@ import tempfile
 import uuid
 
 from domain.timed import Trigger
+from engine.logs import scan_tracked
 from store.timed import TimedRepo
 from store.machines import MachineRepo
 
@@ -39,7 +40,8 @@ class JobRunner:
         for key, due, raw in pending:
             spec = json.loads(raw)
             if "log" in spec:
-                self.scans[key] = due, scan(spec["log"], spec["pos"], spec["matches"])
+                pos, anchor = spec["pos"], spec.get("anchor")
+                self.scans[key] = due, pos, anchor, scan_tracked(spec["log"], pos, spec["matches"], anchor, scan)
         return bool(pending)
 
     def tick(self, db, cfg, now, live):
@@ -119,11 +121,11 @@ class JobRunner:
 
     def monitor(self, repo, item, now, token):
         scan = self.scans.get(item["id"])
-        if scan is None or scan[0] != item["due"]:
+        if scan is None or scan[:3] != (item["due"], item["spec"]["pos"], item["spec"].get("anchor")):
             # A scan made before taking the write lock may have already been superseded.
             return
         spec = item["spec"]
-        spec["pos"], match, line = scan[1]
+        spec["pos"], match, line, spec["anchor"] = scan[3]
         if match:
             repo.start(item, now, token, None)
             self.finish(repo, repo.get(item["id"]), now, 0, f"matched {match!r} in {spec['log']}: {line}")

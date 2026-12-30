@@ -61,3 +61,26 @@ class SplitMarker(Case):
         with self.path.open("ab") as f:
             f.write(b"\xa9 second\n")
         self.assertEqual(loop.scan_log(self.path, pos, matches)[1:], ("café", "café second"))
+
+    def test_replacement_with_fifo_during_open_does_not_block(self):
+        self.path.write_bytes(b"EDGE\n")
+        script = """
+import os
+import sys
+from unittest.mock import patch
+import loop
+
+path = sys.argv[1]
+original_open = open
+
+def replace_at_open(file, *args, **kwargs):
+    if file == path:
+        os.unlink(path)
+        os.mkfifo(path)
+    return original_open(file, *args, **kwargs)
+
+with patch('builtins.open', side_effect=replace_at_open):
+    assert loop.scan_log(path, 0, ['EDGE']) == (0, None, None)
+"""
+        subprocess.run([sys.executable, "-B", "-c", script, str(self.path)], cwd=Path(ROOT, "eng"),
+                       check=True, timeout=3)

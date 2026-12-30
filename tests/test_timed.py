@@ -1,7 +1,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 from unittest.mock import patch
@@ -168,6 +170,28 @@ class Timed(Case):
         self.live()
         with patch("eng.data", side_effect=AssertionError("writer")):
             self.tick()
+
+    def test_monitor_reads_log_without_holding_writer_lock(self):
+        path = Path(self.dir, "sample.log").resolve()
+        path.write_bytes(b"ready before request\n")
+        opened = []
+        original_open = os.open
+
+        def check_unlocked(file, *args, **kwargs):
+            if file in (path, str(path)):
+                with contextlib.closing(sqlite3.connect(Path(self.team, "eng.db"), timeout=0)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.rollback()
+                opened.append(file)
+            return original_open(file, *args, **kwargs)
+
+        self.live()
+        with patch("os.open", side_effect=check_unlocked):
+            self.cli("monitor", "add", "--every", "10s", "--log", str(path), "--match", "ready")
+            after_registration = len(opened)
+            self.tick(11)
+        self.assertGreater(after_registration, 0)
+        self.assertGreater(len(opened), after_registration)
 
     def test_expired_request_cannot_start(self):
         self.cli("schedule", "add", "--until", time.strftime("%H:%M", time.localtime(time.time() + 600)))

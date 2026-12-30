@@ -9,6 +9,7 @@ from domain.errors import ValidationError
 from domain.notice import notice
 from domain.values import FixedLine
 from engine.job_runner import JobRunner
+from engine.logs import log_anchor, scan_log, scan_tracked
 from store.machines import MachineRepo
 from views.timed import terminal_text
 from views.timers import timer_deadline
@@ -49,8 +50,6 @@ SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in
 BOTTLE = 900                    # a READY task of priority 1 or 2 that only busy members may take, for so long
 SAME_REPORT = 300               # the same report again within so long is told once
 ROUNDS_KEEP = 2000              # lines kept in rounds.log
-LOG_CHUNK = 1 << 20             # 1 MiB per read when scanning a log for eng until
-LOG_TAIL = 65536                # max partial-line carry across chunks or rounds
 ME = uuid.uuid4().hex           # this program, among several eng wait
 NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact"
 STOP, LATER_CMD, END_WAIT, RESTART = "stop", "later", "end-wait", "restart"
@@ -2113,56 +2112,6 @@ def remember_tmux(db, cfg):
         db.execute("DELETE FROM loop WHERE name = 'tmux'")
 
 
-def scan_log(path, pos, matches):
-    """Reads only new bytes from path starting at pos. Handles missing, truncated, and huge files."""
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        return pos, None, None
-    if size < pos:
-        pos = 0
-    if size == pos:
-        return pos, None, None
-    needles = [(m, m.encode("utf-8")) for m in matches]
-    try:
-        with open(path, "rb") as f:
-            f.seek(pos)
-            carry = b""
-            while pos < size:
-                chunk = f.read(min(LOG_CHUNK, size - pos))
-                if not chunk:
-                    break
-                pos += len(chunk)
-                buf = carry + chunk
-                if any(nb in buf for _, nb in needles):
-                    for raw in buf.splitlines():
-                        for text, nb in needles:
-                            if nb in raw:
-                                matched = raw.decode("utf-8", errors="replace").strip()
-                                if len(matched) > 300:
-                                    idx = matched.find(text)
-                                    lo = max(0, idx - 100) if idx >= 0 else 0
-                                    matched = matched[lo:lo + 300]
-                                # Consume every complete hit, but leave a split marker for the next scan.
-                                tail = buf[max(buf.rfind(b"\n") + 1, len(buf) - LOG_TAIL):]
-                                used = max((i + len(n) for _, n in needles if (i := tail.rfind(n)) >= 0), default=0)
-                                keep = 0
-                                for _, n in needles:
-                                    for k in range(min(len(n) - 1, len(tail) - used), keep, -1):
-                                        if tail.endswith(n[:k]):
-                                            keep = k
-                                            break
-                                return pos - keep, text, matched
-                nl = buf.rfind(b"\n")
-                carry = buf[nl + 1:] if nl >= 0 else buf[-LOG_TAIL:]
-                if len(carry) > LOG_TAIL:
-                    carry = carry[-LOG_TAIL:]
-            pos -= len(carry)
-    except OSError:
-        return pos, None, None
-    return pos, None, None
-
-
 def apply_untils(db, scanned, now):
     """Updates active waits from scanned log results, marks matches or timeouts, and drops waits of ended tasks."""
     untils = dict(value(db, "untils") or {})
@@ -2179,10 +2128,12 @@ def apply_untils(db, scanned, now):
         if u.get("ended"):
             continue
         hit = scanned.get(key)
-        if hit and hit[0] == u["id"]:
-            new_pos, matched_text, matched_line = hit[1:]
+        if hit and hit[:3] == (u["id"], u["pos"], u.get("anchor")):
+            new_pos, matched_text, matched_line, anchor = hit[3:]
             if new_pos != u["pos"]:
                 u["pos"], changed = new_pos, True
+            if anchor != u.get("anchor"):
+                u["anchor"], changed = anchor, True
             if matched_text is not None:
                 u["ended"], u["ended_at"], u["matched"], u["line"] = "matched", now, matched_text, matched_line
                 changed = True
@@ -2277,7 +2228,7 @@ def one_round():
             s["agent"] = "codex"
     now = time.time()
     readings = {who: read_timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
-    scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
+    scanned = {k: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor"))) for k, u in active_untils.items()}
     checks = cfg.get("checks", [])
     check_results = []
     if checks:
