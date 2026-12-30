@@ -1,6 +1,7 @@
 """The loop of eng: looks at every member every 15 seconds, reminds it, has it cleared, tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
 import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
+from contextlib import closing
 from datetime import datetime
 
 from agents import codex
@@ -10,6 +11,7 @@ from domain.member import Member
 from domain.notice import notice
 from domain.values import FixedLine
 from engine import supervisor
+from engine.event_queue import EventQueue, PROBE_EVERY, TimedEvents
 from plugins import machine as machine_plugins
 from engine.job_runner import JobRunner
 from engine.logs import log_anchor, scan_log, scan_tracked
@@ -3179,29 +3181,65 @@ def run(rounds=None, every=EVERY, *, lock=None, progress=None):
     eng.team()
     with (lock if lock is not None else supervisor.team_lock(eng.folder())) as active:
         runner = JobRunner(eng.folder(), timed_notice, machine_blocked)
-        n = 0
+        if rounds is None:
+            return run_events(active, runner, every, progress)
         next_round = 0
-        while rounds is None or n < rounds:
-            delay = max(0, next_round - time.monotonic())
-            time.sleep(min(2, delay) if rounds is None else delay)
-            round_due = rounds is not None or time.monotonic() >= next_round
-            if round_due:
-                n += 1
-                next_round = time.monotonic() + every
-            if os.path.isdir(eng.folder()) and not supervisor.same_lock(eng.folder(), active.fileno()):
-                raise eng.No("loop.lock is another file now, so a second loop could run. This one ends")
+        for _ in range(rounds):
+            time.sleep(max(0, next_round - time.monotonic()))
+            next_round = time.monotonic() + every
+            check_loop_lock(active)
             try:
-                if round_due:
-                    one_round()
+                one_round()
                 run_timed(time.time(), runner)
             except Exception as e:
-                text = f"{type(e).__name__}: {e}"
-                for say in (lambda: log(time.time(), f"FAILED {text}"),
-                            lambda: print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)):
-                    try:
-                        say()
-                    except (OSError, eng.No):       # the folder is away, the disk is full, nobody reads
-                        pass
+                round_failed(e)
+            if progress:
+                progress()
+
+
+def check_loop_lock(lock):
+    folder = eng.folder()
+    if os.path.isdir(folder) and not supervisor.same_lock(folder, lock.fileno()):
+        raise eng.No("loop.lock is another file now, so a second loop could run. This one ends")
+
+
+def round_failed(error):
+    text = f"{type(error).__name__}: {error}"
+    for say in (lambda: log(time.time(), f"FAILED {text}"),
+                lambda: print(time.strftime("%H:%M:%S"), "the round failed:", text, flush=True)):
+        try:
+            say()
+        except (OSError, eng.No):
+            pass
+
+
+def run_events(lock, runner, every, progress):
+    queue = EventQueue()
+    start = time.monotonic()
+    queue.set("round", start)
+    queue.set("probe", start)
+    with closing(TimedEvents(runner.folder, eng.team, CHECK_TTL)) as timed:
+        while True:
+            event = queue.wait()
+            check_loop_lock(lock)
+            mono = time.monotonic()
+            try:
+                if event == "round":
+                    queue.set("round", mono + every)
+                    one_round()
+                    queue.sooner("probe", time.monotonic())
+                elif event == "probe":
+                    queue.set("probe", mono + PROBE_EVERY)
+                    timed.probe(queue, runner, mono, time.time())
+                else:
+                    timed.last_attempt = time.time()
+                    run_timed(timed.last_attempt, runner)
+                    timed.retry_after = 0
+                    queue.sooner("probe", time.monotonic())
+            except Exception as e:
+                if event == "timed":
+                    timed.retry_after = time.monotonic() + PROBE_EVERY
+                round_failed(e)
             if progress:
                 progress()
 

@@ -34,7 +34,7 @@ class JobRunner:
         self.children = []
 
     def pending(self, now, scan):
-        self.children = [p for p in self.children if p.poll() is None]
+        self.reap_children()
         pending = TimedRepo.pending(self.folder, now)
         self.scans = {}
         for key, due, raw in pending:
@@ -43,6 +43,25 @@ class JobRunner:
                 pos, anchor = spec["pos"], spec.get("anchor")
                 self.scans[key] = due, pos, anchor, scan_tracked(spec["log"], pos, spec["matches"], anchor, scan)
         return bool(pending)
+
+    def reap_children(self):
+        self.children = [p for p in self.children if p.poll() is None]
+
+    def jobs_ready(self, jobs):
+        """Probe job files without opening a database transaction."""
+        self.reap_children()
+        for status, log in jobs:
+            if not log:
+                return True
+            path = Path(log)
+            try:
+                if status == "cancelling" and not path.with_suffix(".cancel").exists():
+                    return True
+                if completed(path) is not None:
+                    return True
+            except (OSError, ValueError):
+                return True  # reconciliation records an uncertain outcome
+        return False
 
     def tick(self, db, cfg, now, live):
         repo = TimedRepo(db)
@@ -106,7 +125,8 @@ class JobRunner:
         owner = item["owner"]
         available = owner in cfg["meta"]["lead"] or (owner in cfg["members"] and not cfg["members"][owner].get("out"))
         if not available or not gate or (machine and self.blocked(repo.db, cfg, machine)):
-            repo.change(item["id"], "waiting")
+            if item["status"] != "waiting":
+                repo.change(item["id"], "waiting")
             return
         if machine:
             MachineRepo(repo.db).claim(machine, cfg["meta"]["project"], "job", item["id"], now + spec["timeout"])

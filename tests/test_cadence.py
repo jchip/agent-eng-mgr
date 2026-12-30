@@ -33,19 +33,19 @@ class Cadence(Loop):
         with eng.data() as db:
             self.assertTrue(any(b["key"].startswith("mostly_waits ada ") for b in loop.value(db, "batch") or []))
 
-    def test_timed_polling_continues_between_rounds(self):
-        clock, rounds, polls = [0], [], []
+    def test_idle_engine_does_not_scan_for_timed_work_between_rounds(self):
+        clock, rounds = [0], []
         def sleep(delay):
             clock[0] += delay
-        def poll(*args):
-            polls.append(clock[0])
+        def tick():
+            rounds.append(clock[0])
             if clock[0] == 30:
                 raise KeyboardInterrupt
         with patch("loop.time.monotonic", side_effect=lambda: clock[0]), \
              patch("loop.time.sleep", side_effect=sleep), \
-             patch("loop.one_round", side_effect=lambda: rounds.append(clock[0])), \
-             patch("loop.run_timed", side_effect=poll):
+             patch("loop.one_round", side_effect=tick), \
+             patch("loop.run_timed") as timed:
             with self.assertRaises(KeyboardInterrupt):
                 loop.run()
         self.assertEqual(rounds, [0, 15, 30])
-        self.assertEqual(polls[:9], [0, 2, 4, 6, 8, 10, 12, 14, 15])
+        timed.assert_not_called()
