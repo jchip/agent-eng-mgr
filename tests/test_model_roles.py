@@ -11,6 +11,7 @@ from test_eng import Case, eng
 import test_window
 from agents.codex import observe as codex_observe
 from domain.model_roles import assign_roles, configured_model, model_rank
+from domain.team_size import resized
 import loop
 import shuffle
 
@@ -117,7 +118,104 @@ class Policy(unittest.TestCase):
         self.assertEqual(model_rank("codex-auto-review", table), "unknown")
 
 
+    def test_a_chosen_name_comes_before_automatic_numbers_and_follows_no_rank(self):
+        original = {"members": {
+            "first": dict(model="gpt-6.1-sol"), "second": dict(model="gpt-6.1-sol", name="staff-2"),
+            "chosen": dict(model="claude-opus-5-6", name="staff-3", name_override="staff-1"),
+            "other": dict(model="gpt-6.1-terra", name="senior-4", name_override="staff-2"),
+        }}
+        before = deepcopy(original)
+        cfg = assign_roles(original)
+        self.assertEqual(original, before)
+        self.assertEqual([(m["name"], m["seniority"]) for m in cfg["members"].values()],
+                         [("staff-3", "staff"), ("staff-4", "staff"), ("staff-1", "staff"), ("staff-2", "senior")])
+        self.assertEqual(assign_roles(cfg), cfg)
+        cfg["members"]["chosen"]["model"] = "claude-haiku-5-5"
+        cfg = assign_roles(cfg)
+        self.assertEqual((cfg["members"]["chosen"]["name"], cfg["members"]["chosen"]["seniority"]), ("staff-1", "junior"))
+        for who in ("chosen", "other"):
+            del cfg["members"][who]["name_override"]
+        self.assertEqual([m["name"] for m in assign_roles(cfg)["members"].values()], ["staff-3", "staff-4", "junior-1", "senior-1"])
+
+    def test_resize_keeps_a_chosen_name_but_does_not_copy_it(self):
+        cfg = assign_roles({"meta": {"lead": ["lead"]}, "members": {
+            "one": dict(model="claude-opus-5-6", name_override="reviewer", group="red", levels=["low"])}})
+        members = assign_roles(resized(cfg, 2, "claude-sonnet-5-6"))["members"]
+        self.assertEqual([(m["name"], m["seniority"], m.get("name_override")) for m in members.values()],
+                         [("reviewer", "senior", "reviewer"), ("senior-1", "senior", None)])
+
+
 class Settings(Case):
+    def test_invalid_and_conflicting_chosen_names_are_refused(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="gpt-6.1-sol", name_override="reviewer")
+        self.assertEqual(eng.faults(cfg), [])
+        cfg["members"]["ada"]["name_override"] = "ada"
+        self.assertEqual(eng.faults(cfg), [])
+        for text, why in (("", "not empty"), (None, "must be a text"), (7, "must be a text"), ("two words", "letters, digits"),
+                          ("-x", "letters, digits"), ("x" * 41, "letters, digits"), ("x\n", "letters, digits"),
+                          ("ben", "id of another member"), ("lead", "or a lead"), ("cleo-name", "cleo has it too"),
+                          ("dan-name", "dan.name_override: ada has it too"), (cfg["members"]["ben"]["group"], "group: ")):
+            bad = deepcopy(cfg)
+            bad["members"]["ada"]["name_override"] = text
+            bad["members"]["cleo"]["name"] = "cleo-name"
+            bad["members"]["dan"] = dict(cfg["members"]["ada"], name_override="dan-name", name="dan-old")
+            bad["members"]["dan"].pop("pane", None)
+            with self.subTest(text=text):
+                wrong = eng.faults(bad)
+                self.assertTrue(any(why in fault for fault in wrong), wrong)
+                file = Path(self.team, "team.json").read_bytes()
+                self.no("nothing was changed", shuffle.plan, "lead", json.dumps(bad))
+                self.no("nothing was changed", shuffle.apply, "lead", json.dumps(bad))
+                self.assertEqual(Path(self.team, "team.json").read_bytes(), file)
+        del cfg["members"]["ada"]["model"]
+        self.assertTrue(any("name_override: needs model" in fault for fault in eng.faults(cfg)), eng.faults(cfg))
+
+    def test_plan_apply_clear_and_back_keep_the_id_and_history(self):
+        cfg = eng.team()
+        for who in ("ada", "ben"):
+            cfg["members"][who]["model"] = "gpt-6.1-sol"
+        shuffle.apply("lead", json.dumps(cfg))
+        job = self.add(only=["ada"])
+        self.gets("ada", job)
+        file = Path(self.team, "team.json")
+
+        def names():
+            return [eng.team()["members"][who]["name"] for who in ("ada", "ben")]
+
+        self.assertEqual(names(), ["staff-1", "staff-2"])
+        cfg, before = eng.team(), file.read_bytes()
+        cfg["members"]["ada"]["name_override"] = "reviewer"
+        self.no("only with aem team apply", eng.config, "lead", json.dumps(cfg))
+        self.assertIn("renamed: staff-1 -> reviewer (ada)", shuffle.plan("lead", json.dumps(cfg)))
+        self.assertEqual(file.read_bytes(), before)
+        shuffle.apply("lead", json.dumps(cfg))
+        self.assertEqual(names(), ["reviewer", "staff-2"])
+        self.assertEqual([eng.whose(n) for n in ("reviewer", "staff-1", "ada")], ["ada"] * 3)
+        self.assertIn("Your name is reviewer now (before: staff-1)", eng.next_task("ada"))
+
+        # An ordinary settings change keeps the name, also when the file has no generated name.
+        cfg = eng.team()
+        cfg["members"]["ada"]["context"] = 90_000
+        cfg["members"]["ada"].pop("name")
+        eng.config("lead", json.dumps(cfg))
+        cfg["members"]["ada"]["model"] = "gpt-6.1-terra"
+        eng.config("lead", json.dumps(cfg))
+        self.assertEqual((names(), eng.team()["members"]["ada"]["seniority"]), (["reviewer", "staff-2"], "senior"))
+
+        del cfg["members"]["ada"]["name_override"]
+        self.no("only with aem team apply", eng.config, "lead", json.dumps(cfg))
+        self.assertIn("renamed: reviewer -> senior-1 (ada)", shuffle.apply("lead", json.dumps(cfg)))
+        self.assertEqual((names(), eng.whose("reviewer")), (["senior-1", "staff-2"], "ada"))
+        shuffle.back("lead")
+        self.assertEqual(names(), ["reviewer", "staff-2"])
+
+        cfg = eng.team()
+        cfg["members"]["ada"]["name_override"] = "staff-2"
+        plan = shuffle.plan("lead", json.dumps(cfg))
+        self.assertIn("renamed: staff-2 -> staff-1 (ben)", plan)
+        self.assertEqual((self.task(job)["state"], self.task(job)["member"]), ("RUNNING", "ada"))
+
     def test_schema_and_launch_defaults(self):
         cfg = eng.team()
         cfg["meta"].update(loop_pane="%80", lead_models={"lead": "claude-fable-5-2"},
@@ -334,6 +432,32 @@ class Observations(test_window.Windows):
         self.assertNotIn("YOUR TASK", self.done("ada", first))
         self.refused("ada", after, "seniority staff")
         self.gets("ben", after)
+
+    def test_a_chosen_name_survives_an_observed_demotion(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="claude-opus-5-6", name_override="reviewer")
+        cfg["members"]["ben"].update(model="claude-sonnet-5-6", name="senior-1", state=["status"])
+        shuffle.apply("lead", json.dumps(cfg))
+        self.live()
+        self.round()
+        self.assertEqual(self.got(), ["/rename reviewer"])
+        path, s = self.sess()
+        self.until(lambda: json.loads(Path(path).read_text())["name"] == "reviewer")
+        first = self.add(only=["ada"], seniority="staff")
+        self.gets("ada", first)
+        after = self.add(only=["ada"], seniority="staff")
+        with (Path(self.dir) / ".claude/projects/x" / (s["sessionId"] + ".jsonl")).open("a") as out:
+            out.write(json.dumps(dict(type="assistant", timestamp=datetime.now(timezone.utc).isoformat(),
+                                      message=dict(model="claude-sonnet-5-6", usage={}, content=[]))) + "\n")
+        self.round()
+        self.round()
+        m = eng.team()["members"]["ada"]
+        self.assertEqual((m["name"], m["name_override"], m["seniority"], m["model"], m["model_observation"]["model"]),
+                         ("reviewer", "reviewer", "senior", "claude-opus-5-6", "claude-sonnet-5-6"))
+        self.assertEqual(Path(self.dir, "ada.got").read_text().splitlines(), ["/rename reviewer"])
+        self.assertEqual((self.task(first)["state"], self.task(first)["member"]), ("RUNNING", "ada"))
+        self.done("ada", first)
+        self.refused("ada", after, "seniority staff")
 
     def test_observation_cannot_overwrite_an_edit_made_while_reading(self):
         cfg = eng.team()

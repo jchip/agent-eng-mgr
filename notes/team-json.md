@@ -24,6 +24,7 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `kinds.look` | yes | AEM makes second looks of this kind. Their level is the level of the work, or its `--look-level` |
 | `members.<id>` | yes | A fixed id, like `m1`. It never changes and nobody else gets it. Everything in the database hangs on it |
 | `members.<id>.name` | unless model is set | Today's name. Change a hand-set name with `aem team apply` |
+| `members.<id>.name_override` | no | A chosen name for a member with a model, instead of a generated one like `staff-2`. See [Model-based member roles](model-roles.md). Change it with `aem team apply` |
 | `members.<id>.model` | no | A launch model ID. Enables [model-based names and ranks](model-roles.md) |
 | `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
 | `members.<id>.levels` | yes | The levels this member can do |

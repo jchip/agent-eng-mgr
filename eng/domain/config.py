@@ -156,6 +156,24 @@ class ConfigValidator:
                 self.errors.append(f"meta.loop_pane: {panes[pane]} has it too")
             panes[pane] = "the loop"
         self._member_options(c, panes, called, levels, meta)
+        self._name_overrides(c.get("members", {}), meta)
+
+    def _name_overrides(self, members, meta):
+        """A chosen name may take a generated one: that member then gets another number."""
+        members = {who: m for who, m in members.items() if isinstance(m, dict)}
+        owners = {m["name"]: who for who, m in members.items() if "model" not in m and isinstance(m.get("name"), str)}
+        for who, m in members.items():
+            name, place = m.get("name_override"), f"members.{who}.name_override"
+            if not isinstance(name, str) or not name.strip():
+                continue                                    # _member_options reports it
+            if "model" not in m:
+                self.errors.append(f"{place}: needs model. Without a model, set name")
+            if not PLAIN.fullmatch(name):
+                self.errors.append(f"{place}: can have only letters, digits and ._-, at most 40")
+            if name != who and name in [*members, *meta.get("lead", [])]:
+                self.errors.append(f"{place}: {name} is the id of another member, or a lead")
+            if owners.setdefault(name, who) != who:
+                self.errors.append(f"{place}: {owners[name]} has it too")
 
     def _model_roles(self, vendors):
         for vendor, ranks in vendors.items():
@@ -200,9 +218,9 @@ class ConfigValidator:
     def _member_options(self, c, panes, called, levels, meta):
         may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
                "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str,
-               "manage_context": bool, "name": str, "model": str, "model_seniority": str, "model_observation": dict}
+               "manage_context": bool, "name": str, "name_override": str, "model": str, "model_seniority": str, "model_observation": dict}
         members = c.get("members", {})
-        names = set(members) | {m["name"] for m in members.values() if isinstance(m, dict) and isinstance(m.get("name"), str)}
+        names = set(members) | {m[k] for m in members.values() if isinstance(m, dict) for k in ("name", "name_override") if isinstance(m.get(k), str)}
         for name, raw in members.items():
             must = {"group": str, "levels": list}
             if isinstance(raw, dict) and "model" not in raw:

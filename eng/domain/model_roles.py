@@ -62,13 +62,13 @@ def effective_model(member):
 
 
 def assign_roles(cfg, *, previous=None):
-    """Copy the team, reserve surviving names, and fill the lowest free numbers."""
+    """Copy the team, reserve chosen and surviving names, and fill the lowest free numbers."""
     cfg = deepcopy(cfg)
     members = cfg["members"]
     previous = previous or {}
     used = set(members) | set(cfg.get("meta", {}).get("lead", []))
     used.update(m.get("group") for m in members.values())
-    used.update(m.get("name") for m in members.values() if "model" not in m)
+    used.update(m.get("name_override" if "model" in m else "name") for m in members.values())
     pending = {}
     for who, m in members.items():
         if "model" not in m:
@@ -86,6 +86,9 @@ def assign_roles(cfg, *, previous=None):
             m["seniority"] = m["model_seniority"] = rank
         else:
             m.pop("model_seniority", None)
+        if "name_override" in m:
+            m["name"] = m["name_override"]
+            continue
         rank = m["seniority"]
         name = m.get("name", previous.get(who, {}).get("name", ""))
         if re.fullmatch(rf"{rank}-[1-9][0-9]*", name) and (name not in used or name == who):
