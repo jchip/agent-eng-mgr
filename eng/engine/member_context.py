@@ -81,7 +81,7 @@ def _end_wait_at(db, who, after):
 
 
 def _asked_after_save(saved, s, now, db=None, who=None):
-    if "session" in s or "asked" in s:
+    if "asked" in s or ("session" in s and not s.get("agent")):      # a pane reader cannot date a prompt
         if saved["at"] <= s.get("asked", now):
             return True
     if db is not None and who is not None and (value(db, "busy_after_idle") or {}).get(who, 0) > saved["at"]:

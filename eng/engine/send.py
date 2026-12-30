@@ -335,7 +335,8 @@ def _finish_rotation(db, job, n, flow, ok, typed_acts):
     if not ok:
         idle_rotation.blocked(db, who, attempt, "the reset command did not verify a context reset", time.time())
         return
-    result = idle_rotation.verified(db, who, attempt, job["managed"][2], time.time(), n, flow.clear, flow.team)
+    state = {**job["managed"][2], "session": None}      # seen before the reset, so its session is over
+    result = idle_rotation.verified(db, who, attempt, state, time.time(), n, flow.clear, flow.team)
     if result["phase"] == "cleared":
         if typed_acts is not None:
             typed_acts.append(n)

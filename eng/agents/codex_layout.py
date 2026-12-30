@@ -1,0 +1,166 @@
+"""Trust a Codex footer only in the layout that its own process declares."""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import NamedTuple
+
+from agents import codex, codex_input
+from agents.codex_input import Footer, THREAD_ID
+
+
+_FIELDS = {
+    "model": re.compile(r"[^·]+"),
+    "dir": re.compile(r"~|~?/[^·]*"),
+    "branch": re.compile(rf"(?!{THREAD_ID}$)[\w./@-]+"),        # a UUID may only be the thread
+    "context": re.compile(r"Context ([0-9]|[1-9][0-9]|100)% left"),
+    "thread": re.compile(THREAD_ID),
+    "state": re.compile(r"[A-Z][A-Za-z ]*"),
+}
+# Codex omits these while it has no value for them.
+_OPTIONAL = {"branch", "context", "thread"}
+_ITEMS = {"model": "model", "model-name": "model", "model-with-reasoning": "model", "current-dir": "dir",
+          "git-branch": "branch", "context-remaining": "context", "thread-id": "thread", "session-id": "thread",
+          "run-state": "state", "status": "state"}
+_ARRAY = r"\[([^\[\]]*)\][ \t]*(?:#.*)?$"
+_NAME = r"(?:\"[\w-]+\"|'[\w-]+')"
+_NAMES = re.compile(rf"\s*{_NAME}(?:\s*,\s*{_NAME})*\s*,?\s*")
+_SCOPE = ("HOME", "CODEX_HOME", "CODEX_SQLITE_HOME")
+_CONFIG_LIMIT = 1 << 20
+
+
+class Layout(NamedTuple):
+    fields: tuple
+
+    def read(self, tail):
+        """Read the status row below the composer. Every shown field must stand in its declared place."""
+        rows = [row.strip() for row in tail if row.strip()]
+        hint = [part.lower() for row in rows[1:] for part in row.split(" · ")]
+        if not rows or hint not in ([], [codex._SHORTCUTS], [codex_input._AGENTS_HINT, codex._SHORTCUTS]):
+            return None
+        left, *right = re.split(r" {2,}", rows[0], maxsplit=1)
+        if right and right[0] != "Local" and not codex_input._LOCAL_MODE.fullmatch(right[0]):
+            return None
+        shown = left.split(" · ")
+        if shown[-1] == codex_input._AGENTS_HINT:
+            shown.pop()
+        found = {}
+        for field in self.fields:
+            if shown and _FIELDS[field].fullmatch(shown[0]):
+                found[field] = shown.pop(0)
+            elif field not in _OPTIONAL:
+                return None
+        name = codex._MODEL.fullmatch(codex._EFFORT.sub("", found["model"].lower()))
+        if shown or not name:
+            return None
+        context = _FIELDS["context"].fullmatch(found.get("context", ""))
+        location = tuple(found[key] for key in ("dir", "branch") if key in found)
+        return Footer(name[1], int(context[1]) if context else None, location, bool(hint), found.get("thread"),
+                      found.get("state", "Ready") == "Ready")
+
+
+def _layout(array):
+    if not _NAMES.fullmatch(array):
+        return None
+    fields = tuple(_ITEMS.get(name) for name in re.findall(r"[\w-]+", array))
+    known = None not in fields and len(set(fields)) == len(fields) and {"model", "thread"} <= set(fields)
+    return Layout(fields) if known else None
+
+
+def _configured(text):
+    """Read tui.status_line from plain TOML. Python 3.9 has no TOML reader, so anything unusual counts as absent."""
+    if '"""' in text or "'''" in text or "status_line_provider" in text:
+        return None
+    parts = re.split(r"(?m)^[ \t]*(\[\[?[^\[\]\n]+\]\]?)[ \t]*(?:#.*)?$", text)
+    if re.search(r"(?m)^[ \t]*profile[ \t]*=", parts[0]):
+        return None                 # a profile can select another status line
+    tables = [(r"tui[ \t]*\.[ \t]*", parts[0])]
+    tables += [("", body) for name, body in zip(parts[1::2], parts[2::2]) if name[1:-1].strip() == "tui"]
+    found = [array for prefix, body in tables
+             for array in re.findall(rf"(?m)^[ \t]*{prefix}status_line[ \t]*=[ \t]*{_ARRAY}", body)]
+    return _layout(re.sub(r"#.*", "", found[0])) if len(found) == 1 else None
+
+
+def _invocation(pid):
+    if sys.platform == "darwin":
+        return codex_input._mac_args(pid)
+    if sys.platform.startswith("linux"):
+        return (Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:-1],
+                Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"))
+    raise OSError("process arguments unavailable")
+
+
+def declared(pid, env):
+    """The layout of a plain local Codex in this user's home, or None. Other arguments can change the layout."""
+    argv, entries = _invocation(pid)
+    scope = {key: [] for key in _SCOPE}
+    for entry in entries:
+        name, sep, value = os.fsdecode(entry).partition("=")
+        if sep and name in scope:
+            scope[name].append(value)
+    for key, values in scope.items():
+        expected = env.get(key)
+        if values != ([] if expected is None else [expected]) or (expected and not os.path.isabs(expected)):
+            return None
+    if len(argv) == 3 and argv[1] in (b"-c", b"--config"):
+        option = re.fullmatch(rf"\s*tui\.status_line\s*=\s*{_ARRAY}", os.fsdecode(argv[2]).rstrip())
+        return _layout(option[1]) if option else None
+    home = env.get("CODEX_HOME") or (env.get("HOME") and os.path.join(env["HOME"], ".codex"))
+    if len(argv) != 1 or not home:
+        return None
+    file = Path(home, "config.toml")
+    if not file.is_file() or file.stat().st_size > _CONFIG_LIMIT:
+        return None
+    return _configured(file.read_text(encoding="utf-8"))
+
+
+def verified_frame(frame, declaration):
+    """Attach the declared layout when the row below the composer fits it. Most footers need no declaration."""
+    tail = frame.rows[frame.y + 1:]
+    if not any(re.search(THREAD_ID, row) or "Ready" in row for row in tail):
+        return frame
+    try:
+        layout = declaration()
+    except (OSError, ValueError):
+        return frame
+    return frame._replace(layout=layout) if layout and layout.read(tail) else frame
+
+
+def dim_placeholder(row, styled):
+    """Prove the renderer's dim placeholder, distinct from identical user text."""
+    parts = codex_input._SGR.split(styled)
+    if row != codex_input._PLACEHOLDER or "".join(parts[::2]) != row or len(parts[0]) > 2:
+        return False
+    column, dim, reverse = len(parts[0]), False, False
+    for state, text in zip(parts[1::2], parts[2::2]):
+        for attr in codex_input._SGR_PARAMETER.findall(state or "0"):
+            if attr in ("0", "2", "22"):
+                dim = attr == "2"
+            if attr in ("0", "7", "27"):
+                reverse = attr == "7"
+        end = column + len(text)
+        if text and (reverse or (column < 1 and dim) or (end > 2 and not dim)):
+            return False
+        column = end
+    return True
+
+
+def observed_frame(tmux, cfg, pane, text, y, x):
+    """The verified frame of the foreground Codex in this pane, or None. The capture must not have changed since."""
+    rows = tuple(row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n"))
+    if not any(re.search(THREAD_ID, row) or "Ready" in row for row in rows[y + 1:]):
+        return None
+    try:
+        root, tty = tmux(cfg, "display-message", "-p", "-t", pane, "#{pane_pid} #{pane_tty}").split()
+        table = codex_input.process_table(
+            lambda *words: subprocess.run(words, capture_output=True, text=True, check=True, timeout=10).stdout)
+        found = codex_input.foreground(int(root), tty.replace("/dev/", "", 1), table)
+        frame = found and verified_frame(codex_input.Frame(rows, y, x, 0, 0), lambda: declared(found[0], os.environ))
+        styled = frame and frame.layout and tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
+        return None
+    return frame._replace(native_placeholder=dim_placeholder(rows[y], styled.split("\n")[y].rstrip(" \r")))

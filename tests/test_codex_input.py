@@ -186,7 +186,7 @@ class FrameChecks(unittest.TestCase):
                     INSTALLED_HEADER + "\n• Earlier thread ID: example"):
             with self.subTest(bad=bad):
                 self.assertFalse(self.frame(above=bad, below=below).fresh())
-        self.assertFalse(self.frame(above=INSTALLED_HEADER, below=below.replace("100%", "37%")).fresh())
+        self.assertTrue(self.frame(above=INSTALLED_HEADER, below=below.replace("100%", "37%")).fresh())
 
     def test_selected_slash_token_and_exact_echo(self):
         for line in ("/clear", "/compact"):
@@ -212,11 +212,12 @@ class FrameChecks(unittest.TestCase):
             with self.subTest(styled=styled):
                 self.assertEqual(frame.selection_prefix(styled), "")
 
-    def test_blank_chat_rejects_old_transcript_and_low_context(self):
+    def test_blank_chat_is_judged_by_its_view_at_any_context(self):
         full = FOOTER.replace("37%", "100%") + "\n" + SHORTCUTS
+        self.assertFalse(self.frame(below=full).fresh())
         boxed = "╭──╮\n│ " + BANNER + " │\n│ model: sample │\n│ directory: ~ │\n╰──╯"
         self.assertTrue(self.frame(above=boxed, below=full).fresh())
-        self.assertFalse(self.frame(above=BANNER).fresh())
+        self.assertTrue(self.frame(above=BANNER).fresh())
         self.assertFalse(self.frame(above=BANNER + "\n" + OLD, below=full).fresh())
         self.assertFalse(self.frame(above=BANNER + "\n• Thread ID: sample", below=full).fresh())
         self.assertFalse(self.frame(above=BANNER, below=full, prompt="›").fresh())
@@ -521,14 +522,14 @@ probe.foreground = foreground
         self.assertIn(PLACEHOLDER, self.tmux("capture-pane", "-p", "-t", pane))
         self.assertEqual(self.received(), [])
 
-    def test_clear_needs_menu_selection_and_new_full_chat(self):
+    def test_clear_needs_menu_selection_and_a_new_blank_chat(self):
         for mode in ("no-menu", "unselected", "wrong-menu", "cursor-changed", "bad-echo",
                      "stale-clear", "low-clear", "stale-transcript", "normal"):
             with self.subTest(mode=mode):
                 pane = self.pane(mode=mode)
                 self.addCleanup(self.tmux, "kill-pane", "-t", pane, check=False)
                 result = self.send("/clear")
-                if mode == "normal":
+                if mode in ("low-clear", "normal"):
                     self.assertEqual(result.returncode, 0, result)
                     self.assertNotIn(OLD, self.tmux("capture-pane", "-p", "-t", pane))
                 else:
@@ -803,7 +804,7 @@ a.Delivery.send = expire
         self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}"), "1")
 
     def test_already_blank_clear_has_no_observable_new_chat(self):
-        pane = self.pane(above=BANNER, footer=FOOTER.replace("37%", "100%"))
+        pane = self.pane(above=BANNER)
         result = self.send("/clear")
         self.assertEqual(result.returncode, 4, result)
         self.assertIn("already blank", result.stdout)

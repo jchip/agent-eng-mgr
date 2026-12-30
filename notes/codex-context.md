@@ -8,13 +8,31 @@ python3 eng/agents/codex_input.py --dir TEAM_DIR --from MEMBER [--pid PID]
 
 The adapter reads one exact fixed line from stdin. Members can receive the existing `eng next`, `eng save`, and `eng stop` lines, plus `/clear`. For a lead, pass `--lead` and use the configured lead ID in `--from`. Lead mode accepts the fixed `eng notices` line and `/compact`. The optional `--pid` pins the foreground Codex process.
 
-Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when the adapter sees a new blank chat at 100% context. It refuses a clear on an already blank chat because there is no visible change to verify.
+Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when a chat with visible history gives way to the blank startup view, seen twice in the same foreground process. The context percentage proves nothing and is ignored. If the footer names the thread, the new chat must also show a different thread ID. The adapter refuses a clear on an already blank chat because there is no visible change to verify. It also refuses one while the footer shows a UUID whose meaning it cannot verify.
 
-To use native delivery, start a local Codex pane with the built-in thread ID footer declared for that process. Keep this layout in the pane while using native delivery. The declaration lets the adapter distinguish the unlabeled UUID from a title or branch.
+## Thread identity
+
+Codex shows the thread ID as a bare UUID. A branch, project or thread name can look the same. The adapter therefore trusts a UUID only in the place where the process's own `tui.status_line` puts `thread-id`. Either set it in `config.toml` and start plain `codex`:
+
+```toml
+[tui]
+status_line = ["model-with-reasoning", "current-dir", "git-branch", "context-remaining", "thread-id"]
+```
+
+or declare it for one process:
 
 ```sh
 codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]'
 ```
+
+- Known items are `model`, `model-with-reasoning`, `current-dir`, `git-branch`, `context-remaining`, `thread-id` and `status` or `run-state`, in any order. The model and thread ID are required. Another item, a name used twice or a footer that does not fit gives no identity.
+- `config.toml` comes from `CODEX_HOME`, or from `.codex` in the home folder. The Codex process and eng must have the same `HOME`, `CODEX_HOME` and `CODEX_SQLITE_HOME`.
+- Any other argument, such as `resume`, `--profile` or a second `-c`, gives no identity. So do a `profile` or `status_line_provider` setting and multi-line strings in the file.
+- Restart Codex after changing the setting. The adapter reads the file as it is now, not as it was at the start. It does not read project settings either. In both cases the visible footer must still fit the declared layout.
+
+With a verified layout the observer reports the thread as `session`. An empty composer is idle when the placeholder is dimmed and the run state, if shown, is `Ready`. Without a thread ID in the footer nothing changes: no `session`, guarded tmux delivery, and a clear verified by the blank view alone.
+
+## Native delivery
 
 For an eligible fixed message, the adapter checks that the foreground executable supports `queue --thread … --message …` and rechecks the placement, empty composer, and UUID before submission. A missing thread ID or unavailable queue support uses guarded tmux delivery. `/clear` and `/compact` use the guarded composer route. A successful native response confirms enqueueing. [Codex CLI queue reference](https://learn.chatgpt.com/docs/cli/reference#codex-queue)
 

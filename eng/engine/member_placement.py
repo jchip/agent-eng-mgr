@@ -82,10 +82,14 @@ def place_members(cfg, db, seen, pin, needs_pane, commands):
     return cfg
 
 
-def session_of(placed, seats, claude, /, cfg, who):
-    """The Claude Code session of this member, or {}."""
-    if external(cfg["members"][who]):
+def session_of(placed, seats, claude, look, /, cfg, who):
+    """The current session of this member, or {} when its assistant does not name one."""
+    outside = external(cfg["members"][who])
+    if outside and not member(cfg["members"][who]).external:
         return {}
     cfg = placed(cfg)
     m = cfg["members"][who]
+    if outside:
+        sid = (look(m, None) or {}).get("session") if m.get("pane") else None
+        return {"session": sid} if sid else {}
     return claude(m["pane"], seats(cfg)) if m.get("pane") else {}

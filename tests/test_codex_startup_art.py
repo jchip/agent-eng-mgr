@@ -96,13 +96,14 @@ class StartupArt(unittest.TestCase):
                 self.assertFalse(fresh(rows))
                 self.assertFalse(codex_empty("\n".join(rows), WIDTH))
 
-    def test_existing_context_location_and_input_guards_remain(self):
-        for change in ("context", "location", "draft", "shortcuts", "agents_hint"):
+    def test_location_and_input_guards_remain_at_any_context(self):
+        low = screen()
+        low[41] = low[41].replace("100%", "37%")
+        self.assertTrue(fresh(low))
+        for change in ("location", "draft", "shortcuts", "agents_hint"):
             with self.subTest(change=change):
                 rows = screen()
-                if change == "context":
-                    rows[41] = rows[41].replace("100%", "99%")
-                elif change == "location":
+                if change == "location":
                     rows[2] = "~/different"
                 elif change == "draft":
                     rows[39] = "› draft"

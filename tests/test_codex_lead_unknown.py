@@ -21,13 +21,14 @@ class CodexLeadUnknown(unittest.TestCase):
         self.assertIsNone(footer.context_left)
         self.assertFalse(frame().fresh())
 
-    def test_clear_proof_still_requires_a_fresh_complete_footer(self):
+    def test_clear_proof_requires_a_blank_view_and_not_a_percentage(self):
         header = ("generic startup banner",)
         with patch("agents.codex_input._BANNER", re.compile("generic startup banner")):
             fresh = frame(footer="gpt-0.1-sample · Context 100% left · ? for shortcuts",
                           prompt="› Ask Codex to do anything", before=header)
             self.assertTrue(fresh.fresh())
-            self.assertFalse(frame(prompt="› Ask Codex to do anything", before=header).fresh())
+            self.assertTrue(frame(prompt="› Ask Codex to do anything", before=header).fresh())
+            self.assertFalse(frame(prompt="› Ask Codex to do anything", before=(*header, "Earlier reply")).fresh())
 
     def test_lead_flag_not_process_arguments_controls_missing_context(self):
         with patch.object(sys, "argv", ["other.py", "--lead"]):

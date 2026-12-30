@@ -149,6 +149,20 @@ def _history_start(rows, width):
     return None
 
 
+def _identity(tmux, cfg, pane, text, y, x, state):
+    """The thread and run state from a footer whose layout the foreground process declares."""
+    from agents import codex_layout  # it builds on this module
+    frame = codex_layout.observed_frame(tmux, cfg, pane, text, y, x)
+    footer = frame and frame.footer()
+    if not footer:
+        return {}
+    if frame.idle():
+        state = "idle"
+    elif state == "idle" and not footer.ready:
+        state = "busy"
+    return {"state": state, **({"session": footer.thread_id} if footer.thread_id else {})}
+
+
 def codex_state(tmux, /, cfg, pane, *, activity=None):
     """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
     if not pane:
@@ -163,6 +177,8 @@ def codex_state(tmux, /, cfg, pane, *, activity=None):
             return dict(state="gone")
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
         seen = observe(text, y, x, mode)
+        if seen["state"] in ("idle", "busy", "waiting"):
+            seen.update(_identity(tmux, cfg, pane, text, y, x, seen["state"]))
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
             if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):

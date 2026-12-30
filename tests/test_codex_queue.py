@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
-from agents import codex_input, codex_queue
+from agents import codex_input, codex_layout, codex_queue
 from cli import codex_input as cli
 from domain.values import ActionKind, FixedLine
 
@@ -21,6 +21,7 @@ QUEUED = "01901234-5678-7abc-8def-0123456789ad"
 STATUS = b'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]'
 HELP = "Usage: codex queue [OPTIONS] --thread <THREAD> --message <TEXT>\n\nOptions:\n  --thread <THREAD>\n  --message <TEXT>\n"
 FOOTER = "gpt-0.1-sample · Context 20% left"
+LAYOUT = codex_layout.Layout(("model", "context", "thread", "state"))
 
 
 def frame(footer=f"{FOOTER} · {THREAD} · Ready", *, history=("• Prior answer",), draft="", lead=False,
@@ -28,7 +29,7 @@ def frame(footer=f"{FOOTER} · {THREAD} · Ready", *, history=("• Prior answer
     rows = (*history, "", "› " + draft if draft else "›", "", "  " + footer)
     if not status:
         rows += ("  ? for shortcuts",)
-    return codex_input.Frame(rows, len(history) + 1, 2, 240, 24, lead, status)
+    return codex_input.Frame(rows, len(history) + 1, 2, 240, 24, lead, LAYOUT if status else None)
 
 
 class QueueDelivery(unittest.TestCase):
@@ -46,7 +47,7 @@ class QueueDelivery(unittest.TestCase):
         self.delivery.send = Mock(side_effect=cli.Refused("guarded composer fallback", 2))
         self.delivery.run = Mock(side_effect=(HELP, f"Queued message {QUEUED} for thread {THREAD}.\n"))
         for module, name, value in ((codex_input, "_executable", self.binary),
-                                    (codex_queue, "_process_invocation", ([b"codex", b"-c", STATUS], [b"HOME=/sample"]))):
+                                    (codex_layout, "_invocation", ([b"codex", b"-c", STATUS], [b"HOME=/sample"]))):
             hook = patch.object(module, name, return_value=value)
             setattr(self, name, hook.start())
             self.addCleanup(hook.stop)
@@ -121,16 +122,16 @@ class QueueDelivery(unittest.TestCase):
         self.delivery.send.assert_not_called()
 
     def test_ready_status_requires_a_verified_layout_and_keeps_the_empty_input_guard(self):
-        captured = frame()._replace(native_status=False)
+        captured = frame()._replace(layout=None)
         self.assertIsNone(captured.idle())
-        verified = codex_queue.verified_frame(captured, self.target, self.delivery.env)
+        verified = codex_layout.verified_frame(captured, lambda: codex_layout.declared(31, self.delivery.env))
         self.assertEqual(verified.idle().thread_id, THREAD)
         for fake in (frame(f"{FOOTER} · {THREAD} · Working"),
                      frame(f"{FOOTER} · {THREAD} · Ready   Cloud"), frame(draft="Unsent draft")):
             with self.subTest(fake=fake):
-                self.assertIsNone(codex_queue.verified_frame(fake, self.target, self.delivery.env).idle())
-        self._process_invocation.return_value = [b"codex"], [b"HOME=/sample"]
-        self.assertIsNone(codex_queue.verified_frame(captured, self.target, self.delivery.env).idle())
+                self.assertIsNone(codex_layout.verified_frame(fake._replace(layout=None), lambda: codex_layout.declared(31, self.delivery.env)).idle())
+        self._invocation.return_value = [b"codex"], [b"HOME=/sample"]
+        self.assertIsNone(codex_layout.verified_frame(captured, lambda: codex_layout.declared(31, self.delivery.env)).idle())
 
     def test_native_placeholder_requires_dim_evidence_from_the_same_frame(self):
         placeholder = "Ask Codex to do anything"
@@ -138,10 +139,10 @@ class QueueDelivery(unittest.TestCase):
         dimmed = "\x1b[1m›\x1b[0m \x1b[2m" + placeholder + "\x1b[22m"
         captured = frame(draft=placeholder)
         self.assertIsNone(captured.idle())
-        self.assertTrue(codex_queue.dim_placeholder(plain, dimmed))
+        self.assertTrue(codex_layout.dim_placeholder(plain, dimmed))
         self.assertIsNotNone(captured._replace(native_placeholder=True).idle())
         for styled in (plain, "\x1b[2m" + plain, dimmed.replace("[2m", "[7m"), dimmed.replace("[2m", "[38;5;2m")):
-            self.assertFalse(codex_queue.dim_placeholder(plain, styled))
+            self.assertFalse(codex_layout.dim_placeholder(plain, styled))
 
     def test_missing_id_and_uuid_in_history_or_branch_use_the_guarded_route(self):
         frames = (
@@ -157,7 +158,7 @@ class QueueDelivery(unittest.TestCase):
                 self.delivery.send.reset_mock()
                 self.assertEqual(self.invoke(ActionKind.NEXT)[:2], (2, "guarded composer fallback"))
                 self.delivery.send.assert_called_once()
-        self._process_invocation.assert_not_called()
+        self._invocation.assert_not_called()
         self.delivery.run.assert_not_called()
 
     def test_unverified_layout_or_scope_uses_the_guarded_route(self):
@@ -169,7 +170,7 @@ class QueueDelivery(unittest.TestCase):
                 ([b"codex", b"-c", STATUS], [b"HOME=/sample", b"HOME=/different"]),
         ):
             with self.subTest(argv=argv, env=env):
-                self._process_invocation.return_value = argv, env
+                self._invocation.return_value = argv, env
                 self.assertEqual(self.invoke(ActionKind.NEXT)[:2], (2, "guarded composer fallback"))
         self.delivery.run.assert_not_called()
 
@@ -188,7 +189,7 @@ class QueueDelivery(unittest.TestCase):
             with self.subTest(action=action):
                 self.delivery.capture.return_value = frame(lead=lead)
                 self.assertEqual(self.invoke(action, lead=lead)[:2], (2, "guarded composer fallback"))
-        self._process_invocation.assert_not_called()
+        self._invocation.assert_not_called()
         self.delivery.run.assert_not_called()
 
     def test_draft_and_conflicting_or_partial_uuids_block_delivery(self):

@@ -16,7 +16,7 @@ from typing import NamedTuple
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agents import codex_input, codex_queue
+from agents import codex_input, codex_layout, codex_queue
 from agents.claude_probe import pin as claude_pin, process_started
 from agents.codex_input import Refused
 from agents.guard import InputLineGuard
@@ -224,14 +224,14 @@ class Delivery:
             screen, styled, _ = screen.rsplit("\n", 2)
             screen += "\n"
         frame = codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
-        frame = codex_queue.verified_frame(frame, target, self.env)
+        frame = codex_layout.verified_frame(frame, lambda: codex_layout.declared(target.processes[-1][0], self.env))
         if selection:
             return frame, styled
-        if frame.native_status and frame._empty_composer() and frame.rows[y] == codex_input._PLACEHOLDER:
+        if frame.layout and frame._empty_composer() and frame.rows[y] == codex_input._PLACEHOLDER:
             current, styled = self.capture(target, selection_y=y)
             if current != frame:
                 raise Refused("Codex composer changed before the placeholder could be verified", 2)
-            return frame._replace(native_placeholder=codex_queue.dim_placeholder(frame.rows[y], styled))
+            return frame._replace(native_placeholder=codex_layout.dim_placeholder(frame.rows[y], styled))
         return frame
 
     def recheck(self, target):
@@ -255,6 +255,8 @@ class Delivery:
         end_x = 2 + cells(line)
         if end_x >= idle.width - 1:
             raise Refused("fixed line may wrap in this pane")
+        if line == "/clear" and footer.unverified:
+            raise Refused("the thread ID in the footer cannot be verified, so a new chat cannot be either", 2)
         if line == "/clear" and idle.fresh():
             raise Refused("a new chat cannot be verified from an already blank chat")
         self.recheck(target)
@@ -269,23 +271,24 @@ class Delivery:
         if self.capture(target) != echoed:
             raise Refused("Codex echo changed before Enter")
         self.send(target, echoed)
-        self.verify_submission(target, clearing=line == "/clear")
+        self.verify_submission(target, clearing=line == "/clear" and idle)
         return False
 
     def verify_submission(self, target, *, clearing):
-        check = codex_input.Frame.fresh if clearing else codex_input.Frame.submitted
+        """For a clear, clearing is the frame before it."""
+        check = (lambda frame: frame.cleared(clearing)) if clearing else codex_input.Frame.submitted
         until = self.deadline if clearing else min(self.deadline, time.monotonic() + _SUBMISSION_WAIT)
         while until - time.monotonic() > 0.12:
-            if check(self.capture(target)):
+            if check(shown := self.capture(target)):
                 if not clearing:
                     return
                 self.recheck(target)
-                if self.capture(target).fresh():
+                if check(again := self.capture(target)) and again.footer().thread_id == shown.footer().thread_id:
                     return
                 break
             time.sleep(0.08)
         if clearing:
-            raise Refused("fresh blank Codex chat at 100% context could not be verified")
+            raise Refused("a new blank Codex chat could not be verified")
         raise Refused("Codex did not show an empty composer after Enter")
 
 

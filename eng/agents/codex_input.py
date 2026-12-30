@@ -50,8 +50,9 @@ class Footer(NamedTuple):
     context_left: Optional[int]
     location: tuple
     shortcuts: bool
-    thread_id: Optional[str] = None
+    thread_id: Optional[str] = None     # only from a layout that the process declares
     ready: bool = False
+    unverified: Optional[str] = None    # a UUID of unknown meaning
 
 
 class Frame(NamedTuple):
@@ -61,13 +62,13 @@ class Frame(NamedTuple):
     width: int
     height: int
     lead: bool = False
-    native_status: bool = False
+    layout: Optional[tuple] = None
     native_placeholder: bool = False
 
     def footer(self):
         """Read known status fields immediately below the composer."""
-        if self.native_status and (ready := self.ready_footer()):
-            return ready
+        if self.layout and (declared := self.layout.read(self.rows[self.y + 1:])):
+            return declared
         if not 0 <= self.y < len(self.rows):
             return None
         tail = list(self.rows[self.y + 1:])
@@ -103,35 +104,11 @@ class Frame(NamedTuple):
         models = [field.lower() for field in fields if codex._MODEL.fullmatch(codex._EFFORT.sub("", field.lower()))]
         contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
         if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
-            return Footer(models[0], contexts[0], location, bool(shortcuts), thread)
+            return Footer(models[0], contexts[0], location, bool(shortcuts), unverified=thread)
         if (self.lead is True and len(fields) == len(models) == 1 and not contexts
                 and _AGENTS_HINT not in hints):
-            return Footer(models[0], None, (), bool(shortcuts), thread)
+            return Footer(models[0], None, (), bool(shortcuts), unverified=thread)
         return None
-
-    def ready_footer(self):
-        """Read the declared built-in Ready layout, which replaces the shortcut hint."""
-        if not 0 <= self.y < len(self.rows):
-            return None
-        tail = [row.strip() for row in self.rows[self.y + 1:] if row.strip()]
-        if len(tail) != 1:
-            return None
-        left, *right = re.split(r" {2,}", tail[0], maxsplit=1)
-        if right and right[0] != "Local" and not _LOCAL_MODE.fullmatch(right[0]):
-            return None
-        model, *fields = left.split(" · ")
-        name = codex._MODEL.fullmatch(codex._EFFORT.sub("", model.lower()))
-        if not name or not fields or fields.pop() != "Ready":
-            return None
-        context = codex._CONTEXT.fullmatch(fields[0].lower()) if fields else None
-        percent = int(context[1] or context[2]) if context else None
-        if context:
-            fields.pop(0)
-        if (percent is None and not self.lead) or (percent is not None and percent > 100):
-            return None
-        if fields and (len(fields) != 1 or not _UUID.fullmatch(fields[0])):
-            return None
-        return Footer(name[1], percent, (), False, fields[0] if fields else None, True)
 
     def _empty_composer(self):
         return 0 <= self.y < len(self.rows) and self.x == 2 and self.rows[self.y] in ("›", _PLACEHOLDER)
@@ -158,7 +135,7 @@ class Frame(NamedTuple):
 
     def fresh(self):
         footer = self.idle()
-        if not footer or footer.context_left != 100 or self.rows[self.y] != _PLACEHOLDER:
+        if not footer or self.rows[self.y] != _PLACEHOLDER:
             return False
         rows = without_art(self.rows[:self.y], self.width)
         if rows is None:
@@ -166,9 +143,9 @@ class Frame(NamedTuple):
         if len(rows) != self.y and not any(_AGENTS_HINT in row for row in self.rows[self.y + 1:]):
             return False
         header = [r.strip() for r in rows if r.strip()]
-        if footer.location:
+        if footer.location or (self.layout and len(header) == 3 and _LOCATION.fullmatch(header[1])):
             return (len(header) == 3 and bool(_BANNER.fullmatch(header[0]))
-                    and header[1] == footer.location[0] and bool(_LOCAL_MODE.fullmatch(header[2])))
+                    and header[1] == (footer.location or header[1:])[0] and bool(_LOCAL_MODE.fullmatch(header[2])))
         if header and re.fullmatch(r"╭─+╮", header[0]):
             if not re.fullmatch(r"╰─+╯", header[-1]) or not all(r.startswith("│") and r.endswith("│") for r in header[1:-1]):
                 return False
@@ -177,6 +154,11 @@ class Frame(NamedTuple):
             return False
         labels = [r.partition(":")[0] for r in header[1:]]
         return labels in ([], ["model"], ["directory"], ["model", "directory"])
+
+    def cleared(self, previous):
+        """A blank startup view. A thread seen before must have given way to another one."""
+        before = previous.footer().thread_id
+        return self.fresh() and (before is None or self.footer().thread_id not in (None, before))
 
     def echo(self, previous, line, end_x):
         footer, before = self.footer(), previous.idle()

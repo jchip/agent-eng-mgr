@@ -1,0 +1,289 @@
+"""Thread identity, idle state and resets from a footer layout that the process declares."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from test_eng import ROOT, eng
+from test_window import Windows
+from agents import codex, codex_input, codex_layout
+from domain.notice import notice
+from store import loop_notices
+import loop
+
+A = "01901234-5678-7abc-8def-0123456789ab"
+B = "01901234-5678-7abc-8def-0123456789ac"
+MODEL = "gpt-0.1-sample high"
+READY = ("model-with-reasoning", "context-remaining", "thread-id", "status")
+REGULAR = ("model-with-reasoning", "current-dir", "git-branch", "context-remaining", "thread-id")
+PLACEHOLDER = "Ask Codex to do anything"
+MODE = "Local  ⌃x b cycle"
+BLANK = (">_ OpenAI Codex (v0.1.0)", "~/sample", "", MODE)
+
+
+def config(items):
+    return "[tui]\nstatus_line = " + json.dumps(list(items)) + "\n"
+
+
+def ready(thread=A, state="Ready", left=37):
+    return f"{MODEL} · Context {left}% left · {thread} · {state}      {MODE}"
+
+
+def regular(thread=A, left=37):
+    return f"{MODEL} · ~/sample · main · Context {left}% left · {thread} · ← for agents      {MODE}"
+
+
+def frame(footer, items=READY, history=("• Earlier reply",), prompt=PLACEHOLDER, proven=True):
+    rows = (*history, "", ("› " + prompt).rstrip(), "", "  " + footer)
+    layout = codex_layout._configured(config(items))
+    return codex_input.Frame(rows, len(history) + 1, 2, 240, 24, layout=layout, native_placeholder=proven)
+
+
+class Layouts(unittest.TestCase):
+    def test_reads_the_declared_place_of_every_field(self):
+        for items, footer, location in ((READY, ready(), ()), (REGULAR, regular(), ("~/sample", "main")),
+                                        (REGULAR, regular().replace(" · main", ""), ("~/sample",)),
+                                        (("model", "session-id", "run-state"), f"{MODEL} · {A} · Ready", ())):
+            with self.subTest(footer=footer):
+                seen = frame(footer, items).footer()
+                self.assertEqual((seen.thread_id, seen.location, seen.ready), (A, location, True))
+                self.assertIsNotNone(frame(footer, items).idle())
+        self.assertIsNone(frame(ready(state="Working")).idle())
+        self.assertIsNone(frame(ready(), proven=False).idle())
+
+    def test_a_uuid_in_any_other_place_is_no_thread(self):
+        for items, footer in ((REGULAR, f"{MODEL} · ~/sample · {A} · Context 37% left"),
+                              (REGULAR, f"{MODEL} · ~/sample · {A} · Context 37% left · {B}"),
+                              (REGULAR, f"{MODEL} · ~/sample · main · {A} · Context 37% left"),
+                              (READY, f"{MODEL} · Context 37% left · {A}"), (READY, ready() + " · IDE context"),
+                              (READY, ready(A[:-1] + "…")), (READY, ready(A.upper())), (READY, ready(f"{A} · {B}")),
+                              (READY, ready(left=101)), (READY, "other · " + ready())):
+            with self.subTest(footer=footer):
+                seen = frame(footer, items).footer()
+                self.assertIsNone(seen and seen.thread_id)
+
+    def test_only_a_plain_unambiguous_setting_declares_a_layout(self):
+        good = '"model", "thread-id"'
+        for text in (config(READY), 'tui.status_line = [' + good + ']', "[ tui ] # look\nx = 1\nstatus_line=['model','thread-id',]",
+                     '[a]\nstatus_line = ["model"]\n[tui]\nstatus_line = [\n  "model", # name\n  "thread-id",\n]\n[[b]]\nc = 1'):
+            with self.subTest(text=text):
+                self.assertIsNotNone(codex_layout._configured(text))
+        for text in ("", "[tui]\n# status_line = [" + good + "]", "[a]\nstatus_line = [" + good + "]",
+                     "[tui.x]\nstatus_line = [" + good + "]", "[tui]\na = 1\n[[b]]\nstatus_line = [" + good + "]",
+                     'profile = "x"\n' + config(READY), config(READY) + 'status_line_provider = "default"',
+                     'note = """\n' + config(READY) + '"""', config(READY) + config(READY),
+                     config(("model", "context-remaining")), config(("model", "thread-id", "thread-name")),
+                     config(("model", "thread-id", "session-id"))):
+            with self.subTest(text=text):
+                self.assertIsNone(codex_layout._configured(text))
+
+    def test_the_declaration_belongs_to_this_home_and_a_plain_start(self):
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".codex").mkdir()
+            Path(home, ".codex", "config.toml").write_text(config(READY))
+            env, mine = {"HOME": home}, [b"HOME=" + os.fsencode(home)]
+            option = b'tui.status_line=["model","thread-id"]'
+            for argv, entries, expected in (
+                    ([b"codex"], mine, codex_layout._configured(config(READY))),
+                    ([b"codex", b"-c", option], mine, codex_layout.Layout(("model", "thread"))),
+                    ([b"codex", b"-c", b"model=x"], mine, None), ([b"codex", b"--remote", b"x"], mine, None),
+                    ([b"codex", b"resume"], mine, None), ([b"codex", b"-c", option, b"-c", option], mine, None),
+                    ([b"codex"], [b"HOME=/other"], None), ([b"codex"], [*mine, b"CODEX_HOME=/other"], None),
+                    ([b"codex"], mine * 2, None), ([b"codex"], [], None)):
+                with self.subTest(argv=argv, entries=entries), \
+                        patch.object(codex_layout, "_invocation", return_value=(argv, entries)):
+                    self.assertEqual(codex_layout.declared(1, env), expected)
+
+
+class Resets(unittest.TestCase):
+    def test_a_known_thread_must_give_way_to_another(self):
+        for items, footer in ((READY, ready), (REGULAR, regular)):
+            before = frame(footer(A), items)
+            self.assertFalse(before.fresh())
+            for left in (0, 37, 100):
+                with self.subTest(items=items, left=left):
+                    self.assertTrue(frame(footer(B, left=left), items, BLANK).cleared(before))
+                    self.assertFalse(frame(footer(A, left=left), items, BLANK).cleared(before))
+                    self.assertFalse(frame(footer(B, left=left), items).cleared(before))
+            gone = footer(B).replace(f" · {B}", "")
+            self.assertTrue(frame(gone, items, BLANK).fresh())
+            self.assertFalse(frame(gone, items, BLANK).cleared(before))
+        for history in (BLANK[:2], (*BLANK, "• Earlier reply"), ("other", *BLANK[1:]), (*BLANK[:1], "sample", *BLANK[2:])):
+            self.assertFalse(frame(ready(B), history=history).fresh())
+        self.assertFalse(frame(regular(B), REGULAR, (BLANK[0], "~/other", *BLANK[2:])).fresh())
+
+
+FIXTURE = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+static FILE *at(const char *name, const char *mode) {
+    char path[2048];
+    snprintf(path, sizeof path, "%s/%s", getenv("HOME"), name);
+    return fopen(path, mode);
+}
+static void draw(const char *name) {
+    FILE *f = at(name, "r");
+    for (int c; f && (c = getc(f)) != EOF;) putchar(c);
+    if (f) fclose(f);
+}
+int main(int argc, char **v) {
+    if (argc == 3 && !strcmp(v[1], "queue")) {
+        puts("Usage: codex queue [OPTIONS]\n  --thread <THREAD>\n  --message <TEXT>");
+        return 0;
+    }
+    if (argc == 6 && !strcmp(v[1], "queue")) {
+        FILE *f = at("queued", "a");
+        fprintf(f, "%s %s\n", v[3], v[5]);
+        fclose(f);
+        printf("Queued message 1 for thread %s.\n", v[3]);
+        return 0;
+    }
+    struct termios tty;
+    tcgetattr(0, &tty);
+    tty.c_lflag &= ~(ECHO | ICANON);
+    tty.c_iflag &= ~ICRNL;
+    tcsetattr(0, TCSANOW, &tty);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    draw("now");
+    for (int c; (c = getchar()) != EOF;) draw(c == '\r' ? "next" : "echo");
+}
+'''
+
+
+@unittest.skipUnless(shutil.which("cc") and shutil.which("tmux"), "needs cc and tmux")
+class PlainCodex(Windows):
+    """A made-up program named codex, started without arguments in a private home."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.binary = str(Path(tmp.name).resolve() / "codex")
+        subprocess.run(["cc", "-x", "c", "-", "-o", cls.binary], input=FIXTURE, text=True, check=True,
+                       capture_output=True, timeout=30)
+
+    def setUp(self):
+        clean = patch.dict(os.environ)
+        clean.start()
+        self.addCleanup(clean.stop)
+        for key in ("CODEX_HOME", "CODEX_SQLITE_HOME", "ENG_MEMBER"):
+            os.environ.pop(key, None)
+        super().setUp()
+        self.declare(READY)
+
+    def declare(self, items):
+        Path(self.dir, ".codex").mkdir(exist_ok=True)
+        Path(self.dir, ".codex", "config.toml").write_text(config(items) if items else "")
+
+    def write(self, name, footer, history=("• Earlier reply",), prompt=None):
+        styled = "\x1b[2m" + PLACEHOLDER + "\x1b[22m" if prompt is None else prompt
+        rows = (*history, "", "› " + styled, "", "  " + footer)
+        cursor = f"\x1b[{len(history) + 2};{3 + len(prompt or '')}H"
+        Path(self.dir, name).write_text("\x1b[2J\x1b[H" + "\r\n".join(rows) + cursor)
+
+    def start(self, footer, *, lead=False, **more):
+        self.write("now", footer, **more)
+        env = ("-e", "HOME=" + self.dir, *(() if lead else ("-e", "ENG_MEMBER=ben")))
+        self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, self.binary)
+        self.tmux("resize-window", "-t", self.target, "-x", "240", "-y", "24")
+        self.until(lambda: "gpt-0.1" in self.tmux("capture-pane", "-p", "-t", self.target))
+        send = [sys.executable, os.path.join(ROOT, "eng", "agents", "codex_input.py"), "--dir", self.team]
+
+        def setup(cfg):
+            if lead:
+                cfg["meta"].update(lead_panes={"lead": self.target}, lead_agents={"lead": "codex"})
+            else:
+                cfg["members"]["ben"].update(agent="codex", send=[*send, "--from", "ben"], answer_send=[*send, "--from", "ben"])
+        self.settings(setup)
+        self.live()
+
+    def queued(self):
+        file = Path(self.dir, "queued")
+        return file.read_text().splitlines() if file.exists() else []
+
+    def seen(self):
+        return loop.codex_state(eng.team(), self.target)
+
+    def clear(self):
+        args = eng.team()["members"]["ben"]["send"]
+        return subprocess.run(args, input="/clear", capture_output=True, text=True, timeout=20)
+
+    def test_member_dispatch_observes_the_thread_and_queues_there(self):
+        for items, footer in ((READY, ready()), (REGULAR, regular())):
+            with self.subTest(items=items):
+                self.declare(items)
+                self.start(footer)
+                self.assertEqual({k: self.seen()[k] for k in ("state", "session", "context_left")},
+                                 {"state": "idle", "session": A, "context_left": 37})
+                self.add(only=["ben"])
+                Path(self.dir, "queued").unlink(missing_ok=True)
+                self.round()
+                self.round(200)
+                self.assertEqual(self.queued(), [f"{A} {loop.line('next', 'ben')}"])
+                self.assertEqual(eng.status()["states"]["ben"]["session"], A)
+                self.tmux("kill-pane", "-t", self.target)
+                with eng.data() as db:
+                    db.execute("UPDATE task SET state = 'DROPPED'")
+                    db.execute("DELETE FROM notice")
+
+    def test_lead_dispatch_queues_the_notices_line(self):
+        self.start(ready(), lead=True)
+        with eng.data() as db:
+            loop_notices.insert(db, time.time(), notice("NOW", "for the lead", None, None, "look", "lead"))
+        loop.one_round()
+        self.assertEqual(self.queued(), [f"{A} Run: {eng.command('notices', 'lead')}"])
+
+    def test_undeclared_or_malformed_footers_give_no_identity_and_no_queue(self):
+        for items, footer in ((None, ready()), (("model", "context-remaining", "git-branch"), ready()),
+                              (READY, ready(A[:-1])), (READY, ready(f"{A} · {B}"))):
+            with self.subTest(items=items, footer=footer):
+                self.declare(items)
+                self.start(footer)
+                self.assertEqual(self.seen()["state"], "waiting")
+                self.assertNotIn("session", self.seen())
+                self.add(only=["ben"])
+                self.round()
+                self.round(200)
+                self.assertEqual(self.queued(), [])
+                self.tmux("kill-pane", "-t", self.target)
+
+    def test_draft_and_running_state_are_not_idle(self):
+        for footer, prompt, state in ((ready(), PLACEHOLDER, "waiting"), (ready(), "half", "waiting"),
+                                      (ready(state="Working"), "", "busy"), (ready(), "", "idle")):
+            with self.subTest(footer=footer, prompt=prompt):
+                self.start(footer, prompt=prompt)
+                self.assertEqual((self.seen()["state"], self.seen()["session"]), (state, A))
+                self.tmux("kill-pane", "-t", self.target)
+
+    def test_clear_needs_a_blank_chat_in_another_thread(self):
+        menu = ("• Earlier reply", "", "› /clear  clear the terminal and start a new chat")
+        for footer, history, expected in ((ready(B), BLANK, 0), (ready(A), BLANK, 5), (ready(A, left=100), BLANK, 5),
+                                          (ready(B, left=100), ("• Earlier reply",), 5)):
+            with self.subTest(footer=footer, history=history):
+                self.start(ready())
+                self.write("echo", ready(), history=menu, prompt="/clear")
+                self.write("next", footer, history=history)
+                result = self.clear()
+                self.assertEqual(result.returncode, expected, result)
+                if not expected:
+                    self.assertEqual(self.seen()["session"], B)
+                    self.assertIn("already blank", self.clear().stdout)
+                self.tmux("kill-pane", "-t", self.target)
+        self.declare(None)
+        self.start(f"{MODEL} · Context 37% left · {A} · ? for shortcuts")
+        result = self.clear()
+        self.assertIn("cannot be verified", result.stdout)
+        self.assertEqual(result.returncode, 2, result)
+        self.assertEqual(self.queued(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
