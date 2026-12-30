@@ -16,6 +16,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `meta.model_defaults.<agent>` | no | A fallback launch model for `claude`, `codex`, or `agy` |
 | `meta.loop_pane` | no | The loop's tmux pane, like `%7` |
 | `meta.tmux` | no | The team's tmux server: a name (`tmux -L`) or the path of its socket. Without it: the default server |
+| `model_roles.<vendor>.<family>` | no | A team-specific seniority for a [model family](model-roles.md) |
 | `levels` | yes | How hard a task can be, easy ones first |
 | `kinds.<name>.level` | yes | The level of a task of this kind, when the lead gives none |
 | `kinds.<name>.helper` | yes | Who judges its result: the lead or a model. `eng wait` names it |

@@ -2,7 +2,7 @@
 from .assistants import PROFILES
 from .errors import No
 from .member import SENIORITY
-from .model_roles import MODEL_ID, UNKNOWN, blocked
+from .model_roles import FAMILY_NAME, MODEL_ID, UNKNOWN, VENDORS, blocked
 from .clock import quiet_window
 from .values import PLAIN, PANE
 
@@ -52,13 +52,15 @@ class ConfigValidator:
 
     def _validate(self, cfg):
         c = self.fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
-                   {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list, "machine_plugins": list})
+                   {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list, "machine_plugins": list,
+                    "model_roles": dict})
         self.words("queues", c.get("queues", []))
         self._checks(c)
         self._machine_plugins(c)
         meta = self._meta(c)
         self._members(c, meta)
         self._limits(c)
+        self._model_roles(c.get("model_roles", {}))
         return self.errors
 
     def _machine_plugins(self, c):
@@ -154,6 +156,18 @@ class ConfigValidator:
                 self.errors.append(f"meta.loop_pane: {panes[pane]} has it too")
             panes[pane] = "the loop"
         self._member_options(c, panes, called, levels, meta)
+
+    def _model_roles(self, vendors):
+        for vendor, ranks in vendors.items():
+            place = f"model_roles.{vendor}"
+            if vendor not in VENDORS:
+                self.errors.append(f"{place}: unknown vendor")
+            elif self.check(place, ranks, dict):
+                for family, rank in ranks.items():
+                    field = f"{place}.{family}"
+                    if not FAMILY_NAME.fullmatch(family):
+                        self.errors.append(f"{field}: expected a family name")
+                    self.check(field, rank, str, SENIORITY)
 
     def _model(self, place, model):
         if self.check(place, model, str):

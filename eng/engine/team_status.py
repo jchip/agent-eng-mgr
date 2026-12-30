@@ -32,7 +32,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
     mode = of_loop.get("mode", "dry")
     lead_context = (visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"), detailed=source is not None)
                     if mode != "off" and not warnings else {})
-    roles = {who: dict(model=model, seniority=m["seniority"], family_rank=model_rank(model))
+    roles = {who: dict(model=model, seniority=m["seniority"], family_rank=model_rank(model, cfg.get("model_roles")))
              for who, m in cfg["members"].items() if "model" in m and (model := effective_model(m))}
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
             **({"model_roles": roles} if roles else {}),

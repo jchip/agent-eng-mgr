@@ -67,6 +67,32 @@ class Policy(unittest.TestCase):
         self.assertNotIn("model_seniority", roles["override"])
 
 
+    def test_team_family_defaults_keep_existing_numbers_and_manual_precedence(self):
+        cfg = assign_roles({"members": {
+            "changed": dict(model="gpt-6.1-sol"),
+            "steady": dict(model="claude-opus-5-6"),
+            "override": dict(model="gpt-6.1-sol", seniority="staff"),
+        }})
+        cfg["model_roles"] = {"gpt": {"sol": "senior", "sample": "srstaff"}}
+        ranked = assign_roles(cfg)
+        self.assertEqual([(m["name"], m["seniority"]) for m in ranked["members"].values()],
+                         [("senior-1", "senior"), ("staff-2", "staff"), ("staff-3", "staff")])
+        self.assertEqual(assign_roles(ranked), ranked)
+        self.assertEqual(model_rank("gpt-6.1-sample", ranked["model_roles"]), "srstaff")
+        self.assertEqual(model_rank("sample", ranked["model_roles"]), "srstaff")
+        self.assertEqual(model_rank("gemini-sample", ranked["model_roles"]), "unknown")
+        self.assertEqual(model_rank("gpt-6.1-sample", {}), "unknown")
+
+    def test_bare_family_must_resolve_to_one_vendor_even_when_ranks_match(self):
+        table = {"gemini": {"sol": "staff", "sample": "junior"}, "claude": {"sample": "junior"}}
+        self.assertEqual(model_rank("sol", table), "unknown")
+        self.assertEqual(model_rank("sample", table), "unknown")
+        self.assertEqual(model_rank("Gemini Sol", table), "staff")
+        self.assertEqual(model_rank("gpt-6.1-sol", table), "staff")
+        self.assertEqual(model_rank("reserve", table), "unknown")
+        self.assertEqual(model_rank("codex-auto-review", table), "unknown")
+
+
 class Settings(Case):
     def test_schema_and_launch_defaults(self):
         cfg = eng.team()
@@ -103,6 +129,57 @@ class Settings(Case):
         bad = deepcopy(cfg)
         bad["members"]["ada"]["model"] = "codex-auto-review"
         self.no("reserved", assign_roles, bad)
+
+    def test_validated_team_family_table(self):
+        cfg = {**eng.team(), "model_roles": {"gpt": {"sol": "senior"}, "claude": {"fable": "srstaff"}}}
+        self.assertEqual(eng.faults(cfg), [])
+        for table, outcome in (
+            ({"codex": {"sol": "staff"}}, "model_roles.codex: unknown vendor"),
+            ({"gpt": []}, "model_roles.gpt: must be an object"),
+            ({"gpt": {"sol": []}}, "model_roles.gpt.sol: must be a text"),
+            ({"gpt": {"sol": "unknown"}}, "model_roles.gpt.sol: unknown"),
+            ({"gpt": {"codex-auto-review": "staff"}}, "model_roles.gpt.codex-auto-review: expected a family name"),
+        ):
+            with self.subTest(table=table):
+                self.assertTrue(any(outcome in fault for fault in eng.faults({**cfg, "model_roles": table})))
+
+    def test_family_table_applies_to_observation_status_notice_and_scheduling(self):
+        cfg = eng.team()
+        cfg["model_roles"] = {"gpt": {"sol": "junior", "sample": "staff"}, "gemini": {"sample": "principal"}}
+        cfg["members"]["ada"].update(model="gpt-6.1-sol", state=["status"])
+        cfg["members"]["ben"].update(model="gpt-6.1-sol", state=["status"], seniority="senior")
+        shuffle.apply("lead", json.dumps(cfg))
+        self.assertEqual(eng.status()["model_roles"]["ada"]["seniority"], "junior")
+        job = self.add(only=["ada"], seniority="staff")
+        self.refused("ada", job, "seniority staff")
+
+        def state(model):
+            return dict(state="idle", since=None, used=0, model=model)
+
+        with patch("loop.look", side_effect=lambda m, _: state("sample") if m.get("model") else None):
+            loop.one_round()
+        roles = eng.status()["model_roles"]
+        self.assertEqual((roles["ada"]["seniority"], roles["ben"]["seniority"]), ("unknown", "senior"))
+        self.assertEqual(roles["ben"]["family_rank"], "unknown")
+        with eng.data() as db:
+            self.assertIn("model role ada sample", loop.value(db, "seen"))
+        with patch("loop.look", side_effect=lambda m, _: state("gpt-6.1-sample") if m.get("model") else None):
+            loop.one_round()
+        roles = eng.status()["model_roles"]
+        self.assertEqual((roles["ada"]["seniority"], roles["ben"]["seniority"]), ("staff", "senior"))
+        self.assertEqual(roles["ben"]["family_rank"], "staff")
+        with eng.data() as db:
+            self.assertNotIn("model role ada gpt-6.1-sample", loop.value(db, "seen"))
+        self.assertEqual(eng.team()["members"]["ben"]["name"], "senior-1")
+        self.gets("ada", job)
+
+        revised = eng.team()
+        revised["model_roles"]["gpt"]["sample"] = "principal"
+        self.assertIn("renamed: staff-1 -> principal-1 (ada)", shuffle.plan("lead", json.dumps(revised)))
+        self.assertEqual(eng.status()["model_roles"]["ada"]["seniority"], "staff")
+        shuffle.apply("lead", json.dumps(revised))
+        self.assertEqual(eng.status()["model_roles"]["ada"]["seniority"], "principal")
+        self.assertEqual((self.task(job)["state"], self.task(job)["member"]), ("RUNNING", "ada"))
 
     def test_initial_config_accepts_missing_name_and_legacy_conversion_clears_derived_rank(self):
         cfg = eng.team()

@@ -56,4 +56,4 @@ def unknown_notices(cfg):
                    f"{m['name']}: {model} is reserved for automatic reviews" if blocked(model) else
                    f"{m['name']}: unknown model family for {model}", "lead")
             for who, m in cfg["members"].items() if "model" in m
-            if model_rank(model := effective_model(m)) == UNKNOWN]
+            if model_rank(model := effective_model(m), cfg.get("model_roles")) == UNKNOWN]

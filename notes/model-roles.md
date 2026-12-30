@@ -11,6 +11,18 @@ Set `members.<id>.model` to manage a member's display name and seniority by mode
 
 Versions within a family share its seniority. For example, `claude-opus-5-6`, `gemini-neon`, and `gpt-6.1-sol` all have staff seniority. A model outside these families gets an unknown rank and a lead notice. Unknown rank cannot meet a task's minimum seniority. The checker model `codex-auto-review` is reserved for automatic reviews. It cannot be configured on the team or take new work if observed.
 
+The top-level `model_roles` setting can override ranks or declare new families under `claude`, `gemini`, and `gpt`. Each family name uses lowercase letters, and each rank is one of `junior`, `senior`, `staff`, `srstaff`, or `principal`. For example, this setting changes Sol to senior and keeps the other built-in family ranks.
+
+```json
+{
+  "model_roles": {
+    "gpt": {"sol": "senior"}
+  }
+}
+```
+
+The table applies to configured and observed models. A bare family such as `sol` resolves only when it identifies one vendor. Use a vendor-qualified ID such as `gpt-6.1-sol` when the same family word belongs to more than one vendor. Reserve uses a GPT-qualified ID.
+
 Managed names use the effective rank followed by a number, such as `staff-2`. Members staying at the same rank keep their valid numbered names. New names use the lowest free number at the new rank. Names belonging to other member IDs, legacy members, groups, or leads are reserved. A vacant number can be reused, so use member IDs in commands and scripts that need a permanent reference.
 
 Set `seniority` explicitly to override a model's rank. When editing a saved team, remove the generated `model_seniority` field to make the current rank an explicit override. Remove both fields to return to automatic seniority. Use `eng team plan` and `eng team apply` for changes that rename members.

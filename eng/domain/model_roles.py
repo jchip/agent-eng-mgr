@@ -7,13 +7,15 @@ from .errors import No
 UNKNOWN = "unknown"
 BLOCKED = "codex-auto-review"
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}")
+FAMILY_NAME = re.compile(r"[a-z]+")
 _FAMILIES = {
     "claude": {"fable": "principal", "opus": "staff", "sonnet": "senior", "haiku": "junior"},
     "gemini": {"carbon": "principal", "neon": "staff", "helium": "senior", "hydrogen": "junior"},
     "gpt": {"astra": "principal", "sol": "staff", "terra": "senior", "luna": "junior", "reserve": "junior"},
 }
+VENDORS = tuple(_FAMILIES)
 _VERSION = r"[0-9]+(?:[.-][0-9]+)*"
-_FAMILY = re.compile(rf"(?:(claude|gemini|gpt)-(?:{_VERSION}-)?)?([a-z]+)"
+_FAMILY = re.compile(rf"(?:({'|'.join(VENDORS)})-(?:{_VERSION}-)?)?({FAMILY_NAME.pattern})"
                      rf"(?:-{_VERSION})?(?:-(?:latest|preview|thinking))?")
 
 
@@ -21,16 +23,19 @@ def blocked(model):
     return model.strip().casefold() == BLOCKED
 
 
-def model_rank(model):
-    """Identify a family even when the version or capitalization changes."""
+def model_rank(model, overrides=None):
+    """Identify a family across versions, requiring a vendor for ambiguous names."""
     label = "-".join(model.casefold().split())
-    if match := _FAMILY.fullmatch(label):
-        vendor, family = match.groups()
-        if vendor:
-            return _FAMILIES[vendor].get(family, UNKNOWN)
-        if family != "reserve":
-            return next((ranks[family] for ranks in _FAMILIES.values() if family in ranks), UNKNOWN)
-    return UNKNOWN
+    match = _FAMILY.fullmatch(label)
+    if not match:
+        return UNKNOWN
+    vendor, family = match.groups()
+    if vendor is None and family == "reserve":
+        return UNKNOWN
+    overrides = overrides or {}
+    ranks = [rank for v in ((vendor,) if vendor else VENDORS)
+             if (rank := overrides.get(v, {}).get(family, _FAMILIES[v].get(family)))]
+    return ranks[0] if len(ranks) == 1 else UNKNOWN
 
 
 def configured_model(cfg, who):
@@ -74,7 +79,7 @@ def assign_roles(cfg, *, previous=None):
             raise No(f"members.{who}.model: {BLOCKED} is reserved for automatic reviews")
         if m.get("model_observation", {}).get("target") != model_target(m):
             m.pop("model_observation", None)
-        rank = model_rank(effective_model(m))
+        rank = model_rank(effective_model(m), cfg.get("model_roles"))
         if not m.get("seniority") or m["seniority"] == m.get("model_seniority"):
             m["seniority"] = m["model_seniority"] = rank
         else:
