@@ -27,6 +27,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.takes_first` | no | List of levels (from this member's `levels`) that go to this member while free, even when a `first` member is free. When it is busy or out, any fitting member takes them. A free member that can take such a level picks it before easier tasks |
 | `members.<id>.rest_minutes` | no | Minutes this member rests after its task ends (`DONE`, `GO`, `RED`, `NOGO`, handed back). While resting, it gets no new task, counts as not free for `first`/`takes_first`, and is not reported to the lead as free. An answer to its own task and a reserved timed task still go through |
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
+| `members.<id>.agent` | no | Set `"agent": "codex"` for a Codex member. The loop reads its tmux pane directly unless a `state` command is configured. See below for discovery and delivery. |
 | `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown. `{pane}` in this and the next three commands is the member's pane, filled in by `eng` |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
 | `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with a fixed line on stdin (`next`, `save`, `/clear`, `stop`, `later`, `end-wait`), without clearing first on `next`. `eng` uses it for answers, ended `until` waits, 2-minute reminders with a running task, timed-task stops, timer prompts, and context saves/clears. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only those fixed lines into the member's pane, which it looks up itself, and not into a menu or a half-typed line. Without it the lead gets a NOW notice on answers and ended waits, and types the line by hand |
@@ -60,8 +61,15 @@ Changing a script file after scheduling runs the current version through the wra
 
 ## Which pane is whose
 `eng` looks it up each round. It never keeps the number.
+- **Codex** requires exactly one pane carrying `ENG_MEMBER=<id>` on the team's tmux server. A configured `pane` number cannot substitute for that identity. Missing or conflicting identities prevent delivery.
 - **Claude Code:** the session whose name is the member's `name`, from `~/.claude/sessions/*.json`. Such a member needs no other field. The loop also reads the state, the context and the end of the cache from the session's files.
 - **Any other tool:** start it with `ENG_MEMBER=<id>`, for example `ENG_MEMBER=m4 mytool`. `eng` reads the variables of the pane's programs with `ps -E` (macOS). A shell of the system hides its own, the tool below it doesn't.
 - **Two panes have the sign, or none has it:** `eng` types nothing there and tells the lead after 2 minutes.
 - **`pane`** counts only when nobody has the sign. For `ENG_MEMBER` it stops counting once the member had the variable. `eng config` and `eng team apply` make it count again.
 - A tmux restart stops typing only for members that are found by the number.
+
+### Codex members
+
+Start Codex with `ENG_MEMBER` set to its fixed member ID. In `eng status --json`, the member's entry under `states` includes `agent` set to `codex`. When visible, the footer supplies `model` and `context_left` (a percentage from 0 to 100). The percentage supplies neither a token count nor a quota. An explicit `state` command retains its existing status, token and quota reporting.
+
+Configure `send` for new work and `answer_send` for answers and reminders. The loop checks identity and an idle composer again before delivery. Drafts, approval prompts, copy mode, busy or unreadable screens block delivery. Without a matching command the loop leaves delivery to the lead. It never types directly into Codex, renames its session or clears its context.

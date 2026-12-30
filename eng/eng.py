@@ -490,7 +490,7 @@ def member_free(db, cfg, who, t, states, reservations):
         s = states.get(who)
         if s is None:
             return False
-        if s.get("state") != "idle" and not (s.get("state") == "shell" and not m.get("state")):
+        if s.get("state") != "idle" and not (s.get("state") == "shell" and not loop.external(m)):
             return False
         if s.get("quota") is not None and s["quota"] < 1:
             return False
@@ -845,6 +845,8 @@ def over_limit(db, cfg, who):
     """A line when this member's context must be cleared before the next task. Else None.
     A member that waits for an answer is never cleared, so it goes on at once."""
     m = cfg["members"][who]
+    if loop.is_codex(m):
+        return None
     limit = m.get("context")
     used = (loop.value(db, "states") or {}).get(who, {}).get("used", 0)
     if loop.never_type(db, who, "idle"):

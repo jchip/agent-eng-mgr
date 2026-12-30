@@ -3,6 +3,7 @@ Dry, as it starts: it types into no window and only says what it would type. Liv
 import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
 from datetime import datetime
 
+from agents import codex
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
 from domain.errors import ValidationError
 from domain.notice import notice
@@ -74,10 +75,37 @@ def describe_line(what, who):
 
 
 # --- the state of a member: {state, since, used, left, wrote, quota}. since is None when the source doesn't know it
+def is_codex(m):
+    return m.get("agent") == "codex"
+
+
+def external(m):
+    return is_codex(m) or bool(m.get("state"))
+
+
+def codex_state(cfg, pane):
+    """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
+    if not pane:
+        return dict(state="gone")
+    try:
+        where = window.tmux(cfg, "display-message", "-p", "-t", pane, "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead}")
+        if not where:
+            return dict(state="gone")
+        y, x, mode, dead = map(int, where.split())
+        if dead:
+            return dict(state="gone")
+        text = window.tmux(cfg, "capture-pane", "-p", "-t", pane)
+        return codex.observe(text, y, x, mode)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return dict(state="unreadable")
+
+
 def look(m, seat):
     try:
         if m.get("state"):
             return asked(m["state"])
+        if is_codex(m):
+            return dict(since=None, used=0, **codex_state(eng.team(), m.get("pane")))
         return claude(m["pane"], seat) if m.get("pane") else None
     except Exception:                                   # files of another program, in any shape: it hides nobody else
         return dict(state="unreadable", since=None, used=0)
@@ -124,13 +152,13 @@ def needs_pane(m): return any("{pane}" in w for k in COMMANDS for w in m.get(k, 
 
 def numbered(m):
     """A pane number in team.json that eng would type by."""
-    return bool(m.get("pane") and (not m.get("state") or needs_pane(m)))
+    return bool(m.get("pane") and not is_codex(m) and (not m.get("state") or needs_pane(m)))
 
 
 def signs(cfg):
     """Who carries which sign now: ({pane: session}, {pane: ids}). It runs ps, so not while the database is locked."""
     seat = window.seats(cfg)
-    outside = any(m.get("state") or m.get("send") for m in cfg["members"].values())
+    outside = any(external(m) or m.get("send") for m in cfg["members"].values())
     return tops(seat), window.carriers(seat) if outside else {}
 
 
@@ -145,7 +173,7 @@ def placed(cfg, db=None, seen=None):
             return placed(cfg, db, seen)
     cfg = json.loads(json.dumps(cfg))
     members, (here, carried) = cfg["members"], seen
-    others = {i for i, m in members.items() if m.get("state") or m.get("send")}
+    others = {i for i, m in members.items() if external(m) or m.get("send")}
     had = value(db, "had_env") or []
     # after eng team apply a session has its old name, maybe another member's, until /rename came: it is known by its pid
     pins = {i: p for i, p in (value(db, "pins") or {}).items() if i in members and i not in others}
@@ -168,12 +196,14 @@ def placed(cfg, db=None, seen=None):
         if len(at) > 1 or (at and [i for i, panes in claims.items() if i != who and at[0] in panes]):
             cfg["lost"][who] = f"more than one claim: {sign} is in {', '.join(at)}" if len(at) > 1 else \
                 f"pane {at[0]} carries the signs of two members"
+        elif at and is_codex(m) and (carried[at[0]] != {who} or at[0] in cfg["meta"].get("lead_panes", {}).values()):
+            cfg["lost"][who] = f"pane {at[0]} has conflicting identities"
         elif at:
             m["pane"] = at[0]
-        elif number and not taken and who not in had:
+        elif number and not taken and who not in had and not is_codex(m):
             m["pane"] = number
             cfg["numbered"].append(who)
-        elif who not in others or needs_pane(m):
+        elif is_codex(m) or who not in others or needs_pane(m):
             cfg["lost"][who] = f"no pane has {sign}" + (f", and {number} is {members[taken[0]]['name']}'s" if taken else "")
         for k in COMMANDS:
             if k in m and "pane" in m:
@@ -183,7 +213,7 @@ def placed(cfg, db=None, seen=None):
 
 def session_of(cfg, who):
     """The Claude Code session of this member, or {}."""
-    if cfg["members"][who].get("state"):
+    if external(cfg["members"][who]):
         return {}
     cfg = placed(cfg)
     m = cfg["members"][who]
@@ -581,11 +611,13 @@ def cache_left(cfg, who, s, now):
 
 def can_type_ctx(m):
     """True when eng can send /clear and save to this member (Claude Code, or external member with answer_send)."""
-    return not m.get("state") or bool(m.get("send") and m.get("answer_send"))
+    return not is_codex(m) and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
 
 
 def uses_send(m, what):
     """True when eng delivers this action through the member's send/answer_send/restart command rather than act()."""
+    if is_codex(m) and what not in (NEXT, STOP):
+        return False
     if what == RESTART:
         return bool(m.get("restart"))
     return bool(m.get("send") and (what == NEXT or (m.get("answer_send") and what in (SAVE, CLEAR, STOP, LATER_CMD, END_WAIT))))
@@ -716,7 +748,7 @@ def prepare_timed(db, cfg, states, now, tell):
         if s and s["state"] == "idle" and not asked_stop:
             why_no = never_type(db, who, s["state"], what=STOP)
             if not why_no:
-                if m.get("state") and not uses_send(m, STOP):
+                if external(m) and not uses_send(m, STOP):
                     tell("NOW", f"not typed {stop_key}", who, mine["id"],
                          f"eng types only to Claude Code. It should get \"{describe_line(STOP, who)}\": timed task {tid_s} due at {eng.hm(r['not_before'])}")
                 else:
@@ -897,7 +929,7 @@ def of_out_member(db, cfg, who, s, now, tell):
     def types(what, key, task, text, allow_shell=False):
         why_no = never_type(db, who, state, allow_shell=allow_shell, what=what)
         if not why_no:
-            if m.get("state") and not uses_send(m, what):
+            if external(m) and not uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
                      f"eng types only to Claude Code. It should get \"{describe_line(what, who)}\": {text}")
                 return False
@@ -956,7 +988,7 @@ def of_member(db, cfg, who, s, now, tell):
         """Types it, or says why not: to a member in one of these states nothing is ever typed. Returns True if ACT."""
         why_no = never_type(db, who, state, allow_shell=allow_shell, what=what, answer=key.startswith("answer "))
         if not why_no:
-            if m.get("state") and not uses_send(m, what):
+            if external(m) and not uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
                      f"eng types only to Claude Code. It should get \"{describe_line(what, who)}\": {text}")
                 return False
@@ -1072,7 +1104,7 @@ def of_member(db, cfg, who, s, now, tell):
             elif waited >= STUCK:
                 tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
                      f"a command of its own runs for {mins(idle)}, and it does nothing else")
-        if not mine and idle >= TELL and not m.get("state"):    # a Claude Code member with only a leftover shell counts as free
+        if not mine and idle >= TELL and not external(m):    # a Claude Code member with only a leftover shell counts as free
             t = eng.pick(db, cfg, who)[0]
             if t:
                 types(NEXT, f"next {episode} {t['id']}", t["id"],
@@ -1228,7 +1260,7 @@ def of_jams(db, cfg, states, seat, now):
             if side and s["state"] in ("idle", "shell"):
                 allow_shell = s["state"] == "shell"
                 if not never_type(db, who, s["state"], allow_shell=allow_shell, what=NEXT):
-                    if not m.get("state") or m.get("send"):
+                    if not external(m) or m.get("send"):
                         out.append(notice("ACT", f"side {who} {side['id']} {int(now // 3600)}",
                                           who, side["id"],
                                           f"mostly waits on task {mine['id']}, side task {side['id']} fits", "", NEXT))
@@ -1574,10 +1606,10 @@ def free_members_info(db, cfg, states, now):
         if m.get("out") or who in idle_ok or eng.rest_until(db, cfg, who, now) or s["state"] not in ("idle", "shell") or busy_with_work(db, who):
             continue
         t, why = eng.pick(db, cfg, who)
-        allow_shell = s["state"] == "shell" and not m.get("state") and now - s["since"] >= TELL
+        allow_shell = s["state"] == "shell" and not external(m) and now - s["since"] >= TELL
         if t and not never_type(db, who, s["state"], allow_shell=allow_shell, what=NEXT):
             continue
-        if s["state"] == "shell" and t and not m.get("state") and now - s["since"] < TELL:
+        if s["state"] == "shell" and t and not external(m) and now - s["since"] < TELL:
             skipped.append((who, f"task {t['id']} fits after shell wait"))
             continue
         soon = coming_free_soon(db, cfg, who, now)
@@ -2231,6 +2263,9 @@ def one_round():
     seat = window.seats(cfg)
     lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
     states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
+    for who, s in states.items():
+        if is_codex(cfg["members"][who]):
+            s["agent"] = "codex"
     now = time.time()
     readings = {who: read_timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
     scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
@@ -2309,7 +2344,10 @@ def one_round():
                 if value(db, "mode") != "live":
                     break
                 cur = placed(eng.team(), db, seen)
-                if cur["members"].get(who, {}).get("pane") != m.get("pane"):        # it moved since the round began
+                current = cur["members"].get(who, {})
+                if current.get("pane") != m.get("pane"):        # it moved since the round began
+                    break
+                if (is_codex(m) or is_codex(current)) and (m != current or cfg["meta"].get("tmux") != cur["meta"].get("tmux")):
                     break
                 is_out = bool(cur["members"].get(who, {}).get("out"))
                 if who in cur["members"] and (not is_out or n["types"] in (SAVE, CLEAR, END_WAIT, RESTART)):
@@ -2330,7 +2368,7 @@ def one_round():
     try:
         for who, cands in acts_by_member.items():
             m = cfg["members"].get(who, {})
-            if who in restarted:
+            if who in restarted or is_codex(m):
                 continue
             for n in cands:
                 if uses_send(m, n["types"]):
@@ -2379,6 +2417,8 @@ def prepare_send(db, cfg, s, key):
         return None, []
     if not uses_send(m, what):
         return trouble("eng types only to Claude Code")
+    if is_codex(m) and (who not in cfg.get("env", ()) or not m.get("pane") or s["state"] != "idle"):
+        return None, []
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types IN (?, ?)", who, CLEAR, RESTART)[0]
     answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
                        n["task"])[0] if n["task"] else 0
@@ -2442,8 +2482,11 @@ def prepare_send(db, cfg, s, key):
             return None, []
         if n["key"].startswith("side ") and (not t["side"] or eng.side_running(db, who)):
             return None, []
-    return dict(cmd=list(m["answer_send" if no_clear else "send"]), text=line(what, who), notice=n,
-                who=who, key=key, clear_info=clear_info, defer_timer=defer_timer), []
+    job = dict(cmd=list(m["answer_send" if no_clear else "send"]), text=line(what, who), notice=n,
+               who=who, key=key, clear_info=clear_info, defer_timer=defer_timer)
+    if is_codex(m):
+        job["codex"] = (cfg["meta"].get("tmux"), m)
+    return job, []
 
 
 def _run_cmd(cmd, stdin_text, timeout):
@@ -2722,6 +2765,13 @@ def invoke_send(cmd, text, timeout=None):
 
 def run_send(job, now, typed_acts=None):
     """Runs one prepared send outside the DB lock, then records its outcome."""
+    if "codex" in job:
+        server, member = job["codex"]
+        cfg = placed(eng.team())
+        if cfg["meta"].get("tmux") != server or cfg["members"].get(job["who"]) != member:
+            return
+        if codex_state(cfg, member["pane"])["state"] != "idle":
+            return
     ok, detail = invoke_send(job["cmd"], job["text"])
     n = dict(job["notice"])
     with eng.data() as db:
@@ -2777,7 +2827,7 @@ def act(db, cfg, seat, s, key):
         if what == COMPACT or n["key"].startswith("remind "):
             return []
         return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else []
-    if m.get("state"):
+    if external(m):
         return trouble("eng types only to Claude Code")
     # One line for a member and a task. A clear or a new answer to that task makes it new.
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types = ?", who, CLEAR)[0]
@@ -2944,7 +2994,7 @@ def mode(who, new):
         cfg = placed(cfg)
         seat = window.seats(cfg)
         sits = {w: w not in cfg["lost"] and look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
-                if (w in cfg["lost"] or m.get("pane") and not m.get("state")) and not m.get("out")}
+                if (w in cfg["lost"] or m.get("pane") and not external(m)) and not m.get("out")}
         sends = [eng.called(cfg, w) for w, m in cfg["members"].items() if m.get("send") and not m.get("out")]
         more = f". It types to {', '.join(eng.called(cfg, w) for w in sits if sits[w]) or 'nobody'}"
         more += f". It sends to {', '.join(sends)}" if sends else ""

@@ -100,7 +100,7 @@ def pins(db, old, cfg):
         fresh = moved or i not in before or old["members"][i].get("pane") != m.get("pane")
         pane = m["pane"] if fresh and m.get("pane") else None if moved else before.get(i, {}).get("pane")
         s = here.get(pane)
-        if s and not m.get("state") and s.get("name") != m["name"]:
+        if s and not loop.external(m) and s.get("name") != m["name"]:
             out[i] = loop.pin(s)
     return out
 
