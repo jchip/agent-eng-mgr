@@ -13,6 +13,14 @@ from store.state import value
 from . import ready_assignment
 from .session_activity import fresh
 
+CHECKPOINTS = "checkpoints"     # {member: the idle episode that the lead asked to save}
+
+
+def checkpoint_wanted(db, who, s):
+    """The lead's request counts only for the idle episode and the session that it was made for."""
+    asked = (value(db, CHECKPOINTS) or {}).get(who)
+    return bool(asked and s.get("since") is not None and asked["episode"] == f"{who} {int(s['since'])} {s.get('session', '')}")
+
 
 def answer_started(db, task, who):
     """Whether this member has an answer for the current run."""
@@ -229,7 +237,9 @@ def manage_context(member, has_task, mine_u, until_ended):
         return prepare(Action.SAVE.value, f"save {episode}", None, f"{reason} (save first)")
 
     bad_save = member.context.problem(db, who, saved, s, now)
-    if bad_save:
+    if not until_ended and _checkpoint_due(member, saved, ends):
+        clearing = clear_or_save("the lead asked for a checkpoint", force_save=bool(has_task or member.context.keep(db, cfg, who)))
+    elif bad_save:
         tell("NOW", f"save-bad {who} {int(saved['at'])}", who, None, f"cannot clear: {bad_save}")
         clearing = True
     elif member.context.allowed(saved, s, now, db, who):
@@ -248,6 +258,13 @@ def manage_context(member, has_task, mine_u, until_ended):
     elif not m.get("state") and not has_task and state == "shell" and used >= member.timing.worth and ends is not None and 0 < ends <= member.timing.cache_ends:
         clearing = types(Action.SAVE.value, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context (save first)")
     return clearing or compacting
+
+
+def _checkpoint_due(member, saved, ends):
+    """A requested save that can still come in time. A handoff that is valid already goes on to the clear."""
+    db, who, s = member.db, member.who, member.s
+    return (s["state"] == "idle" and ends is not None and ends > 0 and checkpoint_wanted(db, who, s)
+            and not member.context.allowed(saved, s, member.now, db, who))
 
 
 def _idle_context(member, idle, ends, clear_or_save):

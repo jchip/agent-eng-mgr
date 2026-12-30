@@ -86,7 +86,7 @@ class CacheLoop(FakeLive):
         self.round(1)
         first, = self.alerts()
         self.assertEqual(first["mark"], "NOW")
-        for text in ("50,000 tokens", "idle 20 min", "observed", "save", "compact"):
+        for text in ("50,000 tokens", "idle 20 min", "observed", "AEM takes care of it in this round"):
             self.assertIn(text, first["text"])
         self.round(600)
         self.assertEqual(len(self.alerts()), 1)

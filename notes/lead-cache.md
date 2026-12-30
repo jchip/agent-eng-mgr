@@ -23,7 +23,8 @@ composer has a recognized named model and shortcut footer. If it cannot verify
 that composer, the alert is reported as unavailable in status and the dashboard. The loop does not
 weaken the input guard or repeatedly try that episode.
 
-A lead can run `aem compact --from LEAD` to request one `/compact`. The loop
+A lead can run `aem compact --from LEAD` to request one `/compact` for its own
+session. For a member, use [`aem checkpoint`](idle-rotation.md#a-checkpoint-on-request). The loop
 waits until the same pinned lead is idle, checks the current server and pane,
 and uses the appropriate guarded input path. Requests expire with the lead's
 configured cache lifetime and are not transferred to another pane or session.

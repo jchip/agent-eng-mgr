@@ -16,6 +16,7 @@ from engine import member_placement, model_cache, team_observation
 from engine.model_cache import model_config
 from engine import checks as project_checks, pane, send
 from engine.checks import parse_check_output
+from engine.checkpoint import Checkpoint
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
 from engine import host_power, loop_runtime, loop_session, round_delivery, round_support, team_round
@@ -130,7 +131,7 @@ last_step = partial(claude_transcript.last_step, lambda r, content: _is_compact_
 # --- the rules
 def judge(db, cfg, states, now):
     return task_alerts.judge(db, cfg, states, now, of_reports, of_time, (of_machine_holds, of_p1_busy, of_timed_machine),
-                             (of_bottleneck, prepare_timed), of_out_member, of_member, external, never_type, assign_ready)
+                             (of_bottleneck, prepare_timed), of_out_member, of_member, external, never_type, assign_ready, cache_advice)
 
 
 def assign_ready(db, cfg, states, now):
@@ -170,6 +171,10 @@ def direct_clear_report(db, who, s, now): return member_context.direct_clear_rep
 def keeps_context(db, cfg, who): return member_context.keeps_context(db, cfg, who, _source.misfit)
 def save_problem(db, who, saved, s, now): return member_context.save_problem(db, who, saved, s, now, SETTLE, LATER)
 def may_clear(saved, s, now, db=None, who=None): return member_context.may_clear(saved, s, now, db, who, SETTLE, LATER)
+def _checkpoint(): return Checkpoint(can_type_ctx, never_type, may_clear, _source.command, _source.hm)
+def cache_advice(*args): return _checkpoint().advice(*args)
+def checkpoint(whose, lead, name):
+    return _checkpoint().request(_source.data, _source.team, whose, placed, dead, time.time(), lead, name)
 def _defer_task(db, who, tid, timer_end, state_file, now):
     member_context._defer_task(db, who, tid, timer_end, state_file, now, _source.drop_until, _source.hm)
 

@@ -253,7 +253,7 @@ Either measurement qualifies at the group's threshold. The defaults are 50,000 m
 
 The earlier of the observed cache deadline and the group's `limits.cache_minutes` estimate from the start of idle wins. Only Codex defaults to a 30-minute estimate. A member with a running task causes at most one NOW warning for that task, however often it goes idle. During an `aem until` log wait there is none, and the badge and status still show the risk. Without a running task, the lead gets one NOW warning per idle episode, and activity rearms it. A warning starts halfway through the lifetime or ten minutes before expiry, whichever comes later. A session first seen after expiry also triggers a warning. With no deadline, the warning says expiry is unknown after ten idle minutes. Restarting the loop or crossing expiry does not repeat it.
 
-While the cache is warm, save a handoff or compact if supported. After expiry, prefer a fresh session with an existing handoff. The warning goes only to the lead. After observed or estimated expiry, AEM skips automatic saves and routine reminders for large contexts. Actual assignments, answers, stop requests and completed log waits retain their usual guards.
+While the cache is warm, the lead can request a [member checkpoint](idle-rotation.md#a-checkpoint-on-request) with `aem checkpoint MEMBER --from LEAD`. The warning includes the command when the member can safely save. After expiry, prefer a fresh session with an existing handoff. The warning goes only to the lead. After observed or estimated expiry, AEM skips automatic saves and routine reminders for large contexts. Actual assignments, answers, stop requests and completed log waits retain their usual guards.
 
 ### Automatic context maintenance
 

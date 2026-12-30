@@ -10,7 +10,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import ready_assignment
-from .member_context import direct_clear_report
+from .member_context import checkpoint_wanted, direct_clear_report
 from .session_activity import fresh
 
 
@@ -87,7 +87,7 @@ def window(db, cfg, who, s, item):
     begin = since + min(IDLE, (end - since) / 2 if end is not None else IDLE)
     if end is not None and not running(db, who) and not side_running(db, who):
         begin = max(begin, end - WARNING_SECONDS)
-    return begin, end
+    return since if checkpoint_wanted(db, who, s) else begin, end
 
 
 def pause_for_checkpoint(db, cfg, who, s, now):

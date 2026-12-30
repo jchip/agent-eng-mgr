@@ -59,6 +59,7 @@ def management_commands(add):
     c.add_argument("--off", action="store_true")
     c.add_argument("why", nargs="?", default="")
     add("compact")
+    add("checkpoint", "member")
     add("save").add_argument("--file", default="")
     c = add("later")
     c.add_argument("task", nargs="?", type=whole, default=None)

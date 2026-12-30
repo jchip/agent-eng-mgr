@@ -67,3 +67,26 @@ The loop retains the save request, reset attempt, and prompt pause across
 engine restarts. A send prepared before a reset is rechecked against that
 state before delivery. The native line guard and external adapter keep
 prompts behind an idle, empty input line.
+
+## A checkpoint on request
+
+`aem checkpoint MEMBER --from LEAD` asks one member to save while its cache
+is still warm. The lead's cache warning and `aem status` give the whole
+command with the member's ID. If no save is possible, they give the reason
+and no command. `aem compact` is for the lead's own session only.
+
+- The request is stored for one idle period of one session. If the member
+  works, moves to another session or its cache expires first, nothing is sent.
+- The next round sends the usual `aem save` line. All checks of the pane, the
+  session, the deadline and the handoff stay. The context is cleared only
+  after a valid handoff. A valid report of a finished task counts as one.
+- A managed member starts its rotation early. A Claude Code member without
+  `manage_context` saves and clears once this way. No setting changes.
+- A second request sends nothing and says what happens already.
+
+It is refused for a member that is busy, out, stopped or in a dialog, or has a
+draft, a running timer or a finished log wait. It is also refused when the
+cache has expired or its expiry is unknown, when the session shows no work,
+after a reset that was not verified, and when the loop is not live. A Codex
+or agy member needs `manage_context`, `send` and `answer_send`, because
+nothing else can prove its reset.

@@ -47,6 +47,7 @@ class DispatchBindings:
     timed_run: Callable
     save: Callable
     compact: Callable
+    checkpoint: Callable
     mode: Callable
     wait: Callable
     short: Callable

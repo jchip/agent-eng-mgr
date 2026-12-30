@@ -12,7 +12,7 @@ from store.queue import running
 from store.state import read
 
 
-def status(team, data, task_rows, dead, member_rows, machine_details, lead_status, visible_lead_context, shown, /, source=None):
+def status(team, data, task_rows, dead, member_rows, machine_details, lead_status, visible_lead_context, shown, cache_advice, /, source=None):
     """Build the status data for the CLI or an observer with a read-only source."""
     with (source or data)() as db:
         cfg = team()
@@ -29,8 +29,10 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         lw_status = lead_status(db, now)
         gap = loop_notices.latest_round_gap(db)
         ended = task_store.ended_counts(db)
+        mode = of_loop.get("mode", "dry")
+        risks = {w: {**risk, "message": risk["message"] + cache_advice(db, cfg, w, s, now, risk["risk"])} for w, s in seen.items()
+                 if mode != "off" and not warnings and (risk := assess(cfg, w, s, now))}
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
-    mode = of_loop.get("mode", "dry")
     lead_context = (visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"), detailed=source is not None)
                     if mode != "off" and not warnings else {})
     roles = {who: dict(model=model, seniority=m["seniority"], family_rank=model_rank(model, cfg.get("model_roles")))
@@ -39,8 +41,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
             **({"model_roles": roles} if roles else {}),
             "loop": {"mode": mode, "beat": of_loop.get("beat"), **({"gap": gap} if gap else {})},
             "states": seen, "plain": {w: text for w, (text, _) in activity.items()},
-            "idle_cache": {w: risk for w, s in seen.items() if mode != "off" and not warnings
-                           and (risk := assess(cfg, w, s, now))},
+            "idle_cache": risks,
             "activity_since": {w: at for w, (_, at) in activity.items()},
             "names": {i: shown(m, seen.get(i), of_loop.get("shuffled")) for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},

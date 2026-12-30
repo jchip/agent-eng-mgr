@@ -60,7 +60,8 @@ The lead:
   aem dash                        the dashboard alone, in any window. It only reads. q ends it
   aem wait [--json]               ends when the lead is needed, and says why in ten lines at most
   aem notices [--json]            prints open decisions and new notices, marks them read, and ends at once
-  aem compact                     asks the loop to compact the idle lead session once
+  aem compact                     asks the loop to compact the idle session of the lead itself once. For a member: aem checkpoint
+  aem checkpoint MEMBER           asks a warm, idle member once to save. After a valid handoff, AEM clears it. Says why if it can't
   aem mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
                                   dry: it only says what it would type
 
@@ -242,7 +243,7 @@ def status(source=None):
         lambda db: loop.dead(db),
         lambda *args: team_status.member_rows(loop.idle_ok_state, rest_until, loop.member_status, *args),
         lambda *args: team_status.machine_details(loop.busy_resources, loop.machine_holds_state, *args),
-        lead_wake.LeadWake.status, loop.visible_lead_context, loop.shown, source)
+        lead_wake.LeadWake.status, loop.visible_lead_context, loop.shown, loop.cache_advice, source)
 
 spans = partial(admin_read.spans, lambda db, t: is_look(db, t))
 stats = partial(admin_read.stats, _admin_team, _admin_data, lambda db, cfg, now: spans(db, cfg, now), lambda now: hm(now))
@@ -273,7 +274,7 @@ _dispatch = DispatchBindings(
     beside=lambda *a, **kw: dash.beside(*a, **kw), watch=lambda *a, **kw: dash.watch(*a, **kw),
     loop_run=lambda *a, **kw: loop.run(*a, **kw), last_rounds=lambda *a, **kw: loop.last_rounds(*a, **kw),
     timed_run=lambda *a, **kw: timed.run(*a, **kw), save=lambda *a, **kw: loop.save(*a, **kw),
-    compact=lambda who: lead_wake.request_compact(who),
+    compact=lambda who: lead_wake.request_compact(who), checkpoint=lambda who, name: loop.checkpoint(whose, who, name),
     mode=lambda *a, **kw: loop.mode(*a, **kw), wait=lambda *a, **kw: loop.wait(*a, **kw),
     short=lambda *a, **kw: loop.short(*a, **kw), told=lambda *a, **kw: loop.told(*a, **kw),
     notice_session=lambda who: lead_wake.notice_session(who),

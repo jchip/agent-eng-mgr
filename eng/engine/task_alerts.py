@@ -24,7 +24,7 @@ def in_quiet_time(cfg, now):
 
 
 def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks,
-          of_out_member, of_member, external, never_type, assign_ready):
+          of_out_member, of_member, external, never_type, assign_ready, cache_advice):
     """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
     out = of_reports(db, cfg, now)
 
@@ -42,11 +42,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
         if s["state"] == "waiting" and s.get("dialog") and not m.get("out"):
             tell("NOW", f"dialog {who} {s['since']}", who, None, f"Open dialog — {s['dialog']}")
             continue
-        risk = assess(cfg, who, s, now)
-        if risk and risk["warn"]:
-            key_of_risk = _idle_cache_key(db, who, s)
-            if key_of_risk:
-                tell("NOW", key_of_risk, who, None, risk["message"])
+        first = len(out)
         if m.get("out"):
             of_out_member(db, cfg, who, s, now, tell)
         elif m.get("manage_context"):
@@ -62,6 +58,12 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
             tell("ACT", key, who, None, "a timed result is ready", Action.NEXT.value)
         else:
             of_member(db, cfg, who, s, now, tell, assignments)
+        risk = assess(cfg, who, s, now)
+        if risk and risk["warn"] and (risk_key := _idle_cache_key(db, who, s)):
+            handled = value(db, "mode") == "live" and any(
+                n["types"] in idle_rotation.RESET_ACTIONS and not loop_notices.was_typed(db, n["key"]) for n in out[first:])
+            more = " AEM takes care of it in this round." if handled else cache_advice(db, cfg, who, s, now, risk["risk"])
+            out.insert(first, notice("NOW", risk_key, who, None, risk["message"] + more, "lead"))
     return out
 
 

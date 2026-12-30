@@ -93,5 +93,5 @@ def advice(source, risk):
     if risk == "expired":
         return f"Cache expired ({source}). Resume may be costly. Use a fresh session with an existing handoff."
     if risk == "expiring":
-        return f"Cache expiring soon ({source}). To avoid a costly resume, save or compact while warm if supported."
-    return f"Cache still warm ({source}). Plan to save or compact before expiry if supported."
+        return f"Cache expiring soon ({source})."
+    return f"Cache still warm ({source})."
