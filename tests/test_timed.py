@@ -9,6 +9,7 @@ from unittest.mock import patch
 from test_eng import Case, eng
 import dash
 import loop
+from store.timed import TimedRepo
 
 
 class Timed(Case):
@@ -36,6 +37,10 @@ class Timed(Case):
 
     def tick(self, advance=0):
         loop.run_timed(time.time() + advance, self.runner)
+
+    def monitor(self):
+        with eng.data() as db:
+            return TimedRepo(db).get(1, "monitor")
 
     def finish(self, expected, kind="job"):
         end = time.monotonic() + 10
@@ -209,6 +214,91 @@ class Timed(Case):
         self.assertIn("done", self.cli("monitor", "show", "1"))
         self.assertIn("matched", eng.next_task("ada"))
 
+    def test_log_monitor_restores_next_scan_after_catchup(self):
+        path = Path(self.dir, "sample.log")
+        self.cli("monitor", "add", "--every", "10s", "--log", str(path), "--match", "ready", "--max-runs", "2")
+        self.live()
+        due = self.monitor()["due"]
+        now = due + 95
+        path.write_text("ready café\n", encoding="utf-8")
+        loop.run_timed(now, self.runner)
+        first = self.monitor()
+        self.assertEqual((first["status"], first["count"], first["spec"]["pos"]), ("active", 1, path.stat().st_size))
+        self.assertEqual((first["last"]["started"], first["last"]["ended"], first["last"]["rc"]), (now, now, 0))
+        self.assertIn("ready café", first["last"]["result"])
+        self.assertEqual(first["due"], due + 100)
+
+        restarted = loop.JobRunner(eng.folder(), loop.timed_notice, loop.machine_blocked)
+        loop.run_timed(now, restarted)
+        self.assertEqual(self.monitor(), first)
+        with path.open("ab") as out:
+            out.write(b"ready again\n")
+        loop.run_timed(due + 100, restarted)
+        second = self.monitor()
+        self.assertEqual((second["status"], second["count"], second["due"]), ("done", 2, None))
+        self.assertEqual(second["spec"]["pos"], path.stat().st_size)
+        self.assertIn("ready again", second["last"]["result"])
+        with path.open("ab") as out:
+            out.write(b"ready past limit\n")
+        loop.run_timed(due + 110, restarted)
+        self.assertEqual(self.monitor(), second)
+
+    def test_log_monitor_matches_at_until(self):
+        path = Path(self.dir, "sample.log")
+        until = time.mktime((2000, 1, 1, 12, 0, 0, 0, 0, -1))
+        with patch("cli.timed.time.time", return_value=until - 20):
+            self.cli("monitor", "add", "--every", "10s", "--log", str(path), "--match", "ready", "--until", "12:00")
+        self.live()
+        path.write_bytes(b"ready before deadline\n")
+        loop.run_timed(until - 10, self.runner)
+        first = self.monitor()
+        self.assertEqual((first["status"], first["count"], first["due"]), ("active", 1, until))
+        with path.open("ab") as out:
+            out.write(b"ready at deadline\n")
+        loop.run_timed(until)
+        final = self.monitor()
+        self.assertEqual((final["status"], final["count"], final["due"]), ("done", 2, None))
+        self.assertIn("ready at deadline", final["last"]["result"])
+        with path.open("ab") as out:
+            out.write(b"ready past deadline\n")
+        loop.run_timed(until + 10)
+        self.assertEqual(self.monitor(), final)
+
+    def test_log_monitor_discards_scan_for_an_earlier_deadline(self):
+        path = Path(self.dir, "sample.log")
+        self.cli("monitor", "add", "--every", "10s", "--log", str(path), "--match", "ready")
+        self.live()
+        due = self.monitor()["due"]
+        path.write_bytes(b"ready first\n")
+        self.assertTrue(self.runner.pending(due + 10, loop.scan_log))
+        loop.run_timed(due)
+        first = self.monitor()
+        self.assertEqual(first["due"], due + 10)
+        with eng.data() as db:
+            self.runner.tick(db, eng.team(), due + 10, live=True)
+        self.assertEqual(self.monitor(), first)
+        with path.open("ab") as out:
+            out.write(b"ready second\n")
+        loop.run_timed(due + 10, self.runner)
+        second = self.monitor()
+        self.assertEqual(second["count"], 2)
+        self.assertIn("ready second", second["last"]["result"])
+
+    def test_log_monitor_rolls_back_match_if_notification_fails(self):
+        path = Path(self.dir, "sample.log")
+        self.cli("monitor", "add", "--every", "10s", "--log", str(path), "--match", "ready")
+        self.live()
+        first = self.monitor()
+        path.write_bytes(b"ready to retry\n")
+        with patch.object(self.runner, "notify", side_effect=RuntimeError("notification failed")):
+            with self.assertRaisesRegex(RuntimeError, "notification failed"):
+                loop.run_timed(first["due"], self.runner)
+        self.assertEqual(self.monitor(), first)
+        loop.run_timed(first["due"])
+        result = self.monitor()
+        self.assertEqual(result["count"], 1)
+        self.assertIn("ready to retry", result["last"]["result"])
+
     def test_monitor_file_cannot_be_a_command(self):
         self.gate()
         for options in (("--log", self.file), ("--match", "x"), ("--log", self.file, "--match", "x", "--", "command")):
@@ -216,7 +306,6 @@ class Timed(Case):
                 self.cli("monitor", "add", "--every", "10s", *options)
 
     def test_lost_wrapper_retains_machine_and_warns_lead(self):
-        from store.timed import TimedRepo
         from store.machines import MachineRepo
         self.gate()
         self.cli("job", "run", "--machine", "bench", "--", sys.executable, "-V")

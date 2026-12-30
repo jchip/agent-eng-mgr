@@ -36,10 +36,10 @@ class JobRunner:
         self.children = [p for p in self.children if p.poll() is None]
         pending = TimedRepo.pending(self.folder, now)
         self.scans = {}
-        for key, raw in pending:
+        for key, due, raw in pending:
             spec = json.loads(raw)
             if "log" in spec:
-                self.scans[key] = scan(spec["log"], spec["pos"], spec["matches"])
+                self.scans[key] = due, scan(spec["log"], spec["pos"], spec["matches"])
         return bool(pending)
 
     def tick(self, db, cfg, now, live):
@@ -118,15 +118,18 @@ class JobRunner:
         self.launch(repo, item, now, token, path, dict(spec, gate=gate))
 
     def monitor(self, repo, item, now, token):
-        if item["id"] not in self.scans:
+        scan = self.scans.get(item["id"])
+        if scan is None or scan[0] != item["due"]:
+            # A scan made before taking the write lock may have already been superseded.
             return
         spec = item["spec"]
-        spec["pos"], match, line = self.scans[item["id"]]
-        due = Trigger(**spec["trigger"]).next_after(now, item["due"], item["count"])
-        repo.advance(item, due)
+        spec["pos"], match, line = scan[1]
         if match:
             repo.start(item, now, token, None)
             self.finish(repo, repo.get(item["id"]), now, 0, f"matched {match!r} in {spec['log']}: {line}")
+        else:
+            due = Trigger(**spec["trigger"]).next_after(now, item["due"], item["count"])
+            repo.advance(item, due)
 
     def launch(self, repo, item, now, token, path, spec):
         # The inherited lock survives an engine restart and never requires a PID kill.

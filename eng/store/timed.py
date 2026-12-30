@@ -24,7 +24,7 @@ class TimedRepo:
             if not cls(db).exists():
                 return []
             return db.execute("""
-                SELECT id, spec FROM timed WHERE status IN ('running','cancelling')
+                SELECT id, due, spec FROM timed WHERE status IN ('running','cancelling')
                 OR (status IN ('active','waiting') AND due <= ?
                     AND (SELECT value FROM loop WHERE name='mode') = ?) ORDER BY due, id""",
                 (now, json.dumps("live"))).fetchall()
@@ -72,7 +72,8 @@ class TimedRepo:
     def start(self, item, at, token, path):
         self.db.execute("""INSERT INTO job_run(item,started,log,result,late,changed,token)
             VALUES (?,?,?,'running',?,?,?)""", (item["id"], at, path, at - item["due"] > 2, False, token))
-        self.db.execute("UPDATE timed SET count=count+1,status='running' WHERE id=?", (item["id"],))
+        self.db.execute("UPDATE timed SET count=count+1,status='running',spec=? WHERE id=?",
+                        (json.dumps(item["spec"]), item["id"]))
 
     def finish(self, item, at, rc, result, due, changed):
         self.db.execute("UPDATE job_run SET ended=?,rc=?,result=?,changed=? WHERE id=?",
