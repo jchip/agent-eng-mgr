@@ -205,7 +205,9 @@ class Bottleneck(Loop):
         self.assertEqual(self.seen(self.run_rounds(13)), [])
         got = self.seen(self.run_rounds(4))
         self.assertTrue(got, "no bottleneck")
-        self.assertIn("busy", got[0]); self.assertIn("level", got[0]); self.assertIn("ben", got[0])
+        self.assertIn("busy", got[0])
+        self.assertIn("What would free it: another member of level high", got[0])
+        self.assertNotIn("ben", got[0])
 
     def test_a_taken_machine_is_named(self):
         self.setup_team()

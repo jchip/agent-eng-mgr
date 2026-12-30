@@ -608,30 +608,33 @@ def of_time(db, now, tell):
 
 def of_bottleneck(db, cfg, states, now, tell):
     """A READY task of priority 1 or 2 that only busy members may take, for BOTTLE seconds or more, with what would free it."""
-    free = {w for w, s in states.items()
-            if s["state"] in ("idle", "shell") and not eng.running(db, w) and not eng.rest_until(db, cfg, w, now)}
+    reservations = value(db, "reservations") or {}
+
+    def free(who, task):
+        return eng.member_free(db, cfg, who, task, states, reservations)
+
     since, seen = dict(value(db, "bottle") or {}), {}
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' AND priority <= 2 ORDER BY id").fetchall():
         machines = eng.col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"])
         taken = eng.no_machine(db, cfg, t["id"], machines)
         if eng.blocked(db, cfg, t) not in (None, taken):         # it waits for work, a time or a limit: not for members
             continue
-        fits = [w for w, m in cfg["members"].items() if not m.get("out") and eng.misfit(db, cfg, t, w) is None]
-        if not fits or free & set(fits):
+        fits = [w for w in cfg["members"] if eng.misfit(db, cfg, t, w) is None]
+        if not fits or any(free(w, t) for w in fits):
             continue
         seen[str(t["id"])] = since.get(str(t["id"]), now)
         if now - seen[str(t["id"])] < BOTTLE:
             continue
-        others = [w for w in free if w not in fits and not cfg["members"][w].get("out")]
-        by_level = [eng.called(cfg, w) for w in others if (eng.misfit(db, cfg, t, w) or "").startswith("its level is")]
-        by_name = [eng.called(cfg, w) for w in others if eng.called(cfg, w) not in by_level]
-        help = ([f"level {t['level']} for {', '.join(by_level)}"] if by_level else []) \
-            + ([f"another member: {', '.join(by_name)}"] if by_name else []) + ([f"a machine ({taken})"] if taken else [])
-        help = help or [f"another member of level {t['level']}"]
+        help = f"a machine ({taken})" if taken else f"another member of level {t['level']}"
+        if not taken:
+            others = [w for w in cfg["members"] if w not in fits and eng.misfit(db, cfg, t, w, ignore_only=True) is None]
+            if others:
+                others.sort(key=lambda w: (not free(w, t), w))
+                help = f"another member: {', '.join(eng.called(cfg, w) for w in others)}"
         tell("LATER", f"bottleneck {t['id']} {int(seen[str(t['id'])])}", None, t["id"],
              f"bottleneck: task {t['id']} (P{t['priority']}) waits {mins(now - seen[str(t['id'])])}, "
              f"only busy members may take it ({', '.join(eng.called(cfg, w) for w in fits)}). "
-             f"What would free it: {' or '.join(help)}")
+             f"What would free it: {help}")
     value(db, "bottle", seen)
 
 

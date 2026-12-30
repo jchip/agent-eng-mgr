@@ -412,13 +412,14 @@ def blocked(db, cfg, t):
 def names(db, no, what): return col(db, "SELECT who FROM task_who WHERE task = ? AND what = ? ORDER BY who", no, what)
 
 
-def not_for(db, cfg, t, who):
+def not_for(db, cfg, t, who, *, ignore_only=False):
     """Why the task's own rules keep this member away, or None."""
     member = Member.from_config(who, cfg["members"][who])
-    return member.not_for(t["level"], names(db, t["id"], "only"), names(db, t["id"], "never"))
+    only = () if ignore_only else names(db, t["id"], "only")
+    return member.not_for(t["level"], only, names(db, t["id"], "never"))
 
 
-def misfit(db, cfg, t, who):
+def misfit(db, cfg, t, who, *, ignore_only=False):
     """Why this member can't have it, or None."""
     if cfg["members"][who].get("out"):
         return f"you are out: {cfg['members'][who]['out']}"
@@ -429,7 +430,7 @@ def misfit(db, cfg, t, who):
         return "you looked at it"
     if t["member"] not in (None, who):
         return f"it belongs to {called(cfg, t['member'])}"
-    return not_for(db, cfg, t, who)
+    return not_for(db, cfg, t, who, ignore_only=ignore_only)
 
 
 def rest_until(db, cfg, who, now=None):
