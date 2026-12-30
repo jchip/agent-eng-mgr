@@ -13,7 +13,7 @@ from store.db import get, note, put
 from store.queue import running, side_running
 from store.state import value
 from store.tasks import LINKS, names
-from . import session_activity
+from . import ready_assignment, session_activity
 
 NAMES = ("only", "never", "look_by")
 
@@ -66,6 +66,7 @@ class WorkHandoff:
         due = change["due"]
         queue.record_work(db, t["id"], who)
         self.hold(db, cfg, t["id"], task_store.linked(db, t["id"], "machines"), due)
+        ready_assignment.release(db, t["id"])
         self.clear_idle_ok(db, who)
         res = dict(value(db, "reservations") or {})
         if res.pop(str(t["id"]), None) is not None:

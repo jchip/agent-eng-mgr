@@ -176,9 +176,10 @@ def member_free(db, cfg, who, t, states, reservations):
 def preferred_free(db, cfg, t, states, reservations, who, *, rank_only=False):
     return member_choice.preferred_free(misfit, member_free, db, cfg, t, states, reservations, who, rank_only=rank_only)
 
-def pick(db, cfg, who, side_only=False):
-    picker = Picker(loop.value, hm, running, side_running, blocked, misfit, rest_reason, preferred_free)
-    return picker.pick(db, cfg, who, side_only)
+picker = Picker(loop.value, hm, running, side_running, blocked, misfit, rest_reason,
+                lambda *a, **kw: preferred_free(*a, **kw), loop.TELL)
+pick = picker.pick
+
 def continues_work(db, t, who): return member_choice.continues_work(last_task, db, t, who)
 
 _handoff = WorkHandoff(
@@ -300,6 +301,7 @@ def _bind_entry_points():
     loop.bind(LoopBindings(
         team=lambda: team(), data=lambda: data(), folder=lambda: folder(), program=lambda: __file__, write=lambda cfg: write(cfg),
         hm=lambda *a, **k: hm(*a, **k), pick=lambda *a, **k: pick(*a, **k), misfit=lambda *a, **k: misfit(*a, **k),
+        picker=picker,
         blocked=lambda *a, **k: blocked(*a, **k), no_machine=lambda *a, **k: no_machine(*a, **k), rest_until=lambda *a, **k: rest_until(*a, **k),
         member_free=lambda *a, **k: member_free(*a, **k), pending_stop=lambda *a, **k: pending_stop(*a, **k),
         continues_work=lambda *a, **k: continues_work(*a, **k), drop_until=lambda *a, **k: drop_until(*a, **k),

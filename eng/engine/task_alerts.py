@@ -24,7 +24,7 @@ def in_quiet_time(cfg, now):
 
 
 def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks,
-          of_out_member, of_member, external, never_type):
+          of_out_member, of_member, external, never_type, assign_ready):
     """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
     out = of_reports(db, cfg, now)
 
@@ -35,6 +35,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
         check(db, cfg, now, tell)
     for check in team_checks:
         check(db, cfg, states, now, tell)
+    assignments = assign_ready(db, cfg, states, now)
     wakes = (value(db, "timed_wakes") or {}) if value(db, "mode") == "live" else {}
     for who, s in states.items():
         m, key = cfg["members"][who], wakes.get(who)
@@ -47,7 +48,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
             of_out_member(db, cfg, who, s, now, tell)
         elif m.get("manage_context"):
             pos = len(out)
-            of_member(db, cfg, who, s, now, tell)
+            of_member(db, cfg, who, s, now, tell, assignments)
             if (key and idle_rotation.permits(db, cfg, who, s, now, Action.NEXT, key)
                     and not never_type(db, who, s["state"], what=Action.NEXT, answer=True)
                     and not loop_notices.was_typed(db, key)):
@@ -57,7 +58,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
               and not loop_notices.was_typed(db, key)):
             tell("ACT", key, who, None, "a timed result is ready", Action.NEXT.value)
         else:
-            of_member(db, cfg, who, s, now, tell)
+            of_member(db, cfg, who, s, now, tell, assignments)
     return out
 
 

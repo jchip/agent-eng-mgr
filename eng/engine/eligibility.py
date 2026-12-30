@@ -56,6 +56,16 @@ def uses_send(m, what):
     return bool(m.get("send") and (what == Action.NEXT.value or (m.get("answer_send") and what in (Action.SAVE.value, Action.CLEAR.value, Action.STOP.value, Action.LATER_CMD.value, Action.END_WAIT.value))))
 
 
+def external_send_allowed(db, cfg, who, member, state):
+    """External commands need an idle member with a configured pane and any required server pin."""
+    policy = assistant(member)
+    if not policy.external:
+        return True
+    placed = who in cfg.get("env", ()) or (policy.numbered and who in cfg.get("numbered", ()))
+    return bool(placed and member.get("pane") and state["state"] == "idle"
+                and (not policy.numbered or value(db, "tmux")))
+
+
 def agy_ready(who, cfg, member, idle, data, team, server, tmux, placed, look):
     """Recheck the pin, current placement and foreground before delivery."""
     try:

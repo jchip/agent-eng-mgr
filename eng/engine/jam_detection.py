@@ -10,6 +10,7 @@ from domain.notice import notice
 from domain.team import called
 from store.queue import running
 from store.state import value
+from . import ready_assignment
 
 
 def ps_secs(text):
@@ -59,6 +60,7 @@ class JamDetection:
 
     find_queues: Callable
     pick: Callable
+    assign_side: Callable
     log: Callable
     external: Callable
     never_type: Callable
@@ -160,9 +162,14 @@ class JamDetection:
             allow_shell = s["state"] == "shell"
             if not self.never_type(db, who, s["state"], allow_shell=allow_shell, what=self.next_line):
                 if not self.external(m) or m.get("send"):
-                    out.append(notice("ACT", f"side {who} {side['id']} {int(now // 3600)}",
-                                      who, side["id"],
-                                      f"mostly waits on task {mine['id']}, side task {side['id']} fits", "", self.next_line))
+                    side = self.assign_side(db, cfg, who, now) if value(db, "mode") == "live" else side
+                    if side and not any(n["types"] and n["task"] == side["id"] for n in out):
+                        base = f"side {who} {side['id']}"
+                        key = ready_assignment.key(db, who, side["id"], base)
+                        if key == base:
+                            key = f"{base} {int(now // 3600)}"
+                        out.append(notice("ACT", key, who, side["id"],
+                                          f"mostly waits on task {mine['id']}, side task {side['id']} fits", "", self.next_line))
         return not m.get("waits_ok")
 
     def _queue_notices(self, db, queues, combined_locks, now):

@@ -9,8 +9,8 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import idle_rotation, side_wait
-from .member_context import cache_left, group_cache_ttl
+from . import idle_rotation, ready_assignment, side_wait
+from .member_context import manage_context
 from .session_activity import fresh
 
 
@@ -57,10 +57,53 @@ class Member:
     pick: Callable
     continues_work: Callable
     hm: Callable
+    assignments: dict = None
 
     @property
     def episode(self):
         return f"{self.who} {int(self.s['since'])} {self.s.get('session', '')}"
+
+    def ready_due(self):
+        if self.s.get("since") is None:
+            return False
+        idle = self.now - self.s["since"]
+        if self.s["state"] == "shell":
+            return idle >= self.timing.tell and not self.external(self.cfg["members"][self.who])
+        return idle >= self.timing.remind or any(
+            r.get("member") == self.who and (r.get("not_before") or 0) <= self.now
+            for r in (value(self.db, "reservations") or {}).values()
+        )
+
+    def wakeable(self):
+        db, cfg, who, s, now = self.db, self.cfg, self.who, self.s, self.now
+        m = cfg["members"][who]
+        resume = idle_rotation.entry(db, who) if m.get("manage_context") else {}
+        resume_key = idle_rotation.resume_prefix(resume) if idle_rotation.resume_pending(db, who, resume) else None
+        return (not m.get("out") and ready_assignment.available(s) and (resume_key or self.ready_due()) and not running(db, who)
+                and not (self.external(m) and not self.uses_send(m, Action.NEXT))
+                and not self.never_type(db, who, s["state"], allow_shell=True, what=Action.NEXT)
+                and not (value(db, "timed_wakes") or {}).get(who)
+                and idle_rotation.permits(db, cfg, who, s, now, Action.NEXT, resume_key or "next "))
+
+    def side_wait(self):
+        m = self.cfg["members"][self.who]
+        if m.get("manage_context") or not ready_assignment.available(self.s):
+            return None
+        if (m.get("send") or self.external(m)) and not m.get("answer_send"):
+            return None
+        if self.never_type(self.db, self.who, self.s["state"], what=Action.NEXT, answer=True):
+            return None
+        return side_wait.eligible_wait(self.db, self.cfg, self.who, self.s, self.now)[1]
+
+    def ready_task(self, side_only=False):
+        if self.assignments is None:
+            return self.pick(self.db, self.cfg, self.who, side_only=side_only)[0]
+        return self.assignments.get(self.who)
+
+    def next_key(self, task):
+        base = f"next {self.who} {task}"
+        key = ready_assignment.key(self.db, self.who, task, base)
+        return f"next {self.episode} {task}" if key == base else key
 
     def types(self, what, key, task, text, allow_shell=False):
         who, tell, m = self.who, self.tell, self.cfg["members"][self.who]
@@ -152,7 +195,7 @@ class Member:
         self.timer(mine)
         clearing = False
         if self.context.can_type(self.cfg["members"][who]):
-            clearing = not managed and self.manage_context(mine or side or waits, mine_u, ended)
+            clearing = not managed and manage_context(self, mine or side or waits, mine_u, ended)
             self.rename()
         for u in ended:
             self.wait_ended(u)
@@ -170,9 +213,12 @@ class Member:
         m = self.cfg["members"][self.who]
         if (m.get("send") or self.external(m)) and not m.get("answer_send"):
             return
-        task, key = side_wait.offer(self.db, self.cfg, self.who, self.s, self.now, self.pick)
-        if task and not loop_notices.was_typed(self.db, key) and not side_wait.claimed(self.db, key):
-            self.types(Action.NEXT.value, key, task["id"], "waiting for a log, this side task fits")
+        task, key = side_wait.offer(self.db, self.cfg, self.who, self.s, self.now,
+                                    lambda *a, **kw: (self.ready_task(side_only=True), []))
+        if task:
+            key = ready_assignment.key(self.db, self.who, task["id"], key)
+            if not loop_notices.was_typed(self.db, key) and not side_wait.claimed(self.db, key):
+                self.types(Action.NEXT.value, key, task["id"], "waiting for a log, this side task fits")
 
     def health(self):
         db, who, s, now, tell = self.db, self.who, self.s, self.now, self.tell
@@ -197,65 +243,6 @@ class Member:
                 started = loop_activity.latest_start(db, mine["id"], include_answer=True)
                 self.types(Action.LATER_CMD.value, f"ask-later {who} {mine['id']} {int(started)}", mine["id"],
                            f"sleeps on a timer until {self.hm(timer_end)}, use aem later", allow_shell=True)
-
-    def manage_context(self, has_task, mine_u, until_ended):
-        db, cfg, who, s, now, tell = self.db, self.cfg, self.who, self.s, self.now, self.tell
-        if fresh(db, who, s):
-            return False
-        state, used, idle, m = s["state"], s["used"], now - s["since"], cfg["members"][who]
-        episode, types = self.episode, self.types
-        clearing = compacting = False
-        limit, grp_limit = m.get("context"), self.context.idle_limit(cfg, who)
-        ttl, ends = group_cache_ttl(cfg, who), cache_left(cfg, who, s, now)
-        saved = (value(db, "saved") or {}).get(who)
-        fitting = None if (has_task or state != "idle") else self.pick(db, cfg, who)[0]
-        ready = None if (fitting is None or idle < self.timing.remind or m.get("send")) else fitting
-        ckey = f"compact {who} {int(s.get('cache_ends', 0))} {s.get('session', '')}"
-
-        def clear_or_save(reason, force_save=False):
-            rep_file = None if force_save else self.context.report(db, who, s, now)
-            if rep_file:
-                return self.context.emit(db, cfg, who, s, episode, f"no save, report is there ({reason})", True, tell, types)
-            return types(Action.SAVE.value, f"save {episode}", None, f"{reason} (save first)")
-
-        bad_save = self.context.problem(db, who, saved, s, now)
-        if bad_save:
-            tell("NOW", f"save-bad {who} {int(saved['at'])}", who, None, f"cannot clear: {bad_save}")
-            clearing = True
-        elif self.context.allowed(saved, s, now, db, who):
-            clearing = self.context.emit(db, cfg, who, s, episode, f"after save: handoff saved {saved['file']}", False, tell, types)
-        elif not m.get("state") and has_task and used >= self.timing.worth and ends is not None and 0 < ends <= self.timing.cache_ends:
-            if not m.get("send") and not until_ended and not loop_notices.was_typed(db, ckey):
-                compacting = types(Action.COMPACT.value, ckey, has_task["id"], f"its cache ends in {mins(ends)} with {used // 1000}k context")
-        elif not m.get("state") and not mine_u and limit and used >= limit and idle >= self.timing.remind:
-            clearing = clear_or_save(f"idle with {used // 1000}k context, its limit is {limit // 1000}k", force_save=bool(has_task))
-        elif ready and used >= self.timing.worth and not self.continues_work(db, ready, who):
-            clearing = clear_or_save(f"idle with {used // 1000}k context, task {ready['id']} is new work")
-        elif not has_task and state == "idle" and fitting is None and used >= grp_limit:
-            idle_ok, _ = self.context.idle_ok(db, cfg, now)
-            clearing = self.idle_context(idle, idle_ok, ttl, ends, clear_or_save)
-        elif not m.get("state") and not has_task and state == "shell" and used >= self.timing.worth and ends is not None and 0 < ends <= self.timing.cache_ends:
-            clearing = types(Action.SAVE.value, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context (save first)")
-        return clearing or compacting
-
-    def idle_context(self, idle, idle_ok, ttl, ends, clear_or_save):
-        db, cfg, who, used = self.db, self.cfg, self.who, self.s["used"]
-        hold_why = self.context.keep(db, cfg, who)
-        if hold_why:
-            if ends is not None and 0 < ends <= self.timing.cache_ends:
-                return clear_or_save(f"its cache ends in {mins(ends)} with {used // 1000}k context ({hold_why})", force_save=True)
-            return False
-        if who in idle_ok:
-            why = f"idle-ok, {used // 1000}k context"
-        elif ttl is not None and ttl < self.timing.idle_clear:
-            why = f"cache {mins(ttl)}, {used // 1000}k context"
-        elif ends is not None and 0 < ends <= self.timing.cache_ends:
-            why = f"its cache ends in {mins(ends)} with {used // 1000}k context"
-        elif idle >= self.timing.idle_clear:
-            why = f"idle {mins(idle)} with {used // 1000}k context"
-        else:
-            return False
-        return clear_or_save(why)
 
     def rename(self):
         db, who, s, m = self.db, self.who, self.s, self.cfg["members"][self.who]
@@ -297,10 +284,10 @@ class Member:
             elif waited >= self.timing.stuck:
                 tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
                      f"a command of its own runs for {mins(idle)}, and it does nothing else")
-        if not mine and idle >= self.timing.tell and not self.external(m):    # a Claude Code member with only a leftover shell counts as free
-            t = self.pick(db, cfg, who)[0]
+        if not mine and self.ready_due():    # a Claude Code member with only a leftover shell counts as free
+            t = self.ready_task()
             if t:
-                types(Action.NEXT.value, f"next {episode} {t['id']}", t["id"],
+                types(Action.NEXT.value, self.next_key(t["id"]), t["id"],
                       f"no task for {mins(idle)}, a command of its own runs, this task fits", allow_shell=True)
 
     def remind(self, mine, clearing, never):
@@ -332,12 +319,13 @@ class Member:
     def free(self, side_mine, untils):
         db, cfg, who, now = self.db, self.cfg, self.who, self.now
         idle, m, episode, types = now - self.s["since"], cfg["members"][who], self.episode, self.types
-        res_due = any(r.get("member") == who and (r.get("not_before") or 0) <= now
-                      for r in (value(db, "reservations") or {}).values())
-        if idle >= self.timing.remind or res_due:
-            t, _ = self.pick(db, cfg, who)
+        if self.ready_due():
+            t = self.ready_task()
+            if not t and ((self.external(m) and not self.uses_send(m, Action.NEXT))
+                          or self.never_type(db, who, self.s["state"], what=Action.NEXT)):
+                t = self.pick(db, cfg, who)[0]  # keep the existing lead notice for undeliverable work
             if t:
-                types(Action.NEXT.value, f"next {episode} {t['id']}", t["id"], f"idle for {mins(idle)}, this task fits")
+                types(Action.NEXT.value, self.next_key(t["id"]), t["id"], f"idle for {mins(idle)}, this task fits")
             elif side_mine and idle >= self.timing.remind and loop_activity.has_clear_message(db, who):
                 side_u = untils.get(str(side_mine["id"]))
                 if not (side_u and not side_u.get("ended")):

@@ -19,7 +19,7 @@ from engine.checks import parse_check_output
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
 from engine import loop_runtime, loop_session, round_delivery, round_support, team_round
-from engine import eligibility, member_context, task_alerts
+from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
                                    _emit_clear, record_clear_context, clear_progressed)
 from engine.member_decisions import Context, Member as MemberDecision, Timing
@@ -130,7 +130,18 @@ last_step = partial(claude_transcript.last_step, lambda r, content: _is_compact_
 # --- the rules
 def judge(db, cfg, states, now):
     return task_alerts.judge(db, cfg, states, now, of_reports, of_time, (of_machine_holds, of_p1_busy, of_timed_machine),
-                             (of_bottleneck, prepare_timed), of_out_member, of_member, external, never_type)
+                             (of_bottleneck, prepare_timed), of_out_member, of_member, external, never_type, assign_ready)
+
+
+def assign_ready(db, cfg, states, now):
+    candidates = {}
+    for who in sorted(states):
+        member = _member(db, cfg, who, states[who], now, None)
+        if member.wakeable():
+            candidates[who] = None
+        elif (wait := member.side_wait()):
+            candidates[who] = wait["id"]
+    return ready_assignment.plan(_source.picker, db, cfg, states, candidates, now)
 
 def _nogo_urgent(db, cfg, r, now): return task_alerts._nogo_urgent(db, cfg, r, now, DEADLINE_RISK)
 def of_reports(db, cfg, now=None): return task_alerts.of_reports(db, cfg, now, _nogo_urgent, SAME_REPORT)
@@ -162,18 +173,23 @@ def may_clear(saved, s, now, db=None, who=None): return member_context.may_clear
 def _defer_task(db, who, tid, timer_end, state_file, now):
     member_context._defer_task(db, who, tid, timer_end, state_file, now, _source.drop_until, _source.hm)
 
-def _member(db, cfg, who, s, now, tell):
+def _member(db, cfg, who, s, now, tell, assignments=None):
     timing = Timing(REMIND, TELL, STUCK, QUOTA, TIMER_MIN, WORTH, CACHE_ENDS, IDLE_CLEAR)
     context = Context(can_type_ctx, group_idle_limit, direct_clear_report, save_problem, may_clear, _emit_clear,
                       keeps_context, idle_ok_state, lambda member: idle_rotation.review(member, _delivery()))
     return MemberDecision(db, cfg, who, s, now, tell, timing, context, never_type, external, uses_send, describe_line,
-                          _source.pending_stop, _source.pick, _source.continues_work, _source.hm)
-def of_member(db, cfg, who, s, now, tell): _member(db, cfg, who, s, now, tell).decide()
+                          _source.pending_stop, _source.pick, _source.continues_work, _source.hm, assignments)
+def of_member(db, cfg, who, s, now, tell, assignments=None): _member(db, cfg, who, s, now, tell, assignments).decide()
 def of_out_member(db, cfg, who, s, now, tell): _member(db, cfg, who, s, now, tell).out()
 
 
 # --- jam detection: lockf queues, mostly-waiting members, short-turn spinning
-_jams = JamDetection(lambda cfg: find_queues(cfg), lambda *a, **k: _source.pick(*a, **k), lambda *a: log(*a),
+def assign_side(db, cfg, who, now):
+    return ready_assignment.plan(_source.picker, db, cfg, value(db, "states") or {},
+                                 {who: ready_assignment.JAM_SIDE}, now).get(who)
+
+
+_jams = JamDetection(lambda cfg: find_queues(cfg), lambda *a, **k: _source.pick(*a, **k), assign_side, lambda *a: log(*a),
                      lambda m: external(m), lambda *a, **k: never_type(*a, **k), NEXT,
                      WAIT_ROUNDS, WAIT_MOSTLY, WORTH, SPIN_TURNS, SPIN_TURN, SPIN_WINDOW)
 of_jams = _jams.of_jams

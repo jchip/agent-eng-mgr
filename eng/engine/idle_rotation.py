@@ -9,6 +9,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
+from . import ready_assignment
 from .member_context import direct_clear_report
 from .session_activity import fresh
 
@@ -327,7 +328,8 @@ def resume(member, item):
         return False
     if waiting_on_log(db, who) or s.get("timer_end") or member.pending_stop(db, who)[0]:
         return False
-    task = resume_target(db, cfg, who, member.pick)
+    task = running(db, who) or side_running(db, who) or member.ready_task()
     if not task:
         return False
-    return member.types(Action.NEXT, resume_prefix(item) + str(task["id"]), task["id"], "continue from the saved context")
+    key = ready_assignment.key(db, who, task["id"], resume_prefix(item) + str(task["id"]))
+    return member.types(Action.NEXT, key, task["id"], "continue from the saved context")

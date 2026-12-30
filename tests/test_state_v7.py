@@ -18,7 +18,7 @@ from store.db import snapshot_db, transaction
 from store.timed import TimedRepo
 
 ADDED_KEYS = {"hold_stops", "timed_wakes", "machine_plugins", "clear_contexts", "claude_models", "claude_model_epochs",
-              "answer_receipts"}
+              "answer_receipts", "ready_assignments"}
 ASSIGNMENTS = [(1, "senior", None), (2, "staff", "m"), (4, None, "other")]
 
 
@@ -63,6 +63,7 @@ def inventory(folder):
         clear_contexts={"m": {"typed": 7, "used": 300, "confirmed": 6}},
         claude_models={"m": {"config": [["sample"], "%2"], "identity": ["session", 12], "model": "Example"}},
         claude_model_epochs={"m": 0, "other": 3},
+        ready_assignments={"other": dict(task=4, at=8)},
         unknown={"odd": [True, 0, "λ"]})
 
 

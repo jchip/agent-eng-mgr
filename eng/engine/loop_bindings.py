@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from typing import Callable
 
+from .selection import Picker
+
 
 @dataclass(frozen=True)
 class LoopBindings:
@@ -18,6 +20,7 @@ class LoopBindings:
     no_machine: Callable
     pending_stop: Callable
     pick: Callable
+    picker: Picker
     rest_until: Callable
     team: Callable
     write: Callable

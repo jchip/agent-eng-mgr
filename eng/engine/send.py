@@ -8,9 +8,9 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import idle_rotation, side_wait
+from . import idle_rotation, ready_assignment, side_wait
 from .delivery import previous, reopen_boundary
-from .eligibility import uses_send
+from .eligibility import external_send_allowed, uses_send
 from .member_context import external_clear_blocked
 
 
@@ -21,6 +21,8 @@ def prepare_send(db, cfg, s, key, flow):
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
     if n["id"] <= reopen_boundary(db, n) or not idle_rotation.permits(db, cfg, who, s, now, what, key):
+        return None, []
+    if not ready_assignment.matches(db, cfg, n, flow.pick):
         return None, []
     if waiting_side and (m.get("manage_context") or side_wait.claimed(db, key)):
         return None, []
@@ -43,10 +45,7 @@ def prepare_send(db, cfg, s, key, flow):
         return None, []
     if not uses_send(m, what):
         return trouble("AEM types only to Claude Code")
-    policy = assistant(m)
-    if policy.external and (who not in (*cfg.get("env", ()), *(cfg.get("numbered", ()) if policy.numbered else ()))
-                            or not m.get("pane") or s["state"] != "idle"
-                            or (policy.numbered and not value(db, "tmux"))):
+    if not external_send_allowed(db, cfg, who, m, s):
         return None, []
     before = None if waiting_side or key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR, Action.RESTART)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
@@ -114,7 +113,8 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell):
 
 def _task_current(db, n, must_run, stop_key):
     who, key = n["member"], n["key"]
-    if not n["task"] or stop_key or key.startswith((side_wait.PREFIX, idle_rotation.RESUME)):
+    preparing = n["types"] != Action.NEXT and ready_assignment.MARKER in key
+    if not n["task"] or stop_key or preparing or key.startswith((side_wait.PREFIX, idle_rotation.RESUME)):
         return True
     t = loop_tasks.dispatch_target(db, n["task"])
     if must_run:
@@ -170,16 +170,7 @@ def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
     if answering:
         return _answer_waits(job, flow, data, cfg, configured)
     if waiting_side:
-        member = cfg["members"].get(who, {})
-        if (cfg["meta"].get("tmux"), member) != job["side_wait_target"]:
-            return False
-        if member.get("state"):
-            fresh = look(member, None) or {}
-            since, session = job["side_wait_state"]
-            if fresh.get("state") != "idle" or fresh.get("since") not in (None, since) or fresh.get("session") not in (None, session):
-                return False
-        with data() as db:
-            return _claim_side_wait(db, job, flow, configured)
+        return side_wait.ready_to_send(job, flow, data, cfg, configured, look)
     if timed:
         # Claim before invoking the external command. An interrupted send may already have typed.
         with data() as db:
@@ -270,36 +261,16 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
     return True
 
 
-def _claim_side_wait(db, job, flow, configured):
-    """Fence a non-clearing send before invoking an external command."""
-    if value(db, "mode") != "live":
-        return False
-    who, key = job["who"], job["key"]
-    cfg = flow.team()
-    member = cfg["members"].get(who, {})
-    if member != configured["members"].get(who) or cfg["meta"].get("tmux") != configured["meta"].get("tmux"):
-        return False
-    observed = (value(db, "states") or {}).get(who, {})
-    n = loop_notices.by_key(db, key)
-    if not n or n["typed"] is not None:
-        return False
-    if (observed.get("since"), observed.get("session")) != job["side_wait_state"]:
-        return False
-    if not side_wait.matches(db, cfg, observed, n, time.time(), flow.pick):
-        return False
-    if flow.never_type(db, who, observed["state"], what=Action.NEXT, answer=True):
-        return False
-    return side_wait.claim(db, n, time.time())
-
-
 def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_look, invoke_send, keep):
     """Claim wakes before sending. Only a guarded busy result releases a claim."""
     if not _ready(job, flow, data, placed, pinned_ready, look, pane_look):
         return
     n = dict(job["notice"])
-    if n["types"] == Action.NEXT and n["task"]:
+    if (n["types"] == Action.NEXT and n["task"]) or ready_assignment.MARKER in n["key"]:
         with data() as db:
-            if n["id"] <= reopen_boundary(db, n):
+            if n["id"] <= reopen_boundary(db, n) or not ready_assignment.matches(db, flow.team(), n, flow.pick):
+                return
+            if n["key"].startswith("side ") and not _task_current(db, n, False, None):
                 return
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
