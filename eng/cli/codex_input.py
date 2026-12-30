@@ -210,26 +210,31 @@ class Delivery:
             raise Refused("pane process identity unavailable")
         return Target(tmux, settings, fields, identities)
 
-    def capture(self, target):
+    def capture(self, target, *, selection_y=None):
         pane = target.pane[2]
+        selection = () if selection_y is None else (
+            ";", "capture-pane", "-p", "-e", "-t", pane, "-S", str(selection_y), "-E", str(selection_y))
         output = self.run(*target.tmux, "display-message", "-p", "-t", pane, _format(_PANE_FIELDS + _FRAME_FIELDS),
-                          ";", "capture-pane", "-p", "-t", pane)
+                          ";", "capture-pane", "-p", "-t", pane, *selection)
         info, _, screen = output.partition("\n")
         fields = tuple(info.split("\t"))
         if fields[:-4] != target.pane:
             raise Refused("tmux pane changed before capture")
         y, x, width, height = map(int, fields[-4:])
+        if selection:
+            screen, styled, _ = screen.rsplit("\n", 2)
+            return codex_input.Frame(tuple((screen + "\n").splitlines()), y, x, width, height, self.lead), styled
         return codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
 
     def recheck(self, target):
         if self.resolve(target) != target:
             raise Refused("team placement or process changed")
 
-    def send(self, target, frame, line=None):
+    def send(self, target, frame, line=None, *, end=False):
         expected = target.pane + tuple(map(str, (frame.y, frame.x, frame.width, frame.height)))
         self.attempted = True
         if not InputLineGuard.send_if(target.pane[2], line, zip(_PANE_FIELDS + _FRAME_FIELDS, expected),
-                                      lambda *args: self.run(*target.tmux, *args)):
+                                      lambda *args: self.run(*target.tmux, *args), end=end):
             raise Refused("tmux pane changed before delivery")
 
     def deliver(self, line, target):
@@ -248,13 +253,21 @@ class Delivery:
         if self.remaining() <= _PASTE_SETTLE:
             raise Refused("not enough time to settle Codex paste input before Enter")
         time.sleep(_PASTE_SETTLE)
-
-        until = min(self.deadline, time.monotonic() + 1.5)
+        selected, until = None, min(self.deadline, time.monotonic() + 1.5)
         while True:
             echoed = self.capture(target)
             if echoed.echo(idle, line, end_x):
+                if selected is not None and echoed != selected._replace(x=end_x):
+                    raise Refused("Codex echo changed after End")
                 break
-            if echoed != idle or time.monotonic() >= until:
+            if selected is None and echoed.recoverable_echo(idle, line, end_x):
+                self.recheck(target)
+                current, styled = self.capture(target, selection_y=echoed.y)
+                if current != echoed or cells(current.selection_prefix(styled)) != echoed.x:
+                    raise Refused("exact Codex suffix selection could not be verified before End")
+                self.send(target, echoed, end=True)
+                selected = echoed
+            if echoed != (selected or idle) or time.monotonic() >= until:
                 raise Refused("exact Codex echo or selected slash command could not be verified")
             time.sleep(0.04)
         self.recheck(target)

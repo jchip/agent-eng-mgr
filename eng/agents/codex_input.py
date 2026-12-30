@@ -31,6 +31,10 @@ _AGENTS_HINT = "← for agents"
 _LOCAL_MODE = re.compile(r"Local {2,}⌃x b cycle")
 _NATIVE = re.compile(r"codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl)))?")
 _BANNER = re.compile(r">_ OpenAI Codex \(v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?\)")
+_SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_SGR_PARAMETER = re.compile(r"(?:38|48|58);(?:2;[0-9]+;[0-9]+;[0-9]+|5;[0-9]+)|[0-9]+")
+
+
 class Footer(NamedTuple):
     model: str
     context_left: Optional[int]
@@ -140,6 +144,35 @@ class Frame(NamedTuple):
         new = tuple(r for r in self.rows[:top] if r)
         return new == old or bool(new and len(new) < len(old) and new == old[-len(new):]
                                  and len(old) - len(new) <= abs(self.y - previous.y) + self.y - top)
+
+    def recoverable_echo(self, previous, line, end_x):
+        return (not line.startswith("/") and 2 < self.x < end_x and self.y == previous.y
+                and self.rows[:self.y] == previous.rows[:previous.y]
+                and self._replace(x=end_x).echo(previous, line, end_x))
+
+    def selection_prefix(self, styled_row):
+        """Return the text before a reverse-video suffix that extends to the end."""
+        row = self.rows[self.y]
+        parts = _SGR.split(styled_row)
+        if "".join(parts[::2]) != row:
+            return ""
+        reverse = False
+        start = len(parts[0])
+        prefix = ""
+        for style, text in zip(parts[1::2], parts[2::2]):
+            # Read extended colors as one parameter so a color value of 7 is not reverse video.
+            for attr in _SGR_PARAMETER.findall(style) if style else ("0",):
+                if attr in ("0", "7", "27"):
+                    reverse = attr == "7"
+            stop = start + len(text)
+            if text and reverse and stop > len(_PROMPT):
+                if start <= len(_PROMPT):
+                    return ""
+                prefix = prefix or row[:start]
+            elif text and prefix:
+                return ""
+            start = stop
+        return prefix
 
 
 def _ancestors(pid, parents):

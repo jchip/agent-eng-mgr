@@ -49,6 +49,7 @@ draft = ""
 draft_at = 0
 history = old
 continuation = False
+at_end = False
 
 def draw():
     menu = ""
@@ -58,12 +59,22 @@ def draw():
         description = "clear the terminal and start a new chat" if draft == "/clear" else "example description"
         menu = marker + command + "  " + description + "\\r\\n\\r\\n"
     shown = (draft + "x" if mode == "bad-echo" and draft else draft)
+    if draft and mode == "suffix-partial":
+        shown = draft[:-1]
+    if draft and at_end and mode == "suffix-changed":
+        shown = draft[:-1] + "!"
     row = "› " + shown if draft else placeholder
     x = 2 + len(draft)
     if mode == "cursor-changed" and draft:
         x -= 1
-    above = history + "\\r\\n\\r\\n" + menu
-    text = above + row + "\\r\\n\\r\\n" + footer
+    if mode.startswith("suffix") and draft and not at_end:
+        x = min(42, x - 1)
+        style = "\\x1b[38;2;7;120;20m" if mode == "suffix-unhighlighted" else "\\x1b[7m"
+        row = row[:x] + style + row[x:] + "\\x1b[0m"
+    visible_history = history + "\\r\\n" if at_end and mode == "suffix-layout" else history
+    visible_footer = footer.replace("37%", "38%") if at_end and mode == "suffix-footer" else footer
+    above = visible_history + "\\r\\n\\r\\n" + menu
+    text = above + row + "\\r\\n\\r\\n" + visible_footer
     if not draft:
         text += "\\r\\n" + shortcuts
     y = 1 + above.count("\\n")
@@ -74,8 +85,18 @@ def draw():
 
 draw()
 while data := os.read(0, 4096):
+    while key := next((key for key in (b"\\x1b[F", b"\\x1b[4~", b"\\x1bOF") if data.startswith(key)), None):
+        with log.with_name("end-events").open("a") as f:
+            f.write(draft + "\\n")
+        data = data[len(key):]
+        if mode != "suffix-stuck":
+            time.sleep(0.15)
+            at_end = True
+            draw()
     command, enter, rest = data.partition(b"\\r")
     if command:
+        with log.with_name("paste-events").open("a") as f:
+            f.write(command.decode() + "\\n")
         draft += command.decode()
         draft_at = time.monotonic()
         if rest:
@@ -83,7 +104,7 @@ while data := os.read(0, 4096):
         draw()
     if enter:
         with log.with_name("enter-events").open("a") as f:
-            f.write(draft + "\\n")
+            f.write((draft + "\\n") * (1 + rest.count(b"\\r")))
         if mode == "linger":
             continue
         if mode == "newline" or (mode == "paste-burst" and time.monotonic() - draft_at < 0.6):
@@ -105,6 +126,7 @@ while data := os.read(0, 4096):
             if mode == "stale-transcript":
                 history += "\\r\\n" + old
         draft = ""
+        at_end = False
         draw()
 '''
 
@@ -179,6 +201,16 @@ class FrameChecks(unittest.TestCase):
                             self.frame(above=above, prompt="› " + line + " ", x=echo.x),
                             self.frame(above=above, prompt="› " + line + "\n  more", x=echo.x)):
                     self.assertFalse(bad.echo(self.frame(), line, 2 + len(line)))
+
+    def test_selection_must_extend_from_inside_the_command_to_its_end(self):
+        prefix = "› Run: example"
+        row = prefix + " suffix"
+        frame = self.frame(prompt=row, x=len(prefix))
+        self.assertEqual(frame.selection_prefix(prefix + "\x1b[7m suffix\x1b[0m"), prefix)
+        for styled in (prefix + "\x1b[7m suf\x1b[27mfix", "\x1b[7m" + row,
+                       prefix + "\x1b[38;2;7;1;2m suffix", prefix + "\x1b[7m changed"):
+            with self.subTest(styled=styled):
+                self.assertEqual(frame.selection_prefix(styled), "")
 
     def test_blank_chat_rejects_old_transcript_and_low_context(self):
         full = FOOTER.replace("37%", "100%") + "\n" + SHORTCUTS
@@ -591,6 +623,110 @@ probe.foreground = foreground
             result = self.send(line, "--lead", who="owner")
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(self.received(), member + lead[:i])
+
+    def test_selected_suffix_recovers_member_and_lead_lines_once(self):
+        self.pane(mode="suffix", installed=True, width=190)
+        lead = self.pane(marker="", mode="suffix", installed=True, width=190)
+        self.cfg["meta"]["lead_panes"] = {"owner": lead}
+        self.configure()
+        member_line, lead_line = self.line("save"), self.line("notices", "owner")
+        for line, who, args in ((member_line, "worker", ()), (lead_line, "owner", ("--lead",))):
+            with self.subTest(who=who):
+                result = self.send(line, *args, who=who)
+                self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.received(), [member_line, lead_line])
+        self.assertEqual("".join((self.path / "paste-events").read_text().splitlines()), member_line + lead_line)
+        for name in ("end-events", "enter-events"):
+            self.assertEqual((self.path / name).read_text().splitlines(), [member_line, lead_line])
+
+    def test_end_requires_a_selected_exact_plain_echo(self):
+        for mode, action in (("suffix-unhighlighted", "save"), ("suffix-partial", "save"), ("suffix", "clear")):
+            with self.subTest(mode=mode, action=action):
+                pane = self.pane(mode=mode, installed=True, width=190)
+                result = self.send(self.line(action))
+                self.assertEqual(result.returncode, 5, result)
+                for name in ("end-events", "enter-events"):
+                    self.assertFalse((self.path / name).exists(), name)
+                self.tmux("kill-pane", "-t", pane)
+
+    def test_selected_suffix_requires_unchanged_echo_at_end(self):
+        line = self.line("save")
+        for mode in ("suffix-changed", "suffix-layout", "suffix-footer", "suffix-stuck"):
+            with self.subTest(mode=mode):
+                pane = self.pane(mode=mode, installed=True, width=190)
+                result = self.send(line, seam="a._LIMIT = 4")
+                self.assertEqual(result.returncode, 5, result)
+                events = self.path / "end-events"
+                self.assertEqual(events.read_text().splitlines(), [line])
+                self.assertFalse((self.path / "enter-events").exists())
+                events.unlink()
+                self.tmux("kill-pane", "-t", pane)
+
+    def test_existing_selected_draft_is_left_alone(self):
+        pane = self.pane(mode="suffix", width=190)
+        line = self.line("save")
+        self.tmux("send-keys", "-l", "-t", pane, line)
+        until = time.monotonic() + 3
+        while "› " + line not in self.tmux("capture-pane", "-p", "-t", pane):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.03)
+        result = self.send(line)
+        self.assertEqual(result.returncode, 2, result)
+        self.assertEqual("".join((self.path / "paste-events").read_text().splitlines()), line)
+        self.assertFalse((self.path / "end-events").exists())
+        self.assertFalse((self.path / "enter-events").exists())
+
+    def test_selected_suffix_rechecks_the_pin_before_end_and_enter(self):
+        line = self.line("save")
+        for after_end in (False, True):
+            with self.subTest(after_end=after_end):
+                original = self.tmux("display-message", "-p", "#{pid} #{start_time}").split()
+                pane = self.pane(mode="suffix", width=190)
+                seam = f"""saved = a.Delivery.send
+after_end = {after_end!r}
+def change(self, target, frame, line=None, *, end=False):
+    saved(self, target, frame, line, end=end)
+    if (after_end and end) or (not after_end and line is not None):
+        with sqlite3.connect(os.path.join(self.folder, 'eng.db')) as db:
+            from store.state import value
+            value(db, 'tmux', ['1', '2'])
+a.Delivery.send = change
+"""
+                result = self.send(line, seam=seam)
+                self.assertEqual(result.returncode, 5, result)
+                self.assertIn("does not match", result.stdout)
+                self.assertEqual((self.path / "end-events").exists(), after_end)
+                self.assertFalse((self.path / "enter-events").exists())
+                self.tmux("kill-pane", "-t", pane)
+                self.pin(original)
+
+    def test_selected_suffix_guards_the_frame_and_tmux_mode_before_end(self):
+        changed_frame = """saved = a.Delivery.capture
+def change(self, target, *, selection_y=None):
+    observed = saved(self, target, selection_y=selection_y)
+    if selection_y is None:
+        return observed
+    frame, styled = observed
+    return frame._replace(rows=('another answer', *frame.rows[1:])), styled
+a.Delivery.capture = change
+"""
+        changed_mode = """saved = a.InputLineGuard.send_if
+def change(pane, line, fields, send, *, end=False):
+    if end:
+        send('copy-mode', '-t', pane)
+    return saved(pane, line, fields, send, end=end)
+a.InputLineGuard.send_if = change
+"""
+        for seam, message in ((changed_frame, "could not be verified before End"),
+                              (changed_mode, "tmux pane changed before delivery")):
+            with self.subTest(message=message):
+                pane = self.pane(mode="suffix", width=190)
+                result = self.send(self.line("save"), seam=seam)
+                self.assertEqual(result.returncode, 5, result)
+                self.assertIn(message, result.stdout)
+                self.assertFalse((self.path / "end-events").exists())
+                self.assertFalse((self.path / "enter-events").exists())
+                self.tmux("kill-pane", "-t", pane)
 
     def test_lingering_draft_and_paste_newline_are_uncertain_without_retry(self):
         for mode, line in (("linger", self.line("next")), ("newline", self.line("stop")), ("newline", "/clear")):
