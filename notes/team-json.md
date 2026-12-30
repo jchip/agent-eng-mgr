@@ -51,8 +51,8 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `limits.nogo_now` | no | List of case-insensitive phrases whose match in a `NO GO` line or task title wakes the lead at once |
 | `limits.cache_minutes.<group>` | no | Estimated cache lifetime in minutes from idle start. Only Codex defaults to 30 minutes. Groups under 10 minutes start clearing in the first free round |
 | `limits.idle_context.<group>` | no | Measured token threshold for context maintenance, and for idle warnings without `limits.idle_warning` (default 50000) |
-| `limits.idle_warning.<group>` | no | Measured token threshold for [idle warnings](../README.md#large-idle-contexts) and the CACHE! badge only (default `limits.idle_context.<group>`). Does not change context maintenance |
-| `limits.idle_context_percent.<group>` | no | Percentage used that qualifies for [idle warnings](../README.md#large-idle-contexts), independent of measured tokens (integer 1–100, default 30) |
+| `limits.idle_warning.<group>` | no | Measured token threshold for [idle warnings](reference.md#large-idle-contexts) and the CACHE! badge only (default `limits.idle_context.<group>`). Does not change context maintenance |
+| `limits.idle_context_percent.<group>` | no | Percentage used that qualifies for [idle warnings](reference.md#large-idle-contexts), independent of measured tokens (integer 1–100, default 30) |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |
@@ -87,7 +87,7 @@ The file for `aem team plan` and `aem team apply` is a whole `team.json`: take `
 
 The Plugins pane is limited to configured project check scripts. In layouts **B** and **C**, press `f` or `F` to focus it. Select a check and press Space to see its configuration, whether it is enabled, its status, its last and next run times, and its five most recent run summaries. The summaries persist across restarts. Enter does nothing on a check row. Ordinary log and command monitors appear only in Timers.
 
-Configure only trusted commands and scripts. The loop executes the `run` argument list directly without a shell. The check runs unsandboxed with the loop’s OS permissions, receives state JSON on stdin, and can report `busy` and `tell` in JSON on stdout. [Project check example](../README.md#project-checks)
+Configure only trusted commands and scripts. The loop executes the `run` argument list directly without a shell. The check runs unsandboxed with the loop’s OS permissions, receives state JSON on stdin, and can report `busy` and `tell` in JSON on stdout. [Project check example](reference.md#project-checks)
 
 ## Hosted commands
 

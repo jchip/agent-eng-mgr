@@ -36,9 +36,9 @@ LATER_ADAPTER = Adapter(LATER, launch=partial(_interactive, executable="later", 
 
 
 def examples():
-    """The JSON of the README's section: the team, and the senders of its external members."""
-    text = Path(ROOT, "README.md").read_text(encoding="utf-8")
-    section = text.split("### Mix assistants\n", 1)[1].split("\n### ", 1)[0]
+    """Read the mixed team and its external member senders from the reference."""
+    text = Path(ROOT, "notes", "reference.md").read_text(encoding="utf-8")
+    section = text.split("### Mix assistants\n", 1)[1].split("\n## ", 1)[0]
     return [json.loads(block) for block in re.findall(r"```json\n(.*?)```", section, re.S)]
 
 
@@ -99,14 +99,14 @@ class MixedStart(Case):
                 self.assertEqual(os.path.basename(got[who][0]), agent)
                 self.assertEqual(" notices " in got[who][-1] and got[who][-1].endswith(f" --from {who}"), who in leads)
 
-    def test_the_readme_example_starts_each_lead_and_member(self):
+    def test_the_reference_example_starts_each_lead_and_member(self):
         cfg, _ = examples()
         leads, members = agents_of(cfg)
         self.assertGreater(len(set(leads.values())), 1)
         self.assertGreater(len(set(members.values())), 1)
         self.check(cfg)
 
-    def test_the_readme_senders_fit_the_example(self):
+    def test_the_reference_senders_fit_the_example(self):
         cfg, senders = examples()
         self.assertEqual(set(senders), {who for who, m in cfg["members"].items() if external(m)})
         for who, fields in senders.items():

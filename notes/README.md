@@ -1,5 +1,6 @@
 # Notes
 
+- Manual setup, commands, and dashboard controls are in the [AEM reference](reference.md).
 - `design.md`: what AEM does and how it talks to the lead and the members.
 - `team-json.md`: every field of the settings.
 - `reshuffle.md`: the order of the team's tmux windows.

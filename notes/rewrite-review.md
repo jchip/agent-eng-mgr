@@ -20,12 +20,12 @@ This review covers behavior through database version 7. The [architecture plan](
 
 - `domain/` contains task and report transitions, queue ordering, member eligibility and rest, lease and machine checks, config validation, notice constraints, timing and fixed input. Existing commands call these rules.
 - `store/` owns transactions, migrations, dashboard copies and lease storage. The shared database retains the five-column task lease format alongside job leases and exclusion triggers.
-- The detached [supervisor](../README.md#engine-recovery) holds the team lock through terminal loss and engine restarts. On exit or 45 seconds without progress it waits for the old engine to exit before replacing it. Recovery sends the lead one notice. Use `aem run --stop` to shut down.
+- The detached [supervisor](reference.md#engine-recovery) holds the team lock through terminal loss and engine restarts. On exit or 45 seconds without progress it waits for the old engine to exit before replacing it. Recovery sends the lead one notice. Use `aem run --stop` to shut down.
 - Continuous `aem run` queues [deadlines](event-queue.md) for team rounds every 15 seconds and timed work as due. A one-second probe detects changes to the database, configuration, leases and job results. Restart rebuilds deadlines and catches up once per due request. Finite runs check timed work once per round.
 - The scheduler scans logs before taking the write lock, rechecks live mode and state under lock and commits a claim before launch. Each request has at most one active run. Hosted output is capped at 1 MiB per run. `log ID` reads the last 64 KiB. Literal wake matching continues past truncation.
 - In live mode, a team round can wake an eligible idle member with one guarded `aem next` for pending job or monitor results. External senders require `answer_send`. Results remain available through normal task interaction. Lead requests and uncertain outcomes go to the lead inbox.
-- [Machine plugins](../README.md#project-checks) are opt-in, display-only JSON. Limits are eight plugins, 64 KiB per file, 128 machines per snapshot and 64 statuses per mapping. Observations older than five minutes expire. Trusted project checks run unsandboxed and can block allocation.
-- The [dashboard](../README.md#dashboard) groups timers and shows plugin status. The Tasks summary shares space across open groups, filling spare rows with today's completions since local midnight, newest first. Focus Tasks with `b` to browse every row. Selection follows remaining open work on completion, preserves open details and respects a manually selected history row.
+- [Machine plugins](reference.md#project-checks) are opt-in, display-only JSON. Limits are eight plugins, 64 KiB per file, 128 machines per snapshot and 64 statuses per mapping. Observations older than five minutes expire. Trusted project checks run unsandboxed and can block allocation.
+- The [dashboard](reference.md#dashboard) groups timers and shows plugin status. The Tasks summary shares space across open groups, filling spare rows with today's completions since local midnight, newest first. Focus Tasks with `b` to browse every row. Selection follows remaining open work on completion, preserves open details and respects a manually selected history row.
 - `tests/test_arch.py` checks imports, purity, SQL placement and size in migrated modules and the tmux send site across the program.
 
 ## Round and assistant boundaries
@@ -52,7 +52,7 @@ Run `test_arch` after moving responsibilities. It checks dependency direction, d
 ## Remaining work
 
 1. Continue separating remaining CLI and loop responsibilities while preserving existing callers and the populated migration rehearsal.
-2. Monitor disk use across runs. Per-run caps leave total storage unbounded. Use [manual archival](../README.md#timed-requests) for eligible files listed by `aem job archive-list --from lead`. The command leaves the files in place.
+2. Monitor disk use across runs. Per-run caps leave total storage unbounded. Use [manual archival](reference.md#timed-requests) for eligible files listed by `aem job archive-list --from lead`. The command leaves the files in place.
 
 ## Verification
 

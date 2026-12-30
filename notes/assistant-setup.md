@@ -23,13 +23,13 @@ cd "$PROJECT"
 "$AEM/aem" config --dir "$TEAM"
 ```
 
-If a team exists, check `aem status` and its roster. Preserve running sessions and use the existing lead for any requested [changes](../README.md#change-the-team). For a new team, run the following only after confirming that no team exists.
+If a team exists, check `aem status` and its roster. Preserve running sessions and use the existing lead for any requested [changes](reference.md#change-the-team). For a new team, run the following only after confirming that no team exists.
 
 ```sh
 "$AEM/aem" init --dir "$TEAM"
 ```
 
-Before launching assistants, make sure their project instructions include the [member commands](../README.md#tell-the-members). Preserve existing rules, add missing instructions once and keep permissions unchanged. A lead receiving the fixed `eng.py notices` command should run it, read its handoff if present, and follow up on the team's work.
+Before launching assistants, make sure their project instructions include the [member commands](reference.md#tell-the-members). Preserve existing rules, add missing instructions once and keep permissions unchanged. A lead receiving the fixed `eng.py notices` command should run it, read its handoff if present, and follow up on the team's work.
 
 ## Choose the lead
 
@@ -105,7 +105,7 @@ For recovery, `aem start` cannot take ownership of your existing lead pane. If o
 Outside tmux, `aem start` creates a detached session with a new lead. Conversation history stays with the original assistant.
 
 1. Use the configuration above without `lead_panes` and `tmux`. Choose the lead assistant in `meta.lead_agents` and its model in `meta.lead_models`, for example `{"lead": "MODEL"}`.
-2. Fill in the roster using [Mix assistants](../README.md#mix-assistants). Include each member's `model`, `levels`, `group` and `manage_context`. Copy the `send` and `answer_send` settings for Codex and agy, replacing all paths and IDs.
+2. Fill in the roster using [Mix assistants](reference.md#mix-assistants). Include each member's `model`, `levels`, `group` and `manage_context`. Copy the `send` and `answer_send` settings for Codex and agy, replacing all paths and IDs.
 3. Write a brief handoff under `$TEAM` with the goal, roster, paths, outstanding decisions and verification steps. Include its location in the lead's project instructions for the initial `notices` command. Start paused to allow for logins.
 
 ```sh

@@ -648,7 +648,7 @@ How `Engine` stays fast and non-blocking:
 
 ### 7.3 Self-Healing Architecture (Self-Healing Part B)
 
-The current detached `aem run` supervisor is documented in [Engine recovery](../README.md#engine-recovery). The broader design below includes future recovery of the supervisor process itself.
+The current detached `aem run` supervisor is documented in [Engine recovery](reference.md#engine-recovery). The broader design below includes future recovery of the supervisor process itself.
 
 1. **Supervisor watchdog (`engine/supervisor.py`)**:
    - `aem run` starts `Supervisor` in the foreground of tmux window `eng-mgr`.

@@ -130,7 +130,7 @@ class LookGoNoGo(Case):
         eng.report("ben", look, "GO", "all good", self.file)
         self.assertEqual(self.used(), {})                        # machine freed on GO
 
-    def test_look_prompt_usage_and_readme_name_go_and_nogo(self):
+    def test_look_prompt_usage_and_reference_name_go_and_nogo(self):
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])
         work_out = eng.next_task("ada")
         self.assertRegex(work_out, rf"Report: .*report .*{a} DONE ")
@@ -152,10 +152,9 @@ class LookGoNoGo(Case):
         self.assertIn("GO", help_out)
         self.assertIn("NOGO", help_out)
 
-        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
-            readme = f.read()
-        self.assertIn("GO", readme)
-        self.assertIn("NOGO", readme)
+        with open(os.path.join(ROOT, "notes", "reference.md"), encoding="utf-8") as f:
+            reference = f.read()
+        self.assertIn("A look task reports `GO` or `NOGO`, not `DONE`.", reference)
 
     def test_old_database_tasks_go_on_without_version_bump(self):
         self.assertEqual(eng.VERSION, 7)

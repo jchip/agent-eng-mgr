@@ -11,7 +11,7 @@ One Python program, standard library only. The product is AEM, the command is `a
 | `aem wait` | the lead, in the background | Ends when the lead is needed and prints why, in a few lines |
 | `aem report <task> <state> "<line>" --file F` | members | Sets the task, then answers with the member's next task |
 | `aem next` | members | Starts the next task, shows the running one again, or says why there is none |
-| `aem schedule`, `aem monitor`, `aem job` | members and leads | [Timed requests](../README.md#timed-requests) for messages, log matches and gated commands. The dashboard shows active requests under Timers |
+| `aem schedule`, `aem monitor`, `aem job` | members and leads | [Timed requests](reference.md#timed-requests) for messages, log matches and gated commands. The dashboard shows active requests under Timers |
 | `aem add`, `aem edit`, `aem answer`, `aem show` | the lead | Tasks |
 | `aem mode live`, `dry`, `off` | the lead | The switch of the loop. Live types, dry only says what it would type |
 | `aem out <member> ["why"]` | the lead | The quick stop for one member. Without the why it is back |
