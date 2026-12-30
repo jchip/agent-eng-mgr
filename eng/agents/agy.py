@@ -1,7 +1,11 @@
 """Read the current agy composer and footer from a plain tmux capture."""
 
+import os
 import re
+import subprocess
 from unicodedata import category, east_asian_width
+
+from domain.assistants import PROFILES
 
 
 _INTERRUPT = "esc to interrupt"
@@ -179,3 +183,40 @@ def observe(text, cursor_y, cursor_x, in_mode):
         return {"state": "waiting", **result} if result else {"state": "unreadable"}
     frame = _frame(rows, cursor_y, cursor_x)
     return _framed_status(rows, frame, cursor_x) if frame else {"state": "unreadable"}
+
+
+def agy_state(tmux, /, cfg, pane):
+    """Observe only a live foreground agy in the selected pane."""
+    if not pane:
+        return dict(state="gone")
+    try:
+        where = tmux(cfg, "display-message", "-p", "-t", pane,
+                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}")
+        if not where:
+            return dict(state="gone")
+        y, x, mode, dead, command = where.split()
+        if int(dead):
+            return dict(state="gone")
+        if int(mode) or os.path.basename(command) != PROFILES["agy"].foreground:
+            return dict(state="unreadable")
+        text = tmux(cfg, "capture-pane", "-p", "-t", pane)
+        return observe(text, int(y), int(x), int(mode))
+    except (ImportError, ValueError, OSError, subprocess.TimeoutExpired):
+        return dict(state="unreadable")
+
+
+def _agy_nonempty(screen, _width):
+    rows = screen.splitlines()
+    prompt = next((i for i in range(len(rows) - 1, -1, -1)
+                   if rows[i].strip() in (">", "> ")), None)
+    top = next((i for i in range((prompt or 0) - 1, -1, -1)
+                if rows[i].strip() and set(rows[i].strip()) == {"─"}), None)
+    return bool(top is not None and any(row.strip() for row in rows[:top]))
+
+
+def _agy_merge(seen, observed):
+    if seen["state"] == "idle" and observed["state"] != "idle":
+        seen["state"] = observed["state"]
+    if seen.get("model") and seen["model"] != observed.get("model"):
+        return seen  # The footer's effort belongs to a different model.
+    return {**seen, **{k: observed[k] for k in ("model", "effort") if k in observed}}

@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from agents.adapters import ProbeIO, adapter, codex_empty
+from domain.assistants import LEGACY_PERCENT
 from domain.errors import ValidationError
 from domain.values import FixedLine
 
@@ -46,7 +47,7 @@ def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
         configured = cfg["meta"].get("lead_agents", {}).get(name)
         try:
             # Older teams pin Codex panes without specifying an agent.
-            selected = adapter("codex" if configured is None else configured)
+            selected = adapter(LEGACY_PERCENT if configured is None else configured)
             seen = selected.lead_context(io, cfg, pane, seat)
             if configured is None and seen["state"] == "unreadable" and seat:
                 selected = adapter()
@@ -76,7 +77,7 @@ def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=
         agent = cfg["meta"].get("lead_agents", {}).get(name)
         if "configured" in reading and agent != reading["configured"]:
             continue
-        if agent and agent != reading.get("agent", "codex"):
+        if agent and agent != reading.get("agent", LEGACY_PERCENT):
             continue
         if detailed:
             visible[name] = {k: v for k, v in reading.items() if k not in ("pane", "configured")}
@@ -102,7 +103,7 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
         birth = started(int(pid))
         if dead != "0" or not birth:
             return None
-        io = ProbeIO(tmux, claude, {"agy": agy, "codex": codex})
+        io = ProbeIO.with_pane_probes(tmux, claude, agy, codex)
         observed = selected.lead(io, cfg, pane, seat, command, width)
         if observed is None:
             return None

@@ -1,6 +1,9 @@
 """Read the live Codex composer and status from a plain tmux capture."""
 
 import re
+import subprocess
+
+from agents.codex_startup import without_art
 
 
 _PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
@@ -124,3 +127,41 @@ def observe(text, cursor_y, cursor_x, in_mode):
     else:
         result["state"] = "unreadable"
     return result
+
+
+def codex_state(tmux, /, cfg, pane):
+    """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
+    if not pane:
+        return dict(state="gone")
+    try:
+        where = tmux(cfg, "display-message", "-p", "-t", pane, "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead}")
+        if not where:
+            return dict(state="gone")
+        y, x, mode, dead = map(int, where.split())
+        if dead:
+            return dict(state="gone")
+        text = tmux(cfg, "capture-pane", "-p", "-t", pane)
+        return observe(text, y, x, mode)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return dict(state="unreadable")
+
+
+def codex_empty(screen, width=None):
+    """Recognize the blank composer and its standard startup box, not a token estimate."""
+    rows = screen.splitlines()
+    prompt = next((i for i in range(len(rows) - 1, -1, -1)
+                   if rows[i].strip() in ("›", "› Ask Codex to do anything")), None)
+    if prompt is None:
+        return False
+    prefix = without_art(rows[:prompt], width)
+    if prefix is None:
+        return False
+    header = [item for row in prefix if (item := row.strip(" ╭╮╰╯│─"))]
+    if not header:
+        return True
+    if not header[0].startswith(">_ "):
+        return False
+    old = all(row.lower().startswith(("model:", "directory:")) for row in header[1:])
+    new = (len(header) == 3 and (header[1] == "~" or header[1].startswith(("~/", "/")))
+           and header[2].lower() == "local  ⌃x b cycle")
+    return old or new

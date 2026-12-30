@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import os
 import re
 
-from domain.assistants import PROFILES
+from domain.assistants import PROFILES, profile
 from domain.values import ActionKind, FixedLine, PLAIN
 from store.state import read, value
 from .lead_policy import pane_obstacle, reset_attempts
@@ -53,7 +53,7 @@ class LeadDelivery:
         server = self.io.server(cfg)
         probed = [(name, pane, self.io.probe(pane, seat)) for name in self.checks.lead_order(cfg, panes)
                   if (pane := panes.get(name)) and PLAIN.fullmatch(name)
-                  and (chosen := PROFILES.get(cfg["meta"].get("lead_agents", {}).get(name, "claude")))
+                  and (chosen := PROFILES.get(cfg["meta"].get("lead_agents", {}).get(name, profile().name)))
                   and not chosen.external]
         if not probed or not self.track_availability(probed, state, now) or not self.ready(state, now):
             return False

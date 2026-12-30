@@ -1,14 +1,17 @@
 """Observation dispatch on synthetic, pinned pane captures."""
 
+import ast
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import test_eng
-from agents import adapters
+from agents import adapters, agy, codex
 from domain.assistants import PROFILES, Profile
 from domain.errors import ValidationError
+from engine import lead_delivery, team_observation
 import lead_wake
 import loop
 
@@ -56,6 +59,32 @@ class AssistantAdapters(unittest.TestCase):
         for name, profile in PROFILES.items():
             self.assertIs(adapters.adapter(name).profile, profile)
         self.assertIs(adapters.adapter(), adapters.adapter("claude"))
+
+    def test_terminal_parsing_lives_in_each_assistant_module(self):
+        for module, names in ((agy, ("agy_state", "_agy_nonempty", "_agy_merge")), (codex, ("codex_state", "codex_empty"))):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(getattr(module, name).__module__, module.__name__)
+                    self.assertIs(getattr(adapters, name), getattr(module, name))
+        self.assertIs(team_observation.codex_empty, codex.codex_empty)
+
+    def test_shared_lead_modules_name_no_assistant(self):
+        for module in (team_observation, lead_delivery):
+            tree = ast.parse(Path(module.__file__).read_text())
+            named = [(node.lineno, node.value) for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and node.value in PROFILES]
+            self.assertEqual(named, [], module.__name__)
+
+    def test_lead_observation_uses_the_callers_pane_probes(self):
+        self.where = "30 0 agy 80"
+        probes = {"agy": Mock(return_value={"state": "busy"}), "codex": Mock(return_value={"state": "waiting"})}
+        for name, probe in probes.items():
+            with self.subTest(name=name):
+                self.routes["lead"] = name
+                seen = team_observation.lead_agent(self.tmux, self.session, probes["agy"], probes["codex"], self.started,
+                                                   self.cfg, "lead", self.pane, self.seat, self.server)
+                self.assertEqual((seen["agent"], seen["state"]), (name, probe.return_value["state"]))
+                probe.assert_called_once_with(self.cfg, self.pane)
 
     def test_additional_pane_adapter_serves_member_and_both_lead_paths(self):
         profile = Profile("sample", "Sample", external=True, numbered=True, percent=True, foreground="sample")
