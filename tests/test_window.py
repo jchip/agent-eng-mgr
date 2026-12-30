@@ -106,10 +106,20 @@ class Live(Windows):
         loop.save("ada", self.file); self.round(); self.assertEqual(self.got(), ["one more thing", "/clear"])
 
     def sess(self, who="ada"):
-        for f in os.listdir(os.path.join(self.dir, ".claude/sessions")):
-            p = os.path.join(self.dir, ".claude/sessions", f)
-            with open(p) as h: s = json.load(h)
-            if window.seats(eng.team())(s["pid"])[0] == self.pane(who): return p, s
+        folder = os.path.join(self.dir, ".claude/sessions")
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.05)
+            for name in os.listdir(folder):
+                if not name.endswith(".json"):  # The writer publishes .json.new by rename.
+                    continue
+                p = os.path.join(folder, name)
+                try:
+                    with open(p) as h: s = json.load(h)
+                except FileNotFoundError:
+                    continue
+                if window.seats(eng.team())(s["pid"])[0] == self.pane(who): return p, s
+        raise FileNotFoundError(f"no session for {who} in {folder}")
 
     def test_no_clear_after_queued_command_during_turn(self):
         self.live(); self.tmux("send-keys", "-t", self.pane(), "work", "Enter"); self.got(); loop.save("ada", self.file)
@@ -384,11 +394,9 @@ class Live(Windows):
 
     def test_other_members_named_session_in_pane_is_refused(self):
         self.add(only=["ada"]); self.live()
-        for f in os.listdir(os.path.join(self.dir, ".claude/sessions")):
-            p = os.path.join(self.dir, ".claude/sessions", f)
-            with open(p) as h: s = json.load(h)
-            s["name"] = "ben"
-            with open(p, "w") as h: json.dump(s, h)
+        p, s = self.sess()
+        s["name"] = "ben"
+        with open(p, "w") as h: json.dump(s, h)
         self.round(200); got = self.round(130)
         self.assertEqual(self.got(), [])
         self.assertIn(f"no pane has the session name ada, and {self.pane()} is ben's. eng types nothing to it", got[0])
@@ -431,6 +439,41 @@ class Live(Windows):
             self.round(5)
         time.sleep(0.3)
         self.assertEqual(self.got(), ["work"])
+
+
+class SessionFiles(Case):
+    sess = Live.sess
+
+    def setUp(self):
+        super().setUp()
+        folder = os.path.join(self.dir, ".claude/sessions")
+        os.makedirs(folder)
+        self.path = os.path.join(folder, "1.json")
+        with open(self.path, "w") as f:
+            json.dump({"pid": 1}, f)
+        self.pane = lambda who: "%1"
+        seats = mock.patch("window.seats", return_value=lambda pid: ("%1", 0))
+        seats.start(); self.addCleanup(seats.stop)
+
+    def test_skips_partial_session_before_complete_file(self):
+        with open(self.path + ".new", "w") as f:
+            f.write("{")
+        with mock.patch("os.listdir", return_value=["1.json.new", "1.json"]):
+            self.assertEqual(self.sess(), (self.path, {"pid": 1}))
+
+    def test_rechecks_after_a_listed_session_disappears(self):
+        with mock.patch("os.listdir", side_effect=[["2.json"], ["1.json"]]):
+            self.assertEqual(self.sess(), (self.path, {"pid": 1}))
+
+    def test_invalid_published_json_still_fails(self):
+        with open(self.path, "w") as f:
+            f.write("{")
+        with self.assertRaises(json.JSONDecodeError):
+            self.sess()
+
+    def test_persistent_disappearance_still_fails(self):
+        with mock.patch("os.listdir", return_value=["2.json"]), self.assertRaises(FileNotFoundError):
+            self.sess()
 
 
 class Seats(Windows):
