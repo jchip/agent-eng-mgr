@@ -42,7 +42,7 @@ def deliver(delivery, target, idle, footer, line):
         return False
     if _local_binary(pid, delivery.env) != executable:
         raise codex_input.Refused("Codex executable or launch settings changed before queueing", 2)
-    delivery.recheck(target)
+    delivery.recheck(target, "before queueing")
     if delivery.capture(target) != idle:
         raise codex_input.Refused("Codex composer or thread changed before queueing", 2)
     delivery.attempted = True

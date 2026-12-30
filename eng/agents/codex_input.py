@@ -40,9 +40,13 @@ _UUID = re.compile(THREAD_ID)
 
 
 class Refused(Exception):
-    def __init__(self, message, code=4):
-        super().__init__(message)
-        self.code = code
+    def __init__(self, message, code=4, cause=None):
+        super().__init__(f"{message}: {str(cause) or cause.__doc__}" if cause else message)
+        self.code, self.__cause__ = code, cause
+
+    def uncertain(self):
+        """The process may only have been observed badly. A denied or conflicting observation is certain."""
+        return isinstance(self.__cause__, (ForegroundMissing, OSError)) and not isinstance(self.__cause__, PermissionError)
 
 
 class Footer(NamedTuple):
@@ -220,7 +224,7 @@ def wait_for_echo(delivery, target, idle, line, end_x, cells):
                 raise Refused("Codex echo changed after End")
             return echoed
         if selected is None and echoed.recoverable_echo(idle, line, end_x):
-            delivery.recheck(target)
+            delivery.recheck(target, "before End")
             current, styled = delivery.capture(target, selection_y=echoed.y)
             if current != echoed or cells(current.selection_prefix(styled)) != echoed.x:
                 raise Refused("exact Codex suffix selection could not be verified before End")
@@ -245,10 +249,10 @@ def _mac_args(pid):
     mib = (ctypes.c_int * 3)(1, 49, pid)
     size = ctypes.c_size_t()
     if sysctl(mib, 3, None, ctypes.byref(size), None, 0) or not 4 <= size.value <= 2 ** 20:
-        raise OSError("process arguments unavailable")
+        raise OSError(ctypes.get_errno(), "process arguments unavailable")
     data = ctypes.create_string_buffer(size.value)
     if sysctl(mib, 3, data, ctypes.byref(size), None, 0):
-        raise OSError("process arguments changed")
+        raise OSError(ctypes.get_errno(), "process arguments changed")
     raw = data.raw[:size.value]
     argc = int.from_bytes(raw[:4], sys.byteorder, signed=True)
     args = raw[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
@@ -271,8 +275,8 @@ def member_markers(pid):
 def _executable(pid):
     if sys.platform == "darwin":
         path = ctypes.create_string_buffer(4096)
-        if not ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, len(path)):
-            raise OSError("foreground executable unavailable")
+        if not ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(pid, path, len(path)):
+            raise OSError(ctypes.get_errno(), "foreground executable unavailable")
         return os.fsdecode(path.value)
     return os.readlink(f"/proc/{pid}/exe")
 
@@ -286,11 +290,15 @@ def process_table(run):
 
 
 class ForegroundMissing(ValueError):
-    """The snapshot has no pane root or foreground group."""
+    """No complete Codex job is visible in the process list."""
 
 
 class ForegroundConflict(ValueError):
-    """The snapshot shows an inconsistent or ambiguous foreground job."""
+    """The foreground job is inconsistent or ambiguous."""
+
+
+class ForegroundHelper(ForegroundConflict):
+    """A child of Codex shares its foreground job."""
 
 
 def foreground(root, tty, table):
@@ -309,11 +317,15 @@ def foreground(root, tty, table):
     for pid in job:
         chain = tuple(_ancestors(pid, table))
         if root not in chain:
-            raise ForegroundConflict
+            raise ForegroundConflict if table[chain[-1]][0] in (0, *chain) else ForegroundMissing
         if _NATIVE.fullmatch(os.path.basename(_executable(pid))):
             candidates.append((pid, chain[:chain.index(root) + 1]))
     if not candidates:
-        return None
-    if len(candidates) != 1 or not job.issubset(candidates[0][1]):
+        raise ForegroundMissing
+    if len(candidates) != 1:
         raise ForegroundConflict
+    extra = job.difference(candidates[0][1])
+    if extra:
+        helpers = all(candidates[0][0] in _ancestors(pid, table) for pid in extra)
+        raise ForegroundHelper if helpers else ForegroundConflict
     return candidates[0]

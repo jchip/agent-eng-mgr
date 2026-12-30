@@ -18,6 +18,7 @@ ENG = ROOT / "eng"
 SCRIPT = ENG / "agents" / "codex_input.py"
 sys.path.insert(0, str(ENG))
 
+from agents import codex_input as process
 from agents.codex_input import Frame, _NATIVE
 from cli import codex_input as adapter
 from domain.values import FixedLine
@@ -37,6 +38,8 @@ OLD = "• Previous answer"
 FIXTURE = '''
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import time
 import tty
@@ -99,6 +102,10 @@ while data := os.read(0, 4096):
             f.write(command.decode() + "\\n")
         draft += command.decode()
         draft_at = time.monotonic()
+        if mode.startswith("helper"):
+            # Like a status helper: a child in the same foreground job.
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+            subprocess.Popen(["sleep", mode.partition(" ")[2]])
         if rest:
             raise RuntimeError("multiple writes")
         draw()
@@ -221,6 +228,28 @@ class FrameChecks(unittest.TestCase):
         self.assertFalse(self.frame(above=BANNER + "\n" + OLD, below=full).fresh())
         self.assertFalse(self.frame(above=BANNER + "\n• Thread ID: sample", below=full).fresh())
         self.assertFalse(self.frame(above=BANNER, below=full, prompt="›").fresh())
+
+    def test_a_foreground_job_is_missing_helped_or_in_conflict(self):
+        root, wrapper, native, helper = 10, 11, 12, 13
+        table = {1: (0, 1, 0, "??"), root: (1, 10, 10, "t"), wrapper: (root, 10, 10, "t"), native: (wrapper, 10, 10, "t")}
+        names = {native: "codex"}
+        def job(**changed):
+            rows = {**table, **{int(k[1:]): v for k, v in changed.items()}}
+            with patch.object(process, "_executable", lambda pid: names.get(pid, "sh")):
+                return process.foreground(root, "t", {k: v for k, v in rows.items() if v})
+        self.assertEqual(job(), (native, (native, wrapper, root)))
+        with self.assertRaises(process.ForegroundMissing):
+            job(p11=None)                               # the listing lost the wrapper, so the chain is cut
+        with self.assertRaises(process.ForegroundHelper):
+            job(p13=(native, 10, 10, "t"))
+        for conflict in (dict(p13=(1, 10, 10, "t")), dict(p13=(root, 10, 10, "t")), dict(p10=(1, 10, 10, "u"))):
+            with self.subTest(conflict=conflict), self.assertRaises(process.ForegroundConflict) as raised:
+                job(**conflict)
+            self.assertNotIsInstance(raised.exception, process.ForegroundHelper)
+        names[helper] = "codex"
+        with self.assertRaises(process.ForegroundConflict) as raised:
+            job(p13=(native, 10, 10, "t"))
+        self.assertNotIsInstance(raised.exception, process.ForegroundHelper)
 
     def test_native_executable_names(self):
         for name in ("codex", "codex-aarch64-apple-darwin", "codex-x86_64-unknown-linux-musl"):
@@ -392,6 +421,124 @@ probe.foreground = inspect
                 self.assertEqual((self.path / "observations").read_text(), "1")
                 self.assertEqual(self.received(), [])
 
+    def refuses_enter(self, result, line, *reasons):
+        """The text stands in the composer, and Enter never came."""
+        self.assertEqual(result.returncode, 5, result)
+        for reason in (*reasons, "before Enter"):
+            self.assertIn(reason, result.stdout)
+        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
+        self.assertFalse((self.path / "enter-events").exists())
+
+    def enters_once(self, result, line):
+        self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+        for events in ("paste-events", "enter-events"):
+            self.assertEqual((self.path / events).read_text().splitlines(), [line])
+
+    def failing(self, pane, looks, body, name="member_markers", native=False):
+        """Make one probe of a pane's process fail in the numbered process listings."""
+        pid = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+        return self.missing_process((), pane) + f"""real_{name} = probe.{name}
+def fail_{name}(pid):
+    if pid == {pid} and observations in {looks!r}:
+        {body}
+    return real_{name}(pid)
+probe.{name} = fail_{name}
+"""
+
+    def test_a_short_helper_in_the_codex_job_does_not_lose_enter(self):
+        for wrapper in (False, True):
+            with self.subTest(wrapper=wrapper):
+                pane = self.pane(mode="helper 0.9", wrapper=wrapper)
+                line = self.line("next")
+                self.enters_once(self.send(line), line)
+                self.tmux("kill-pane", "-t", pane)
+                for events in ("paste-events", "enter-events"):
+                    (self.path / events).unlink()
+
+    def test_a_helper_that_stays_refuses_enter(self):
+        self.pane(mode="helper 5")
+        line = self.line("next")
+        self.refuses_enter(self.send(line), line, "no unique foreground", "A child of Codex shares its foreground job")
+
+    def test_one_failed_read_of_the_pinned_process_does_not_lose_enter(self):
+        for name, body in (("member_markers", "raise OSError('process arguments changed')"), ("member_markers", "return set()"),
+                           ("_executable", "raise OSError('foreground executable unavailable')")):
+            with self.subTest(name=name, body=body):
+                pane = self.pane()
+                line = self.line("next")
+                self.enters_once(self.send(line, seam=self.failing(pane, (3,), body, name)), line)
+                self.assertEqual((self.path / "observations").read_text(), "4")
+                self.tmux("kill-pane", "-t", pane)
+                for events in ("paste-events", "enter-events"):
+                    (self.path / events).unlink()
+
+    def test_one_failed_read_of_the_wrapper_or_birth_does_not_lose_enter(self):
+        for wrapper in (True, False):
+            with self.subTest(wrapper=wrapper):
+                pane = self.pane(wrapper=wrapper)
+                line = self.line("next")
+                seam = self.failing(pane, (3,), "raise OSError('process arguments changed')")
+                if not wrapper:
+                    seam = self.missing_process((), pane) + """started = a.process_started
+a.process_started = lambda pid: None if observations == 3 else started(pid)
+"""
+                self.enters_once(self.send(line, seam=seam), line)
+                self.tmux("kill-pane", "-t", pane)
+                for events in ("paste-events", "enter-events"):
+                    (self.path / events).unlink()
+
+    def test_an_unreadable_unrelated_pane_does_not_stop_the_second_look(self):
+        other = self.pane(marker="other")
+        pane = self.pane()
+        line = self.line("next")
+        seam = self.failing(other, range(9), "raise PermissionError('unrelated')")
+        miss = self.missing_process((3,), pane).replace("def observe", "def observe_pinned").replace("= observe\n", "= observe_pinned\n")
+        self.enters_once(self.send(line, seam=miss + seam.partition("probe.process_table = observe\n")[2]), line)
+
+    def test_a_slow_second_look_does_not_lose_enter(self):
+        pane = self.pane()
+        line = self.line("next")
+        seam = self.missing_process((3,), pane) + """listed = probe.process_table
+def slow(run):
+    if observations == 3:
+        import time
+        time.sleep(0.4)
+    return listed(run)
+probe.process_table = slow
+"""
+        self.enters_once(self.send(line, seam=seam), line)
+
+    def test_a_second_failed_look_names_its_reason(self):
+        for name, body, reason in (("member_markers", "raise OSError('changed')", "changed"),
+                                   ("member_markers", "return set()", "shows no name"),
+                                   ("_executable", "raise OSError('unavailable')", "unavailable")):
+            with self.subTest(name=name, body=body):
+                pane = self.pane()
+                line = self.line("next")
+                self.refuses_enter(self.send(line, seam=self.failing(pane, (3, 4), body, name)), line, "no unique foreground", reason)
+                self.assertEqual((self.path / "observations").read_text(), "4")
+                self.tmux("kill-pane", "-t", pane)
+                (self.path / "paste-events").unlink()
+
+    def test_a_denied_or_conflicting_look_is_not_repeated_before_enter(self):
+        for name, body, reason in (("member_markers", "raise PermissionError('denied')", "denied"),
+                                   ("member_markers", "return {'other'}", "no unique foreground"),
+                                   ("member_markers", "return {'worker', 'other'}", "conflicting environment")):
+            with self.subTest(body=body):
+                pane = self.pane()
+                line = self.line("next")
+                self.refuses_enter(self.send(line, seam=self.failing(pane, (3,), body, name)), line, reason)
+                self.assertEqual((self.path / "observations").read_text(), "3")
+                self.tmux("kill-pane", "-t", pane)
+                (self.path / "paste-events").unlink()
+
+    def test_a_second_claim_during_the_second_look_refuses_enter(self):
+        other = self.pane(marker="other")
+        pane = self.pane()
+        line = self.line("next")
+        seam = self.missing_process((3,), pane) + self.failing(other, (4,), "return {'worker'}").partition("probe.process_table = observe\n")[2]
+        self.refuses_enter(self.send(line, seam=seam), line, "2 panes show its name")
+
     def test_changed_member_process_after_a_missing_observation_refuses_enter(self):
         pane = self.pane()
         seam = self.missing_process((3,), pane) + """started = a.process_started
@@ -403,6 +550,7 @@ a.process_started = identity
         result = self.send(line, seam=seam)
         self.assertEqual(result.returncode, 5, result)
         self.assertIn("placement or process changed", result.stdout)
+        self.assertIn("before Enter", result.stdout)
         self.assertEqual((self.path / "observations").read_text(), "4")
         self.assertIn("› " + line, self.tmux("capture-pane", "-p", "-t", pane))
         self.assertEqual(self.received(), [])
