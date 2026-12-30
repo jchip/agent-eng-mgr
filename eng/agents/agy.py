@@ -5,6 +5,7 @@ import re
 import subprocess
 from unicodedata import category, east_asian_width
 
+from agents.agy_status import _AD, _AUTO_PREFIX, _CUSTOM_LABEL, _PERCENT, _custom_status, _model_status
 from domain.assistants import PROFILES
 
 
@@ -21,44 +22,16 @@ _CONTROLS = re.compile(r"[↑↓/ ]*(?:to )?navigate[, ·]+enter (?:to )?select[
 _MOVE = r"↑|↓|\barrows?\b|\bnavigate\b"
 _MENU_KEY = r"\benter\b|↵|⏎|\btab\s+amend\b|\bctrl\+g\s+edit/expand\s+command\b"
 _NAVIGATION = re.compile(rf"{_MOVE}|{_MENU_KEY}|\besc\b", re.I)
-_LEVELS = r"low|medium|high|xhigh|max"
-_EFFORT = re.compile(_LEVELS, re.I)
-_PAREN_EFFORT = re.compile(rf"(.+?)\s+\(({_LEVELS})\)", re.I)
 _ACTIVE = re.compile(r"(?:press )?esc to interrupt|.+ \((?:[^)]* )?esc to interrupt\)", re.I)
-_PERCENT = r"(?:100|[0-9]{1,2})%"
-_DURATION = r"[0-9]+[dhms](?:\s*[0-9]+[dhms])*"
-_USAGE = re.compile(rf"\s+(?:·\s+)?(?:[▀-▟]+\s+{_PERCENT}(?:\s*\({_DURATION}\)|\s+resets\s+{_DURATION})?"
-                    rf"|resets\s+{_DURATION})$", re.I)
-_USAGE_FRAGMENT = re.compile(r"[▀-▟]|\sresets\b", re.I)
 _RULE = re.compile(r"─+")
 _DIVIDER = re.compile(rf"─+(?: *ctx {_PERCENT} *─*)?", re.I)
 _PROMPT = re.compile(r">(?: .*)?")
-_CUSTOM_LABEL = re.compile(r"(?:model|effort|ctx|context|quota|reset|status|state|workspace)\s*:\s*\S", re.I)
-_FIELD = re.compile(r"(model|effort)\s*:\s*(.*)", re.I)
-_AD = re.compile(r"(?:advertisement|promoted|sponsored)\s*:", re.I)
-_AUTO_PREFIX = "auto · "
 _AUTO_PROMPT = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
 _COLOR_RESET = r"\x1b\[(?:0|39)?m"
 _AUTO_STYLE = re.compile(rf"\x1b\[94m>{_COLOR_RESET} \x1b\[90m{re.escape(_AUTO_PROMPT[2:])}{_COLOR_RESET}")
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 _POSITION = ("#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
 _SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
-
-
-def _model_status(label):
-    label = _USAGE.sub("", label)
-    if not label or _USAGE_FRAGMENT.search(label) or _AD.match(label):
-        return None
-    if label.startswith(_AUTO_PREFIX):
-        label = label[len(_AUTO_PREFIX):]
-        if " · " not in label or _AD.match(label):
-            return None
-    model, sep, effort = label.rpartition(" · ")
-    if not sep:
-        return None if label.endswith(" ·") else {"model": label}
-    if model.strip() and _EFFORT.fullmatch(effort.strip()):
-        return {"model": model.rstrip(), "effort": effort.strip()}
-    return None
 
 
 def _status(footer):
@@ -165,29 +138,6 @@ def _draft_status(footer, width, draft):
         return None
     result = _model_status(row.strip())
     return result if result and "effort" in result else None
-
-
-def _custom_status(rows):
-    fields = {}
-    for row in rows:
-        parts = [part.strip() for part in row.split("|")]
-        if not any(_CUSTOM_LABEL.match(part) for part in parts) or any(_AD.match(part) for part in parts):
-            return None
-        for part in parts:
-            if match := _FIELD.fullmatch(part):
-                key, val = match[1].casefold(), match[2]
-                if key in fields or not val:
-                    return None
-                fields[key] = val
-    model, effort = fields.get("model"), fields.get("effort", "").casefold()
-    if effort and (not model or not _EFFORT.fullmatch(effort)):
-        return None
-    if model and (match := _PAREN_EFFORT.fullmatch(model)):
-        model, suffix = match[1], match[2].casefold()
-        if effort and effort != suffix:
-            return None
-        effort = suffix
-    return {**({"model": model} if model else {}), **({"effort": effort} if effort else {})}
 
 
 def _frame(rows, cursor_y, cursor_x, *, pane_width=None):

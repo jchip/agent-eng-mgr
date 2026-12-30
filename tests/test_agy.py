@@ -40,6 +40,12 @@ def permission(selected=1, footer="esc to cancel                              Ex
 
 
 class AgyObservation(unittest.TestCase):
+    def test_an_advertisement_in_the_footer_is_no_model(self):
+        for label in ("Sponsored: Example Offer · high", "auto · Promoted: Example Offer · high"):
+            with self.subTest(label=label):
+                text, y = screen(footer="? for shortcuts    " + label)
+                self.assertEqual(observe(text, y, 2, 0), {"state": "unreadable"})
+
     def test_auto_placeholder_needs_exact_colors_and_same_plain_capture(self):
         text, y = screen(prompt=f"> {AUTO_TEXT}", footer=AUTO_FOOTER, before=("Earlier turn",))
         good = f"\033[94m>\033[39m \033[90m{AUTO_TEXT}\033[39m"
