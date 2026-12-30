@@ -47,7 +47,7 @@ eng/
   rules/                  Read-only Snapshot, Action types, Rule ABC, Check ABC, and built-in Rule classes
   views/                  Panel ABC, SnapshotBuilder, DashboardView, StatusTextView, StatusJsonView, StatsView, CheckinView
   plugins/                Registry, PluginRunner, plugin_worker, PluginProxy adapters, PluginManager, PluginAstGuard, sdk
-  engine/                 EventQueue, Engine, ActionExecutor, JobRunner, job_shim, Supervisor, LeadWaiter
+  engine/                 EventQueue, Engine, DashboardThread, ActionExecutor, JobRunner, job_shim, Supervisor
   cli/                    CliApp, CliContext, Command ABC, and one Command class per subcommand
 examples/
   plugins/lab_machines.py Made-up machine-status plugin + test (generic lab names only, never real hosts)
@@ -226,7 +226,7 @@ All value types are `@dataclass(frozen=True)`. Validation runs in `__post_init__
 | `TaskState` | Enum: `READY`, `RUNNING`, `WAITS`, `RED`, `DONE`, `DROPPED` | `is_open() -> bool` | Closed set of 6 states. |
 | `ReportKind` | Enum: `GREEN`, `DONE`, `RED`, `RED_KEEP`, `QUESTION`, `WAIT`, `GO`, `NOGO`, `ANSWER` | `target_state() -> TaskState \| None` | Closed set of 9 report kinds. |
 | `NoticeMark` | Enum: `ACT`, `NOW`, `LATER` | `sort_rank() -> int` | `NOW` < `ACT` < `LATER`. |
-| `ActionKind` | Enum: `NEXT`, `SAVE`, `CLEAR`, `RENAME`, `COMPACT`, `STOP`, `LATER_CMD`, `END_WAIT`, `RESTART` | `is_typed_line() -> bool` | Only these actions can ever be delivered to a pane or `send`. |
+| `ActionKind` | Enum: `NEXT`, `SAVE`, `CLEAR`, `RENAME`, `COMPACT`, `STOP`, `LATER_CMD`, `END_WAIT`, `RESTART`, `WAKE_LEAD`, `WAKE_JOB` | `is_typed_line() -> bool` | Only these actions can ever be delivered to a pane or `send`. |
 | `LoopMode` | Enum: `LIVE`, `DRY`, `OFF` | | Closed set of 3 modes. |
 | `AgentState` | Enum: `IDLE`, `BUSY`, `SHELL`, `WAITING`, `GONE`, `UNKNOWN`, `UNREADABLE` | `is_quiescent() -> bool`, `blocks_lead() -> bool` | `IDLE` and `SHELL` are quiescent. Only `GONE` and `WAITING` block the lead. |
 | `ScreenState` | Enum: `READY`, `HAS_DRAFT`, `DIALOG`, `COPY_MODE`, `NO_PROMPT`, `UNREADABLE` | `can_type() -> bool` | Only `READY` allows typing into a pane. |
@@ -245,7 +245,7 @@ All value types are `@dataclass(frozen=True)`. Validation runs in `__post_init__
 | `PaneId` | `value: str` | | Matches `^%\d+$`. |
 | `MemberId` | `value: str` | | Matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`. |
 | `SessionPin` | `pid: int`, `proc_start: str \| None` | `matches(other)` | `pid > 0`. |
-| `Lease` | `machine`, `team_dir`, `project`, `holder_kind` (`"task"`\|`"job"`), `holder_id: int`, `until: Timestamp \| None` | `is_mine(team_dir)`, `is_expired(now)` | `holder_id > 0`. |
+| `Lease` | `machine`, `team_dir`, `project`, `holder_kind` (`"task"`\|`"job"`), `holder_id: int`, `until: Timestamp \| None`, `other_team_missing: bool` | `is_mine(team_dir)`, `is_expired(now)` | `holder_id > 0`. `MachineRepo` sets `other_team_missing` via `os.path.exists(team_dir)` so `domain/` never touches the filesystem. |
 | `MachineHold` | `machine`, `by`, `why`, `since: Timestamp`, `until: Timestamp`, `expired_pending: bool` | `is_expired(now)` | `1 <= len(why) <= 300`, `until > since`. |
 | `MachineStatus` | `machine`, `reachability: MachineReachability`, `in_use: bool`, `in_use_by: str \| None`, `product_version: str \| None`, `last_seen_at: Timestamp \| None`, `fresh_until: Timestamp`, `source_plugin: str` | `is_fresh(now)`, `unusable_reason(now) -> str \| None` | Replaces old `BusyStatus`. `in_use == True` requires non-empty `in_use_by`. |
 | `PluginRecord` | `name`, `file_path`, `sha256`, `status: PluginStatus`, `author`, `kinds: tuple[PluginKind, ...]`, `consecutive_faults: int`, `last_fault_at`, `last_fault_msg`, `disabled_reason`, `last_run_ms` | `can_run(current_sha256) -> bool` | `consecutive_faults >= 0`. Never runs if disk hash differs from `sha256`. |
@@ -307,7 +307,7 @@ All value types are `@dataclass(frozen=True)`. Validation runs in `__post_init__
 - **Methods**:
   - `is_available(now, for_holder=None) -> tuple[bool, str | None]` (checks lease, lead hold, and fresh `MachineStatus`: refuses if `reachability` is `ASLEEP`/`UNREACHABLE` or `in_use` is true by another actor, and returns the exact reason).
   - `lease_to(team_dir, project, holder_kind, holder_id, until, now) -> Lease`
-  - `release(by, team_dir, is_lead, owner_id, force=False) -> str | None`
+  - `release(by, team_dir, is_lead, owner_id, force=False, other_team_exists=True) -> str | None` (uses `other_team_exists` / `lease.other_team_missing` so `eng free --force` works without `os.path.exists()` inside `domain/`)
   - `hold_for_lead(by, why, until, now)`
   - `release_hold()`
   - `apply_status(status: MachineStatus)`
@@ -327,7 +327,7 @@ All value types are `@dataclass(frozen=True)`. Validation runs in `__post_init__
   2. `mark == ACT` iff `action is not None`.
   3. Once `typed_at` is set, `mark_typed()` raises `InvalidTransition` (never typed twice).
   4. `mark_typed()` also marks `told_at` so live actions do not wake the lead.
-- **Mutation authority**: `ActionExecutor` inserts notices and calls `mark_typed()`. `LeadWaiter` calls `mark_told()`. `ModeCmd` marks pending dry `ACT` notices told on mode switch.
+- **Mutation authority**: `ActionExecutor` inserts notices and calls `mark_typed()`. `NoticesCmd` calls `mark_told()`. `ModeCmd` marks pending dry `ACT` notices told on mode switch.
 
 #### `TaskQueue` (`domain/queue.py`)
 - **Fields**: `tasks: dict[int, Task]`.
@@ -387,20 +387,20 @@ All value types are `@dataclass(frozen=True)`. Validation runs in `__post_init__
 `eng/store/` is the ONLY package that imports `sqlite3` or holds SQL statements.
 
 ### 4.1 Database, Transactions, and Read-Only Snapshots (`store/db.py`)
-- `TeamFolder`: resolves `--dir`, then `$ENG_DIR`, then main git checkout `.temp/eng-mgr` (via a tiny git helper in `store/db.py`). Holds paths for `team.json`, `team.before.json`, `eng.db`, `machines.db`, `loop.lock`, `supervisor.lock`, `loop.log`, `rounds.log`, `jobs/`, and `plugins/`.
-- `Database`: opens `eng.db`, `ATTACH`es `machines.db` (or `machines_db`) as `use`, enables `PRAGMA foreign_keys = ON`, runs `Migrator.upgrade()`, and returns a `UnitOfWork` context manager.
+- `TeamFolder`: resolves `--dir`, then `$ENG_DIR`, then main git checkout `.temp/eng-mgr` (via a tiny git helper in `store/db.py`). Holds paths for `team.json`, `team.before.json`, `eng.db`, `machines.db`, `loop.lock`, `supervisor.lock`, `heartbeat`, `supervisor.beat`, `db_fault.txt`, `loop.log`, `rounds.log`, `jobs/`, and `plugins/`.
+- `Database`: opens `eng.db`, `ATTACH`es `machines.db` (or `machines_db`) as `use`, enables `PRAGMA foreign_keys = ON`, runs `Migrator.upgrade()`, and returns a `UnitOfWork` context manager or a short `BEGIN DEFERRED` read connection.
 - `UnitOfWork`: begins `BEGIN IMMEDIATE` on entry (locking both `eng.db` and shared `machines.db`), exposes repository instances (`uow.tasks`, `uow.team`, `uow.machines`, `uow.notices`, `uow.timed`, `uow.plugins`, `uow.engine`, `uow.audit`), commits on clean exit, rolls back on exception. Supports explicit `uow.commit()` for the commit-before-Enter safety rule in `ActionExecutor`.
-- `ReadOnlySnapshotDb`: opens `eng.db` and `machines.db` with `?mode=ro`, copies both into `:memory:` via `sqlite3.Connection.backup()`, and never writes a single byte to disk or blocks a running round. Replaces `dash.copied()` and also backs `eng plugin try NAME`.
+- `ReadOnlySnapshotDb`: opens `eng.db` and `machines.db` with `?mode=ro`, copies both into `:memory:` via `sqlite3.Connection.backup()`, and never writes a single byte to disk or blocks a running round. Used only for `eng plugin try NAME` and standalone CLI read-only snapshots (`eng dash`, `eng status`). Inside `Engine`, `SnapshotBuilder` checks `PRAGMA data_version` and `machines.db` `st_mtime_ns` and reads directly in `BEGIN DEFERRED` without copying the database.
 
 ### 4.2 Numbered Migrations (`store/migrations.py`)
 `Migrator` reads `PRAGMA main.user_version` and runs each migration in order inside `BEGIN IMMEDIATE`:
 - **v1 -> v6**: kept verbatim from today so old databases upgrade without loss.
-- **v7**: creates all new typed tables (`engine_state` including `lead_wake_blocked_since` and `lead_wake_blocked_reason`, `lead_waiter`, `member_runtime`, `member_idle_ok`, `member_handoff`, `task_deferral`, `task_reservation`, `machine_hold`, `p1_machine_wait`, `task_bottleneck`, `checkin_batch`, `checkin_state`, `checkin_waited`, `notice_seen`, `jam_log_dedup`, `monitor`, `monitor_busy_state`, `monitor_tell_dedup`), adds columns `task.quiet_window`, `task.escalate`, `report.escalate`, and migrates all 43 existing JSON keys from `loop` into those tables.
-- **v8**: `DROP TABLE loop` once all code reads/writes typed tables.
-- **v9**: adds `plugin_state` table (`name`, `file_path`, `sha256`, `status`, `author`, `kinds_json`, `consecutive_faults`, `last_fault_at`, `last_fault_msg`, `disabled_reason`, `last_run_ms`, `last_run_at`) for enabled/disabled plugins, change detection, and fault accounting.
-- **v10**: adds `machine_status` table (`machine`, `reachability`, `in_use`, `in_use_by`, `product_version`, `last_seen_at`, `fresh_until`, `source_plugin`) for the machine-status plugin, and drops legacy `monitor_busy_state` and `monitor_tell_dedup` when `checks` in `team.json` is deleted.
-- **v11**: adds `schedule` table and extends `monitor` for `Timed` (`LogMonitor`, ad-hoc `CommandMonitor`, `Schedule`).
-- **v12**: adds `job` and `job_run` tables for hosted background jobs, plus `use.machine_use.holder_kind` (`DEFAULT 'task'`) so jobs can lease machines alongside tasks.
+- **v7 (Step 4, atomic store cutover)**: creates all new typed tables (`engine_state` including `lead_wake_blocked_since` and `lead_wake_blocked_reason`, temporary `lead_waiter`, `member_runtime` including `last_session_id` and `session_changed_at`, `member_idle_ok`, `member_handoff`, `task_deferral`, `task_reservation`, `machine_hold`, `p1_machine_wait`, `task_bottleneck`, `checkin_batch`, `checkin_state`, `checkin_waited`, `notice_seen`, `jam_log_dedup`, `monitor`, `monitor_busy_state`, `monitor_tell_dedup`), adds columns `task.quiet_window`, `task.escalate`, `report.escalate`, migrates all 43 existing JSON keys from `loop` into those tables, and executes **`DROP TABLE loop`** in the same transaction. No intermediate version ever writes to both `loop` and typed tables.
+- **v8 (Step 10, delete `eng wait`)**: `DROP TABLE IF EXISTS lead_waiter` once `LeadWake` + `eng notices` is proven as the sole lead wake path.
+- **v9 (Step 11, plugins)**: adds `plugin_state` table (`name`, `file_path`, `sha256`, `status`, `author`, `kinds_json`, `consecutive_faults`, `last_fault_at`, `last_fault_msg`, `disabled_reason`, `last_run_ms`, `last_run_at`) for enabled/disabled plugins, change detection, and fault accounting.
+- **v10 (Step 12, machine status plugin)**: adds `machine_status` table (`machine`, `reachability`, `in_use`, `in_use_by`, `product_version`, `last_seen_at`, `fresh_until`, `source_plugin`) for the machine-status plugin, and drops legacy `monitor_busy_state` and `monitor_tell_dedup` when `checks` in `team.json` is deleted.
+- **v11 (Step 13, `Timed`, `Monitor`, `Schedule`)**: adds `schedule` table and extends `monitor` for `LogMonitor` and ad-hoc `CommandMonitor`.
+- **v12 (Step 14, hosted `Job`s)**: adds `job` and `job_run` tables in `eng.db`. Shared `machines.db` keeps its exact 5-column `use.machine_use` schema unchanged so other teams sharing `machines.db` never break. Job leases are stored in `CREATE TABLE IF NOT EXISTS use.job_machine_use (machine TEXT PRIMARY KEY, team TEXT, project TEXT, job INTEGER, until REAL)` inside `machines.db`, and `MachineRepo` uses explicit named columns for all inserts and checks both tables atomically under `BEGIN IMMEDIATE`.
 
 ### 4.3 Repository Classes
 
@@ -408,8 +408,8 @@ All value types are `@dataclass(frozen=True)`. Validation runs in `__post_init__
 |---|---|---|
 | `TaskRepo` | `task`, `task_after`, `task_looks_at`, `task_machine`, `task_who`, `worked_on`, `report`, `task_deferral` | `get(id)`, `load_queue()`, `save(task)`, `insert(task)`, `add_report(report)`, `delete_deferral(id)`, `done_since(ts)` |
 | `TeamRepo` | `team.json`, `team.before.json`, `member_runtime`, `member_idle_ok`, `member_handoff`, `old_name`, `message` | `load_config()`, `write_config(cfg, backup=False)`, `load_members(cfg)`, `save_member(member)`, `pop_messages(member_id)`, `add_message(member_id, text)`, `record_old_name(name, member_id)` |
-| `MachineRepo` | `use.machine_use`, `machine_hold`, `p1_machine_wait`, `machine_status` | `load_machines(cfg)`, `save_lease(lease)`, `delete_lease(machine)`, `release_for_holder(kind, id)`, `save_hold(hold)`, `delete_hold(machine)`, `save_statuses(statuses)`, `sync_p1_waits(active)` |
-| `NoticeRepo` | `notice`, `checkin_batch`, `checkin_state`, `checkin_waited`, `notice_seen`, `lead_waiter`, `task_bottleneck`, `jam_log_dedup` | `insert_if_new(notice)`, `mark_typed(id, at)`, `mark_told(ids, at)`, `unread_for_lead(mode)`, `recent_typed(limit)`, `last_typed_at(...)`, `load_batch()`, `save_batch()`, `update_waiter(...)`, `is_waiter_alive(now, pid_alive)` |
+| `MachineRepo` | `use.machine_use` (5 columns unchanged), `use.job_machine_use`, `machine_hold`, `p1_machine_wait`, `machine_status` | `load_machines(cfg)`, `save_lease(lease)`, `delete_lease(machine)`, `release_for_holder(kind, id)`, `save_hold(hold)`, `delete_hold(machine)`, `save_statuses(statuses)`, `sync_p1_waits(active)` |
+| `NoticeRepo` | `notice`, `checkin_batch`, `checkin_state`, `checkin_waited`, `notice_seen`, `task_bottleneck`, `jam_log_dedup` (plus temporary `lead_waiter` until Step 10 v8) | `insert_if_new(notice)`, `mark_typed(id, at)`, `mark_told(ids, at)`, `mark_told_and_reset_wake(ids, at)`, `unread_for_lead(mode)`, `recent_typed(limit)`, `last_typed_at(...)`, `load_batch()`, `save_batch()` |
 | `TimedRepo` | `job`, `job_run`, `monitor`, `schedule`, `task_reservation` | `load_jobs()`, `save_job(job)`, `save_run(run)`, `running_runs()`, `load_monitors()`, `save_monitor(mon)`, `load_schedules()`, `save_schedule(sched)`, `load_reservations()`, `save_reservations(res)` |
 | `PluginStateRepo` | `plugin_state` | `list_all()`, `get(name)`, `save(record)`, `set_enabled(name, sha256, author, kinds)`, `set_disabled(name, reason)`, `record_fault(name, msg, at, max_faults)`, `record_success(name, run_ms, at)` |
 | `EngineStateRepo` | `engine_state` (single-row `id = 1`) | `load() -> EngineState`, `save(state)`, `touch_beat(now)`, `set_mode(mode)`, `record_restart(reason, at)` |
@@ -429,9 +429,9 @@ Every single key stored in the old `loop(name, value)` table moves to a typed ta
 | `shuffled` | `engine_state.shuffled_at` | `EngineStateRepo` |
 | `lead_woke` / `lead_wake` | `engine_state.lead_wake_tries`, `lead_wake_last_at`, `lead_wake_gone`, `lead_wake_pane`, `lead_wake_blocked_since`, `lead_wake_blocked_reason` | `EngineStateRepo` |
 | `warned_free_ok` | `engine_state.warned_free_ok` | `EngineStateRepo` |
-| `waiter` | `lead_waiter.waiter_id` | `NoticeRepo` |
-| `waiter_live` | `lead_waiter` (`waiter_id`, `pid`, `heartbeat_at`, `poll_every`) | `NoticeRepo` |
-| `states` | `member_runtime` (`state`, `since_at`, `used_tokens`, `quota`, `cache_ends_at`, `asked_at`, `wrote_at`, `session_id`, `session_name`, `model`, `short_turns`, `all_short`, `timer_end_at`, `why`) | `TeamRepo` |
+| `waiter` | `lead_waiter.waiter_id` (temporary in v7; dropped in Step 10 v8 when `eng wait` is deleted) | `NoticeRepo` -> `deleted` |
+| `waiter_live` | `lead_waiter` (`waiter_id`, `pid`, `heartbeat_at`, `poll_every`) (temporary in v7; dropped in Step 10 v8) | `NoticeRepo` -> `deleted` |
+| `states` | `member_runtime` (`state`, `since_at`, `used_tokens`, `quota`, `cache_ends_at`, `asked_at`, `wrote_at`, `session_id`, `last_session_id`, `session_changed_at`, `session_name`, `model`, `short_turns`, `all_short`, `timer_end_at`, `why`) | `TeamRepo` |
 | `busy_after_idle` | `member_runtime.busy_after_idle_at` | `TeamRepo` |
 | `end_wait_busy` | `member_runtime.end_wait_busy_at` | `TeamRepo` |
 | `had_env` | `member_runtime.had_env` | `TeamRepo` |
@@ -475,16 +475,16 @@ All tmux, process-table, Claude session file, and external-command I/O lives in 
 
 | Class | Fields | Methods | Invariants / Responsibility |
 |---|---|---|---|
-| `Tmux` | `server_spec: str` (socket path or `-L` name) | `run(*args)`, `server_id() -> tuple[str, str] \| None`, `list_panes()`, `capture_pane(pane, ansi=False)`, `cursor_and_mode(pane)`, `send_literal(pane, text)`, `send_enter(pane)`, `rename_window(win_id, title)`, `plan_moves(placed)`, `apply_moves(todo)`, `ensure_window(name, cmd)` | Strips `$TMUX` from env so it never talks to the wrong server. Only class that invokes `tmux`. Never imported by `plugins/`. |
+| `Tmux` | `server_spec: str` (socket path or `-L` name) | `run(*args)`, `server_id() -> tuple[str, str] \| None`, `list_panes()`, `capture_pane(pane, ansi=False)`, `cursor_and_mode(pane)`, `send_literal(pane, text)`, `send_enter(pane)`, `rename_window(win_id, title)`, `plan_moves(placed)`, `apply_moves(todo)`, `ensure_window(name, cmd)` | Strips `$TMUX` from env so it never talks to the wrong server. Only class that invokes `tmux`. `ensure_window` sets `remain-on-exit on` and uses `new-window` or `respawn-pane` when `#{pane_dead} == 1`, never `send-keys`. Never imported by `plugins/`. |
 | `ProcessTable` | (stateless OS adapter) | `seats(panes) -> Callable[[int], tuple[str\|None, int]]`, `carriers(seat_fn) -> dict[str, set[str]]`, `pid_alive(pid) -> bool`, `proc_start(pid) -> str \| None`, `find_lockf_queues(patterns, min_age)` | Reads `ps` output safely with bounded timeouts. |
-| `InputLineGuard` | `rule: str`, `prompt: str` | `strip_dim(row)`, `read_input_line(tmux, pane)`, `check_screen(tmux, pane) -> ScreenCheck`, `type_safely(tmux, pane, fixed_line, before_enter)`, `parse_timer_line(text, now)`, `screen_timer(tmux, pane, now)` | Rejects dialogs, copy mode, non-dim drafts (owner or member text), missing prompts, and mismatched echoes. Invokes `before_enter()` right before Enter so DB commits happen first. |
+| `InputLineGuard` | `rule: str`, `prompt: str` | `strip_dim(row)`, `read_input_line(tmux, pane)`, `check_screen(tmux, pane) -> ScreenCheck`, `type_safely(tmux, pane, fixed_line, before_enter)`, `parse_timer_line(text, now)`, `screen_timer(tmux, pane, now)` | Enforces `isinstance(fixed_line, FixedLine)` at runtime and is the ONLY caller of `Tmux.send_literal`. Rejects dialogs, copy mode, non-dim drafts (owner or member text), missing prompts, and mismatched echoes. Invokes `before_enter()` right before Enter so DB commits happen first. |
 | `PaneLocator` | `tmux: Tmux`, `procs: ProcessTable` | `scan_signs(cfg) -> Signs`, `locate(cfg, signs, had_env, pins) -> PaneMap` | Finds Claude panes by session name or `SessionPin`, external panes by `ENG_MEMBER`, fallback pane number only when uncontested. |
 | `ProcessRunner` | `default_timeout: int` | `run_bounded(argv, stdin_text, timeout, cwd=None, env=None) -> ProcessResult` | Never uses `shell=True`. Uses `start_new_session=True` and kills the process group (`SIGTERM` then `SIGKILL`) on timeout. Shared by `AgyAgent`, `JobRunner`, and `PluginRunner`. |
 | `ShellGate` | `gate_argv: tuple[str, ...] \| None` | `wrap(argv, cwd) -> list[str]` | Runs hosted job commands through the configured user shell gate (`meta.shell_gate`) as the same OS user. A job is never a way around a refused command. |
 | `TranscriptReader` | `sessions_dir: str`, `projects_dir: str` | `list_sessions(seat_fn)`, `top_sessions(seat_fn)`, `read_last_step(jsonl_path, now)` | Reads tail 4 MiB of JSONL, skips `isSidechain`/`isMeta`/`<synthetic>`, handles `compact_boundary`, `queued_command`, and multi-tool turn durations. Handles panes hosting multiple sessions cleanly. |
 | `Agent` (ABC) | `member_or_lead_id: str`, `pane: PaneId \| None` | `probe(now, include_screen=False) -> AgentSnapshot`, `check_screen() -> ScreenCheck`, `deliver(fixed_line, before_commit, allow_busy=False) -> DeliveryResult`, `restart(before_commit) -> DeliveryResult` | Uniform interface for every member and lead tool. Never accepts raw strings, only `FixedLine`. Registered in `Registry` by `agent_kind`. |
 | `ClaudeAgent(Agent)` | `tmux`, `guard`, `transcripts`, `procs` | Implements `probe`, `check_screen`, `deliver` (with mid-round re-check + `InputLineGuard.type_safely`), `restart` (unsupported -> error) | Reads Claude session JSON + JSONL. Refuses panes owned by another member's session. When `allow_busy=True` (lead), session status blocks only on `GONE` or `WAITING`, and `check_screen()` / `InputLineGuard` decides whether typing is safe. |
-| `AgyAgent(Agent)` | `state_cmd`, `send_cmd`, `answer_send_cmd`, `restart_cmd`, `tmux`, `guard`, `runner` | Implements `probe` (runs `state_cmd` + checks `screen_timer`), `check_screen` (returns `READY` when `send_cmd` handles delivery, else delegates to `guard`), `deliver` (passes `FixedLine.text` on stdin to `send` or `answer_send`), `restart` (runs `restart_cmd`) | Covers agy and any external agent tool with CLI hooks. Runs `send` outside DB lock. Registered in `Registry` under `"external"`. |
+| `AgyAgent(Agent)` | `state_cmd`, `send_cmd`, `answer_send_cmd`, `restart_cmd`, `tmux`, `guard`, `runner` | Implements `probe` (runs `state_cmd` + checks `screen_timer`), `check_screen` (delegates to `guard.check_screen` for `WAKE_JOB` / `WAKE_LEAD` / `answer_send`, or returns `READY` when `send_cmd` handles a fresh-session delivery), `deliver` (passes `FixedLine.text` on stdin to `send` or `answer_send`; for `WAKE_JOB` and `WAKE_LEAD`, requires `answer_send` AND `guard.check_screen().can_type()`, never `send`, and fails closed if absent or non-empty), `restart` (runs `restart_cmd`) | Covers agy and any external agent tool with CLI hooks. Runs `send` outside DB lock. Registered in `Registry` under `"external"`. |
 | `FakeAgent(Agent)` | `snapshot: AgentSnapshot`, `screen: ScreenCheck`, `delivered: list[FixedLine]`, `fail_reason: str \| None` | Implements `probe`, `check_screen`, `deliver` (honoring `allow_busy` and `screen`), `restart`, plus test helpers `set_state(...)` and `set_screen(...)` | Pure in-memory test double. Lets tests simulate a `BUSY`-forever lead pane, open dialogs, half-typed owner text, and multi-session panes without tmux. |
 | `Notifier` (ABC) | `name: str` | `notify(target, fixed_line_or_notice, before_commit) -> DeliveryResult` | Base contract for wake and notification channels. Built-in `TmuxNotifier`, `SendNotifier`, and `LeadNoticeNotifier` register in `Registry`; external notifier plugins can use the same slot later. |
 | `AgentFactory` | `registry: Registry`, `tmux`, `procs`, `guard`, `transcripts`, `runner` | `build(member_or_lead, pane, cfg_entry) -> Agent` | Looks up the agent class from `Registry` (`"external"` if `state`/`send` is set, else `"claude"`, or a named kind). |
@@ -527,7 +527,7 @@ Rules are 100% pure. They take a frozen `Snapshot` and return typed `Action` obj
 ### 6.1 Read-Only Snapshot and Typed Actions
 
 - **`Snapshot`** (`rules/snapshot.py`, `@dataclass(frozen=True)`):
-  - `now: Timestamp`, `team: Team`, `engine_state: EngineState`, `agent_snapshots: dict[str, AgentSnapshot]`, `file_stats: dict[str, FileStat]`, `notices_by_key: dict[str, Notice]`, `recent_reports: tuple[Report, ...]`, `batch: tuple[BatchItem, ...]`, `seen_keys: frozenset[str]`, `checkin_state: CheckinState`, `active_queues: tuple[LockQueue, ...]`, `check_results: tuple[CheckRunResult, ...]`, `machine_statuses: dict[str, MachineStatus]`, `prev_machine_statuses: dict[str, MachineStatus]`, `plugin_records: tuple[PluginRecord, ...]`, `plugin_panels: tuple[RenderedPanel, ...]`, `load_avg: float`, `cpu_count: int`, `restarted_numbered_members: frozenset[str]`, `lead_waiter_alive: bool`, `lead_pane_states: dict[str, AgentSnapshot]`, `lead_screen_checks: dict[str, ScreenCheck]`, `last_lead_edit_at: Timestamp | None`, `done_today: tuple[Task, ...]`, `recent_typed: tuple[Notice, ...]`, `supervisor_restarts: tuple[RestartEvent, ...]`.
+  - `now: Timestamp`, `team: Team`, `engine_state: EngineState`, `agent_snapshots: dict[str, AgentSnapshot]`, `file_stats: dict[str, FileStat]`, `notices_by_key: dict[str, Notice]`, `recent_reports: tuple[Report, ...]`, `batch: tuple[BatchItem, ...]`, `seen_keys: frozenset[str]`, `checkin_state: CheckinState`, `active_queues: tuple[LockQueue, ...]`, `check_results: tuple[CheckRunResult, ...]`, `machine_statuses: dict[str, MachineStatus]`, `prev_machine_statuses: dict[str, MachineStatus]`, `plugin_records: tuple[PluginRecord, ...]`, `plugin_panels: tuple[RenderedPanel, ...]`, `load_avg: float`, `cpu_count: int`, `restarted_numbered_members: frozenset[str]`, `lead_pane_states: dict[str, AgentSnapshot]`, `lead_screen_checks: dict[str, ScreenCheck]`, `last_lead_edit_at: Timestamp | None`, `done_today: tuple[Task, ...]`, `recent_typed: tuple[Notice, ...]`, `supervisor_restarts: tuple[RestartEvent, ...]`.
 - **`Action`** (`rules/actions.py`, frozen dataclasses):
   - `EmitNotice(notice: Notice)`
   - `DeliverAction(member_id, action: ActionKind, key, task_id, text, allow_shell, direct_clear_file=None)`
@@ -544,7 +544,6 @@ Rules are 100% pure. They take a frozen `Snapshot` and return typed `Action` obj
   - `ClearExpiredMachineHolds()`
   - `DropBusyBatch(pairs: frozenset[tuple[str, str]])`
   - `LogDiagnostic(dedup_kind, target, dedup_key, message)`
-  - `FireTimed(timed_id: int, timed_kind: str, late: bool)`
 
 ### 6.2 Built-In Rule Classes
 
@@ -568,11 +567,12 @@ Each built-in rule owns one clear slice of the old `loop.py`, stays under 50 lin
 | `MemberUntilRule` | `rules/member_work.py` | Emits timeout `NOW` notice and `NEXT` wake-up when a `LogMonitor` (`eng until`) ends. |
 | `MemberWorkRule` | `rules/member_work.py` | Handles 2-min idle reminder (with bounded repeat on continued idleness), 5-min idle `NOW` alert, post-clear recovery for running main and side tasks, `answer_send` wake-up, leftover-shell handling, and idle next-task handout. |
 | `JamRule` | `rules/jams.py` | Detects `lockf` queues under low CPU load, mostly-waiting members (16/20 rounds) + side-task offer, and short-turn spinning with >= 100k context. |
-| `CheckNoticeRule` | `rules/checks.py` | Legacy bridge for `team.json` `checks` during Steps 7 to 11. Deleted in Step 12 when the machine-status plugin replaces `checks`. |
+| `CheckNoticeRule` | `rules/checks.py` | Legacy bridge for `team.json` `checks` during Steps 6 to 11. Deleted in Step 12 when the machine-status plugin replaces `checks`. |
 | `CheckinRule` | `rules/checkin.py` | Batches `LATER` notices, evaluates 30-min summary / half-team-free / decision-free / P1-wait triggers, applies `LEAD_QUIET` and `SOON` wait-once, and formats the <= 15-line consolidated notice via `CheckinView`. |
-| `LeadWakeRule` | `rules/lead_wake.py` | Emits `WakeLeadAction` (`Run: eng notices`) when unread notices exist, no live `eng wait` runs, mode is `live`, lead status is neither `GONE` nor `WAITING`, `lead_screen_checks[lead].can_type()` is true, and retry schedule is due (immediate try 1, 5 min after try 1, 10 min after try 2+). Records `RecordLeadWakeBlocked` when blocked (owner draft, dialog, copy mode, pane gone) and raises a red dashboard alarm after 10 minutes blocked or 3 unread tries. |
+| `LeadWakeRule` | `rules/lead_wake.py` | Emits `WakeLeadAction` (`Run: eng notices`) when unread notices exist, mode is `live`, lead status is neither `GONE` nor `WAITING`, `lead_screen_checks[lead].can_type()` is true, and retry schedule is due (immediate try 1, 5 min after try 1, 10 min after try 2+). Records `RecordLeadWakeBlocked` when blocked (owner draft, dialog, copy mode, pane gone) and raises a red dashboard alarm after 10 minutes blocked or 3 unread tries. |
 | `TmuxRestartRule` | `rules/member_health.py` | Emits `NOW` notice when tmux server PID/start changed for members relying on fallback pane numbers. |
-| `TimedDispatchRule` | `rules/timed_dispatch.py` | Inspects all `Job`, `Monitor`, and `Schedule` items in `snap.team` and emits `FireTimed` for every item where `item.due(now)` is true. |
+
+Note: `Timed` items (`Job`, `Monitor`, `Schedule`) are dispatched directly by `Engine`'s `EventQueue` on `TIMED_FIRE`, not by a duplicate rule on every 60s round.
 
 `RuleSet` reads all rules from `Registry.rules()` (built-in rules in deterministic order, followed by enabled rule plugins sorted by name) and hands the resulting `list[Action]` to `ActionExecutor`. Each plugin rule runs inside a fault boundary so one failing plugin never stops built-in rules or other plugins.
 
@@ -589,25 +589,31 @@ One process runs everything for one team, inside the single tmux window `eng-mgr
 `Engine` holds `loop.lock` (`fcntl.flock` + `os.path.samestat` verification), registers all built-in extensions into `Registry`, and runs ONE main loop:
 
 ```text
-Supervisor (foreground in tmux window "eng-mgr", holds supervisor.lock)
+Supervisor (foreground in tmux window "eng-mgr", holds supervisor.lock, writes supervisor.beat)
   |
-  +-- spawns child: Engine (holds loop.lock, owns Registry)
+  +-- spawns child: Engine (holds loop.lock, owns Registry, writes heartbeat)
         |
-        +-- EventQueue (heapq, single loop)
-              |-- ROUND_TICK   (every 60s: sync enabled plugins, probe agents + lead screen,
-              |                 scan logs, run due Check plugins, evaluate RuleSet [built-ins +
-              |                 Rule plugins], execute Actions, render Panel plugins, update beat)
-              |-- TIMED_FIRE   (at exact due_at of any Job, Monitor, or Schedule)
-              |-- JOB_REAP     (every 5s while any JobRun is active: read exit files, check timeouts & PIDs, trigger wakes)
-              |-- DASH_TICK    (every 1s when stdout is a TTY: render DashboardView from cached Snapshot)
-              +-- LOG_CLEANUP  (daily: prune old job run logs)
+        +-- EventQueue (heapq, single engine loop)
+        |     |-- ROUND_TICK   (every 60s: sync enabled plugins, probe agents + lead screen,
+        |     |                 scan logs, run due Check plugins, evaluate RuleSet [built-ins +
+        |     |                 Rule plugins], execute Actions, render Panel plugins, update beat)
+        |     |-- TIMED_FIRE   (single dispatcher at exact due_at of any Job, Monitor, or Schedule;
+        |     |                 reloaded from TimedRepo whenever PRAGMA data_version changes)
+        |     |-- JOB_REAP     (every 5s while any JobRun is active: read exit files, check timeouts & PIDs, trigger wakes)
+        |     +-- LOG_CLEANUP  (daily: prune old job run logs)
+        |
+        +-- DashboardThread (daemon thread inside the same Engine process when stdout is a TTY)
+              +-- wakes every 1s, reads atomically swapped immutable Snapshot reference,
+                  writes DashboardView to TTY via non-blocking I/O (50 ms select; drops frame
+                  on backpressure so tmux copy-mode or scrollback can never stall EventQueue)
 ```
 
 How `Engine` stays fast and non-blocking:
 1. Slow I/O (probing agents, scanning logs, running due `Check` plugins, running `Rule`/`Panel` plugin child processes, executing external `send` commands) runs outside the SQLite write lock. Parallel external `send` commands and `Check` plugins use short-lived worker threads joined before the round closes.
 2. Hosted `Job` processes run detached in their own session (`start_new_session=True`), never blocking the event queue.
-3. Dashboard rendering reads from `Engine`'s cached in-memory `Snapshot` (including cached `Panel` plugin output refreshed each round, and DB state refreshed every 2s via `ReadOnlySnapshotDb` if CLI commands modified the DB). Any rendering error is caught, logged once, and shown in the top banner without touching the engine loop.
-4. `Engine` wakes immediately between 60s rounds whenever a `TIMED_FIRE`, `JOB_REAP`, or `DASH_TICK` event is due, sleeping with `select` on `stdin` (so `q` exits a standalone `eng dash` cleanly while `eng run` ignores `q` and exits only on `SIGINT`/`SIGTERM`).
+3. **No 2-second DB copies inside `Engine`:** `Engine` checks `PRAGMA data_version` on `eng.db` and `st_mtime_ns` on `machines.db` (every 2s between rounds and after each round). Only when a CLI command changed the DB does `Engine` rebuild `Snapshot` using a short `BEGIN DEFERRED` read transaction, then atomically swaps the immutable `Snapshot` reference for `DashboardThread` and reloads `EventQueue` from `TimedRepo` if any `Timed` item changed.
+4. **Non-blocking `DashboardThread`:** `DashboardThread` runs inside the single `Engine` process and renders `DashboardView` from the swapped `Snapshot` reference every 1s. Before writing to the TTY, it checks write readiness with `select.select([], [fd], [], 0.05)` (or `O_NONBLOCK`) and drops the frame on backpressure. If the owner enters tmux copy-mode (`Ctrl-b [`) or scrolls `eng-mgr`, `EventQueue` keeps running and never stalls or triggers a false 3-minute kill. Any render error is caught, logged once, and shown in the top banner.
+5. `Engine` wakes immediately between 60s rounds whenever a `TIMED_FIRE`, `JOB_REAP`, or `LOG_CLEANUP` event is due, and exits cleanly only on `SIGINT`/`SIGTERM`.
 
 ### 7.2 ActionExecutor (`engine/executor.py`)
 
@@ -615,37 +621,48 @@ How `Engine` stays fast and non-blocking:
 1. Validates every `Action` returned by a plugin against the same allowlist and safety limits as built-in rules (only `FixedLine` for typed actions, never free text into panes, hourly typed-line cap, `dry`/`off` mode respected). Illegal plugin actions are rejected and counted as a plugin fault.
 2. Persists `EmitNotice`, `EmitCheckin`, `SkipCheckin`, `UpdateReservations`, `UpdateP1Busy`, `UpdateBottlenecks`, `UpdateWaitHistory`, `UpdateMachineStatus`, `RecordLeadWakeBlocked`, `MarkOutClearDone`, `ClearExpiredMachineHolds`, `DropBusyBatch`, and `LogDiagnostic` in a single `UnitOfWork`.
 3. Executes `DeliverAction`:
-   - Re-checks `mode == live`, pane stability, `out` flag, `never_type`, once-per-task-or-clear guard, and task state under the `UnitOfWork` write lock right before acting.
+   - Re-checks `mode == live`, pane stability, `out` flag, `never_type`, task state, and the updated once-per-task typing fence under the `UnitOfWork` write lock right before acting.
+   - **Updated typing fence (fixes repeated idle reminders and external `/clear` recovery):**
+     - `remind` notices carry a bounded retry bucket (`remind <task_id> <bucket>`, every 10 min up to `limits.idle_remind_max`, default 3 per idle episode). The once-per-task fence exempts `remind` notices with a new retry bucket up to the cap, while still preventing duplicate typing of the same bucket.
+     - Whenever `AgentSnapshot.session_id` changes from `member_runtime.last_session_id`, `Engine` records `member_runtime.session_changed_at = now`. The typing fence resets at `max(last_clear_typed_at, session_changed_at, last_answered_at, last_returned_at, last_until_ended_at)`, so an external `/clear` (with no `CLEAR` notice) still lets `MemberWorkRule` recover the member's running main and side tasks.
    - For `ClaudeAgent`: calls `agent.deliver(fixed_line, before_commit=record_and_commit, allow_busy=False)` while holding the DB lock so `notice.typed`, handoff consumption, and `message` rows commit BEFORE Enter is pressed.
-   - For `AgyAgent`: prepares the send under the lock, runs `send`/`answer_send`/`restart` outside the lock in parallel worker threads, and records the result in a follow-up `UnitOfWork`.
-4. Executes `WakeLeadAction`: calls `lead_agent.deliver(fixed_line, before_commit=record_and_commit, allow_busy=True)` so `BUSY` and `SHELL` do not block the lead while `InputLineGuard` still guarantees an empty prompt, no dialog, and no owner draft. If blocked (for example, owner text in the input line), records `lead_wake_blocked_since` and `lead_wake_blocked_reason` without incrementing tries.
-5. Executes `FireTimed`: delegates to `JobRunner`, `LogScanner`, or `Schedule` wake delivery.
+   - For `AgyAgent`: prepares the send under the lock, runs `send`/`answer_send`/`restart` outside the lock in parallel worker threads, and records the result in a follow-up `UnitOfWork`. For `ActionKind.WAKE_JOB`, `AgyAgent` uses **only** `answer_send` + `InputLineGuard` (never `send`, which starts a new session and can wipe context); if `answer_send` is absent or the screen is not `READY`, it fails closed, keeps the wake message queued, and emits a `NOW` lead notice.
+4. Executes `WakeLeadAction`:
+   - Builds `FixedLine` for `ActionKind.WAKE_LEAD` (`Run: <eng notices>`). Never types `eng wait` or free text.
+   - Under the `UnitOfWork` write lock right before typing, re-checks `mode == live`, unread notice count > 0, retry schedule due, `tmux` server ID matches `engine_state.tmux_pid`/`tmux_start`, path safety regex, lead pane is not a member's session, lead `state` is not `GONE` or `WAITING`, and `session_id` has not changed since probe.
+   - Calls `lead_agent.deliver(fixed_line, before_commit=record_and_commit, allow_busy=True)`. For `ClaudeAgent`, `deliver()` always goes through `InputLineGuard.type_safely()` (empty input line, no dialog, no copy mode, echo match before Enter). For a lead configured as an external tool (`AgyAgent`), `deliver()` uses `answer_send` + `InputLineGuard` (never `send`), and if the lead pane is neither Claude Code nor a configured `answer_send` tool or no empty prompt is positively identified, it fails closed without typing.
+   - If blocked (for example, owner text in the input line, open dialog, copy mode, or no prompt), records `lead_wake_blocked_since` and `lead_wake_blocked_reason` without incrementing tries.
+5. Dispatches due `Timed` events directly from `Engine`'s `EventQueue` (`TIMED_FIRE`) to `JobRunner`, `LogScanner`, or `Schedule` wake delivery (using `ActionKind.WAKE_JOB` for member wakes).
 
 ### 7.3 Self-Healing Architecture (Self-Healing Part B)
 
 1. **Supervisor watchdog (`engine/supervisor.py`)**:
    - `eng run` starts `Supervisor` in the foreground of tmux window `eng-mgr`.
-   - `Supervisor` acquires `supervisor.lock`, starts `Engine` as a child process sharing the terminal TTY, and polls every 15 seconds.
-   - Restart triggers: child exited with any code (except intentional clean stop via `SIGINT`/`SIGTERM`), child crashed, or `engine_state.beat_at` (also mirrored to a tiny atomic `heartbeat` file so a locked DB never causes a false stall) has not advanced for **180 seconds (3 minutes)** while `mode != off`.
+   - `Supervisor` acquires `supervisor.lock`, starts `Engine` as a child process sharing the terminal TTY, polls every 15 seconds, and atomically writes `supervisor.beat` (`{"pid", "proc_start", "wall", "mono", "seq"}`) on every 15s tick.
+   - `Engine` atomically writes `heartbeat` (`{"pid", "proc_start", "wall", "mono", "seq", "mode"}`) on every round and **keeps touching `heartbeat` every 60s while `mode == off`** so switching `off -> live` never causes an immediate stall kill.
+   - **Sleep-safe 3-minute stall detection:** `Supervisor` tracks `last_progress_mono = time.monotonic()` whenever `heartbeat["seq"]` advances, and resets `last_progress_mono = now_mono` whenever it detects a system sleep or clock jump (`abs(dt_wall - dt_mono) > 30s` between 15s ticks). It restarts `Engine` only when the child exits/crashes (except intentional `SIGINT`/`SIGTERM`) or `now_mono - last_progress_mono > 180s` while `mode != off`. Mac sleep never triggers a false stall kill.
    - On stall: sends `SIGTERM`, waits 5s, sends `SIGKILL`, resets terminal escape modes (`\x1b[?7h\x1b[?25h\x1b[?1049l`).
    - **Backoff**: if the child runs for less than 60s before failing, wait doubles: `2s -> 4s -> 8s -> 16s -> 32s -> 60s` cap. Running healthy for >= 5 min resets backoff to `2s`.
-   - **Visibility**: every restart appends a timestamped line to `loop.log` and records `(at, reason, count)` in `engine_state` (or `supervisor_restarts`), which `DashboardView` displays in the header and lead panel.
-2. **Dead-supervisor self-repair (`Supervisor.ensure_running`)**:
-   - Every normal CLI command (`next`, `report`, `status`, `add`, `edit`, `answer`, `wait`, `job`, etc.) runs a fast non-blocking check (< 10 ms):
+   - **Visibility**: every restart appends a timestamped line to `loop.log` and records `(at, reason, count)` in `engine_state`, which `DashboardView` displays in the header and lead panel.
+2. **Dead- or hung-supervisor self-repair (`Supervisor.ensure_running`)**:
+   - Every normal CLI command (`next`, `report`, `status`, `add`, `edit`, `answer`, `notices`, `job`, etc.) runs a fast non-blocking check (< 10 ms):
      - Skips if `mode == off`, if `ENG_NO_AUTOSTART=1` (used in unit tests), or if `team.json` does not exist yet.
-     - Checks `heartbeat` age (`<= 180s`) and tries a non-blocking lock probe on `supervisor.lock` / `loop.lock`.
-     - If dead, calls `Tmux.ensure_window("eng-mgr", cmd)` on `meta.tmux`: reuses an existing `eng-mgr` window if its pane is at an idle shell, or creates window `eng-mgr` once. Never opens a second window. The `flock` lock guarantees at most one supervisor and one engine ever run.
+     - Probes `supervisor.lock` with a non-blocking `flock`:
+       - If **held**, reads `supervisor.beat`. Because `time.monotonic()` on macOS pauses during Mac sleep, a healthy supervisor waking from sleep has `now_mono - beat["mono"] <= 15s` and CLI does nothing. Only if `now_mono - beat["mono"] > 180s` AND `now_wall - beat["wall"] > 180s` (hung supervisor holding `supervisor.lock`), CLI verifies `beat["pid"]` is alive with matching `ProcessTable.proc_start(pid) == beat["proc_start"]`, sends `SIGTERM` (then `SIGKILL` after 5s if still matching), and respawns.
+       - If **not held**, respawns immediately.
+     - **Safe `Tmux.ensure_window("eng-mgr", cmd)` (never `send-keys`):** configures window `eng-mgr` with `remain-on-exit on`. If no `eng-mgr` window exists, creates it once with `tmux new-window -d -n eng-mgr <cmd>`. If `eng-mgr` exists and `#{pane_dead} == 1`, restarts it with `tmux respawn-pane -t <pane> <cmd>`. Never runs `send-keys` into any shell, so it can never type over owner text. If a live non-eng shell occupies `eng-mgr` without holding `supervisor.lock`, logs a clear warning instead of typing into it.
      - No `launchd`, no login items, no cron outside `eng`.
-3. **Fault isolation inside `Engine`**:
+3. **Fault isolation and DB-failure wake-up inside `Engine`**:
    - Each round wraps probing, DB transactions, rule evaluation, and action execution in fault boundaries.
-   - A locked or damaged DB, missing folder, missing tmux pane, or failing project check never exits `Engine`. The fault is logged to `loop.log` and recorded as a `NOW` notice (or held in `Engine`'s fault banner if SQLite itself cannot be written until it recovers).
+   - A locked or damaged DB, missing folder, missing tmux pane, or failing plugin never exits `Engine`. The fault is logged to `loop.log` and recorded as a `NOW` notice.
+   - **Direct lead alert when SQLite cannot be written:** if SQLite fails to open or write for **2 consecutive rounds**, `Engine` writes the fault details atomically to `<team_dir>/db_fault.txt` (and `loop.log`), shows it in the dashboard banner, and triggers a direct in-memory rate-limited `LeadWake` (immediate, then every 15 min) using `lead_agent.deliver(FixedLine(ActionKind.WAKE_LEAD, ...), before_commit=noop, allow_busy=True)` through `InputLineGuard`, requiring zero DB writes. `NoticesCmd` reads and displays `db_fault.txt` even if SQLite is broken. When SQLite recovers, `Engine` deletes `db_fault.txt`.
 4. **Crash-safe recovery from stored state**:
    - On `Engine` startup, `Engine.recover()` loads all open tasks, `LogMonitor` byte offsets, `Task` start times, `Reservation`s, `Notice.typed_at` marks, and active `JobRun` rows.
    - Nothing is typed twice because `notice.typed` committed before Enter.
    - Running hosted jobs survive `Engine` restart and are re-adopted by `JobRunner.reconcile()`.
 5. **Cleared-context and stuck-idle member recovery**:
-   - When a member's context was cleared while it still owns a running main task OR a running side task, `MemberWorkRule` detects the unread `"Your context was cleared..."` message (or new `session_id`) with an active task and emits `NEXT` so the member immediately gets its task back.
-   - When a member stays idle with a running task (and no open `QUESTION`, no `hold`, no active `LogMonitor`), `MemberWorkRule` reminds at 2 min, alerts the lead `NOW` at 5 min, and repeats the `NEXT` reminder on a bounded cadence (every 10 min, keyed by retry bucket) instead of giving up permanently after one try, while still respecting `never_type`.
+   - When a member's context was cleared while it still owns a running main task OR a running side task (whether cleared by `eng` or externally via `/clear`, detected by `session_changed_at` or unread clear message), `MemberWorkRule` emits `NEXT` and the updated typing fence (Section 7.2 #3) permits delivery so the member immediately gets its task back.
+   - When a member stays idle with a running task (and no open `QUESTION`, no `hold`, no active `LogMonitor`), `MemberWorkRule` reminds at 2 min, alerts the lead `NOW` at 5 min, and repeats `NEXT` reminders every 10 min using bounded retry buckets (`remind <task_id> <bucket>`, up to `limits.idle_remind_max`, default 3) while respecting `never_type`.
 
 ### 7.4 Hosted Jobs, Monitors, and Schedules (`engine/job_runner.py`, `engine/job_shim.py`)
 
@@ -668,8 +685,8 @@ How `Engine` stays fast and non-blocking:
 - **Same user and shell gate**: `job_shim.py` runs as the same OS user as the team and wraps execution through `ShellGate` (`meta.shell_gate` in `team.json`). If the shell gate refuses the command, `job_shim.py` exits non-zero, records `refused_by_gate = True`, and wakes the owner with the exit code and log path. A job is never a way around a refused command.
 - **Timeout and cancel**: `job_shim.py` enforces `job.timeout` (default 30 min, configurable via `--timeout` and `limits.job_timeout_minutes`). On timeout or `eng job cancel ID`, `os.killpg(pgid, SIGTERM)` followed after 2s by `SIGKILL` ends the job and every child it started, and nothing else.
 - **Exit handoff & restart re-adoption**: `job_shim.py` writes stdout+stderr to `<team_dir>/jobs/<job_id>/<run_id>.log` and atomically writes `<run_id>.exit.json` (`rc`, `ended_at`, `timed_out`, `refused_by_gate`) in a `finally` block. On restart, `JobRunner.reconcile()` checks each `RUNNING` `job_run`: reads `.exit.json` if present, verifies `pid_alive(pid)` + `proc_start` match if still running, or marks crashed if gone.
-- **Machine lease**: a job with `--machine M` acquires a `Lease(holder_kind="job", holder_id=job.id, until=now + timeout)` through `MachineRepo` before launching and releases it on finish/cancel. If `M` is in use, held, or busy, the job enters `JobState.WAITING_MACHINE` and retries on each round or machine release.
-- **Wake delivery (`WakePolicy`)**: `ALWAYS`, `ON_FAIL`, `ON_MATCH(pattern)`, `NEVER`. Wake text carries `job_id`, `exit_code`, and `log_path`. If owner is a member, delivered via member message + fixed wake line (never typing over user input). If owner is the lead or has left the team, delivered as a lead notice.
+- **Machine lease**: a job with `--machine M` acquires a `Lease(holder_kind="job", holder_id=job.id, until=now + timeout)` stored in `use.job_machine_use` (leaving `use.machine_use`'s 5 columns untouched for older teams) through `MachineRepo` before launching and releases it on finish/cancel. If `M` is in use, held, or unavailable, the job enters `JobState.WAITING_MACHINE` and retries on each round or machine release.
+- **Wake delivery (`WakePolicy`)**: `ALWAYS`, `ON_FAIL`, `ON_MATCH(pattern)`, `NEVER`. Wake text carries `job_id`, `exit_code`, and `log_path`. If owner is a member, `ActionExecutor` queues the wake message in `TeamRepo` (with exit code and log path) and delivers `FixedLine(ActionKind.WAKE_JOB, ...)` (`Run: eng job show <id>`): through `InputLineGuard.type_safely` for `ClaudeAgent`, or through `answer_send` + `InputLineGuard` (never `send`) for `AgyAgent`. If `answer_send` is absent or the input line is non-empty, delivery fails closed, keeps the wake message queued, and emits a `NOW` lead notice. If owner is the lead or has left the team, delivered as a lead notice. The same `ActionKind.WAKE_JOB` path handles `Monitor` and `Schedule` member wakes.
 - **Log retention**: `JobRunner.cleanup_logs()` keeps the newest `limits.job_logs_keep` (default 20) run logs per job and removes logs of terminal jobs older than 7 days.
 
 ### 7.5 Plugin Runtime, Isolation, Lifecycle, and First Plugin (`eng/plugins/`)
@@ -696,7 +713,7 @@ Python threads cannot be killed when code hangs in a syscall, subprocess, or tig
 1. **Static AST gate (`PluginAstGuard`)**: runs on `eng plugin try`, `eng plugin enable`, and before every load. Rejects any plugin file that imports `sqlite3`, `eng.store`, `eng.agents.tmux`, `eng.engine`, or `eng.cli`, invokes `tmux`, or opens `.db` files directly.
 2. **Child process with JSON I/O**: `PluginRunner` spawns `python3 -m eng.plugins.worker` via `ProcessRunner.run_bounded(...)` with `start_new_session=True`, stripped `$TMUX`, no DB path in the environment, and `PYTHONPATH` restricted to `<team_dir>/plugins` plus `eng/plugins/sdk.py` (which exposes only pure value/data contracts). Input is a serialized read-only `Snapshot` slice plus the plugin's validated settings JSON on stdin; output is declarative JSON on stdout.
 3. **Hard wall-clock cutoff**: per-kind default timeouts (`panel`: 1s, `rule`: 2s, `check`: 10s, `command`: 15s; configurable up to a hard cap in `team.json`). If the plugin hangs or exceeds its limit, `ProcessRunner` sends `SIGTERM` to the child's process group (`os.killpg`) and `SIGKILL` after 2s, ending the plugin and everything it spawned without stalling the round.
-4. **Fault accounting and auto-disable**: any exception, timeout, malformed JSON, or disallowed action is caught, logged to `loop.log`, increments `plugin_state.consecutive_faults`, and emits a notice to the plugin's declared author (if an active member) and the lead. After `limits.plugin_max_faults` (default 3) consecutive faults, `Engine` sets `status = FAULT_DISABLED` with `disabled_reason` and stops calling it. The round always continues.
+4. **Fault accounting and auto-disable**: any exception, timeout, malformed JSON, or disallowed action is caught, logged to `loop.log`, increments `plugin_state.consecutive_faults`, and emits a `NOW` notice to the plugin's declared author (if an active member) and the lead. After `limits.plugin_max_faults` (default 3) consecutive faults, `Engine` sets `status = FAULT_DISABLED` with `disabled_reason` and stops calling it. The round always continues.
 5. **Same limits as `eng`**: plugins never touch SQLite, `UnitOfWork`, `Tmux`, or `Agent`. Returned actions pass through `ActionExecutor` under the exact same guards (only `FixedLine`, never typing over user text, hourly typed-line limit, `dry`/`off` mode).
 
 #### Settings Validation and Plugin Lifecycle (`plugins/manager.py`, `cli/plugin_cmd.py`)
@@ -739,11 +756,11 @@ All human-facing and JSON outputs render from the same read-only `Snapshot` buil
 | `TaskDetailView` | `ShowCmd`, `NextCmd`, `AddCmd`, `EditCmd` | Renders task description, report commands, quiet/state-file hints, and audit history. |
 | `StatsView` | `StatsCmd` | Renders `StatsReport` table (worked/waited/free/done/notices per hour). |
 | `CheckinView` | `CheckinRule` | Formats the <= 15-line consolidated lead notice (`decide`, `give work`, `know`, `idle-ok/out`, `self`). |
-| `NoticeFormatter` | `LeadWaiter`, `AuditLogRepo` | Formats one-line notices (`line_of`) and the <= 10-line `eng wait` summary (`short`). |
+| `NoticeFormatter` | `NoticesCmd`, `AuditLogRepo` | Formats one-line notices (`line_of`) and the <= 10-line `eng notices` summary (`short`). |
 
 ### 8.2 One Class per Command (`eng/cli/`)
 
-`CliApp` reads all registered `Command` classes from `Registry.commands()` (built-in commands registered first, plus enabled `Command` plugin proxies that cannot override built-in names), builds `argparse`, resolves `TeamFolder` and caller identity (`--from` or `$TMUX_PANE`), calls `Supervisor.ensure_running()` (unless `init`, `config`, `run`, `dash`, `plugin try`, or `mode off`), runs `cmd.execute(ctx, args)`, and turns `DomainError` into `NOT DONE: <msg>`.
+`CliApp` reads all registered `Command` classes from `Registry.commands()` (built-in commands registered first, plus enabled `Command` plugin proxies that cannot override built-in names), builds `argparse` (preserving `parse_intermixed_args` for `idle-ok`, `hold-machine`, `out`, and `later`), resolves `TeamFolder` and caller identity (`--from` or `$TMUX_PANE`), calls `Supervisor.ensure_running()` (unless `init`, `config`, `run`, `dash`, `plugin try`, or `mode off`), runs `cmd.execute(ctx, args)`, and turns `DomainError` into `NOT DONE: <msg>`.
 
 | Command Class | CLI Syntax | Notes |
 |---|---|---|
@@ -769,9 +786,8 @@ All human-facing and JSON outputs render from the same read-only `Snapshot` buil
 | `StatusCmd` | `eng status [--json] [--last N]` | Renders `StatusTextView`, `StatusJsonView`, or `rounds.log` tail. |
 | `ShowCmd` | `eng show TASK` | Renders `TaskDetailView`. |
 | `StatsCmd` | `eng stats [--hours N]` | Computes and renders `StatsView`. |
-| `DashCmd` | `eng dash` | Standalone read-only `DashboardView` in any terminal. |
-| `WaitCmd` | `eng wait [--json]` | Runs `LeadWaiter`, prints <= 10 lines, marks only shown notices told. |
-| `NoticesCmd` | `eng notices [--json]` | Prints unread lead notices at once, marks them read, resets lead-wake retries, and exits immediately. |
+| `DashCmd` | `eng dash [--watch]` | One-shot read-only `DashboardView` snapshot by default; optional `--watch` foreground viewer (exits on `q`, never a background daemon). |
+| `NoticesCmd` | `eng notices [--json]` | Prints unread lead notices (plus `db_fault.txt` if SQLite is broken), marks them read, resets lead-wake retries, and exits immediately. Sole lead notice command once `eng wait` is deleted in Step 10. |
 | `RunCmd` | `eng run [--rounds N]` | Runs `Supervisor` (or single-process `Engine` directly when `--rounds N` is passed in tests). |
 | `JobCmd` | `eng job run\|list\|show\|log\|pause\|resume\|cancel ...` | Manages hosted background `Job`s (`--file`, `--stdin`, `-- <cmd>`, `--at`, `--in`, `--every`, `--daily`, `--until`, `--max-runs`, `--wake`, `--cwd`, `--timeout`, `--machine`). |
 | `MonitorCmd` | `eng monitor add\|list\|pause\|resume\|cancel ...` | Manages standalone `LogMonitor` and `CommandMonitor` items. |
@@ -802,7 +818,7 @@ Note: `--wake-match TEXT` avoids argparse ambiguity between a 1-arg `--wake fail
 |---|---|---|
 | **Rich Domain Model + Value Objects** | `domain/` (`Task`, `Member`, `Machine`, `Team`, `Timestamp`, `Lease`, `Quota`, `ContextSize`) | Enforces every invariant in one place. Eliminates loose dicts and lets the entire domain run in memory without SQLite, files, or tmux. |
 | **Explicit State Machine** | `Task`, `Job`, `Notice` | Only entity methods transition state. Illegal transitions raise `InvalidTransition` at the point of call instead of corrupting rows. |
-| **Repository + Unit of Work** | `store/` (`Database`, `UnitOfWork`, 7 repos) | Confines all SQL to one package. Guarantees one `BEGIN IMMEDIATE` transaction across `eng.db` and shared `machines.db`. |
+| **Repository + Unit of Work** | `store/` (`Database`, `UnitOfWork`, 8 repos) | Confines all SQL to one package. Guarantees one `BEGIN IMMEDIATE` transaction across `eng.db` and shared `machines.db`. |
 | **Adapter + Strategy (`Agent`)** | `agents/` (`Agent` ABC -> `ClaudeAgent`, `AgyAgent`, `FakeAgent`) | Uniform interface for probing and action delivery across Claude Code, external tools, and pure in-memory tests. |
 | **Polymorphic Composition (`Timed`, `Payload`, `Trigger`, `WakePolicy`)** | `domain/timed.py` | Combines 3 payload types, 5 trigger types, and 4 wake modes orthogonally with small single-purpose classes and zero combinatorial explosion. |
 | **Rule Engine + CQS** | `rules/` (`Rule.evaluate(Snapshot) -> list[Action]`) + `ActionExecutor` | Breaks the 191-line `of_member` and 115-line `decide_notify` into small, pure, independently testable rules. All side effects happen in one auditable place. |
@@ -822,7 +838,7 @@ Note: `--wake-match TEXT` avoids argparse ambiguity between a 1-arg `--wake fail
 | **Dependency Injection Container** | Plain constructor injection wired in one 30-line `AppContext` factory is easy to read and statically traceable. |
 | **Abstract Factory Hierarchy** | One 10-line `AgentFactory.build()` function is enough. |
 | **AsyncIO** | `sqlite3` is synchronous, rounds run every 60s, and subprocesses are small. One `heapq` loop + bounded worker threads for parallel checks/sends is much simpler than viral `async/await`. |
-| **Singleton / Module Globals** | Globals like `loop.ME`, `eng._warned_free_ok`, and mutating `os.environ["ENG_DIR"]` make tests brittle. Explicit instances (`TeamFolder`, `LeadWaiter`, `Engine`) are cleaner. |
+| **Singleton / Module Globals** | Globals like `loop.ME`, `eng._warned_free_ok`, and mutating `os.environ["ENG_DIR"]` make tests brittle. Explicit instances (`TeamFolder`, `Supervisor`, `Engine`) are cleaner. |
 | **Visitor / Mediator** | Direct methods on `Team`, `Task`, `Member`, and `Rule` classes already express every collaboration clearly. |
 
 ---
@@ -1012,7 +1028,7 @@ Every function and method across today's seven files maps to a specific target c
 | `shown` | `views.status_text.StatusTextView.member_display_name` |
 | `line_of` | `views.notices.NoticeFormatter.format_one` |
 | `log` | `store.engine_repo.AuditLogRepo.write_loop_log` |
-| `value` | `deleted` (replaced by typed Repository methods; `loop` table dropped in v8) |
+| `value` | `deleted` (replaced by typed Repository methods; `loop` table dropped in v7) |
 | `keep` | `store.notice_repo.NoticeRepo.insert_if_new` |
 | `remember_tmux` | `store.engine_repo.EngineStateRepo.remember_tmux` |
 | `scan_log` | `engine.log_scanner.LogScanner.scan` |
@@ -1020,13 +1036,13 @@ Every function and method across today's seven files maps to a specific target c
 | `one_round` | `engine.engine.Engine.run_round` |
 | `prepare_send` | `engine.executor.ActionExecutor._prepare_send` |
 | `_run_cmd` | `agents.process.ProcessRunner.run_bounded` |
-| `due_checks` | `rules.checks` (Steps 7 to 11), then `deleted` in Step 12 (replaced by `Check` plugin) |
+| `due_checks` | `rules.checks` (Steps 6 to 11), then `deleted` in Step 12 (replaced by `Check` plugin) |
 | `check_input` | `engine.engine` (Steps 8 to 11), then `deleted` in Step 12 (replaced by `PluginRunner` snapshot input) |
 | `run_one_check` | `engine.engine` (Steps 8 to 11), then `deleted` in Step 12 (replaced by `PluginRunner`) |
 | `run_checks` | `engine.engine` (Steps 8 to 11), then `deleted` in Step 12 (replaced by `PluginManager`) |
-| `parse_check_output` | `rules.checks` (Steps 7 to 11), then `deleted` in Step 12 (replaced by `MachineStatus`) |
+| `parse_check_output` | `rules.checks` (Steps 6 to 11), then `deleted` in Step 12 (replaced by `MachineStatus`) |
 | `busy_resources` | `store.machine_repo.MachineRepo.load_machines` (via `MachineStatus` from Step 12) |
-| `apply_checks` | `rules.checks.CheckNoticeRule.evaluate` (Steps 7 to 11), then `deleted` in Step 12 |
+| `apply_checks` | `rules.checks.CheckNoticeRule.evaluate` (Steps 6 to 11), then `deleted` in Step 12 |
 | `invoke_send` | `agents.agy.AgyAgent._invoke_send` |
 | `run_send` | `engine.executor.ActionExecutor._run_send` |
 | `act` | `engine.executor.ActionExecutor._deliver_typed` |
@@ -1035,12 +1051,12 @@ Every function and method across today's seven files maps to a specific target c
 | `same` | `engine.engine.Engine._lock_intact` |
 | `mode` | `cli.admin.ModeCmd.execute` |
 | `pid_alive` | `agents.process.ProcessTable.pid_alive` |
-| `waiter_alive` | `store.notice_repo.NoticeRepo.is_waiter_alive` |
+| `waiter_alive` | `deleted` in Step 10 (temporary on `NoticeRepo` until `eng wait` is removed) |
 | `lead_waiting` | `store.notice_repo.NoticeRepo.lead_waiting_summary` |
 | `lead_not_listening` | `views.snapshot_builder.SnapshotBuilder._lead_unheard` |
 | `wake_lead` | `rules.lead_wake.LeadWakeRule.evaluate` + `ActionExecutor._wake_lead` |
-| `wait` | `engine.waiter.LeadWaiter.wait` |
-| `told` | `engine.waiter.LeadWaiter.mark_told` |
+| `wait` | `deleted` in Step 10 once `LeadWake` + `eng notices` is proven (no second polling loop) |
+| `told` | `store.notice_repo.NoticeRepo.mark_told_and_reset_wake` (used by `NoticesCmd`) |
 | `short` | `views.notices.NoticeFormatter.format_short` |
 | `dead` | `views.notices.NoticeFormatter.dead_loop_warning` |
 
@@ -1109,16 +1125,16 @@ Every function and method across today's seven files maps to a specific target c
 | `plain` | `views.cells.TerminalCells.plain` |
 | `Screen.__init__` | `views.dashboard.ScreenState.__init__` |
 | `Screen.lines` | `views.dashboard.ScreenState.lines` |
-| `watch` | `views.dashboard.TerminalLoop.run` (for standalone `eng dash`) |
+| `watch` | `views.dashboard.TerminalLoop.run` (optional foreground `eng dash --watch` viewer only; `eng dash` defaults to one-shot, and `eng run` uses `DashboardThread`) |
 | `keys_quiet` | `views.dashboard.TerminalLoop.keys_quiet` |
-| `beside` | `deleted` (`Engine` renders `DashboardView` directly in window `eng-mgr`; no second dash process) |
+| `beside` | `deleted` (`Engine` renders `DashboardView` in `DashboardThread` in window `eng-mgr`; no second dash process) |
 
 ### 10.7 `eng/lead_wake.py` (9 methods on `LeadWake`)
 
 | Today's Method | Target Class / Method (or `deleted`) |
 |---|---|
 | `LeadWake.pid_alive` | `agents.process.ProcessTable.pid_alive` |
-| `LeadWake.waiter_alive` | `store.notice_repo.NoticeRepo.is_waiter_alive` |
+| `LeadWake.waiter_alive` | `deleted` in Step 10 (temporary until `eng wait` is removed) |
 | `LeadWake.waiting_notices` | `store.notice_repo.NoticeRepo.lead_waiting_summary` |
 | `LeadWake.due` | `rules.lead_wake.LeadWakeRule.is_due` |
 | `LeadWake.status` | `views.snapshot_builder.SnapshotBuilder._lead_wake_status` |
@@ -1136,31 +1152,32 @@ Total mapped on `wake-lead-1161` (`9cd7825`): 91 (`eng.py`) + 106 (`loop.py`) + 
 Every step is one bounded job of at most 2 hours. Every step keeps the full test suite green and live `eng.db` data usable. Old code is **deleted at the end of its step**, never kept beside the new code.
 
 ### Where Self-Healing, Plugins, and Hosted Jobs Land
-- **Steps 0 to 9** build the clean OOD foundation and delete all spaghetti code (`loop.py`, `window.py`, `shuffle.py`, `dash.py`, and the monolith inside `eng.py`). Introducing the tiny 40-line `Registry` in **Step 6** and registering built-ins directly in Steps 6 to 9 costs almost nothing and avoids any later rewrite.
-- **Step 10** builds **Self-Healing (Part B)** cleanly on top of `Engine` and `Tmux`.
-- **Step 11** builds the **Plugin Runtime, Sandbox, and CLI (`v9`)** directly on the `Registry` that built-ins already use.
-- **Step 12** ships the **Machine Status Plugin and deletes `checks` in `team.json` (`v10`)**, BEFORE `Monitor` is built, so zero throwaway effort is spent porting legacy `checks` into `CommandMonitor`.
-- **Steps 13 and 14** build **Hosted Monitors, Schedules, and Jobs (`v11`, `v12`)** cleanly on top of `Timed`, `Registry`, and `Engine`'s single `EventQueue`.
+- **Steps 0 to 3 (Domain first):** build the pure OOD domain (`values`, `Task`, `Machine`, `Notice`, `Member`, `TaskQueue`, `Team`, `ConfigValidator`, `ShufflePlan`) before any repository exists, so repositories return real entities from day one with zero throwaway dicts.
+- **Step 4 (Store in ONE atomic step, v7):** builds `Database`, `UnitOfWork`, and all repositories, migrates all 43 `loop` keys into typed tables, cuts over every caller (including `eng/lead_wake.py`), and runs `DROP TABLE loop` in the same v7 transaction. No intermediate version writes to both `loop` and typed tables.
+- **Steps 5 to 9 (Agents, Rules + Executor group by group, Engine, Views & CLI):** build `agents/` + tiny 40-line `Registry` (Step 5), then build `Rule`s and `ActionExecutor` together in vertical slices by rule group (Steps 6, 7, 8) so every step deletes its replaced `loop.py` code immediately while keeping all tests green, then `views/` (`DashboardThread`) + `cli/` (Step 9).
+- **Step 10 (Self-Healing Part B + delete `eng wait`, v8):** builds `Supervisor` (monotonic/sleep-safe stall detection, `supervisor.beat`, safe `remain-on-exit`/`respawn-pane`), DB-fault lead alert, and drops `eng wait` + `lead_waiter` once `LeadWake` is proven.
+- **Step 11 (Plugin Runtime, Sandbox & CLI, v9)** and **Step 12 (Machine Status Plugin & delete `checks`, v10):** build on the `Registry` from Steps 5 to 9 and remove legacy `checks` before `Monitor` is built.
+- **Steps 13 and 14 (`Timed`, `Monitor`, `Schedule`, and Hosted `Job`s, v11 & v12):** build on `Engine`'s single `EventQueue` while keeping `machines.db`'s 5-column `machine_use` table untouched.
 
 ### Step List
 
 | Step | Job (<= 2h) | What Is Built | Old Code Deleted | Live Data / Test Check |
 |---:|---|---|---|---|
-| **0** | Baseline + arch guardrails | Start from `wake-lead-1161` (including 1173 lead-screen fix) merged to `main`. Add `tests/test_arch.py` with ratchet checks (stdlib-only, layer rules, SQL/cycle/length/plugin gates tightened in later steps). | None | All test files green. |
-| **1** | Domain values, enums, and errors | Create `domain/errors.py` and `domain/values.py` (`TaskState`, `ReportKind`, `NoticeMark`, `ActionKind`, `LoopMode`, `AgentState`, `ScreenState`, `ScreenCheck`, `MachineReachability`, `PluginKind`, `PluginStatus`, `Timestamp`, `Duration`, `ClockTime`, `QuietWindow`, `ContextSize`, `Quota`, `Lease`, `FixedLine`, etc.). Add pure unit tests. | Delete `No`, `clock`, `hm`, `quiet_window`, `wait_time`, `mins`, `whole`, `words`, `numbers`, `line` from `eng.py`/`loop.py`. | No DB change. All tests green. |
-| **2** | Store `Database`, `UnitOfWork`, and v7 migration | Create `store/db.py` (`TeamFolder`, `Database`, `UnitOfWork`, `ReadOnlySnapshotDb`) and `store/migrations.py`. Add migration **v7**: creates typed tables for all 43 `loop` keys (including `lead_wake_blocked_since` / `lead_wake_blocked_reason`) and copies existing live `loop` rows into them in one transaction. | Delete `eng.data()`, `SCHEMA`, `UPGRADE`, `tidy()`, `dash.copied()`. | Live v6 `eng.db` auto-upgrades to v7 with zero data loss. Update `VERSION` assertions; add v6->v7 migration test. |
-| **3** | Repositories + drop `loop` table (v8) | Create `TaskRepo`, `TeamRepo`, `MachineRepo`, `NoticeRepo`, `TimedRepo`, `EngineStateRepo`, `AuditLogRepo`. Route all DB reads/writes through repos. Add migration **v8**: `DROP TABLE loop`. | Delete `loop.value()`, `eng.col()`, `get()`, `put()`, `insert()`, `note()`, and ALL SQL from `eng.py`, `loop.py`, `shuffle.py`, `dash.py`. | **Enable hard `no-SQL-outside-store` check in `test_arch.py`.** Live v7 DB upgrades to v8. All tests green. |
-| **4** | Core domain entities (`Task`, `Machine`, `Notice`, `Report`) | Create `domain/task.py`, `domain/machine.py`, `domain/notice.py`. Move all task state transitions, report handling, look creation/reopening, machine leasing, and notice tracking onto entities. Add pure in-memory domain tests. | Delete procedural task/machine helpers (`start`, `settle`, `new_state`, `set_lists`, `hold`, `no_machine`, `in_use`, `held`, `is_look`, `_nogo_urgent`, `notice`) from `eng.py`/`loop.py`. | No DB change. Domain tests run in < 0.1s with zero SQLite. All tests green. |
-| **5** | `Member`, `TaskQueue`, `Team`, `ConfigValidator`, `ShufflePlan` | Create `domain/member.py`, `queue.py`, `team.py`, `config.py`, `shuffle_plan.py`. Move selection order, `first`/`takes_first`, `rest_minutes`, config validation, stats computation, and team shuffle planning into domain objects. | Delete `eng/shuffle.py` completely and procedural pick/config/stats helpers from `eng.py`. | **Enable hard `pure-domain` check in `test_arch.py`.** All tests green. |
-| **6** | `Tmux`, `InputLineGuard`, `Agent`s (with 1173 screen check), + tiny `Registry` | Create `agents/` (`tmux.py`, `process.py`, `guard.py`, `locator.py`, `transcript.py`, `base.py`, `claude.py`, `agy.py`, `fake.py`, `notifier.py`, `factory.py`) with `Agent.check_screen()` and `Agent.deliver(..., allow_busy=...)` for lead wake. Create the tiny `plugins/registry.py` (~40 lines) and register built-in agents and notifiers in `Registry`. Shrink `eng/type_line.py`. | Delete `eng/window.py` completely and `look`, `asked`, `sessions`, `tops`, `signs`, `placed`, `claude`, `last_step`, `_run_cmd`, `invoke_send` from `loop.py`. | All tmux, `fake_member.py`, lead-busy-screen, and `type_line.py` tests green. |
-| **7** | `Snapshot`, `Action`, `Rule`/`Check` ABCs, and built-in `Rule` classes | Create `rules/` (`snapshot.py`, `actions.py`, `base.py`, `ruleset.py`, and focused rule modules, including 1173 `LeadWakeRule` 10-min blocked alarm). Register all built-in rules in `Registry`. Add pure unit tests for every rule on in-memory `Snapshot` objects. | Delete `judge`, `of_reports`, `of_p1_busy`, `of_timed_machine`, `of_time`, `of_bottleneck`, `prepare_timed`, `of_out_member`, `of_member`, `of_jams`, `of_machine_holds`, `apply_checks`, `decide_notify`, `checkin`, and helpers from `loop.py`. | **Enable hard `no-side-effects-in-rules` check in `test_arch.py`.** All tests green. |
-| **8** | `ActionExecutor`, `EventQueue`, `Engine`, `LeadWaiter` | Create `engine/` (`queue.py`, `executor.py`, `log_scanner.py`, `engine.py`, `waiter.py`). Wire `Engine` and `ActionExecutor` to `Registry` and `Agent.deliver(allow_busy=True)` for lead wake. | **Delete `eng/loop.py` and `eng/lead_wake.py` completely.** | **Enable hard `no-import-cycles` check in `test_arch.py`.** All tests green (including race and live-tmux tests). |
-| **9** | Views (`Panel` ABC, `DashboardView`, `Status*`, `StatsView`) + `cli/` Command classes | Create `views/` (built-in panels registered in `Registry`, red 10-min blocked alarm on `LeadPanel`) and `cli/` (`Command` ABC, built-in commands registered in `Registry`). Embed `DashboardView` rendering on `Engine`'s `DASH_TICK` event. Shrink `eng/eng.py` to a 15-line entrypoint. | **Delete `eng/dash.py` and `dash.beside()`.** Delete all old CLI/formatting code from `eng.py`. | **Enable hard function-length (<= 50L) and file-length (<= 350L) checks in `test_arch.py`.** All test suites green. |
-| **10** | **Self-Healing (Part B)**: `Supervisor`, auto-restart, and idle recovery | Create `engine/supervisor.py`. Implement watchdog restarts (exit/crash/3-min stall + backoff + restart log/dashboard display), CLI `ensure_running()` in single window `eng-mgr` (skipped on `mode off`), engine fault isolation, and cleared-task / repeated-idle recovery in `MemberWorkRule`. | Delete any remaining bare `run` loop shortcut outside `Supervisor`/`Engine`. | New tests: stalled child restarted, crash backoff, dead supervisor respawned by `eng next`/`status` in one `eng-mgr` window, `mode off` stays off, fault isolation, cleared side/main task recovery. |
-| **11** | **Plugin Runtime, Sandbox & CLI (`v9`)** | Build `plugins/` (`ast_guard.py`, `sdk.py`, `worker.py`, `runner.py`, `proxies.py` for v1 kinds `check`, `rule`, `panel`, `command`, `manager.py`), `PluginStateRepo`, migration **v9** (`plugin_state`), `ConfigValidator` plugin schema checks, `PluginCmd` (`list\|try\|enable\|disable\|new`), and made-up `examples/plugins/lab_machines.py`. | None (wires directly into `Registry` built in Steps 6 to 9). | **Enable `test_plugin_isolation` in `test_arch.py`.** New tests: hang cut off by killpg timeout, 3-fault auto-disable, SHA-256 edit lock-out, `try` zero-write on DB copy, hot-reload enable/disable, schema errors, `new` scaffold passes its own test. |
+| **0** | Baseline + arch guardrails | Start from `wake-lead-1161` (including 1173 lead-screen fix) merged to `main`. Add `tests/test_arch.py` with ratchet checks (stdlib-only, layer rules, SQL/cycle/length/plugin/guard gates tightened in later steps). | None | All test files green. |
+| **1** | Domain values, enums, and errors | Create `domain/errors.py` and `domain/values.py` (`TaskState`, `ReportKind`, `NoticeMark`, `ActionKind` incl. `WAKE_LEAD` & `WAKE_JOB`, `LoopMode`, `AgentState`, `ScreenState`, `ScreenCheck`, `MachineReachability`, `PluginKind`, `PluginStatus`, `JobState`, `WakeMode`, `Timestamp`, `Duration`, `ClockTime`, `QuietWindow`, `ContextSize`, `Quota`, `Lease` incl. `other_team_missing`, `FixedLine`, etc.). Add pure unit tests. | Delete `No`, `clock`, `hm`, `quiet_window`, `wait_time`, `mins`, `whole`, `words`, `numbers`, `line` from `eng.py`/`loop.py`. | No DB change. All tests green. |
+| **2** | Core domain entities (`Task`, `Machine`, `Notice`, `Report`) | Create `domain/task.py`, `domain/machine.py` (with `other_team_exists` / `Lease.other_team_missing`), `domain/notice.py`. Add pure in-memory domain tests (< 0.1s, zero SQLite). | Delete pure non-DB helpers (`is_look`, `_nogo_urgent`, `notice`, text checks in `checked`, pure transition rules in `new_state`) from `eng.py`/`loop.py`. | No DB change. All tests green. |
+| **3** | `Member`, `TaskQueue`, `Team`, `ConfigValidator`, `ShufflePlan` | Create `domain/member.py`, `queue.py`, `team.py`, `config.py`, `shuffle_plan.py` with pure unit tests covering selection order, `first`/`takes_first`, `rest_minutes`, config validation, stats, and team shuffle planning. | Delete pure non-DB helpers (`faults`, `names_in`, `called`, `lead_only`, `spans`, `union`, `cut`, `plain`, `member`, `leaves`, `heard_of`, `news`). | **Enable hard `test_domain_is_pure` in `test_arch.py`.** No DB change. All tests green. |
+| **4** | Store layer & ONE atomic v7 migration (cut over all callers + drop `loop`) | Create `store/db.py` (`TeamFolder`, `Database`, `UnitOfWork`, `ReadOnlySnapshotDb`), `store/migrations.py`, and repositories (`TaskRepo`, `TeamRepo`, `MachineRepo`, `NoticeRepo`, `TimedRepo`, `EngineStateRepo`, `AuditLogRepo`) returning real `domain/` entities. Single **v7** transaction creates all typed tables (incl. `member_runtime.last_session_id` / `session_changed_at` and `lead_wake_blocked_*`), copies all 43 live `loop` keys into them, and runs **`DROP TABLE loop`**. Cut over all callers (`eng.py`, `loop.py`, `dash.py`, `eng/lead_wake.py`, and tests). | **Delete `eng/shuffle.py`**, `eng.data()`, `SCHEMA`, `UPGRADE`, `tidy()`, `dash.copied()`, `loop.value()`, `eng.col()`, `get()`, `put()`, `insert()`, `note()`, procedural task/machine/pick DB helpers (`start`, `settle`, `set_lists`, `hold`, `no_machine`, `in_use`, `held`, `pick`, `blocked`, `not_for`, `misfit`), and **ALL SQL from `eng.py`, `loop.py`, `dash.py`, and `eng/lead_wake.py` (all 5 SQL sites)**. | **Enable hard `test_no_sql_outside_store` in `test_arch.py`.** Live v6 `eng.db` upgrades to v7 with zero data loss; no dual-write version exists. All tests green. |
+| **5** | `Tmux`, `InputLineGuard`, `Agent`s (with 1173 screen check), + tiny `Registry` | Create `agents/` (`tmux.py` with `remain-on-exit` + `respawn-pane`, `process.py`, `guard.py` with runtime `isinstance(fixed_line, FixedLine)` check, `locator.py`, `transcript.py`, `base.py`, `claude.py`, `agy.py` with fail-closed `answer_send` + `InputLineGuard` for wakes, `fake.py`, `notifier.py`, `factory.py`) plus 40-line `plugins/registry.py` registering built-in agents and notifiers. Shrink `eng/type_line.py`. | **Delete `eng/window.py` completely** and `look`, `asked`, `sessions`, `tops`, `signs`, `placed`, `claude`, `last_step`, `_run_cmd`, `invoke_send` from `loop.py`. | **Enable `test_only_guard_calls_send_literal` in `test_arch.py`.** All tmux, `fake_member.py`, lead-busy-screen, and `type_line.py` tests green. |
+| **6** | Rules Group 1 + `ActionExecutor` foundation | Create `rules/snapshot.py`, `rules/actions.py`, `rules/base.py` (`Rule`, `Check`), `rules/ruleset.py`, and `engine/executor.py` (notice persistence, state updates, audit logging). Create & register Group 1 rules: `ReportRule`, `OvertimeRule`, `MachineHoldRule`, `P1BusyMachineRule`, `TimedMachineBlockRule`, `BottleneckRule`, `CheckNoticeRule` (legacy bridge until Step 12). Wire `loop.one_round()` to execute Group 1 through `RuleSet` + `ActionExecutor`. | Delete `of_reports`, `of_time`, `of_machine_holds`, `of_p1_busy`, `of_timed_machine`, `of_bottleneck`, `apply_checks` from `loop.py`. | **Enable hard `test_rules_have_no_io` in `test_arch.py`.** Pure rule tests + all existing tests green. |
+| **7** | Rules Group 2 + `ActionExecutor` delivery | Create & register Group 2 rules: `MemberHealthRule`, `MemberTimerRule`, `MemberContextRule`, `OutMemberClearRule`, `MemberRenameRule`, `MemberUntilRule`, `MemberWorkRule`, `TimedReservationRule`, `JamRule`, `CheckinRule`. Complete `ActionExecutor` delivery (`DeliverAction` with retry-bucket `remind` + `session_changed_at` fence, `EmitCheckin`, `SkipCheckin`, etc.). Wire `loop.one_round()` to execute Group 2 through `RuleSet` + `ActionExecutor`. | Delete `judge`, `of_member`, `of_out_member`, `prepare_timed`, `of_jams`, `checkin`, `decide_notify`, `collect_batch`, `act`, `prepare_send`, `run_send` from `loop.py`. | All `test_loop`, `test_jams`, `test_checkin`, `test_ctx`, `test_idle_ctx`, `test_send`, `test_window` green. |
+| **8** | `LeadWakeRule`, `Engine`, `EventQueue` + delete `loop.py` & `lead_wake.py` | Create `LeadWakeRule`, `TmuxRestartRule`, `ActionExecutor._wake_lead` (`FixedLine` `Run: eng notices`, under-lock `session_id` + `tmux` server ID re-check, `InputLineGuard` / `answer_send` fail-closed), `engine/queue.py` (`EventQueue`), `engine/log_scanner.py`, and `engine/engine.py` (`Engine` reading directly on `PRAGMA data_version` + `BEGIN DEFERRED`, no 2s DB copies). Keep minimal temporary `eng wait` adapter only until Step 10 proves `LeadWake`. | **Delete `eng/loop.py` and `eng/lead_wake.py` completely.** | **Enable hard `test_no_import_cycles` in `test_arch.py`.** All tests green (including race and live-tmux tests). |
+| **9** | Views (`Panel` ABC, `DashboardThread`, `Status*`, `StatsView`) + `cli/` Command classes | Create `views/` (built-in panels in `Registry`, red 10-min blocked alarm on `LeadPanel`, non-blocking `DashboardThread` inside `Engine` reading swapped `Snapshot`) and `cli/` (`Command` ABC, built-in commands in `Registry`, preserving `parse_intermixed_args` for `idle-ok`, `hold-machine`, `out`, `later`). `eng dash` defaults to one-shot snapshot (optional `--watch` foreground viewer). Shrink `eng/eng.py` to 15 lines. | **Delete `eng/dash.py` and `dash.beside()`.** Delete all old CLI/formatting code from `eng.py`. | **Enable hard function-length (<= 50L) and file-length (<= 350L) checks in `test_arch.py`.** All test suites green. |
+| **10** | **Self-Healing (Part B) + delete `eng wait` (`v8`)** | Create `engine/supervisor.py`: monotonic + sleep-jump-safe 3-min stall watchdog (touching `heartbeat` even in `mode off`), exponential backoff, `supervisor.beat` + verified-PID hung-supervisor recovery in CLI `ensure_running()`, safe `remain-on-exit`/`respawn-pane` in `eng-mgr` (never `send-keys`), 2-round SQLite fault -> `db_fault.txt` + direct in-memory `LeadWake`, cleared-task / repeated-idle recovery. Once `LeadWake` is proven, run migration **v8** (`DROP TABLE IF EXISTS lead_waiter`). | **Delete `eng wait`** (temporary waiter code, `lead_waiter` table, `lead_waiter_alive` checks) and any bare `run` loop shortcut. | New tests: Mac sleep jump does not kill `Engine`, stalled `Engine` restarted, hung `Supervisor` recovered by verified PID, `ensure_running()` never uses `send-keys`, 2-round DB fault wakes lead via `db_fault.txt`, `mode off` stays off, cleared main/side task & repeated idle reminders pass typing fence. |
+| **11** | **Plugin Runtime, Sandbox & CLI (`v9`)** | Build `plugins/` (`ast_guard.py`, `sdk.py`, `worker.py`, `runner.py`, `proxies.py` for v1 kinds `check`, `rule`, `panel`, `command`, `manager.py`), `PluginStateRepo`, migration **v9** (`plugin_state`), `ConfigValidator` plugin schema checks, `PluginCmd` (`list\|try\|enable\|disable\|new`), and made-up `examples/plugins/lab_machines.py`. | None (wires directly into `Registry` built in Steps 5 to 9). | **Enable `test_plugin_isolation` in `test_arch.py`.** New tests: hang cut off by killpg timeout, 3-fault auto-disable + `NOW` notice, SHA-256 edit lock-out, `try` zero-write on `ReadOnlySnapshotDb` copy, hot-reload enable/disable, schema errors, `new` scaffold passes its own test. |
 | **12** | **Machine Status Plugin & Delete `checks` in `team.json` (`v10`)** | Add `MachineStatus` on `Machine`, `MachineDropRule` (wakes lease holder when a leased machine drops mid-run), `machine_status` table (migration **v10**), and full `lab_machines.py` example covering reachability, in-use/by-what, version, last-seen, and dashboard panel. Move the real team's machine check into `<team_dir>/plugins/machine_status.py` (outside the `eng` repo). | **Delete `checks` in `team.json`**, `CheckSpec`, `CheckNoticeRule`, legacy `run_checks` plumbing, and drop `monitor_busy_state` / `monitor_tell_dedup` in v10. | Live DB upgrades to v10. Tests prove unavailable/asleep/in-use machine blocks handout with reason, mid-run drop wakes holder, panel renders, read-only behavior, and legacy `checks` key is rejected by `ConfigValidator`. |
-| **13** | **`Timed` base + `Monitor` & `Schedule` (`v11`)** | Create `domain/timed.py` (`Timed`, `Monitor`, `LogMonitor`, ad-hoc `CommandMonitor`, `Schedule`, `Trigger`s registered in `Registry`, `WakePolicy`). Migration **v11** adds `schedule` table and extends `monitor`. Wire `TIMED_FIRE` in `Engine`'s `EventQueue`. Add `MonitorCmd` and `ScheduleCmd`; back `eng until` and `eng later` with `Monitor` and `Schedule`. | Delete special-case `until` and `later` timer plumbing replaced by `Timed`. | Live DB upgrades to v11. All `test_until`, `test_timer_1037`, `Monitor`, and `Schedule` tests green. |
-| **14** | **Hosted `Job`s + `JobRunner` + `ShellGate` + Dashboard Jobs panel (`v12`)** | Add `Job(Timed)`, `Payload` (`Command`, `Script`, `ScriptFile`), `JobRun`, `ShellGate`, `engine/job_runner.py`, `engine/job_shim.py`, `cli/job_cmd.py`, and `JobsPanel` registered in `Registry`. Migration **v12** adds `job`, `job_run`, and `machine_use.holder_kind`. | None (purely additive on top of `Timed`, `Registry`, and `EventQueue`). | Full test coverage: `Command`/`Script`/`ScriptFile` (missing & changed), all 5 triggers, downtime single-catchup, skip-if-running, process-group cancel/timeout, restart re-adoption, `ShellGate` refusal, machine lease wait, log cleanup, dashboard Jobs panel. |
+| **13** | **`Timed` base + `Monitor` & `Schedule` (`v11`)** | Create `domain/timed.py` (`Timed`, `Monitor`, `LogMonitor`, ad-hoc `CommandMonitor`, `Schedule`, `Trigger`s registered in `Registry`, `WakePolicy`). Migration **v11** adds `schedule` table and extends `monitor`. Wire `TIMED_FIRE` directly on `Engine`'s `EventQueue` (reloaded on `PRAGMA data_version` changes; no duplicate rule). Add `MonitorCmd` and `ScheduleCmd`; back `eng until` and `eng later` with `Monitor` and `Schedule`. | Delete special-case `until` and `later` timer plumbing replaced by `Timed`. | Live DB upgrades to v11. All `test_until`, `test_timer_1037`, `Monitor`, and `Schedule` tests green. |
+| **14** | **Hosted `Job`s + `JobRunner` + `ShellGate` + Dashboard Jobs panel (`v12`)** | Add `Job(Timed)`, `Payload` (`Command`, `Script`, `ScriptFile`), `JobRun`, `ShellGate`, `engine/job_runner.py`, `engine/job_shim.py`, `cli/job_cmd.py`, `JobsPanel` in `Registry`, and fail-closed `ActionKind.WAKE_JOB` delivery (`InputLineGuard` / `answer_send`, never `send`). Migration **v12** adds `job` and `job_run` in `eng.db` and `CREATE TABLE IF NOT EXISTS use.job_machine_use` in `machines.db` (**keeping `use.machine_use`'s 5 columns unchanged**). | None (purely additive on top of `Timed`, `Registry`, and `EventQueue`). | Full test coverage: `Command`/`Script`/`ScriptFile` (missing & changed), all 5 triggers, downtime single-catchup, skip-if-running, process-group cancel/timeout, restart re-adoption, `ShellGate` refusal, `machines.db` 5-column compatibility with older teams, log cleanup, dashboard Jobs panel. |
 
 Note on existing tests during Steps 1 to 9:
 - Tests that exercise CLI or domain behaviour through `eng.next_task`, `eng.report`, `eng.status`, `loop.one_round`, or `loop.value` are updated in the exact step that deletes those functions, pointing directly at the new `Command` / `Engine` / `Repository` / `Domain` APIs.
@@ -1183,5 +1200,5 @@ A dedicated stdlib-only `ast` test module runs with `python3 -m unittest discove
 | `test_function_length_cap` | Every `FunctionDef` / `AsyncFunctionDef` in `eng/`. | Hard cap: **50 lines** (excluding leading docstring). Fails with `file:line func_name (N lines > 50)`. |
 | `test_file_length_cap` | Every `.py` file in `eng/`. | Hard cap: **350 lines**. Fails with `file (N lines > 350)`. |
 | `test_stdlib_only` | All non-local imports in `eng/`. | Every top-level module name must be in `sys.stdlib_module_names`. |
-| `test_only_fixed_line_types` | All calls to `Tmux.send_literal` or `InputLineGuard.type_safely`. | Verifies callers pass a `FixedLine` (or the one fixed lead-wake line), never arbitrary task or report text. |
+| `test_only_guard_calls_send_literal` | All calls to `Tmux.send_literal` across `eng/`. | Asserts `Tmux.send_literal` is called ONLY inside `eng/agents/guard.py`. Runtime `isinstance(fixed_line, FixedLine)` check inside `InputLineGuard.type_safely()` guarantees no raw string or free text can reach a pane. |
 | `test_emoji_two_cells` | `eng/views/dashboard.py` and `eng/views/cells.py`. | Preserves the `dash` invariant: every `So` symbol (excluding box-drawing `─│╭╮╰╯`) has `east_asian_width == "W"`, and `\ufe0f` never appears. |
