@@ -2,11 +2,13 @@
 import sys
 import unittest
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'eng'))
+from agents import adapters, member_probe
 from domain.assistants import Profile, PROFILES
 from engine import eligibility, member_placement, round_delivery, send
 
@@ -57,6 +59,32 @@ class AssistantDispatch(unittest.TestCase):
         probe.assert_called_once_with({'agent': 'example', 'pane': '%1'}, None)
         self.assertTrue(send._ready(job, flow, None, lambda c: c, None, probe,
                                     lambda member, seat: {'state': 'idle'}))
+
+    def test_a_custom_state_cannot_hide_a_pane_that_is_not_idle(self):
+        cfg = {**self.cfg, 'numbered': ['m'], 'env': []}
+        @contextmanager
+        def data():
+            yield object()
+        for state, pane, ready in (('idle', 'waiting', False), ('idle', 'busy', False), ('idle', 'unreadable', False),
+                                   ('busy', 'idle', False), ('idle', 'idle', True)):
+            probe, asked = Mock(return_value={'state': pane}), Mock(return_value={'state': state})
+            io = adapters.ProbeIO(object(), None, {name: Mock(side_effect=AssertionError(name)) for name in ('agy', 'codex')})
+            look = partial(member_probe.look, io, lambda: cfg, asked)
+            def check(member):
+                current = {**cfg, 'members': {'m': member}}
+                return eligibility.agy_ready('m', current, member, True, data, lambda: current,
+                                             lambda c: 'pin', None, lambda c: c, look)
+            with self.subTest(state=state, pane=pane), \
+                 patch.dict(adapters.ADAPTERS, example=adapters.Adapter(PROFILES['example'], probe, lambda *a: True)), \
+                 patch('engine.eligibility.value', return_value='pin'):
+                self.assertEqual(check(self.m), ready)
+                asked.assert_called_once_with(['state'])
+                if state == 'idle':
+                    probe.assert_called_once_with(io.tmux, cfg, '%1')
+                probe.reset_mock()
+                self.assertEqual(check({k: v for k, v in self.m.items() if k != 'state'}), pane == 'idle')
+                probe.assert_called_once_with(io.tmux, cfg, '%1')       # without a custom state one look is enough
+                asked.assert_called_once()
 
     def test_direct_typing_is_blocked(self):
         @contextmanager

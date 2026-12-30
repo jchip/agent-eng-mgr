@@ -68,7 +68,10 @@ def agy_ready(who, cfg, member, idle, data, team, server, tmux, placed, look):
                 or who not in (*current.get("env", ()), *current.get("numbered", ())) or not member.get("pane")):
             return False
         if idle:
-            return look(member, None)["state"] == "idle"
+            if look(member, None)["state"] != "idle":
+                return False
+            # A custom state may hide a draft or dialog in the pane.
+            return not member.get("state") or look({"agent": assistant(member).name, "pane": member["pane"]}, None)["state"] == "idle"
         where = tmux(cfg, "display-message", "-p", "-t", member["pane"],
                             "#{pane_in_mode} #{pane_dead} #{pane_current_command}")
         return bool(where and where.split() == ["0", "0", assistant(member).foreground])
