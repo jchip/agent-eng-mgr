@@ -198,6 +198,7 @@ class Terminal(Case):
 
 class TmuxNavigation(Case):
     def test_detail_and_escape_on_private_server(self):
+        import json
         import subprocess
         import sys
         from test_eng import ROOT
@@ -220,8 +221,24 @@ class TmuxNavigation(Case):
         tmux("-f", "/dev/null", "new-session", "-d", "-s", "dash", "-x", "100", "-y", "26",
              sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
         self.addCleanup(tmux, "kill-server")
+        local = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "dash:", "-n", "worker", "cat").strip()
+        tmux("new-session", "-d", "-s", "other", "cat")
+        remote = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "other:", "-n", "remote", "cat").strip()
+        cfg = eng.team()
+        cfg["meta"]["tmux"] = os.path.join(self.dir, "dash")
+        for m in cfg["members"].values():
+            m.pop("pane", None)
+        first, second = list(cfg["members"].values())[:2]
+        first["pane"], second["pane"] = local, remote
+        eng.config("lead", json.dumps(cfg))
         wait_for("Tab pane")
         tmux("send-keys", "-t", "dash", "Tab", "Down", "Enter")
         wait_for("popup marker")
         tmux("send-keys", "-t", "dash", "Escape")
         wait_for("Tab pane")
+        tmux("send-keys", "-t", "dash", "BTab", "Down", "Down", "Enter")
+        wait_for(f"other:1 remote {remote}")
+        tmux("send-keys", "-t", "dash", "Escape")
+        wait_for("Tab pane")
+        tmux("send-keys", "-t", "dash", "Up", "Enter")
+        wait_for(f"dash:1 worker {local}")

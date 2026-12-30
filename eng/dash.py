@@ -9,7 +9,7 @@ from views.cells import ago, cells, clean, cut, line
 from views.navigation import Navigation, Row, Rows
 from views.timers import stamp, timers_part
 
-import eng, loop
+import eng, loop, window
 
 READ_EVERY = 2          # seconds between two looks at the data. The clocks move every second
 WIDE, TALL = 130, 36    # from this size on: two columns, and frames around the parts
@@ -307,6 +307,26 @@ def plain(lines):
 
 
 # --- the window
+def member_window(key):
+    """Resolve the selected ID on demand, using a read-only copy of the team's pins."""
+    try:
+        cfg = eng.team()
+        with copied() as db:
+            if isinstance(key, tuple):
+                pane = cfg["meta"].get("lead_panes", {}).get(key[1])
+                numbered = True
+            else:
+                placed = loop.placed(cfg, db)
+                pane = placed["members"].get(key, {}).get("pane")
+                numbered = key in placed["numbered"]
+            if not pane or (numbered and window.server(cfg) != loop.value(db, "tmux")):
+                return None
+        return window.tmux(cfg, "display-message", "-p", "-t", pane,
+                           "#{session_name}:#{window_index} #{window_name} #{pane_id}")
+    except (eng.No, eng.DatabaseError, OSError, subprocess.SubprocessError):
+        return None
+
+
 class Screen:
     """The last good data and the faults. A fault is shown, and written to loop.log once."""
     def __init__(self, logs):
@@ -314,7 +334,13 @@ class Screen:
         self.logs, self.data, self.read, self.unread, self.fault = logs, None, 0, "", ""
 
     def keys(self, data):
-        return self.nav.keys(data)
+        before = self.nav.popup
+        quit_now = self.nav.keys(data)
+        row = self.nav.popup
+        if row and row is not before and self.nav.pane == "Members":
+            location = (member_window(row.key) or "").strip() or "unavailable"
+            self.nav.popup = Row(row, row.key, row.title, "tmux   " + location, *row.details)
+        return quit_now
 
     def lines(self, width, height):
         now = time.time()
