@@ -17,6 +17,9 @@ from store.reports import message
 from store.state import value
 from store.tasks import LINKS, names, set_lists
 from .lead_items import follows, open_items
+from .lease_admin import free_hint
+from .member_choice import not_for
+from .task_blocking import held
 
 
 @dataclass
@@ -29,33 +32,47 @@ class Edit:
     escalate: Optional[bool]
 
 
-def change(team, data, clock, whose, known, member_lists, new_state, held, hold, not_for, free_hint, describe, /, who, no, opts):
-    """Add a task or edit the options supplied for an existing task."""
-    cfg, opts = team(), dict(opts)
-    lead_only(cfg, who, "add and edit tasks")
-    edit = parse_options(clock, whose, known, member_lists, cfg, no, opts)
-    with data() as db:
-        no, before, act = write_task(new_state, db, who, no, edit)
-        write_options(db, no, edit)
-        update_leases(held, hold, db, cfg, no, before, edit.links)
-        check_assignees(not_for, held, free_hint, db, cfg, who, no, edit)
-        if before and before["member"] and before["state"] not in ("DONE", "DROPPED"):
-            if edit.opts.get("state") == "DROPPED":
-                message(db, before["member"], f"STOPPED: task {no} was dropped. Don't go on with it")
-            elif not get(db, no)["member"]:
-                message(db, before["member"], f"STOPPED: task {no} is for somebody else now. Don't go on with it")
-        closing = before and open_items(db, [before])
-        note(db, who, no, act)
-        return f"{act.split(':')[0]}\n" + describe(db, get(db, no)) + (follows(db, no) if closing else "")
+class TaskEditor:
+    def __init__(self, *, team, data, clock, whose, hold, describe):
+        self.team = team
+        self.data = data
+        self.clock = clock
+        self.whose = whose
+        self.hold = hold
+        self.describe = describe
+
+    def change(self, who, no, opts):
+        """Add a task or edit the options supplied for an existing task."""
+        cfg = self.team()
+        lead_only(cfg, who, "add and edit tasks")
+        edit = parse_options(cfg, no, dict(opts), clock=self.clock, whose=self.whose)
+        with self.data() as db:
+            no, before, act = write_task(db, cfg, who, no, edit)
+            write_options(db, no, edit)
+            if before and before["state"] == "RUNNING" and "machines" in edit.links:
+                repo = MachineRepo(db)
+                current, wanted = set(repo.held(no)), set(edit.links["machines"])
+                for machine in current - wanted:
+                    repo.free(machine)
+                self.hold(db, cfg, no, wanted - current, before["due"])
+            check_assignees(db, cfg, who, no, edit)
+            if before and before["member"] and before["state"] not in ("DONE", "DROPPED"):
+                if edit.opts.get("state") == "DROPPED":
+                    message(db, before["member"], f"STOPPED: task {no} was dropped. Don't go on with it")
+                elif not get(db, no)["member"]:
+                    message(db, before["member"], f"STOPPED: task {no} is for somebody else now. Don't go on with it")
+            closing = before and open_items(db, [before])
+            note(db, who, no, act)
+            return f"{act.split(':')[0]}\n" + self.describe(db, get(db, no)) + (follows(db, no) if closing else "")
 
 
-def parse_options(clock, whose, known, member_lists, cfg, no, opts):
+def parse_options(cfg, no, opts, *, clock, whose):
     minimum = opts.pop("seniority", None)
     if minimum is not None and minimum != "" and minimum not in SENIORITY:
         raise No(f"unknown seniority: {minimum}. Known: {', '.join(SENIORITY)}")
     links = {k: opts.pop(k) for k in LINKS if k in opts}
     ids = {m["name"]: i for i, m in cfg["members"].items()}
-    people = {k: [ids.get(w) or whose(w) for w in opts.pop(k)] for k in member_lists if k in opts}
+    people = {k: [ids.get(w) or whose(w) for w in opts.pop(k)] for k in ("only", "never", "look_by") if k in opts}
     if no is None:
         opts.setdefault("priority", 2)
         opts.setdefault("level", cfg["kinds"].get(opts["kind"], {}).get("level"))
@@ -77,7 +94,7 @@ def parse_options(clock, whose, known, member_lists, cfg, no, opts):
     return Edit(opts, links, people, minimum, quiet, escalate)
 
 
-def write_task(new_state, db, who, no, edit):
+def write_task(db, cfg, who, no, edit):
     opts, links, people = edit.opts, edit.links, edit.people
     if opts.get("continues") is not None:
         get(db, opts["continues"])
@@ -92,7 +109,7 @@ def write_task(new_state, db, who, no, edit):
             extra.append("seniority")
         t, act = get(db, no), "edited: " + ", ".join(extra)
         if "state" in opts:
-            new_state(db, who, t, opts)
+            new_state(db, cfg, who, t, opts)
         if people.get("look_by"):
             for n in task_store.look_ids(db, no):
                 raise No(f"task {n} is its look: aem edit {n} --only")
@@ -132,23 +149,16 @@ def write_options(db, no, edit):
     set_lists(db, no, links, people)
 
 
-def update_leases(held, hold, db, cfg, no, t, links):
-    if t and t["state"] == "RUNNING" and "machines" in links:
-        for m in set(held(db, no)) - set(links["machines"]):
-            MachineRepo(db).free(m)
-        hold(db, cfg, no, set(links["machines"]) - set(held(db, no)), t["due"])
-
-
-def check_assignees(not_for, held, free_hint, db, cfg, who, no, edit):
+def check_assignees(db, cfg, who, no, edit):
     people, minimum = edit.people, edit.minimum
     only = names(db, no, "only")
     if len(only) == 1 and only[0] in cfg["members"] and names(db, no, "look_by") == only:
         raise No(f"nobody can look: {called(cfg, only[0])} does the work")
     now = get(db, no)
-    if now["state"] == "RUNNING" and (people or minimum is not None) and not_for(db, cfg, now, now["member"]):
+    if now["state"] == "RUNNING" and (people or minimum is not None) and not_for(names, db, cfg, now, now["member"]):
         raise No(f"it runs with {called(cfg, now['member'])}. First --hold WHY")
     if now["state"] == "READY" and now["member"]:           # it goes back to its member, if that may still have it
-        if now["member"] not in cfg["members"] or not_for(db, cfg, now, now["member"]):
+        if now["member"] not in cfg["members"] or not_for(names, db, cfg, now, now["member"]):
             machines = held(db, no)
             if machines:
                 raise No(f"it still holds {', '.join(machines)}: {free_hint(who, machines)}")
@@ -162,14 +172,14 @@ def known(*checks):
                 raise No(f"unknown {what}: {x}. Known: {', '.join(sorted(words))}")
 
 
-def new_state(team, held, /, db, who, t, opts):
+def new_state(db, cfg, who, t, opts):
     """The rules for --state and --hold. Fills opts."""
     no, state = t["id"], opts["state"]
     waits, machines = [], []
     if state == "DROPPED":
         waits = task_store.open_dependents(db, no)
         machines = held(db, no)
-    Task.from_record(t).check_edit(state, called(team(), t["member"]), waits, machines)
+    Task.from_record(t).check_edit(state, called(cfg, t["member"]), waits, machines)
     assignment.mark_return(db, no, None)
     if state == "READY" and t["state"] in ("RED", "DONE", "DROPPED"):
         record_reopen(db, who, no)

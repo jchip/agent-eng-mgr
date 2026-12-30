@@ -1,5 +1,6 @@
 """The public executable and the legacy script share one CLI."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import shlex
@@ -65,6 +66,25 @@ class AemCli(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.assertIn(message, self.cli(PUBLIC, *args, "--from", "lead", status=1))
+
+    def test_edit_refuses_a_busy_replacement_without_recording_a_hold(self):
+        self.configure()
+        for entry, title, machine, member in ((PUBLIC, "First task", "bench", "m1"),
+                                               (LEGACY, "Second task", "vm-1", "m2")):
+            self.cli(entry, "add", title, "--kind", "read", "--machines", machine,
+                     "--only", member, "--from", "lead")
+            self.assertIn("YOUR TASK", self.cli(entry, "next", "--from", member))
+        before = self.cli(PUBLIC, "show", "1")
+
+        failed = self.cli(PUBLIC, "edit", "1", "--title", "Changed", "--hold", "pause",
+                          "--machines", "vm-1", "--from", "lead", status=1)
+        self.assertIn("vm-1 belongs to task 2", failed)
+        self.assertEqual(self.cli(LEGACY, "show", "1"), before)
+        machines = json.loads(self.cli(LEGACY, "status", "--json"))["machines"]
+        self.assertEqual((machines["bench"]["task"], machines["vm-1"]["task"]), (1, 2))
+
+        self.cli(LEGACY, "edit", "1", "--hold", "pause", "--from", "lead")
+        self.assertIn("confirm", self.cli(PUBLIC, "stop", "--from", "m1"))
 
     def test_symlink_and_legacy_share_team_data_and_lock(self):
         link = self.cwd / "local launcher"

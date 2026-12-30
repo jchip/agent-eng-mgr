@@ -1,9 +1,11 @@
 import ast
 from contextlib import contextmanager
+from inspect import signature
 from pathlib import Path
 from unittest.mock import patch
 
 from test_eng import Case, eng
+from store import tasks
 
 
 class AdminBoundary(Case):
@@ -14,6 +16,12 @@ class AdminBoundary(Case):
             if name in entries:
                 function = entries[name]
                 self.assertLessEqual(function.end_lineno - function.lineno + 1, 12, name)
+
+    def test_change_is_bound_to_a_composed_task_editor(self):
+        editor = getattr(eng.change, "__self__", None)
+        self.assertIsNotNone(editor)
+        self.assertIsInstance(editor, eng.task_edit.TaskEditor)
+        self.assertEqual(tuple(signature(eng.change).parameters), ("who", "no", "opts"))
 
     def test_status_keeps_observer_source_and_runtime_activity_hook(self):
         task = self.add()
@@ -40,6 +48,22 @@ class AdminBoundary(Case):
         self.assertEqual(self.task(task)["title"], "before")
         with eng.data() as db:
             self.assertEqual(eng.names(db, task, "only"), [])
+
+    def test_running_assignment_rejection_rolls_back_a_lease_replacement(self):
+        task = self.add(title="before", only=["ada"], machines=["bench"], minutes=30)
+        self.gets("ada", task)
+        before = self.task(task)
+
+        self.no("runs with ada. First --hold", self.edit, task, title="after", only=["ben"], machines=["vm-1"])
+        self.assertEqual(self.task(task), before)
+        with eng.data() as db:
+            self.assertEqual(tasks.names(db, task, "only"), ["ada"])
+            self.assertEqual(tasks.linked(db, task, "machines"), ["bench"])
+        self.assertEqual(self.used(), {"bench": task})
+
+        self.edit(task, title="after", only=["ada", "ben"], machines=["vm-1"])
+        self.assertEqual(self.task(task)["member"], "ada")
+        self.assertEqual(self.used(), {"vm-1": task})
 
     def test_take_calls_current_lease_hook_for_the_running_owner(self):
         task = self.add()

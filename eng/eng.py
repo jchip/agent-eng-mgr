@@ -108,7 +108,6 @@ from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
 from engine import admin_read, lease_admin, supervisor, task_answer, task_edit, team_status
 from engine.lease_admin import free_hint
-from engine.task_edit import known
 from cli import dispatch
 from cli.dispatch_bindings import DispatchBindings
 from engine.loop_bindings import LoopBindings
@@ -120,7 +119,6 @@ from engine.task_blocking import held, in_use
 PATIENCE = 30
 RETURN_TIMEOUT = 15 * 60
 faults = ConfigValidator.validate
-NAMES = ("only", "never", "look_by")
 
 # --- the team's folder and its settings
 _warned_free_ok = set()
@@ -231,10 +229,10 @@ _answers = task_answer.TaskAnswers(
                                       not_for=not_for, observed_busy=observed_busy))
 answer = _answers.answer
 
-new_state = partial(task_edit.new_state, _admin_team, lambda db, no: held(db, no))
-
-def change(who, no, opts):
-    return task_edit.change(team, data, clock, whose, known, NAMES, new_state, held, hold, not_for, free_hint, describe, who, no, opts)
+change = task_edit.TaskEditor(
+    team=_admin_team, data=_admin_data, clock=lambda text: clock(text), whose=lambda name: whose(name),
+    hold=lambda db, cfg, no, wants, until: hold(db, cfg, no, wants, until),
+    describe=lambda db, t: describe(db, t)).change
 
 show = partial(admin_read.show, _admin_team, _admin_data, lambda db, t: describe(db, t))
 
