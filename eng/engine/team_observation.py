@@ -83,6 +83,8 @@ def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=
             visible[name] = {k: v for k, v in reading.items() if k not in ("pane", "configured")}
         elif reading.get("context_left") is not None:
             visible[name] = {"context_left": reading["context_left"]}
+        elif reading.get("agent") == adapter().profile.name and reading.get("model"):
+            visible[name] = {key: reading[key] for key in ("model", "effort") if key in reading}
     return visible
 
 

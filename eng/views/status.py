@@ -4,11 +4,19 @@ from domain.machine import holder_label
 from .timed import terminal_text
 
 
+def _model_effort(seen):
+    return " ".join(terminal_text(seen[key]).replace("\n", " ").replace("\t", " ")
+                    for key in ("model", "effort") if seen.get(key))
+
+
 def members(s, title, hm):
     out = []
     for name, pane in s.get("leads", {}).items():
-        left = s.get("lead_context", {}).get(name, {}).get("context_left")
+        lead = s.get("lead_context", {}).get(name, {})
+        left = lead.get("context_left")
         context = f"  {left}% context left" if left is not None else ""
+        if not assistants.member(lead).external and lead.get("model"):
+            context += "  " + _model_effort(lead)
         unavailable = s["lead_wake"].get("cache_unavailable", {}).get(name)
         if unavailable:
             context += f"  {unavailable}"
@@ -31,8 +39,8 @@ def members(s, title, hm):
                 context = f"{used // 1000:>4}k" if used is not None else "-"
             if seen.get("model_source") == "state" and not agent.token_adapter:
                 context += "  " + terminal_text(seen["model"])
-            elif not seen.get("agent") and seen.get("model"):
-                context += "  " + terminal_text(seen["model"]).replace("\n", " ").replace("\t", " ")
+            elif not agent.external and seen.get("model"):
+                context += "  " + _model_effort(seen)
             look = f"{seen['state']:<8}{context}  "
         else:
             look = ""

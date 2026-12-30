@@ -59,7 +59,7 @@ def lead_part(s, now):
 
 
 def _inline_effort(seen, agent):
-    if agent.percent and seen.get("model") and seen.get("effort"):
+    if not agent.token_adapter and seen.get("model") and seen.get("effort"):
         return " " + clean(seen["effort"])
     return ""
 
@@ -155,7 +155,7 @@ def _member_row(key, title, label, seen, status, tail, details, *, at, now, widt
                f"Context   {used:,} tokens" if used is not None else "",
                f"Context remaining   {seen['context_left']}%" if agent.percent and seen.get("context_left") is not None else "",
                f"Quota   {left}%" if left is not None else "", model,
-               f"Effort   {clean(effort)}" if effort and (agent.token_adapter or agent.percent and model) else "", seen.get("why"))
+               f"Effort   {clean(effort)}" if effort and (agent.token_adapter or model) else "", seen.get("why"))
 
 
 def members_part(s, now, width, *, quota, lead_rows=lead_rows):

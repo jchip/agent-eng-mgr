@@ -57,8 +57,11 @@ def claude(sessions, model_process, last_step, /, pane, seat):
         out["_model_identity"] = identity
     steps = []
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
-        steps.append(last_step(file))
-        out.update(steps[-1], wrote=os.path.getmtime(file))
+        step = last_step(file)
+        steps.append(step)
+        out.update({k: v for k, v in step.items() if k not in ("model", "effort", "_model_at")}, wrote=os.path.getmtime(file))
+    latest = max((step for step in steps if step.get("model")), key=lambda step: step.get("_model_at", 0), default={})
+    out.update({k: latest[k] for k in ("model", "effort") if k in latest})
     for key in ("user_prompt", "session_started_at"):
         out.pop(key, None)
     return {**out, **session_evidence(s, state, steps)}

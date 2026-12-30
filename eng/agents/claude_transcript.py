@@ -16,6 +16,7 @@ _COMMAND = re.compile(r"<command-name>/([\w:-]+)</command-name>\s*<command-messa
                       r"(?:\s*<command-args>(.*?)</command-args>)?\s*", re.S)
 _NOISE = re.compile(r"<(system-reminder|task-notification|local-command-(?:stdout|stderr|caveat)|bash-(?:stdout|stderr))>.*?</\1>", re.S)
 _INTERRUPTED = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
 def _is_compact_user(r, content):
@@ -35,7 +36,7 @@ def last_step(is_compact_user, spin, /, file):
     """The context and the end of the cache after the last answer of the model, and when somebody last asked it.
     Only the end of the file is read. If nobody asked in it, its first time counts: it was before that."""
     lines = transcript_tail(file)
-    out, asked_found, events = {}, False, []
+    out, asked_found, context_done, events = {}, False, False, []
     spin_window, spin_turn = spin()
     cutoff = time.time() - spin_window
     for text in lines:
@@ -47,8 +48,13 @@ def last_step(is_compact_user, spin, /, file):
                 compact_context(out, r)
                 continue
             at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
-            if "used" in out and asked_found and at < cutoff - spin_turn:
-                break
+            if "model" not in out and r.get("type") == "assistant":
+                out.update(answer_model(r, at))
+            if context_done or ("used" in out and asked_found and at < cutoff - spin_turn):
+                if "model" in out:
+                    break
+                context_done = True
+                continue
             if (r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)
                     and r["attachment"].get("type") == "queued_command"):
                 if str(r["attachment"].get("prompt") or "").strip() == "/compact":
@@ -71,12 +77,10 @@ def last_step(is_compact_user, spin, /, file):
             if r["type"] != "assistant" or said.get("model") == "<synthetic>":
                 continue
             events.append((at, "ans"))
-            if "used" in out:
-                continue
-            usage = said["usage"]
+            if "used" not in out:
+                out.update(answer_context(said["usage"], at))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        out.update(answer_context(usage, said.get("model"), at))
     if events:
         out.update(turn_stats(events, cutoff, spin_turn))
     return {**out, **prompt_evidence(file)}
@@ -94,10 +98,24 @@ def compact_context(out, record):
         out["used"] = int(post) if isinstance(post, (int, float)) and not isinstance(post, bool) else 0
 
 
-def answer_context(usage, model, at):
+def answer_model(record, at):
+    message = record.get("message")
+    model = message.get("model") if isinstance(message, dict) else None
+    if not isinstance(model, str) or not model.strip() or model == "<synthetic>":
+        return {}
+    out = dict(model=model, _model_at=at)
+    for key in ("perTurnEffort", "effort"):
+        level = record.get(key)
+        if level in _EFFORT_LEVELS:
+            out["effort"] = level
+            break
+    return out
+
+
+def answer_context(usage, at):
     short = (usage.get("cache_creation") or {}).get("ephemeral_5m_input_tokens")
     kinds = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-    return dict(used=sum(usage.get(key) or 0 for key in kinds), model=model, cache_ends=at + (300 if short else 3600))
+    return dict(used=sum(usage.get(key) or 0 for key in kinds), cache_ends=at + (300 if short else 3600))
 
 
 def turn_stats(events, cutoff, spin_turn):
