@@ -20,6 +20,14 @@ class Navigation(Case):
         self.assertEqual({dash.cells("".join(t for t, _ in r)) for r in frame}, {width})
         return dash.plain(frame)
 
+    def test_focus_stays_on_title_and_row(self):
+        for width, height in ((130, 36), (80, 24)):
+            frame = self.screen.lines(width, height)
+            focused = [text for row in frame for text, colour in row if colour == "focus" and text]
+            self.assertEqual(len(focused), 2)
+            self.assertIn("Members", focused[0])
+            self.assertTrue(focused[1].startswith("> "))
+
     def test_leads_in_members_with_delivery_details(self):
         import json
         cfg = eng.team()

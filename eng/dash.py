@@ -204,15 +204,15 @@ def share(wants, room):
 
 def panel(part, rows, width, height, frame, nav=None):
     """A title and its rows, exactly so high."""
+    edge = "red" if part[2] == "alarm" else part[2]
     if nav:
         part = nav.highlight(part, rows, width - 4 if frame else width)
     sign, title, colour, more, all_rows = part
     if height < 1:
         return []
     cut_off = f" {rows}/{len(all_rows)}" if rows < len(all_rows) else ""
-    head = [("╭─ " if frame else "", colour if colour != "alarm" else "red"), (f"{sign} {title}{cut_off} ", colour), (f" {more} " if more else "", "bold")]
+    head = [("╭─ " if frame else "", edge), (f"{sign} {title}{cut_off} ", colour), (f" {more} " if more else "", "bold")]
     used = sum(cells(clean(t)) for t, _ in head)
-    edge = "red" if colour == "alarm" else colour
     head.append(("─" * max(0, width - used - (1 if frame else 0)) + ("╮" if frame else ""), edge))
     inner = width - 4 if frame else width
     body = [line(r, inner) for r in all_rows[:rows]]
