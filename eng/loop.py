@@ -472,7 +472,7 @@ def of_reports(db, cfg, now=None):
     out, seen = [], set(value(db, "seen") or ())
     told = seen | set(eng.col(db, "SELECT key FROM notice"))
     new = """SELECT report.*, kind, priority, title FROM report JOIN task ON task.id = task
-             WHERE report.state <> 'ANSWER' AND 'report ' || report.id NOT IN (SELECT key FROM notice)
+             WHERE report.state NOT IN ('ANSWER', 'ANSWER_KEEP') AND 'report ' || report.id NOT IN (SELECT key FROM notice)
              ORDER BY report.id"""
     for r in db.execute(new).fetchall():
         key = f"report {r['id']}"

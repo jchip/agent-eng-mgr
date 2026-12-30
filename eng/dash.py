@@ -41,14 +41,14 @@ def snapshot():
         s["check_state"] = loop.value(db, "checks") or {}
         s["done"] = [dict(t) for t in db.execute("SELECT * FROM task WHERE state = 'DONE' AND changed >= ? ORDER BY changed DESC", (day,))]
         s["typed"] = [dict(n) for n in db.execute("SELECT * FROM notice WHERE typed IS NOT NULL ORDER BY typed DESC, id DESC")]
-        going = {t["id"]: eng.col(db, "SELECT state FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", t["id"]) for t in s["tasks"]}
+        going = {t["id"] for t in s["tasks"] if eng.pending_red_keep(db, t)}
         looks = set(eng.col(db, f"SELECT id FROM task WHERE {eng.LOOK}"))
     s["folder"] = eng.folder()
     s["called"] = {w: eng.called(cfg, w) for w in cfg["members"]}
     s["context"] = {w: m.get("context") for w, m in cfg["members"].items()}
     s["lead"] = [t for t in s["tasks"] if not t["hold"] and (
         t["state"] == "WAITS" or (t["state"] == "RED" and t["id"] not in looks)
-        or (t["state"] == "RUNNING" and going[t["id"]] == ["RED_KEEP"]))]
+        or t["id"] in going)]
     return s
 
 

@@ -32,6 +32,7 @@ The lead:
           [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
+                                  after RED --keep, the member can read the answer with eng next
   eng out MEMBER ["WHY"] [--keep-context]
                                   stops everything new for one member, at once. Without WHY: it is back
   eng idle-ok MEMBER --until HH:MM "WHY"
@@ -788,10 +789,13 @@ def report_file(file):
     return os.path.abspath(file) if file else ""
 
 
+RED_KEEP_LABEL = "RED (going on)"
+
+
 def store(db, no, state, who, line, file):
     rid = db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)",
                      (time.time(), no, state, who, line, file)).lastrowid
-    label = "RED (going on)" if state == "RED_KEEP" else state
+    label = {"RED_KEEP": RED_KEEP_LABEL, "ANSWER_KEEP": "ANSWER (going on)"}.get(state, state)
     note(db, who, no, f"{label}: {line}")
     return rid
 
@@ -1079,6 +1083,19 @@ def free_task(who, no, why):
 
 
 # --- the commands of the lead
+def pending_red_keep(db, t):
+    if t["state"] != "RUNNING" or t["hold"] or not t["member"]:
+        return False
+    latest = db.execute("SELECT state, member, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1",
+                        (t["id"],)).fetchone()
+    if not latest or latest["state"] != "RED_KEEP" or latest["member"] != t["member"]:
+        return False
+    # Log order distinguishes a restart even when its timestamp equals the report's.
+    act = f"{RED_KEEP_LABEL}: {latest['line']}"
+    return col(db, "SELECT act FROM log WHERE task = ? AND act IN ('started', ?) ORDER BY id DESC LIMIT 1",
+               t["id"], act) == [act]
+
+
 def answer(who, no, text, file=""):
     """The member goes on with the task: at once, or first of all when they have another one or its machine is taken."""
     cfg = team()
@@ -1086,6 +1103,11 @@ def answer(who, no, text, file=""):
     text, file = checked(text, file)
     with data() as db:
         t = get(db, no)
+        if pending_red_keep(db, t):
+            store(db, no, "ANSWER_KEEP", who, text, file)
+            reply = f"Lead's answer to task {no}: {text}" + (f" ({file})" if file else "")
+            message(db, t["member"], reply)
+            return f"stored. Task {no} keeps running with {called(cfg, t['member'])}"
         if t["state"] not in ("WAITS", "RED") or t["hold"] or not t["member"]:
             raise No(f"nobody waits for an answer to task {no}: it is {t['state']}")
         store(db, no, "ANSWER", who, text, file)

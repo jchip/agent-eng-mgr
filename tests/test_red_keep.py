@@ -1,12 +1,79 @@
 """992 (finding 19): RED --keep keeps the task and its machines while notifying the lead at once."""
 import os, subprocess, sys, time, unittest
+from unittest import mock
 
 from test_eng import ROOT, Case, eng
 from test_loop import Loop
-import loop
+import dash, loop
 
 
 class RedKeep(Case):
+    def test_lead_answers_via_cli_and_member_gets_the_message_once(self):
+        a = self.add(machines=["bench"], minutes=30, only=["ada"])
+        self.gets("ada", a)
+        eng.report("ada", a, "RED", "part 1 failed", self.file, keep=True)
+
+        def cli(*args):
+            result = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"),
+                                     *args, "--dir", self.team], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        def leases_and_starts():
+            with eng.data() as db:
+                return (list(db.execute("SELECT * FROM machine_use")),
+                        eng.col(db, "SELECT act FROM log WHERE task = ? AND act IN ('started', 'answer started')", a))
+
+        self.assertIn("part 1 failed", cli("notices", "--from", "lead"))
+        self.assertEqual(cli("notices", "--from", "lead", "--json").strip(), "[]")
+        self.assertEqual([t["id"] for t in dash.snapshot()["lead"]], [a])
+        before = self.task(a), leases_and_starts()
+        line = "continue with part 2"
+        self.no("only lead can answer", eng.answer, "ben", a, line)
+        self.assertIn("keeps running", cli("answer", str(a), line, "--file", self.file, "--from", "lead"))
+
+        self.assertEqual((self.task(a), leases_and_starts()), before)
+        self.assertEqual(dash.snapshot()["lead"], [])
+        self.assertEqual(cli("notices", "--from", "lead", "--json").strip(), "[]")
+        self.no("nobody waits", eng.answer, "lead", a, "another answer")
+        self.assertNotIn(line, cli("next", "--from", "ben"))
+        out = cli("next", "--from", "ada")
+        self.assertIn(f"YOUR TASK\nTask {a} ", out)
+        self.assertIn(f"Lead's answer to task {a}: {line} ({self.file})", out)
+        self.assertNotIn(line, cli("next", "--from", "ada"))
+        self.assertIn(line, eng.show(a))
+
+        eng.report("ada", a, "RED", "part 1 failed", self.file, keep=True)
+        self.assertEqual([t["id"] for t in dash.snapshot()["lead"]], [a])
+        eng.answer("lead", a, "retry that part")
+        self.assertIn("retry that part", eng.next_task("ada"))
+        self.assertEqual(dash.snapshot()["lead"], [])
+
+    def test_only_the_latest_report_can_wait_for_an_answer_while_running(self):
+        a = self.add(only=["ada"])
+        self.gets("ada", a)
+        self.no("nobody waits", eng.answer, "lead", a, "continue")
+        eng.report("ada", a, "RED", "first check failed", self.file, keep=True)
+        eng.report("ada", a, "GREEN", "check passed", self.file)
+        self.no("nobody waits", eng.answer, "lead", a, "continue")
+        eng.report("ada", a, "RED", "second check failed", self.file, keep=True)
+        self.edit(a, hold="pause")
+        self.no("nobody waits", eng.answer, "lead", a, "continue")
+
+    def test_red_keep_from_a_previous_run_cannot_be_answered(self):
+        a = self.add(only=["ada"])
+        with mock.patch("time.time", return_value=time.time()):
+            self.gets("ada", a)
+            eng.report("ada", a, "RED", "check failed", self.file, keep=True)
+            self.edit(a, hold="pause")
+            self.edit(a, state="READY")
+            self.gets("ada", a)
+            self.no("nobody waits", eng.answer, "lead", a, "continue")
+            self.assertEqual(dash.snapshot()["lead"], [])
+            eng.report("ada", a, "RED", "check failed", self.file, keep=True)
+            eng.answer("lead", a, "retry this check")
+            self.assertIn("retry this check", eng.next_task("ada"))
+
     def test_red_keep_keeps_task_and_machines_until_done_or_free(self):
         self.assertEqual(eng.VERSION, 6)
         a = self.add("multi-part run", machines=["bench"], minutes=30, only=["ada"])
