@@ -29,7 +29,7 @@ Members:
   eng status [--json] [--last N]    eng show TASK
   eng stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
 The lead:
-  eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
+  eng add "TITLE" --kind K [--priority 1-3] [--level L] [--seniority RANK] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
           [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
@@ -60,7 +60,8 @@ WHO is a member or a group. --after waits for the second look too. --look-at wai
 --continues N: this task goes on from task N; eng does not clear the context if this member did N last.
 --side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.
 --hold: stops the task or keeps it back, until --state READY. Its member gets it back first.
-To give it to another: --only.
+--seniority sets a minimum of junior, senior, staff, srstaff or principal. Edit with "" to clear it.
+--only can leave a task waiting for a particular member.
 
 --from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
 .temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
@@ -68,7 +69,8 @@ import argparse, json, os, re, shlex, signal, sys, time
 
 from domain.errors import No
 from domain.clock import ClockTime, quiet_window
-from domain.member import Member
+from domain.member import Member, SENIORITY, rank_order
+from store import assignment
 from domain.machine import Machine, holder_label
 from store.machines import MachineRepo
 from domain.queue import TaskQueue
@@ -87,6 +89,7 @@ import dash, lead_wake, loop, shuffle
 from engine import supervisor
 
 PATIENCE = 30
+RETURN_TIMEOUT = 15 * 60
 faults = ConfigValidator.validate
 LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"),
          "machines": ("task_machine", "machine")}
@@ -417,7 +420,24 @@ def not_for(db, cfg, t, who, *, ignore_only=False):
     """Why the task's own rules keep this member away, or None."""
     member = Member.from_config(who, cfg["members"][who])
     only = () if ignore_only else names(db, t["id"], "only")
-    return member.not_for(t["level"], only, names(db, t["id"], "never"))
+    return member.not_for(t["level"], only, names(db, t["id"], "never"), assignment.minimum(db, t["id"]))
+
+
+def observed_busy(db, who, seconds=0):
+    """Only a recent loop observation can justify delaying or redirecting a return."""
+    now = time.time()
+    beat = loop.value(db, "beat")
+    if not beat or not 0 <= now - beat <= loop.DEAD or loop.value(db, "mode") == "off":
+        return False
+    state = (loop.value(db, "states") or {}).get(who, {})
+    since = state.get("since")
+    return (state.get("state") == "busy" and since is not None
+            and beat - max(since, loop.value(db, "awake") or 0) >= seconds)
+
+
+def open_return(db, t):
+    return (t["state"] == "READY" and assignment.returning(db, t["id"], t["member"])
+            and observed_busy(db, t["member"], RETURN_TIMEOUT) and not held(db, t["id"]))
 
 
 def misfit(db, cfg, t, who, *, ignore_only=False):
@@ -430,7 +450,9 @@ def misfit(db, cfg, t, who, *, ignore_only=False):
     if col(db, seen.format("task_looks_at.task", "other"), t["id"], who):
         return "you looked at it"
     if t["member"] not in (None, who):
-        return f"it belongs to {called(cfg, t['member'])}"
+        if not open_return(db, t) or not member_free(db, cfg, who, t, loop.value(db, "states"),
+                                                    loop.value(db, "reservations") or {}):
+            return f"it belongs to {called(cfg, t['member'])}"
     return not_for(db, cfg, t, who, ignore_only=ignore_only)
 
 
@@ -505,22 +527,34 @@ def member_free(db, cfg, who, t, states, reservations):
     return True
 
 
-def preferred_free(db, cfg, t, states, reservations, who):
+def preferred_free(db, cfg, t, states, reservations, who, *, rank_only=False):
     """One-line reason why READY task t is left for a free preferred member instead of who, or None."""
     if reservations.get(str(t["id"]), {}).get("member") == who:
         return None
     level = t["level"]
     me = cfg["members"][who]
+    score = rank_order(cfg, level, who)
+    peers = []
+    for n, m in cfg["members"].items():
+        other = rank_order(cfg, level, n)
+        if n == who or other > score:
+            continue
+        if other == score and (rank_only or not (m.get("first") or level in m.get("takes_first", ()))):
+            continue
+        if misfit(db, cfg, t, n) is None and member_free(db, cfg, n, t, states, reservations):
+            peers.append(n)
+    if peers:
+        best = min(peers, key=lambda n: rank_order(cfg, level, n))
+        if rank_order(cfg, level, best) < score:
+            return f"left for {called(cfg, best)} (seniority)"
+    if rank_only:
+        return None
     if level not in me.get("takes_first", ()):
-        tf = [n for n, m in cfg["members"].items()
-              if n != who and level in m.get("takes_first", ())
-              and misfit(db, cfg, t, n) is None and member_free(db, cfg, n, t, states, reservations)]
+        tf = [n for n in peers if level in cfg["members"][n].get("takes_first", ())]
         if tf:
             return f"left for {', '.join(called(cfg, n) for n in tf)} (takes {level} first)"
     if not me.get("first") and level not in me.get("takes_first", ()):
-        ff = [n for n, m in cfg["members"].items()
-              if n != who and m.get("first")
-              and misfit(db, cfg, t, n) is None and member_free(db, cfg, n, t, states, reservations)]
+        ff = [n for n in peers if cfg["members"][n].get("first")]
         if ff:
             return f"left for {', '.join(called(cfg, n) for n in ff)} (first)"
     return None
@@ -600,6 +634,10 @@ def continues_work(db, t, who):
 
 def start(db, cfg, t, who):
     change = Task.from_record(t).start(who, time.time(), t["minutes"])
+    if t["member"]:
+        assignment.mark_return(db, t["id"], None)
+        if t["member"] != who:
+            note(db, "eng", t["id"], f"busy member {t['member']}, returned work goes to {who}")
     put(db, t["id"], **change)
     due = change["due"]
     db.execute("INSERT OR IGNORE INTO worked_on VALUES (?,?)", (t["id"], who))
@@ -696,7 +734,8 @@ def ask(db, cfg, who, no, mine):
         return f"task {mine['id']} runs with you. Report it first"
     if t["side"] and side_running(db, who):
         return "one side task at a time"
-    return None
+    return preferred_free(db, cfg, t, loop.value(db, "states"), loop.value(db, "reservations") or {},
+                          who, rank_only=True)
 
 
 def consume_untils(db, who, shown_ids):
@@ -786,7 +825,8 @@ def describe(db, t):
     quiet = (loop.value(db, "task_quiet") or {}).get(str(no))
     state_file = ((loop.value(db, "deferred") or {}).get(str(no)) or {}).get("file")
     escalate = no in set(loop.value(db, "escalate_tasks") or [])
-    rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]),
+    rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Seniority", assignment.minimum(db, no)),
+            ("Machines", linked["machines"]),
             ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Continues", t["continues"]),
             ("Only", who["only"]), ("Never", who["never"]),
             ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
@@ -918,6 +958,7 @@ def settle(db, cfg, t, state, line, file, new):
             if look["state"] in ("RED", "DONE"):    # it judged an older state of the work
                 again = still(cfg, look["member"])
                 put(db, look["id"], state="READY", member=again, note=f"task {no} is done again: {line} ({file})")
+                assignment.mark_return(db, look["id"], again)
                 note(db, "eng", look["id"], f"back to {called(cfg, again) or 'anybody'}: task {no} is done again")
                 out.append(f"Task {look['id']}, the second look, goes to {called(cfg, again) or 'anybody'} again")
         if t["needs_look"] and not looks:
@@ -937,6 +978,7 @@ def settle(db, cfg, t, state, line, file, new):
             if work["state"] == "DONE":
                 back = still(cfg, work["member"])
                 put(db, n, state="READY", member=back, note=f"look {no} is {label}: {line} ({file})")
+                assignment.mark_return(db, n, back)
                 note(db, "eng", n, f"back to {called(cfg, back) or 'anybody'}: look {no} is {label}")
                 out.append(f"Task {n} goes back to {called(cfg, back) or 'anybody'}")
     return out
@@ -1184,7 +1226,14 @@ def answer(who, no, text, file="", *, to=None):
                 note(db, who, no, f"handed over from {called(cfg, old)} to {called(cfg, target)}")
         else:
             busy = side_running if t["side"] else running
-            if cfg["members"][target].get("out") or busy(db, target) or blocked(db, cfg, t):
+            if why := not_for(db, cfg, t, target):
+                if machines := held(db, no):
+                    raise No(f"{why}. To free its machines: {free_hint(who, machines)}")
+                put(db, no, member=None)
+                return f"stored. Task {no} is READY for another member: {why}"
+            if (cfg["members"][target].get("out") or busy(db, target) or blocked(db, cfg, t)
+                    or observed_busy(db, target)):
+                assignment.mark_return(db, no, target)
                 return f"stored. Task {no} comes first at {called(cfg, target)}'s next: eng next"
         start(db, cfg, t, target)
         note(db, target, no, "answer started")
@@ -1196,6 +1245,9 @@ def change(who, no, opts):
     """Adds a task (no is None) or edits one. opts: only what was given."""
     cfg, opts = team(), dict(opts)
     lead_only(cfg, who, "add and edit tasks")
+    minimum = opts.pop("seniority", None)
+    if minimum is not None and minimum != "" and minimum not in SENIORITY:
+        raise No(f"unknown seniority: {minimum}. Known: {', '.join(SENIORITY)}")
     links = {k: opts.pop(k) for k in LINKS if k in opts}
     ids = {m["name"]: i for i, m in cfg["members"].items()}
     people = {k: [ids.get(w) or whose(w) for w in opts.pop(k)] for k in NAMES if k in opts}
@@ -1227,6 +1279,8 @@ def change(who, no, opts):
             no = insert(db, **opts)
         else:
             extra = [*opts, *links, *people, *(["quiet"] if quiet is not None else []), *(["escalate"] if escalate is not None else [])]
+            if minimum is not None:
+                extra.append("seniority")
             t, act = get(db, no), "edited: " + ", ".join(extra)
             if "state" in opts:
                 new_state(db, who, t, opts)
@@ -1235,6 +1289,8 @@ def change(who, no, opts):
                     raise No(f"task {n} is its look: eng edit {n} --only")
             if opts:
                 put(db, no, **opts)
+        if minimum is not None:
+            assignment.require(db, no, minimum)
         if quiet is not None:
             qmap = dict(loop.value(db, "task_quiet") or {})
             if quiet:
@@ -1267,7 +1323,7 @@ def change(who, no, opts):
         if len(only) == 1 and only[0] in cfg["members"] and names(db, no, "look_by") == only:
             raise No(f"nobody can look: {called(cfg, only[0])} does the work")
         now = get(db, no)
-        if now["state"] == "RUNNING" and people and not_for(db, cfg, now, now["member"]):
+        if now["state"] == "RUNNING" and (people or minimum is not None) and not_for(db, cfg, now, now["member"]):
             raise No(f"it runs with {called(cfg, now['member'])}. First --hold WHY")
         if now["state"] == "READY" and now["member"]:           # it goes back to its member, if that may still have it
             if now["member"] not in cfg["members"] or not_for(db, cfg, now, now["member"]):
@@ -1299,6 +1355,7 @@ def new_state(db, who, t, opts):
         waits = col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND {OPEN}", no)
         machines = held(db, no)
     Task.from_record(t).check_edit(state, called(team(), t["member"]), waits, machines)
+    assignment.mark_return(db, no, None)
     stops = loop.value(db, "hold_stops") or {}
     if t["state"] == "RUNNING" and opts.get("hold"):
         stops[str(no)] = dict(member=t["member"], key=f"hold-stop {no} {time.time_ns()}")
@@ -1358,14 +1415,21 @@ def status(source=None):
         for t in db.execute(f"SELECT * FROM task WHERE {OPEN} ORDER BY state, side, priority, id").fetchall():
             why = t["hold"] or t["note"]
             if t["state"] == "READY":
-                why = blocked(db, cfg, t) or (f"goes back to {called(cfg, t['member'])}" if t["member"] else "")
+                why = blocked(db, cfg, t)
+                if not why and t["member"]:
+                    owner = called(cfg, t["member"])
+                    why = f"{owner} is busy, open to another member" if open_return(db, t) else f"goes back to {owner}"
+                why = why or ""
                 if not why:
                     for w in cfg["members"]:
                         if misfit(db, cfg, t, w) is None and member_free(db, cfg, w, t, states, reservations):
                             why = preferred_free(db, cfg, t, states, reservations, w) or ""
                             if why:
                                 break
-            tasks.append({**dict(t), "why": why})
+            row = {**dict(t), "why": why}
+            if minimum := assignment.minimum(db, t["id"]):
+                row["seniority"] = minimum
+            tasks.append(row)
         repo = MachineRepo(db)
         leases = repo.leases()
         use = {name: lease.holder(repo.team) for name, lease in leases.items()}
@@ -1636,6 +1700,7 @@ def parser():
         def opt(name, **k): c.add_argument(name, default=argparse.SUPPRESS, **k)
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
+        opt("--seniority", choices=SENIORITY if new else (*SENIORITY, ""))
         opt("--minutes", type=whole)
         opt("--continues", type=whole)
         for n in ("--level", "--look-level", "--job", "--done-when", "--hold", "--not-before", "--quiet"):
@@ -1763,6 +1828,8 @@ def do(cmd, who, a):
         text, shown = (as_json(new), new) if a["json"] else loop.short(new)
         print(text, flush=True)
         return lead_wake.LeadWake.mark_read(shown)
+    if a.get("only"):
+        print("WARNING: --only can leave a task waiting. Consider --seniority instead.", file=sys.stderr)
     return change(who, a.pop("task", None), a)          # add and edit
 
 

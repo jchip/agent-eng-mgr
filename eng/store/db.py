@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from domain.errors import No
+from . import assignment
 from .migrations import VERSION, MACHINE_USE, JOB_USE, upgrade
 
 DatabaseError = sqlite3.Error
@@ -35,6 +36,7 @@ def transaction(d, shared, timeout):
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")       # locks both files
         upgrade(db, d)
+        assignment.ensure(db)
         tidy(db, d)
         yield db
         if db.in_transaction:
@@ -98,6 +100,7 @@ def snapshot_db(d, shared):
         version = col(db, "PRAGMA user_version")[0]
         if version != VERSION:
             raise No(f"eng.db has version {version}, this eng needs {VERSION}")
+        assignment.ensure(db)
         with read(os.path.join(d, os.path.expanduser(shared or "machines.db"))) as real:
             real.execute("BEGIN")
             for table, schema in (("machine_use", MACHINE_USE), ("job_machine_use", JOB_USE)):

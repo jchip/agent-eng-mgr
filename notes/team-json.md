@@ -21,6 +21,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.name` | yes | Today's name. It changes only with `eng team apply` |
 | `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
 | `members.<id>.levels` | yes | The levels this member can do |
+| `members.<id>.seniority` | no | One of `junior`, `senior`, `staff`, `srstaff`, `principal`, in ascending order |
 | `members.<id>.pane` | no | A fallback: its tmux pane, like `%7`, while no pane carries its sign. See "Which pane is whose" |
 | `members.<id>.window` | no | The number its tmux window should have. `eng team apply` moves it there. It also gives each window the member's name |
 | `members.<id>.first` | no | true: while this member is free (not running, not out, quota left, not held), others leave ordinary tasks it can do to it. When no `first` member is free, any fitting member takes the task at once |
@@ -49,6 +50,22 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `checks` | no | List of project checks. Each needs a `name` and a `run` argument list. Optional `every` and `timeout` values are in seconds and default to `60` and `10`. `enabled` defaults to `true`. See [Project checks](#project-checks) |
 
 New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `eng team apply` may drop a member named only in `--never` of open tasks (the name is removed there). `machines_db` can't change while a machine is in use.
+
+## Choosing a member
+
+Set the priority and level of the work. Add a minimum seniority when the task needs one.
+
+```sh
+eng add "Review the plan" --kind design --level high --priority 2 --seniority staff --from lead
+eng edit 1 --seniority senior --from lead
+eng edit 1 --seniority "" --from lead
+```
+
+The last command removes the minimum. Omitting the option on an edit keeps the old value. A minimum requires a recorded rank at least that high, even with `--only` or a direct request. An unranked member can take work without a minimum and ties with juniors for ordering. The usual level, review, group, machine and availability checks still apply. A generated second look is a separate task with its own level and no minimum by default. Use `eng show` to see a task's minimum and `eng status` to see what an idle member lacks.
+
+Among free eligible members, the first level in `levels` goes to the lowest rank and the last level goes to the highest rank. At intermediate levels and for ties, the existing `takes_first` and `first` settings decide. A single level uses the lowest rank first. A team with no ranks keeps its existing preferences. Reservations still take precedence. `--only` can leave a task waiting even when another qualified member is free.
+
+An answer, repair or repeat review normally returns to the same member. When the loop has seen that member busy for at least 15 minutes, another eligible member observed free can claim the READY task. The latest heartbeat must be at most three minutes old. A gap that resets the loop's awake time restarts the observation window. A stopped loop, missing observations or a machine lease on the returning task prevents automatic transfer. Running work stays with its owner.
 The loop takes new settings at its next round.
 
 The file for `eng team plan` and `eng team apply` is a whole `team.json`: take `eng config`, change it, keep the ids. It can have one more field, `hands`: `{"m3": "m1"}` gives the open tasks of m3, which leaves, to m1.

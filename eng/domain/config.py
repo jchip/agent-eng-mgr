@@ -1,5 +1,6 @@
 """Validate settings before installing them or using them in a round."""
 from .errors import No
+from .member import SENIORITY
 from .clock import quiet_window
 from .values import PLAIN, PANE
 
@@ -134,10 +135,12 @@ class ConfigValidator:
 
     def _member_options(self, c, panes, called, levels, meta):
         may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
-               "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str}
+               "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str}
         for name, m in self.each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
             if "agent" in m:
                 self.check(f"members.{name}.agent", m["agent"], str, ("codex", "agy"))
+            if "seniority" in m:
+                self.check(f"members.{name}.seniority", m["seniority"], str, SENIORITY)
             for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
                 if not PLAIN.fullmatch(text):
                     self.errors.append(f"{place}: can have only letters, digits and ._-, at most 40")

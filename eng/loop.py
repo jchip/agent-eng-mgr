@@ -7,7 +7,7 @@ from datetime import datetime
 from agents import codex
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
 from domain.errors import ValidationError
-from domain.member import Member
+from domain.member import rank_order
 from domain.notice import notice
 from domain.values import FixedLine
 from engine import supervisor
@@ -901,11 +901,14 @@ def prepare_timed(db, cfg, states, now, tell):
             ]
             prefer = (deferred.get(tid_s) or {}).get("prefer")
             free_cands = [w for w in eligible if eng.running(db, w) is None and not eng.rest_until(db, cfg, w, now)]
+            if any("seniority" in cfg["members"][w] for w in free_cands):
+                free_cands = [w for w in free_cands if eng.member_free(db, cfg, w, t, states, res)]
             chosen = None
             if prefer in eligible and eng.running(db, prefer) is None:
                 chosen = prefer
             elif free_cands:
                 chosen = min(free_cands, key=lambda w: (
+                    rank_order(cfg, t["level"], w),
                     t["level"] not in cfg["members"][w].get("takes_first", ()),
                     not cfg["members"][w].get("first"),
                     w,
@@ -1884,6 +1887,8 @@ def no_fit(db, cfg, why):
         return next((w.strip().split(": ", 1)[1] for w in why if "left for " in w), "left for another")
     if "reserved for " in joined:
         return next((w.strip().split(": ", 1)[1] for w in why if "reserved for " in w), "reserved")
+    if "needs seniority " in joined:
+        return next(w.strip().split(": ", 1)[1] for w in why if "needs seniority " in w)
     if "its level is" in joined:
         return "level"
     for line in why:
@@ -1898,9 +1903,7 @@ def no_fit(db, cfg, why):
             only = eng.names(db, t["id"], "only")
             if not only:
                 continue
-            never = eng.names(db, t["id"], "never")
-            members = [w for w, m in cfg["members"].items()
-                       if not Member.from_config(w, m).not_for(t["level"], only, never)]
+            members = [w for w in cfg["members"] if not eng.not_for(db, cfg, t, w)]
         title = " ".join(terminal_text(t["title"]).split())[:60]
         who = ", ".join(eng.called(cfg, w) for w in members)
         return f"--only task {no} ({title}) " + (f"waits for {who}" if who else "has no eligible member")
