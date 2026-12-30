@@ -3,6 +3,7 @@ import re
 from .cells import cells, clean, cut
 
 POPUP_HELP = "Enter/Esc close ↑↓ scroll"
+_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed")}
 
 
 class Rows:
@@ -58,7 +59,9 @@ def fragment(row, first, last):
 
 class Navigation:
     def __init__(self):
+        self.layout = "C"
         self.pane = "Members"
+        self._all_panes = {}
         self.panes = {}
         self.selected = {}
         self.popup = None
@@ -67,7 +70,15 @@ class Navigation:
         self.page = 1
 
     def bind(self, parts):
-        self.panes = {p[1]: p[4] for p in parts if p[4]}
+        # A layout key and its next navigation key can arrive in the same read.
+        self._all_panes = {p[1]: p[4] for p in parts if p[4]}
+        self._focus_layout()
+
+    def includes(self, title):
+        return self.layout == "C" or title in _LAYOUT_PANES[self.layout]
+
+    def _focus_layout(self):
+        self.panes = {title: rows for title, rows in self._all_panes.items() if self.includes(title)}
         if self.pane not in self.panes:
             self.pane = next(iter(self.panes), None)
 
@@ -87,6 +98,11 @@ class Navigation:
             enter = key in (b"\r", b"\n")
             if key == b"\x1b" or (enter and self.popup):
                 self.popup = None
+                continue
+            if key.lower() == b"l":
+                if not self.popup:
+                    self.layout = {"C": "A", "A": "B", "B": "C"}[self.layout]
+                    self._focus_layout()
                 continue
             if not self.panes:
                 continue

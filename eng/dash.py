@@ -247,13 +247,42 @@ def header(s, now, width):
     clock = time.strftime(" %H:%M:%S ", time.localtime(now))
     where = f"  📁 {re.sub('^' + re.escape(os.path.expanduser('~')) + '(?=/)', '~', s['folder'])}"
     room = width - cells(left + last) - cells(clock)
+    if room < 0:
+        clock = clock.strip().center(min(width, len(clock)))
+        return line([(cut(left + last, max(0, width - len(clock))) + clock, "head")], width)
     return line([(left + last + cut(where, max(0, room)) + clock, "head")], width)
 
 
+def navigation_footer(nav, width, height, now):
+    if height < 2:
+        return []
+    badge = f"{nav.layout} L"
+    if width >= 24:
+        badge += " layout"
+    elif width < 3:
+        badge = (nav.layout + "L")[:width]
+    if nav.layout == "C" and height < 17 and nav.panes and width >= 16:
+        badge = time.strftime("%H:%M:%S  ", time.localtime(now)) + badge
+    if nav.popup:
+        help_text = POPUP_HELP
+    elif not nav.panes:
+        help_text = "No rows"
+        if height >= 4:
+            return [line([(badge.rjust(width), "dim")], width), line([(" " + help_text, "dim")], width)]
+    else:
+        tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
+        jump = "  Space/w window" if nav.pane == "Members" else ""
+        help_text = f"{tabs}  Arrows move  Enter details{jump}  PgUp/Dn  Home/End"
+    room = max(0, width - len(badge) - 1)
+    hint = cut(" " + (nav.hint or help_text), room) + (" " if room else "")
+    return [line([(hint + badge, "dim")], width)]
+
+
 def picture(s, width, height, now, nav=None):
-    """Keep every pane in the keyboard order even when only one will fit."""
+    """Keep the layout's panes reachable even when only one fits."""
     frame = width >= WIDE and height >= TALL
-    left = width * 3 // 5 if width >= WIDE else width
+    full = not nav or nav.layout == "C"
+    left = width * 3 // 5 if full and width >= WIDE else width
     lead = lead_part(s, now)
     members = members_part(s, now, left)
     tasks = tasks_part(s, now, left, len(s["tasks"]) + len(s["done"]))
@@ -262,16 +291,16 @@ def picture(s, width, height, now, nav=None):
     footer = []
     if nav:
         nav.bind(parts)
-        if height >= 5:
-            if nav.popup:
-                help_text = POPUP_HELP
-            elif not nav.panes:
-                help_text = "No rows"
+        footer = navigation_footer(nav, width, height, now)
+        if not full:
+            shown = [part for part in parts if nav.includes(part[1])]
+            room = max(0, height - len(footer) - 1)
+            if nav.panes and room < len(shown) + len(nav.panes):
+                part = next(p for p in shown if p[1] == nav.pane)
+                body = panel(part, max(0, room - 1), width, room, False, nav)
             else:
-                tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
-                jump = "Space/w window  " if nav.pane == "Members" else ""
-                help_text = f"{tabs}  {jump}Arrows move  Enter details  PgUp/Dn  Home/End"
-            footer = [line([(" " + (nav.hint or help_text), "dim")], width)]
+                body = column(shown, width, room, frame, nav=nav)
+            return nav.overlay(([header(s, now, width)] + body + footer)[:height], width)
         if height < 17 and nav.panes:
             part = next(p for p in parts if p[1] == nav.pane)
             room = max(0, height - len(footer) - 1)
