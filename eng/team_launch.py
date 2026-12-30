@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import time
 
 from agents.adapters import ProbeIO, adapter
@@ -24,6 +25,18 @@ import window
 PROGRAM = str(Path(__file__).resolve().with_name("eng.py"))
 LOOP = ":loop"
 FORM = "#{pid} #{start_time} #{session_id} #{window_id} #{pane_id} #{pane_pid} #{pane_dead} #{session_name}"
+
+
+def interpreter():
+    """This Python as arguments of /usr/bin/env, without a launcher that execs another image while startup looks.
+    A macOS framework Python does that. Its launcher sets this variable too, so a virtual environment stays in use."""
+    try:
+        image = _executable(os.getpid())
+    except OSError:
+        image = ""
+    if sys.platform == "darwin" and image.endswith("/Python.app/Contents/MacOS/Python"):
+        return ["__PYVENV_LAUNCHER__=" + sys.executable, image]
+    return [sys.executable]
 
 
 def command(cfg, who):

@@ -17,13 +17,6 @@ import window
 
 # On macOS, python3 execs its real binary, maybe while startup looks at it. The real one keeps one process image.
 PYTHON = _executable(os.getpid())
-# eng.py starts the loop pane with sys.executable.
-RUN = f"""
-import runpy, sys
-sys.executable, sys.argv = {PYTHON!r}, sys.argv[1:]
-sys.path.insert(0, {str(Path(ROOT, "eng"))!r})
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
 FAKE = r"""
 import json, os, sys, time
 with open('calls', 'a') as log:
@@ -75,7 +68,7 @@ class Startup(Case):
             time.sleep(.05)
 
     def start(self, error=None):
-        p = subprocess.run([PYTHON, "-c", RUN, self.program, "start", "--dir", self.team],
+        p = subprocess.run([sys.executable, self.program, "start", "--dir", self.team],
                            text=True, capture_output=True, timeout=20)
         if error:
             self.assertNotEqual(p.returncode, 0, p.stdout)

@@ -2,7 +2,6 @@
 import fcntl
 import os
 from pathlib import Path
-import sys
 import time
 
 from domain.errors import No
@@ -116,8 +115,8 @@ def prepare(cfg, pin):
     if LOOP in found and not running:
         raise No("the loop window is still closing, try again shortly")
     if LOOP not in found:
-        missing[LOOP] = ([sys.executable, str(Path(__file__).resolve())] if running else
-                         [sys.executable, launch.PROGRAM, "run", "--dir", folder()])
+        missing[LOOP] = launch.interpreter() + ([str(Path(__file__).resolve())] if running else
+                                                [launch.PROGRAM, "run", "--dir", folder()])
     missing.update({who: launch.command(cfg, who) for who in meta["lead"] if who not in found})
     initial = launch.session_record(cfg, here) if here else None
     for who, args in missing.items():
