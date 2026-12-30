@@ -1,5 +1,6 @@
 """Reaching the lead directly from the loop: types one fixed command into the lead's idle pane when notices wait."""
 import os, time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
@@ -179,6 +180,30 @@ class LeadWake:
         if _external_notice_step(cfg, checks, now):
             return True
         return LeadDelivery(_delivery_io(), checks).step(cfg, seat, now)
+
+
+@contextmanager
+def notice_session(who):
+    """Serialize the CLI's read-and-mark operation with lead delivery."""
+    source = _configured()
+    lead_only(source.team(), who, "read notices")
+    deadline = time.monotonic() + 15
+    while True:
+        with source.data() as db:
+            lead_cache.recover_in_db(db, LeadWake.pid_alive)
+            if not read(db, "lead_send_active"):
+                value(db, "lead_send_active", {"who": who, "kind": "reading", "pid": os.getpid()})
+                break
+        if time.monotonic() >= deadline:
+            raise No("lead delivery is still in progress; try notices again")
+        time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with source.data() as db:
+            active = read(db, "lead_send_active") or {}
+            if active.get("kind") == "reading" and active.get("pid") == os.getpid() and active.get("who") == who:
+                value(db, "lead_send_active", {})
 
 
 def _send_cache_line(cfg, who, seen, kind, expiry):

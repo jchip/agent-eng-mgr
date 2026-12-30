@@ -410,6 +410,22 @@ probe.foreground = foreground
                     self.log.unlink()
                 self.tmux("kill-pane", "-t", pane)
 
+    def test_missing_percentage_is_allowed_only_for_the_pinned_lead(self):
+        footer = "  gpt-0.1-sample high"
+        pane = self.pane(marker="", footer=footer)
+        self.cfg["meta"]["lead_panes"] = {"owner": pane}
+        self.configure()
+        for line in (self.line("notices", "owner"), "/compact"):
+            result = self.send(line, "--lead", who="owner")
+            self.assertEqual(result.returncode, 0, result)
+        expected = [self.line("notices", "owner"), "/compact"]
+        self.assertEqual(self.received(), expected)
+        self.pane(marker="worker", footer=footer)
+        result = self.send(self.line("next"))
+        self.assertEqual(result.returncode, 2, result)
+        self.assertEqual(self.send("/compact", "--lead", who="worker").returncode, 4)
+        self.assertEqual(self.received(), expected)
+
     def test_compact_only_to_pinned_lead_with_selected_menu(self):
         pane = self.pane(marker="", mode="unselected")
         self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)

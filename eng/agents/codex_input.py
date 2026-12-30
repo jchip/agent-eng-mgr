@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 if __name__ == "__main__":
@@ -32,7 +32,7 @@ _NATIVE = re.compile(r"codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux
 _BANNER = re.compile(r">_ OpenAI Codex \(v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?\)")
 class Footer(NamedTuple):
     model: str
-    context_left: int
+    context_left: Optional[int]
     location: tuple
     shortcuts: bool
 
@@ -43,6 +43,7 @@ class Frame(NamedTuple):
     x: int
     width: int
     height: int
+    lead: bool = False
 
     def footer(self):
         """Read known status fields immediately below the composer."""
@@ -74,6 +75,9 @@ class Frame(NamedTuple):
         contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
         if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
             return Footer(models[0], contexts[0], location, bool(shortcuts))
+        if (self.lead and len(fields) == len(models) == 1 and not contexts
+                and _AGENTS_HINT not in hints):
+            return Footer(models[0], None, (), bool(shortcuts))
         return None
 
     def _empty_composer(self):

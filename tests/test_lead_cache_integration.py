@@ -33,6 +33,38 @@ class CacheIntegration(Case):
         with patch("time.time", return_value=now), patch.object(lead_wake, "_send_cache_line", sender):
             lead_wake._cache_step(eng.team(), now)
 
+    def test_notice_reader_and_sender_reserve_the_same_fence(self):
+        import threading
+        from domain.notice import notice
+        from engine import lead_cache
+        from store import loop_notices
+        from types import SimpleNamespace
+        with eng.data() as db:
+            loop_notices.insert(db, 1000, notice("NOW", "example", None, None, "waiting", "lead"))
+        checks = SimpleNamespace(waiter_alive=lambda db, now: False,
+                                 waiting_notices=lead_wake.LeadWake.waiting_notices, due=lambda state, now: True)
+        with lead_wake.notice_session("lead"):
+            claim = lead_cache.claim_notice(eng.data, eng.team, window.server, window.seats,
+                                            lead_wake._observe, checks, 1000, "lead")
+            self.assertIsNone(claim)
+        claim = lead_cache.claim_notice(eng.data, eng.team, window.server, window.seats,
+                                        lead_wake._observe, checks, 1000, "lead")
+        self.assertIsNotNone(claim)
+        started, entered = threading.Event(), threading.Event()
+        def reader():
+            started.set()
+            with lead_wake.notice_session("lead"):
+                entered.set()
+        thread = threading.Thread(target=reader)
+        thread.start()
+        self.assertTrue(started.wait(1))
+        self.assertFalse(entered.wait(0.2))
+        with eng.data() as db:
+            value(db, "lead_send_active", {})
+        self.assertTrue(entered.wait(2))
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+
     def test_live_sender_fences_mode_and_config_then_dead_sender_recovers(self):
         import json
         import os
@@ -195,8 +227,15 @@ class CacheIntegration(Case):
             captured = json.loads(Path(self.team, "observed.json").read_text())
             self.assertEqual(captured["input"], "/compact")
             self.assertIn("--lead", captured["args"])
+            self.assertEqual(captured["args"][captured["args"].index("--dir") + 1], self.team)
+            self.assertEqual(captured["args"][captured["args"].index("--from") + 1], "lead")
             if agent == "agy":
                 self.assertIn(">", captured["args"])
+            self.assertEqual(send(cfg, "lead", self.seen, "notice", 2000), "sent")
+            captured = json.loads(Path(self.team, "observed.json").read_text())
+            from domain.values import ActionKind, FixedLine
+            expected = FixedLine(ActionKind.WAKE_LEAD, "lead", program=str(scripts / "eng.py"), folder=self.team)
+            self.assertEqual(captured["input"], expected)
 
     def test_no_ordinary_notice_send_in_the_alert_round(self):
         self.step(1000, lambda *args: "sent")

@@ -17,6 +17,10 @@ class LeadCachePolicy(unittest.TestCase):
         self.assertTrue(alert_due(0, 400, 10, "idle", True, False))
         self.assertFalse(alert_due(0, 600, 10, "idle", True, False))
 
+    def test_earlier_observed_expiry_is_due_at_startup(self):
+        self.assertTrue(alert_due(1000, 1000, None, "idle", True, False, 1050))
+        self.assertFalse(alert_due(1000, 1050, None, "idle", True, False, 1050))
+
     def test_requires_idle_nonempty_and_unalerted(self):
         for state, nonempty, alerted in [("busy", True, False), ("waiting", True, False),
                                          ("idle", False, False), ("idle", True, True)]:

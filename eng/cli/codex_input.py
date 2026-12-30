@@ -194,7 +194,7 @@ class Delivery:
         if fields[:-4] != target.pane:
             raise Refused("tmux pane changed before capture")
         y, x, width, height = map(int, fields[-4:])
-        return codex_input.Frame(tuple(screen.splitlines()), y, x, width, height)
+        return codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
 
     def recheck(self, target):
         if self.resolve() != target:

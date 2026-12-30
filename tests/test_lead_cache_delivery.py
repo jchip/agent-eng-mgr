@@ -79,6 +79,19 @@ class LeadCacheDelivery(unittest.TestCase):
         self.t += 1200
         self.assertIsNotNone(self.claim("alert"))
 
+    def test_regular_notice_response_does_not_rearm_an_alert(self):
+        self.round()
+        self.db["lead_cache_episodes"]["lead"]["alerted"] = True
+        lead_cache.mark_wake(self.db, "lead", self.t)
+        self.t += 15
+        self.seen["state"] = "busy"
+        self.round()
+        self.t += 120
+        self.seen["state"] = "idle"
+        self.round()
+        self.t += 1200
+        self.assertIsNone(self.claim("alert"))
+
     def test_the_ping_response_does_not_rearm_the_alert(self):
         self.seen["context_left"] = 80
         self.round()
@@ -111,9 +124,6 @@ class LeadCacheDelivery(unittest.TestCase):
         self.seen["agent"] = "claude"
         self.seen["cache_ends"] = self.t + 300
         self.round()
-        self.t += 199
-        self.assertIsNone(self.claim("alert"))
-        self.t += 1
         self.assertIsNotNone(self.claim("alert"))
 
     def test_busy_request_waits_for_idle_and_sends_once(self):

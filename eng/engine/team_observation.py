@@ -105,5 +105,12 @@ def codex_empty(screen):
                    if rows[i].strip() in ("›", "› Ask Codex to do anything")), None)
     if prompt is None:
         return False
-    header = [row.strip(" ╭╮╰╯│─") for row in rows[:prompt]]
-    return all(not row or row.startswith((">_ OpenAI Codex (v", "model:", "directory:")) for row in header)
+    header = [item for row in rows[:prompt] if (item := row.strip(" ╭╮╰╯│─"))]
+    if not header:
+        return True
+    if not header[0].startswith(">_ "):
+        return False
+    old = all(row.lower().startswith(("model:", "directory:")) for row in header[1:])
+    new = (len(header) == 3 and (header[1] == "~" or header[1].startswith(("~/", "/")))
+           and header[2].lower() == "local  ⌃x b cycle")
+    return old or new

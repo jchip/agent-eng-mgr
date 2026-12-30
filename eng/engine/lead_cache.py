@@ -113,7 +113,7 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
             start = episode.get("at", now)
             expiry = min(start + ttl, seen.get("cache_ends") or float("inf"))
             if episode.get("pin") != seen["pin"] or not alert_due(start, now,
-                    (expiry - start) / 60, seen["state"], seen["nonempty"], episode.get("alerted")):
+                    ttl / 60, seen["state"], seen["nonempty"], episode.get("alerted"), expiry):
                 return None
             if expiry - now <= 10:
                 return None
@@ -154,11 +154,7 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
                     item["alerted"] = False
                     value(db, "lead_cache_episodes", episodes)
             elif result == "sent":
-                episodes = dict(read(db, "lead_cache_episodes") or {})
-                item = episodes.get(who, {})
-                if item.get("pin") == claim["seen"]["pin"]:
-                    item["wake_until"] = now() + 30
-                    value(db, "lead_cache_episodes", episodes)
+                mark_wake(db, who, now())
                 state = dict(read(db, "lead_wake") or {})
                 state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
                 value(db, "lead_wake", state)
@@ -207,6 +203,7 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
     result = send(cfg, who, seen, "notice", now() + 30) if ready else "blocked"
     with data() as db:
         if result == "sent":
+            mark_wake(db, who, now())
             state = dict(read(db, "lead_wake") or {})
             state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane,
                          gone=False, blocked_since=0, blocked_why="")
@@ -283,3 +280,10 @@ def retire_notice(db, key, now):
     deadlines = dict(read(db, "lead_cache_notices") or {})
     deadlines.pop(key, None)
     value(db, "lead_cache_notices", deadlines)
+
+
+def mark_wake(db, who, now):
+    episodes = dict(read(db, "lead_cache_episodes") or {})
+    if who in episodes:
+        episodes[who]["wake_until"] = now + 30
+        value(db, "lead_cache_episodes", episodes)

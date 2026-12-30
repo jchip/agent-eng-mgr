@@ -30,6 +30,8 @@ class LeadObservation(unittest.TestCase):
         self.state["context_left"] = 100
         self.screen = "› Ask Codex to do anything\n\ngpt-0.1 · Context 100% left"
         self.assertFalse(self.observe()["nonempty"])
+        self.screen = ">_ Generic client\n~/project\nLocal  ⌃x b cycle\n› Ask Codex to do anything\n\ngpt-0.1 · ? for shortcuts"
+        self.assertFalse(self.observe()["nonempty"])
         self.state.pop("context_left")
         self.assertFalse(self.observe()["nonempty"])
         self.state["context_left"] = 100

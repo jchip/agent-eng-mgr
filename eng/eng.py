@@ -267,6 +267,7 @@ _dispatch = DispatchBindings(
     compact=lambda who: lead_wake.request_compact(who),
     mode=lambda *a, **kw: loop.mode(*a, **kw), wait=lambda *a, **kw: loop.wait(*a, **kw),
     short=lambda *a, **kw: loop.short(*a, **kw), told=lambda *a, **kw: loop.told(*a, **kw),
+    notice_session=lambda who: lead_wake.notice_session(who),
     read_notices=lambda *a, **kw: lead_wake.LeadWake.read_notices(*a, **kw), mark_read=lambda *a, **kw: lead_wake.LeadWake.mark_read(*a, **kw),
     placed=lambda *a, **kw: loop.placed(*a, **kw), team_back=lambda *a, **kw: shuffle.back(*a, **kw),
     team_plan=lambda *a, **kw: shuffle.plan(*a, **kw), team_apply=lambda *a, **kw: shuffle.apply(*a, **kw),

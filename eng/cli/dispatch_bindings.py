@@ -50,6 +50,7 @@ class DispatchBindings:
     wait: Callable
     short: Callable
     told: Callable
+    notice_session: Callable
     read_notices: Callable
     mark_read: Callable
     placed: Callable

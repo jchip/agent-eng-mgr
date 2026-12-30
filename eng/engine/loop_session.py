@@ -93,7 +93,9 @@ def wait(data, team, me, dead_after, later, keep, of_reports, /, who, hours=10, 
                 if not (beat and abs(now - beat) <= dead_after and value(db, "mode") != "off"):
                     keep(db, of_reports(db, cfg, now), now)
                 lead_cache.expire_notices(db, now)
-                new = [dict(r) for r in loop_notices.unread(db, live=value(db, "mode") == "live")]
+                lead_cache.recover_in_db(db, lead_cache.pid_alive)
+                new = ([] if value(db, "lead_send_active") else
+                       [dict(r) for r in loop_notices.unread(db, live=value(db, "mode") == "live")])
                 if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - later):
                     return new
             tick = time.monotonic()

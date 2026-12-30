@@ -18,8 +18,9 @@ immediate response to an eng-issued ping is treated as part of that ping, so
 it does not create an alert loop. Activity observed shortly afterward may be
 indistinguishable from that response.
 
-If the Codex adapter cannot verify an idle composer without a usage field, the
-alert is reported as unavailable in status and the dashboard. The loop does not
+The Codex adapter accepts a missing usage field only for a lead whose idle
+composer has a recognized named model and shortcut footer. If it cannot verify
+that composer, the alert is reported as unavailable in status and the dashboard. The loop does not
 weaken the input guard or repeatedly try that episode.
 
 A lead can run `eng compact --from LEAD` to request one `/compact`. The loop
@@ -30,3 +31,9 @@ No compaction is automatic. If a delivery may have happened but cannot be
 verified, it is not automatically retried. A new request can be made after
 checking the lead pane. An uncertain regular notice delivery is held until the
 lead reads its notices.
+
+Notice reads and sends use the same durable fence. The `eng notices` command
+waits briefly for an active send before reading; mode and team configuration
+changes report that a delivery is in progress until the send finishes. If a
+sender exits unexpectedly, the next operation recovers its claim without
+repeating a possibly delivered command.

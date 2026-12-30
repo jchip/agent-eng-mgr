@@ -7,6 +7,7 @@ import re
 from domain.values import ActionKind, FixedLine, PLAIN
 from store.state import read, value
 from .lead_policy import pane_obstacle, reset_attempts
+from . import lead_cache
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,7 @@ class LeadDelivery:
             tries = (state.get("tries") or 0) + 1
             state.update(tries=tries, last_at=now, gone=False, pane=pane, blocked_since=0, blocked_why="")
             value(db, "lead_wake", state)
+            lead_cache.mark_wake(db, name, now)
             db.commit()
             recorded.append(tries)
 
