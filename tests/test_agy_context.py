@@ -27,6 +27,8 @@ COMPACT = "> /compact  Summarize conversation"
 CONFIRM = "Press Enter to confirm or Esc to cancel"
 AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
 AUTO_FOOTER = "? for shortcuts    auto · Example Model · high"
+SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
+SURVEY_FOOTER = FOOTER + "\r\n" + SURVEY
 
 # A real foreground process named agy that draws only the frames supplied by the test.
 FIXTURE = r'''
@@ -42,9 +44,17 @@ int main(int argc, char **v) {
     tcsetattr(0, TCSANOW, &tty);
     setvbuf(stdout, NULL, _IONBF, 0);
     char buf[1024] = "";
+    const char *question = "\r\nHow is the CLI experience so far?";
+    int survey = strstr(v[2], question) != NULL;
     fputs(v[2], stdout);
     for (int c; (c = getchar()) != EOF;) {
-        if (c == '\r' || c == '\n') {
+        if (survey && c >= '0' && c <= '3') {
+            FILE *f = fopen(v[1], "a");
+            fprintf(f, "survey %c\n", c);
+            fclose(f);
+            survey = strstr(v[6], question) != NULL;
+            fputs(v[6], stdout);
+        } else if (c == '\r' || c == '\n') {
             FILE *f = fopen(v[1], "a");
             fprintf(f, "%s\n", buf);
             fclose(f);
@@ -79,6 +89,17 @@ class Proof(unittest.TestCase):
             fields[i] = bad
             with self.subTest(index=i), self.assertRaises(ValueError):
                 Capture.read(lambda *args: " ".join(fields) + "\n" + self.frame().screen, {}, "%9", ["12", "34"])
+
+    def test_survey_requires_exact_trailing_text_and_allows_blank_screen_rows(self):
+        active = self.frame(footer=FOOTER + "\n" + SURVEY + "\n \n")
+        self.assertTrue(active.survey())
+        self.assertEqual(active.idle(allow_survey=True)["state"], "idle")
+        with self.assertRaises(ValueError):
+            active.idle()
+        near = self.frame(footer=FOOTER + "\n" + SURVEY + " ")
+        self.assertFalse(near.survey())
+        with self.assertRaises(ValueError):
+            near.idle(allow_survey=True)
 
     def test_slash_requires_one_selected_exact_command_and_unchanged_target(self):
         idle, echo = self.frame(), self.frame("/clear", MENU)
@@ -118,15 +139,17 @@ class Adapter(test_window.Windows):
         subprocess.run([compiler, "-x", "c", "-", "-o", str(cls.binary)], input=FIXTURE,
                        text=True, check=True, capture_output=True, timeout=20)
 
-    def launch(self, *, lead=False, first=None, echo=FOOTER, after=None, prefix="", env=()):
+    def launch(self, *, lead=False, first=None, echo=FOOTER, after=None, prefix="", env=(), after_skip=None,
+               history="old conversation"):
         self.received = Path(self.dir, "received")
         self.tmux("set-option", "-t", "t", "default-size", "240x30")
-        start = "\033[2J\033[Hold conversation\r\n" + RULE + "\r\n> " + prefix
+        start = f"\033[2J\033[H{history}\r\n{RULE}\r\n> {prefix}"
         end = "\r\n" + RULE + "\r\n" + echo.replace("\n", "\r\n")
         self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, str(self.binary),
-                                str(self.received), first or screen(), start, end, after or screen())
+                                str(self.received), first or screen(history), start, end, after or screen(),
+                                after_skip or screen(history))
         self.tmux("resize-window", "-t", self.target, "-x", "240", "-y", "30")
-        self.until(lambda: "shortcuts" in self.capture())
+        self.until(lambda: "Example Model" in self.capture())
         self.assertEqual(self.tmux("display-message", "-p", "-t", self.target, "#{pane_current_command}"), "agy")
 
         def setup(cfg):
@@ -141,10 +164,10 @@ class Adapter(test_window.Windows):
     def capture(self):
         return self.tmux("capture-pane", "-p", "-t", self.target)
 
-    def run_cli(self, line, *, lead=False, who=None, manage=None, prompt=">", change=None):
+    def run_cli(self, line, *, lead=False, who=None, manage=None, prompt=">", change=None, before_skip=None, after_skip=None):
         who = who or ("lead" if lead else "ben")
         cmd = [SCRIPT, "--dir", self.team, "--from", who, "--prompt", prompt] + (["--lead"] if lead else [])
-        if manage is None and change is None:
+        if manage is None and change is None and before_skip is None and after_skip is None:
             result = subprocess.run([sys.executable, "-B", *cmd], input=line, capture_output=True, text=True, timeout=15)
             return result.returncode, result.stdout + result.stderr
         team, tmux = eng.team, window.tmux
@@ -156,9 +179,13 @@ class Adapter(test_window.Windows):
             return cfg
 
         def observe(cfg, *args):
+            if before_skip and args[0] == "if-shell":
+                before_skip()
             result = tmux(cfg, *args)
             if change and args[0] == "send-keys" and "-l" in args:
                 change()
+            if after_skip and args[0] == "if-shell" and (result or "").strip() == "sent":
+                after_skip()
             return result
 
         with patch.object(eng, "team", configured), patch.object(window, "tmux", observe), \
@@ -233,6 +260,81 @@ class Adapter(test_window.Windows):
                 self.launch(first=first, echo=AUTO_FOOTER)
                 self.blocked(loop.line(loop.NEXT, "ben"))
                 self.assertNotIn("Run: python3", self.capture())
+
+    def test_exact_active_survey_gets_one_skip_then_fixed_command(self):
+        for lead in (False, True):
+            with self.subTest(lead=lead):
+                self.launch(lead=lead, first=screen(footer=SURVEY_FOOTER))
+                self.received.unlink(missing_ok=True)
+                fixed = self.notices() if lead else loop.line(loop.NEXT, "ben")
+                code, output = self.run_cli(fixed, lead=lead)
+                self.assertEqual(code, 0, output)
+                self.until(self.received.exists)
+                self.assertEqual(self.received.read_text().splitlines(), ["survey 0", fixed])
+
+    def test_survey_like_frames_never_receive_skip_or_literal_input(self):
+        cases = (
+            screen(footer=SURVEY_FOOTER.replace("[0] Skip", "[0] Later")),
+            screen(footer=SURVEY_FOOTER.lower().replace("example model", "Example Model")),
+            screen(footer=SURVEY_FOOTER + "\r\n" + CONFIRM),
+            screen(history=CONFIRM, footer=SURVEY_FOOTER),
+            screen(history="esc to interrupt", footer=SURVEY_FOOTER),
+            screen(footer=SURVEY_FOOTER.replace("? for shortcuts", "esc to interrupt")),
+            screen(history=SURVEY, prompt="draft", footer=SURVEY_FOOTER).replace("\033[3;8H", "\033[3;3H"),
+            screen(footer=SURVEY_FOOTER).replace("\033[3;3H", "\033[3;4H"),
+        )
+        for frame in cases:
+            with self.subTest(frame=frame):
+                self.launch(lead=True, first=frame)
+                self.blocked(self.notices(), lead=True)
+                self.assertNotIn("Run:", self.capture())
+
+    def test_survey_in_history_receives_only_the_fixed_command(self):
+        self.launch(lead=True, history=SURVEY)
+        self.delivered(self.notices(), lead=True)
+
+    def test_unpinned_survey_and_unlisted_key_receive_no_input(self):
+        self.launch(lead=True, first=screen(footer=SURVEY_FOOTER))
+        for key in ("0", "1", "2", "3", "yes"):
+            self.blocked(key, lead=True)
+        with eng.data() as db:
+            loop.value(db, "tmux", ["0", "0"])
+        self.blocked(self.notices(), lead=True)
+        self.assertNotIn("Run:", self.capture())
+
+    def test_survey_requires_fresh_empty_input_and_never_retries_skip(self):
+        for frame in (screen(footer=SURVEY_FOOTER), screen(prompt="draft"), screen(footer=FOOTER + "\r\n" + CONFIRM)):
+            with self.subTest(frame=frame):
+                self.launch(lead=True, first=screen(footer=SURVEY_FOOTER), after_skip=frame)
+                self.received.unlink(missing_ok=True)
+                code, output = self.run_cli(self.notices(), lead=True)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual(self.received.read_text().splitlines(), ["survey 0"])
+                self.assertNotIn("Run:", self.capture())
+
+    def test_survey_checks_pin_again_before_the_fixed_line(self):
+        self.launch(lead=True, first=screen(footer=SURVEY_FOOTER))
+
+        def repin():
+            with eng.data() as db:
+                loop.value(db, "tmux", ["0", "0"])
+
+        code, output = self.run_cli(self.notices(), lead=True, after_skip=repin)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(self.received.read_text().splitlines(), ["survey 0"])
+        self.assertNotIn("Run:", self.capture())
+
+    def test_survey_skip_is_gated_at_send_on_the_same_foreground_pane(self):
+        self.launch(lead=True, first=screen(footer=SURVEY_FOOTER))
+        sent = []
+
+        def copy_mode():
+            self.tmux("copy-mode", "-t", self.target)
+
+        self.blocked(self.notices(), lead=True, before_skip=copy_mode, after_skip=lambda: sent.append(True))
+        self.assertEqual(sent, [])
+        self.assertEqual(self.tmux("display-message", "-p", "-t", self.target, "#{pane_in_mode}"), "1")
+        self.assertIn(SURVEY, self.capture())
 
     def test_selected_compact_goes_to_the_lead_once(self):
         self.launch(lead=True, echo=COMPACT)

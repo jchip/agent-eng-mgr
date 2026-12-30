@@ -7,7 +7,7 @@ from domain.values import FixedLine, PANE
 
 class InputLineGuard:
     @staticmethod
-    def type_safely(pane, line, read, send, before_enter=None):
+    def type_safely(pane, line, read, send, before_enter=None, *, before_literal=None):
         if not isinstance(line, FixedLine):
             raise TypeError("expected a fixed line")
         if not PANE.fullmatch(pane):
@@ -17,6 +17,8 @@ class InputLineGuard:
             return "no input line is to be seen"
         if before:
             return "a text stands in its input line"
+        if before_literal:
+            before_literal()
         if send("send-keys", "-t", pane, "-l", "--", line) is None:
             return "could not type the line"
         for _ in range(30):
@@ -35,15 +37,24 @@ class InputLineGuard:
         """Send fixed input, Enter or End if tmux still sees the expected pane state."""
         if line is not None and (end or not isinstance(line, FixedLine)):
             raise TypeError("expected a fixed line")
+        # FixedLine operands exclude quotes and tmux command separators.
+        keys = f"-l -- '{line}'" if line is not None else ("End" if end else "Enter")
+        return InputLineGuard._send_if(pane, keys, fields, send)
+
+    @staticmethod
+    def skip_agy_survey(pane, fields, send):
+        """Send the one survey skip key on the verified agy pane."""
+        return InputLineGuard._send_if(pane, "0", fields, send)
+
+    @staticmethod
+    def _send_if(pane, keys, fields, send):
         if not PANE.fullmatch(pane):
             return False
         gate = "1"
         for key, value in fields:
-            if not re.fullmatch(r"[a-z_]+", key) or not re.fullmatch(r"[\w%./-]+", value):
+            if not re.fullmatch(r"[a-z_]+", key) or not re.fullmatch(r"[\w%./-]+|[$@][0-9]+", value):
                 return False
             gate = f"#{{&&:{gate},#{{==:#{{{key}}},{value}}}}}"
-        # FixedLine operands exclude quotes and tmux command separators.
-        keys = f"-l -- '{line}'" if line is not None else ("End" if end else "Enter")
         command = "send-keys"
         result = send("if-shell", "-F", "-t", pane, gate,
                       f"{command} -t {pane} {keys}; display-message -p sent",

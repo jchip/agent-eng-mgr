@@ -4,10 +4,12 @@ import re
 import time
 
 from . import agy
+from .guard import InputLineGuard
 
 
-POSITION = ("#{pid} #{start_time} #{pane_id} #{pane_pid} #{session_id} #{window_id} "
-            "#{cursor_y} #{cursor_x} #{pane_width} #{pane_in_mode} #{pane_dead} #{pane_current_command}")
+_FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id", "cursor_y", "cursor_x",
+           "pane_width", "pane_in_mode", "pane_dead", "pane_current_command")
+POSITION = " ".join(f"#{{{field}}}" for field in _FIELDS)
 _HINT = re.compile(r" *\? for shortcuts {2,}(?=\S)", re.I)
 _SELECTED = re.compile(r" *[>❯›] (/clear|/compact)(?: +([A-Za-z ]+)\.?)?")
 _LABELS = {
@@ -36,17 +38,19 @@ class Capture:
             raise ValueError("pinned agy foreground unavailable")
         return cls(tuple(fields[:6]), *map(int, fields[6:9]), agy.plain_capture(screen).rstrip("\n"), screen)
 
-    def idle(self):
+    def survey(self):
+        return agy.active_survey(agy.screen_rows(self.screen)[self.y + 2:])
+
+    def idle(self, *, allow_survey=False):
         status = agy.observe(self.screen, self.y, self.x, 0, styled=self.styled)
         rows = self.screen.split("\n")
-        if (status.get("state") != "idle" or not status.get("model")
-                or not _HINT.match(rows[self.y + 2])):
+        if (status.get("state") != "idle" or not status.get("model") or not _HINT.match(rows[self.y + 2])
+                or (not allow_survey and self.survey())):
             raise ValueError("no default idle agy prompt")
         return status
 
     def input_text(self, original):
-        if (self.identity, self.width) != (original.identity, original.width):
-            raise ValueError("agy target changed")
+        self.check_target(original)
         try:
             self.idle()
         except ValueError:
@@ -57,9 +61,12 @@ class Capture:
             return "".join(draft.split()) or None
         return ""
 
-    def check_echo(self, original, line):
+    def check_target(self, original):
         if (self.identity, self.width) != (original.identity, original.width):
             raise ValueError("agy target changed")
+
+    def check_echo(self, original, line):
+        self.check_target(original)
         rows = self.screen.split("\n")
         # The drawn rules can be narrower than the pane after a resize.
         # Check the echo cursor against the pane itself and the complete draft.
@@ -101,6 +108,26 @@ class Capture:
         if history == old or not re.fullmatch(r"─+(?: *ctx 0% *─*)?", rows[self.y + 1], re.I):
             return False
         return self.idle() == original.idle()
+
+
+def dismiss_survey(original, read, verify, send):
+    original.idle(allow_survey=True)
+    if not original.survey():
+        return original
+    verify()
+    fields = (*original.identity, str(original.y), str(original.x), str(original.width), "0", "0", "agy")
+    if read() != original or not InputLineGuard.skip_agy_survey(original.identity[2], zip(_FIELDS, fields), send):
+        raise ValueError("agy survey target changed")
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        time.sleep(0.1)
+        current = read()
+        current.check_target(original)
+        if not current.survey():
+            current.idle()
+            return current
+        current.idle(allow_survey=True)
+    raise ValueError("agy survey did not close")
 
 
 def cleared(read, original, verify):

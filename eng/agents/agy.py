@@ -42,6 +42,7 @@ _COLOR_RESET = r"\x1b\[(?:0|39)?m"
 _AUTO_STYLE = re.compile(rf"\x1b\[94m>{_COLOR_RESET} \x1b\[90m{re.escape(_AUTO_PROMPT[2:])}{_COLOR_RESET}")
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 _POSITION = ("#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
+_SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
 
 
 def _model_status(label):
@@ -65,6 +66,17 @@ def _status(footer):
     if match and (result := _model_status(match[2])):
         return match[1].casefold(), result
     return None
+
+
+def active_survey(footer):
+    return len(footer) == 2 and footer[1] == _SURVEY
+
+
+def screen_rows(text):
+    rows = [row.rstrip("\r") for row in text.split("\n")]
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return rows
 
 
 def _permission_status(rows, cursor_y, label):
@@ -196,6 +208,8 @@ def _framed_status(rows, frame, cursor_x, styled):
         return {"state": "waiting"}
     native = _status(footer[0].rstrip())
     extra = footer[1:] if native else footer
+    if native and active_survey(footer):
+        extra = []
     lines = [row.strip() for row in extra if row.strip()]
     if any(_DIVIDER.fullmatch(row) or _PROMPT.fullmatch(row) or _FOOTER.fullmatch(row) or _AD.match(row)
            for row in lines):
@@ -228,14 +242,14 @@ def observe(text, cursor_y, cursor_x, in_mode, *, styled=None):
         return {"state": "gone"}
     if in_mode or min(cursor_y, cursor_x) < 0:
         return {"state": "unreadable"}
-    rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
+    rows = screen_rows(text)
     if cursor_y >= len(rows):
         return {"state": "unreadable"}
     if tool := _tool_status(rows):
         return tool
     if rows[-1].strip().casefold() == _CONFIRM:
         return {"state": "waiting"}
-    if match := _CANCEL_FOOTER.fullmatch(rows[-1]):
+    if match := _CANCEL_FOOTER.fullmatch(rows[-1].rstrip()):
         result = _permission_status(rows, cursor_y, match[1])
         return {"state": "waiting", **result} if result else {"state": "unreadable"}
     frame = _frame(rows, cursor_y, cursor_x)

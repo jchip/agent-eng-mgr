@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eng, loop, window
-from agents.agy_delivery import Capture, cleared
+from agents.agy_delivery import Capture, cleared, dismiss_survey
 from agents.guard import InputLineGuard
 from domain.errors import No
 from domain.values import ActionKind, FixedLine
@@ -84,8 +84,16 @@ def deliver_agy(args, cfg, member, pane, text):
         return Capture.read(window.tmux, cfg, pane, pin)
 
     verify(idle=True)
-    original = read()
-    original.idle()
+    original = dismiss_survey(read(), read, lambda: verify(idle=True), lambda *args: window.tmux(cfg, *args))
+
+    def before_literal():
+        check_state(cfg, member, pane, text, args.who)
+        verify(idle=True)
+        current = read()
+        current.check_target(original)
+        current.idle()
+        if (current.y, current.x) != (original.y, original.x):
+            raise ValueError("agy composer moved before typing")
 
     def before_enter():
         check_state(cfg, member, pane, text, args.who)
@@ -93,7 +101,8 @@ def deliver_agy(args, cfg, member, pane, text):
         read().check_echo(original, text)
 
     why = InputLineGuard.type_safely(
-        pane, text, lambda: read().input_text(original), lambda *words: window.tmux(cfg, *words), before_enter)
+        pane, text, lambda: read().input_text(original), lambda *words: window.tmux(cfg, *words), before_enter,
+        before_literal=before_literal)
     if why:
         stop(2, why)
     if text == "/clear":
