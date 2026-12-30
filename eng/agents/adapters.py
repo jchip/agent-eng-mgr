@@ -70,6 +70,12 @@ class ProbeIO:
         return cls(tmux, session, {"agy": agy, "codex": codex})
 
 
+def _sender_args_valid(script, options):
+    return (isinstance(script, str) and bool(script) and "\0" not in script
+            and not os.path.isabs(script) and ".." not in script.split(os.sep)
+            and isinstance(options, tuple) and all(isinstance(arg, str) and "\0" not in arg for arg in options))
+
+
 @dataclass(frozen=True)
 class LeadSender:
     script: str
@@ -77,11 +83,7 @@ class LeadSender:
     failure: Callable
 
     def valid(self):
-        return (isinstance(self.script, str) and bool(self.script) and "\0" not in self.script
-                and not os.path.isabs(self.script) and ".." not in self.script.split(os.sep)
-                and isinstance(self.options, tuple)
-                and all(isinstance(arg, str) and "\0" not in arg for arg in self.options)
-                and callable(self.failure))
+        return _sender_args_valid(self.script, self.options) and callable(self.failure)
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,7 @@ class Adapter:
     lead_sender: Optional[LeadSender] = None
     message: Optional[Callable] = None
     launch: Optional[Callable] = None
+    member_sender: Optional[tuple] = None
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -172,10 +175,10 @@ ADAPTERS = {
                       launch=partial(_interactive, executable="claude", named=True)),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity),
                      lambda screen, width: not codex_empty(screen, width),
-                     launch=partial(_interactive, executable="codex"),
+                     launch=partial(_interactive, executable="codex"), member_sender=("agents/codex_input.py",),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
-                   launch=partial(_interactive, executable="agy", initial=("-i",)),
+                   launch=partial(_interactive, executable="agy", initial=("-i",)), member_sender=("type_line.py", "--prompt", ">"),
                    lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure)),
 }
 
@@ -200,4 +203,11 @@ def adapter(name=None):
     sender = registered.lead_sender
     if sender is not None and (not isinstance(sender, LeadSender) or not sender.valid()):
         raise ValidationError(f"invalid lead sender for assistant: {name}")
+    member_sender = registered.member_sender
+    if member_sender is not None:
+        if not selected.external or not isinstance(member_sender, tuple) or not member_sender:
+            raise ValidationError(f"invalid member sender for assistant: {name}")
+        script, *options = member_sender
+        if not _sender_args_valid(script, tuple(options)) or "--lead" in options:
+            raise ValidationError(f"invalid member sender for assistant: {name}")
     return registered

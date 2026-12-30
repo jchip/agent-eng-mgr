@@ -26,7 +26,7 @@ def warn_free_ok(b, cfg, key=None):
     return msg
 
 
-def team(b):
+def team(b, *, raw=False):
     file = os.path.join(b.folder(), "team.json")
     try:
         with open(file, encoding="utf-8") as f:
@@ -43,7 +43,7 @@ def team(b):
     except OSError:
         mtime = None
     b.warn_free_ok(cfg, (file, mtime))
-    return assign_roles(cfg) if any("model" in m or "model_seniority" in m for m in cfg["members"].values()) else cfg
+    return assign_roles(cfg) if not raw and any("model" in m or "model_seniority" in m for m in cfg["members"].values()) else cfg
 
 
 def missed(b, db, old, cfg):

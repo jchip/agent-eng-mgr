@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -203,7 +204,7 @@ def launch(cfg, who, session):
     return _spawn(cfg, who, session, command(cfg, who))
 
 
-def _spawn(cfg, who, session, args, initial=None):
+def _spawn(cfg, who, session, args, initial=None, *, caller=None, token=None):
     state = records() or initial or {}
     name = state.get("name", session_name(cfg)) if session else session_name(cfg)
     if session is None:
@@ -217,8 +218,8 @@ def _spawn(cfg, who, session, args, initial=None):
             raise No(f"{who} already has a live pane")
         create = ["new-window", "-t", session + ":"]
     title = "loop" if who == LOOP else called(cfg, who)
-    argv = [*create, "-d", "-P", "-F", FORM, "-n", title, *_program(cfg, who, args)]
-    result = window.tmux(cfg, *argv)
+    argv = [*create, "-d", "-P", "-F", FORM, "-n", title, *_program(cfg, who, args, token)]
+    result = _new_window(cfg, caller, argv, {who, title}) if caller else window.tmux(cfg, *argv)
     if not result:
         raise No(f"cannot start {title} in {name}, check tmux and session ownership")
     row = result.rstrip("\n").split(" ", 7)
@@ -227,12 +228,32 @@ def _spawn(cfg, who, session, args, initial=None):
     return _record(cfg, state, who, row)
 
 
-def _program(cfg, who, args):
+def _new_window(cfg, caller, argv, names):
+    """Check the pinned caller in the same tmux command that opens its new window."""
+    fields = zip(("pid", "start_time", "session_id", "window_id", "pane_id", "pane_pid", "pane_dead"), caller[:7])
+    gate = "#{&&:#{==:#{session_grouped},0},#{==:#{W:#{?#{==:#{window_linked_sessions},1},,1}},}}"
+    for name, expected in fields:
+        if not re.fullmatch(r"[$@%]?[0-9]+", expected):
+            raise No("cannot verify the tmux caller")
+        gate = f"#{{&&:{gate},#{{==:#{{{name}}},{expected}}}}}"
+    for name in sorted(names):
+        if not PLAIN.fullmatch(name):
+            raise No("invalid launch name")
+        duplicates = f"#{{W:#{{?#{{==:#{{window_name}},{name}}},1,}}}}"
+        gate = f"#{{&&:{gate},#{{==:{duplicates},}}}}"
+    result = window.tmux(cfg, "if-shell", "-F", "-t", caller[4], gate, shlex.join(argv), "display-message -p refused")
+    if not result or result.strip() == "refused":
+        raise No("tmux caller or target session changed before launch")
+    return result
+
+
+def _program(cfg, who, args, token=None):
     repo = os.path.abspath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     marker = who if who in cfg["members"] else ""
     # tmux treats a single argument as shell source. Always supply a program and arguments.
-    argv = ["-c", repo, "-e", "ENG_DIR=" + folder(), "--", "/usr/bin/env", "ENG_MEMBER=" + marker, *args]
-    if not os.path.isdir(repo) or "#" in repo or any(";" in word or "\0" in word for word in argv):
+    tag = ["ENG_LAUNCH=" + token] if token else []
+    argv = ["-c", repo, "-e", "ENG_DIR=" + folder(), "--", "/usr/bin/env", "ENG_MEMBER=" + marker, *tag, *args]
+    if not os.path.isdir(repo) or "#" in repo or any(any(c in word for c in ";\0\n\r") for word in argv):
         raise No("invalid project directory or launch arguments")
     return argv
 
@@ -251,8 +272,12 @@ def _record(cfg, state, who, row):
     state["panes"][who] = record
     if not same_session(cfg, state, row) or not verified(cfg, state, who, row[4], panes(cfg)):
         raise No(f"cannot verify startup of {title}")
+    save(state)
+    return row[4]
+
+
+def save(state):
     path = Path(folder(), "launch.json")
     temp = path.with_suffix(".new")
     temp.write_text(json.dumps(state))
     temp.replace(path)
-    return row[4]

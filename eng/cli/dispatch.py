@@ -83,18 +83,22 @@ def work(b, cmd, who, a):
     if cmd == "answer":
         return b.answer(who, a["task"], a["line"], a["file"], to=a["to"])
     if cmd == "team":
+        if a["what"] == "add":
+            if not a["file"] or not a["agent"] or not a["model"] or a["count"] is not None or a["loop_pane"] is not None:
+                raise No("aem team add needs MEMBER --agent ASSISTANT --model MODEL [--apply]")
+            return b.team_add(who, a["file"], a["agent"], a["model"], a["apply"], lead_pane=a["lead_pane"])
         if a["what"] == "set":
             if a["file"] or a["count"] is None or not a["model"] or a["loop_pane"]:
                 raise No("aem team set needs --count N and --model MODEL, and no FILE")
             return b.team_set(who, a["count"], a["model"], a["agent"], a["apply"])
         if a.get("agent") or a.get("model") or a.get("count") is not None:
-            raise No("--count, --model and --agent are only for aem team set")
+            raise No("--count is for team set. Use --model and --agent with team set or add.")
         if a["what"] == "reshuffle":
             if a["file"]:
                 raise No("aem team reshuffle takes no FILE")
             return b.team_reshuffle(who, a["apply"], a["loop_pane"])
         if a.get("apply") or a.get("loop_pane"):
-            raise No("--apply and --loop-pane are only for aem team reshuffle, --apply also for set")
+            raise No("--loop-pane is only for aem team reshuffle. Use --apply with team reshuffle, set, or add.")
         if a["what"] == "back":
             return b.team_back(who)
         if not a["file"]:
@@ -170,6 +174,12 @@ def do(b, cmd, who, a):
         return basic(b, cmd, who, a)
     if cmd in ("start", "run", "dash", "status", "config"):
         return view(b, cmd, who, a)
+    if cmd == "team" and a.get("lead_pane") is not None:
+        if a["what"] != "add":
+            raise No("--lead-pane is only for aem team add")
+        if not who:
+            raise No("--lead-pane needs --from LEAD")
+        return work(b, cmd, who, a)
     who = b.me(who)
     if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):
         return work(b, cmd, who, a)

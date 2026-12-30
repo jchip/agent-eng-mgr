@@ -40,8 +40,9 @@ def update_episode(old, seen, now):
     """Only verified activity starts a new episode, not a process restart of AEM."""
     if not seen or seen["state"] not in ("idle", "busy"):
         return old
-    if not old or old.get("pin") != seen["pin"]:
-        return dict(pin=seen["pin"], at=now, state=seen["state"], alerted=False, asked=seen.get("asked"),
+    agent = seen.get("agent")
+    if not old or old.get("pin") != seen["pin"] or old.get("agent", agent) != agent:
+        return dict(pin=seen["pin"], agent=agent, at=now, state=seen["state"], alerted=False, asked=seen.get("asked"),
                     used=seen.get("used"), context_left=seen.get("context_left"))
     item = dict(old)
     activity = (item.get("state") == "busy" and seen["state"] == "idle")
@@ -57,7 +58,7 @@ def update_episode(old, seen, now):
     if item.get("wake_busy") and item.get("state") == "busy" and seen["state"] == "idle":
         item.pop("wake_busy", None)
         item.pop("wake_until", None)
-    item.update(state=seen["state"], asked=seen.get("asked"), used=seen.get("used"),
+    item.update(agent=agent, state=seen["state"], asked=seen.get("asked"), used=seen.get("used"),
                 context_left=seen.get("context_left"))
     return item
 

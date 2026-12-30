@@ -8,8 +8,9 @@ import time
 from domain.errors import No
 from domain.team import called, lead_only
 from domain.values import PANE
-from engine import lead_cache
+from engine import lead_cache, team_add
 from store.db import folder, note
+import lead_wake
 import loop
 import team_launch as launch
 from team_launch import LOOP
@@ -36,12 +37,12 @@ def configured(cfg):
             **{who: m.get("pane") for who, m in cfg["members"].items()}, LOOP: meta.get("loop_pane")}
 
 
-def caller(cfg):
+def caller(cfg, *, pane=None):
     """Only a unique live pane on this socket, server and session can choose the launch target."""
-    if "TMUX" not in os.environ and "TMUX_PANE" not in os.environ:
+    if pane is None and "TMUX" not in os.environ and "TMUX_PANE" not in os.environ:
         return None
     parts = os.environ.get("TMUX", "").rsplit(",", 2)
-    pane = os.environ.get("TMUX_PANE", "")
+    pane = os.environ.get("TMUX_PANE", "") if pane is None else pane
     if len(parts) != 3 or not PANE.fullmatch(pane) or not os.path.isabs(parts[0]):
         raise No("incomplete tmux caller identity")
     socket, pid, number = parts
@@ -58,6 +59,11 @@ def caller(cfg):
     if not rows or len(set(rows)) != len(rows) or any(not r.startswith("0 1 @") for r in rows):
         raise No("tmux caller session has shared or ambiguous windows")
     return matches[0]
+
+
+def add_member(team, data, write, *args, **kwargs):
+    io = team_add.TeamAddIO(launch, window, caller, loop.tops, lead_wake._observe)
+    return team_add.add(io, team, data, write, *args, **kwargs)
 
 
 def existing(cfg, here):

@@ -97,6 +97,8 @@ Add these fields to the members in `my-team.json` and run `aem config my-team.js
 
 ### Change the team
 
+To add one member without changing the other assistants, run `aem team add m4 --agent agy --model MODEL --from lead` from the pinned lead pane. Replace `MODEL` with an ID from `agy models`. Review the preview, then repeat the command with `--apply`. See [adding a member](notes/start-team.md) for other adapters and detached leads.
+
 `aem team set` works only when every member has its own `model`, such as `"model": "claude-opus-5-6"`. The examples have none, so add them before you resize. A default in `meta.model_defaults` doesn't count.
 
 | Command | Guide |

@@ -26,6 +26,10 @@ def open_tasks(db, member):
     return db.execute(f"SELECT * FROM task WHERE member = ? AND {OPEN_TASK} ORDER BY id", (member,)).fetchall()
 
 
+def historical_name(db, name):
+    return db.execute("SELECT 1 FROM old_name WHERE member = ? OR name = ?", (name, name)).fetchone() is not None
+
+
 def update_old_names(db, before, after):
     db.executemany("INSERT OR IGNORE INTO old_name VALUES (?, ?)",
                    ((m["name"], who) for who, m in before.items() if who not in after or after[who]["name"] != m["name"]))

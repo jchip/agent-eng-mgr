@@ -14,6 +14,16 @@ Outside tmux, a first start opens a detached `aem-PROJECT` session. Attach with 
 
 Install and sign in to the selected CLIs first. The built-in adapters use [Claude Code](https://code.claude.com/docs/en/cli-reference), [Codex](https://developers.openai.com/codex/cli/reference/) and [agy](https://antigravity.google/docs/cli/reference/). Claude is the default. Select another assistant for each member with `agent` and for each lead with `meta.lead_agents`, [in any mix](../README.md#mix-assistants). A member's `model` or a lead's entry in `meta.lead_models` supplies a single `--model` argument. Otherwise `meta.model_defaults` can supply a model by assistant ID. With neither setting the CLI uses its own default. Claude sessions get `--name`. The agy lead uses `-i` for interactive startup. A custom tool needs a built-in launch adapter. Startup cannot answer a login, trust or permission prompt.
 
+## Add one assistant
+
+From the running team's pinned lead pane, preview `aem team add helper --agent agy --model MODEL`. Repeat with `--apply` to open one detached window in that session. The command works for teams you launched yourself. It adds one member to `team.json` and keeps existing windows in place.
+
+The new member inherits the group and levels of an existing member using the same assistant, or the first member if there is no match. An empty roster uses the team's levels and an available `workers` group name. Built-in pane assistants get their guarded `send` and `answer_send` commands and context management. The CLI uses the supplied model for launch and the member ID for `ENG_MEMBER`.
+
+If the window opened but the member settings could not be saved, repeat the same command. AEM verifies the window from its launch record before completing the addition. An unrelated window using the member's name blocks the operation.
+
+A detached lead command can use `--from LEAD --lead-pane %N` with its configured lead pane. Keep the `TMUX` environment for the team's server and session. AEM checks the pane's current process and assistant against the lead cache pin before opening the window. A different live caller pane or member identity blocks this route.
+
 ## Recovery
 
 Repeat `aem start` to check the team and restore missing panes. The command keeps verified running assistants, including their conversations, and restores just the dashboard if the supervisor survived. A newly launched assistant starts a fresh session. A change of model takes effect on the next launch.

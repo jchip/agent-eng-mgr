@@ -47,6 +47,8 @@ The lead:
                                   gives the open tasks of a member that leaves to another one
   aem team set --count N --model MODEL [--agent ASSISTANT] [--apply]
                                   a team that aem start made: N members, all on this model. Without --apply: only the plan
+  aem team add MEMBER --agent ASSISTANT --model MODEL [--apply] [--lead-pane %N --from LEAD]
+                                  add one assistant using a pinned lead pane. Without --apply: only the plan
   aem team back                   the team before the last apply or set
   aem team reshuffle [--apply] [--loop-pane %N]
                                   the team's windows first: leads, loop, members. Without --apply: only the plan
@@ -279,7 +281,7 @@ _dispatch = DispatchBindings(
     notice_session=lambda who: lead_wake.notice_session(who),
     read_notices=lambda *a, **kw: lead_wake.LeadWake.read_notices(*a, **kw), mark_read=lambda *a, **kw: lead_wake.LeadWake.mark_read(*a, **kw),
     placed=lambda *a, **kw: loop.placed(*a, **kw), team_back=lambda *a, **kw: team_resize.back(*a, **kw),
-    team_set=lambda *a, **kw: team_resize.team_set(*a, **kw),
+    team_set=lambda *a, **kw: team_resize.team_set(*a, **kw), team_add=lambda *a, **kw: team_start.add_member(team, data, write, *a, **kw),
     team_plan=lambda *a, **kw: shuffle.plan(*a, **kw), team_apply=lambda *a, **kw: shuffle.apply(*a, **kw),
     team_reshuffle=lambda *a, **kw: shuffle.reshuffle(*a, **kw),
     task_owner=lambda *a, **kw: task_store.owner(*a, **kw), now=lambda *a, **kw: time.time(*a, **kw),

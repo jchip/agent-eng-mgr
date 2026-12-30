@@ -1,0 +1,454 @@
+"""Add one assistant from a pinned lead in a manually managed private tmux session."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+
+from test_eng import Case, ROOT, eng
+from engine import lead_cache
+from store.state import read, value
+import lead_wake
+import team_launch
+import window
+
+
+LEAD = """
+import json, pathlib, subprocess, sys, time
+request = pathlib.Path('request')
+while True:
+    if request.exists():
+        args = json.loads(request.read_text())
+        request.unlink()
+        result = subprocess.run([sys.executable, *args], capture_output=True, text=True)
+        path = pathlib.Path('response.new')
+        path.write_text(json.dumps([result.returncode, result.stdout, result.stderr]))
+        path.replace('response')
+    time.sleep(0.03)
+"""
+
+ASSISTANT = """
+import json, os, sys, time
+with open('calls', 'a') as out:
+    print(json.dumps([os.environ['TMUX_PANE'], os.environ['ENG_MEMBER'], sys.argv[1:]]), file=out)
+time.sleep(90)
+"""
+CODEX_SCREEN = "Example conversation\r\n› \r\n\r\ngpt-0.1-sample · Context 50% left · ? for shortcuts\x1b[2;3H"
+
+
+class AddMember(Case):
+    def setUp(self):
+        super().setUp()
+        home = patch.dict(os.environ, HOME=self.dir)
+        home.start()
+        self.addCleanup(home.stop)
+        self.root = Path(self.dir).resolve()
+        self.program = str(Path(ROOT, "eng", "eng.py"))
+        self.socket = str(self.root / "socket")
+        self.cfg = {"meta": {"tmux": self.socket}}
+        self.addCleanup(self.tmux, "kill-server")
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            for name in ("agy", "claude", "codex"):
+                fake = self.root / name
+                fake.write_text(f"#!{sys.executable}\n" + ASSISTANT)
+                fake.chmod(0o700)
+            lead = self.root / "lead.py"
+            lead.write_text(LEAD)
+            self.tmux("-f", "/dev/null", "new-session", "-ds", "current", "-n", "lead", "-c", self.dir,
+                      sys.executable, str(lead))
+            self.tmux("new-window", "-d", "-t", "current:", "-n", "spare", "cat")
+            self.tmux("new-window", "-d", "-t", "current:", "-n", "other", "cat")
+        self.caller = self.tmux("display-message", "-pt", "current:lead", "#{pane_id}").strip()
+        self.spare = self.tmux("display-message", "-pt", "current:spare", "#{pane_id}").strip()
+        cfg = eng.team()
+        cfg["meta"].update(repo=self.dir, tmux=self.socket, lead_panes={"lead": self.caller})
+        other = self.tmux("display-message", "-pt", "current:other", "#{pane_id}").strip()
+        cfg["members"] = {"one": dict(name="one", levels=["low"], group="workers", pane=self.spare),
+                          "two": dict(name="two", levels=["medium"], group="review", pane=other, agent="codex")}
+        eng.config("lead", json.dumps(cfg))
+
+    def tmux(self, *args):
+        result = window.tmux(self.cfg, *args)
+        self.assertIsNotNone(result, args)
+        return result
+
+    def request(self, *args, command=None, team_dir=None):
+        command = command or [self.program]
+        request = self.root / "request.new"
+        request.write_text(json.dumps([*command, "team", "add", *args, "--dir", team_dir or self.team]))
+        request.replace(self.root / "request")
+        response = self.root / "response"
+        end = time.monotonic() + 10
+        while not response.exists():
+            self.assertLess(time.monotonic(), end, "lead did not finish the command")
+            time.sleep(0.03)
+        result = json.loads(response.read_text())
+        response.unlink()
+        return result
+
+    def add_assistant(self, *args, command=None):
+        return self.request("helper", "--agent", "agy", "--model", "sample", *args, command=command)
+
+    def panes(self):
+        return self.tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_pid} #{window_index} #{window_name} #{window_active}").splitlines()
+
+    def driver(self, body):
+        file = self.root / "driver.py"
+        file.write_text(f"import sys\nsys.path.insert(0, {str(Path(ROOT, 'eng'))!r})\nimport eng\n" + body)
+        return [str(file)]
+
+    def codex_lead(self, marker="", screen=CODEX_SCREEN):
+        command = (sys.executable, "-c", f"import time; print({screen!r}, end='', flush=True); time.sleep(90)")
+        pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "current:", "-n", "agent-lead",
+                         "/usr/bin/env", "ENG_MEMBER=" + marker, *command).strip()
+        cfg = eng.team(raw=True)
+        cfg["meta"].update(lead_panes={"lead": pane}, lead_agents={"lead": "codex"})
+        eng.config("lead", json.dumps(cfg))
+        limit = time.monotonic() + 5
+        while "›" not in self.tmux("capture-pane", "-p", "-t", pane):
+            self.assertLess(time.monotonic(), limit, "fake lead did not draw its composer")
+            time.sleep(0.03)
+        with eng.data() as db:
+            value(db, "mode", "live")
+        lead_cache.observe_round(eng.data, eng.team(), window.server, window.seats, lead_wake._observe, time.time())
+        with eng.data() as db:
+            episode = read(db, "lead_cache_episodes")["lead"]
+        self.assertEqual(episode["pin"][1], pane)
+        return pane, episode, command
+
+    def detached(self, pane, *args, tmux=None, env_pane="%99999", marker=None, from_lead=True, command=None):
+        if tmux is None:
+            address = self.tmux("display-message", "-pt", self.caller, "#{socket_path},#{pid},#{session_id}")
+            tmux = address.strip().replace("$", "")
+        env = {**os.environ, "TMUX": tmux, "TMUX_PANE": env_pane,
+               "PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
+        if marker is not None:
+            env["ENG_MEMBER"] = marker
+        else:
+            env.pop("ENG_MEMBER", None)
+        return subprocess.run([sys.executable, *(command or [self.program]), "team", "add", "helper", "--agent", "agy",
+                               "--model", "sample", "--lead-pane", pane, "--dir", self.team,
+                               *(["--from", "lead"] if from_lead else []), *args],
+                              capture_output=True, text=True, timeout=15, env=env)
+
+    def test_preview_apply_and_retry_preserve_the_manual_team(self):
+        file = Path(self.team, "team.json")
+        before = file.read_bytes()
+        db = Path(self.team, "eng.db").read_bytes()
+        panes = self.panes()
+        code, out, err = self.add_assistant()
+        self.assertEqual(code, 0, err)
+        self.assertIn("PLAN", out)
+        self.assertEqual(file.read_bytes(), before)
+        self.assertEqual(Path(self.team, "eng.db").read_bytes(), db)
+        self.assertEqual(self.panes(), panes)
+        self.assertFalse(Path(self.team, "launch.json").exists())
+
+        code, out, err = self.add_assistant("--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("helper", out)
+        actual = json.loads(file.read_text())
+        member = actual["members"].pop("helper")
+        self.assertEqual(actual, json.loads(before))
+        self.assertEqual(self.panes()[:len(panes)], panes)
+        self.assertTrue(team_launch.owned(eng.team(), "helper", member["pane"]))
+        self.assertEqual((member["levels"], member["group"], member["agent"], member["model"]),
+                         (["low"], "workers", "agy", "sample"))
+        self.assertTrue(member["manage_context"])
+        self.assertEqual(member["send"], member["answer_send"])
+        self.assertEqual(member["send"][1:], [str(Path(ROOT, "eng", "type_line.py")), "--dir", str(Path(self.team).resolve()),
+                                              "--from", "helper", "--prompt", ">"])
+        call = json.loads((self.root / "calls").read_text())
+        self.assertEqual(call, [member["pane"], "helper", ["--model", "sample"]])
+        refused = subprocess.run(member["send"], input="ordinary draft\n", capture_output=True, text=True, timeout=10)
+        self.assertEqual(refused.returncode, 6, refused.stdout + refused.stderr)
+        code, out, err = self.add_assistant("--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("already", out)
+        self.assertEqual(len(self.panes()), len(panes) + 1)
+        code, _, err = self.request("helper", "--agent", "agy", "--model", "different", "--apply")
+        self.assertNotEqual(code, 0)
+        self.assertIn("different launch request", err)
+        self.assertEqual(len(self.panes()), len(panes) + 1)
+
+    def test_unrelated_name_and_spoofed_lead_are_refused(self):
+        self.tmux("new-window", "-d", "-t", "current:", "-n", "helper", "cat")
+        panes = self.panes()
+        code, _, err = self.add_assistant("--apply")
+        self.assertNotEqual(code, 0)
+        self.assertIn("helper", err)
+        self.assertEqual(self.panes(), panes)
+        address = self.tmux("display-message", "-pt", self.caller, "#{socket_path},#{pid},#{session_id}").strip()
+        env = {**os.environ, "TMUX": address.replace("$", ""), "TMUX_PANE": self.caller,
+               "PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
+        spoofed = subprocess.run([sys.executable, self.program, "team", "add", "different", "--agent", "agy",
+                                  "--model", "sample", "--apply", "--from", "lead", "--dir", self.team],
+                                 capture_output=True, text=True, env=env, timeout=10)
+        self.assertNotEqual(spoofed.returncode, 0)
+        self.assertIn("caller", spoofed.stderr)
+        self.assertEqual(self.panes(), panes)
+
+    def test_retry_after_interruption_on_either_side_of_ownership_record(self):
+        panes = self.panes()
+        for member, failed in (("first", "team_launch._record"), ("second", "eng.write")):
+            with self.subTest(failed=failed):
+                args = (member, "--agent", "agy", "--model", "sample", "--apply")
+                driver = self.driver(f"from unittest.mock import patch\n"
+                                     f"with patch({failed!r}, side_effect=OSError('sample interruption')):\n"
+                                     "    eng.main(sys.argv[1:])\n")
+                code, _, err = self.request(*args, command=driver)
+                self.assertNotEqual(code, 0)
+                self.assertIn("sample interruption", err)
+                self.assertNotIn(member, eng.team()["members"])
+                opened = self.panes()
+                self.assertEqual(opened[:-1], panes)
+                code, _, err = self.request(*args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.panes(), opened)
+                self.assertEqual(eng.team()["members"][member]["pane"], opened[-1].split()[0])
+                panes = opened
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
+
+    def test_invalid_arguments_a_different_lead_and_a_stale_pin_leave_no_window(self):
+        panes = self.panes()
+        for arguments, reason in (
+            (("bad name", "--agent", "agy", "--model", "sample"), "invalid member"),
+            (("helper", "--agent", "agy", "--model", "bad;model"), "invalid or reserved model"),
+            (("helper", "--agent", "agy", "--model", "codex-auto-review"), "invalid or reserved model"),
+            (("helper", "--model", "sample"), "needs MEMBER"),
+            (("helper", "--agent", "agy", "--model", "sample", "--count", "1"), "needs MEMBER"),
+            (("one", "--agent", "agy", "--model", "sample"), "already a member"),
+            (("workers", "--agent", "agy", "--model", "sample"), "already a team name"),
+            (("helper", "--agent", "agy", "--model", "sample", "--from", "one"), "only lead"),
+        ):
+            with self.subTest(arguments=arguments):
+                code, _, err = self.request(*arguments, "--apply")
+                self.assertNotEqual(code, 0)
+                self.assertIn(reason, err)
+        cfg = eng.team()
+        cfg["meta"]["lead_panes"] = {"lead": self.spare}
+        cfg["members"]["one"].pop("pane")
+        with patch.dict(os.environ):
+            other = self.new_team("other")
+            eng.config("lead", json.dumps(cfg))
+        code, _, err = self.request("helper", "--agent", "agy", "--model", "sample", "--apply", "--from", "lead",
+                                    team_dir=other)
+        self.assertNotEqual(code, 0)
+        self.assertIn("pinned lead pane", err)
+        with eng.data() as db:
+            eng.loop.value(db, "tmux", ["0", "0"])
+        code, _, err = self.add_assistant("--apply")
+        self.assertNotEqual(code, 0)
+        self.assertIn("recorded team server", err)
+        self.assertEqual(self.panes(), panes)
+        self.assertFalse(Path(self.team, "launch.json").exists())
+
+    def test_a_registered_adapter_supplies_its_launch_and_sender(self):
+        driver = self.driver("from dataclasses import replace\n"
+                             "from agents.adapters import ADAPTERS\n"
+                             "from domain.assistants import PROFILES\n"
+                             "PROFILES['sample'] = replace(PROFILES['agy'], name='sample')\n"
+                             "ADAPTERS['sample'] = replace(ADAPTERS['agy'], profile=PROFILES['sample'])\n"
+                             "eng.main(sys.argv[1:])\n")
+        code, _, err = self.request("helper", "--agent", "sample", "--model", "sample", "--apply", command=driver)
+        self.assertEqual(code, 0, err)
+        member = json.loads(Path(self.team, "team.json").read_text())["members"]["helper"]
+        self.assertEqual(member["agent"], "sample")
+        self.assertEqual(member["send"][-2:], ["--prompt", ">"])
+
+    def test_native_and_codex_launch_and_empty_roster_defaults(self):
+        cfg = eng.team()
+        cfg["members"] = {}
+        eng.config("lead", json.dumps(cfg))
+        code, _, err = self.request("native", "--agent", "claude", "--model", "sample", "--apply")
+        self.assertEqual(code, 0, err)
+        native = eng.team()["members"]["native"]
+        self.assertTrue(native["manage_context"])
+        self.assertNotIn("send", native)
+        self.assertEqual((native["group"], native["levels"]), ("workers", cfg["levels"]))
+
+        code, _, err = self.request("external", "--agent", "codex", "--model", "sample", "--apply")
+        self.assertEqual(code, 0, err)
+        external = eng.team()["members"]["external"]
+        self.assertEqual(external["send"], external["answer_send"])
+        self.assertTrue(external["manage_context"])
+        self.assertEqual(external["send"][1], str(Path(ROOT, "eng", "agents", "codex_input.py")))
+        calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
+        self.assertEqual(calls, [[native["pane"], "native", ["--name", native["name"], "--model", "sample"]],
+                                 [external["pane"], "external", ["--model", "sample"]]])
+
+    def test_existing_settings_and_quoted_project_directory_are_preserved(self):
+        project = self.root / "sample's project"
+        project.mkdir()
+        cfg = eng.team(raw=True)
+        cfg["meta"]["repo"] = str(project)
+        cfg["members"]["two"]["model"] = "sample"
+        settings = Path(self.team, "team.json")
+        settings.write_text(json.dumps(cfg))
+        code, _, err = self.add_assistant("--apply")
+        self.assertEqual(code, 0, err)
+        actual = json.loads(settings.read_text())
+        member = actual["members"].pop("helper")
+        self.assertEqual(actual, cfg)
+        self.assertEqual(json.loads((project / "calls").read_text()),
+                         [member["pane"], "helper", ["--model", "sample"]])
+
+    def test_tmux_rechecks_the_target_at_window_creation(self):
+        panes = self.panes()
+        original = ("import team_launch\nfrom unittest.mock import patch\n"
+                    "real = team_launch._new_window\n")
+        stale = self.driver(original + "def changed(cfg, caller, argv, names):\n"
+                            "    caller = caller[:5] + ['0'] + caller[6:]\n"
+                            "    return real(cfg, caller, argv, names)\n"
+                            "with patch.object(team_launch, '_new_window', changed):\n"
+                            "    eng.main(sys.argv[1:])\n")
+        code, _, err = self.add_assistant("--apply", command=stale)
+        self.assertNotEqual(code, 0)
+        self.assertIn("changed before launch", err)
+        self.assertEqual(self.panes(), panes)
+
+        late_window = self.driver(original + "def changed(cfg, caller, argv, names):\n"
+                                  "    team_launch.window.tmux(cfg, 'new-window', '-d', '-t', caller[2] + ':', '-n', 'helper', 'cat')\n"
+                                  "    return real(cfg, caller, argv, names)\n"
+                                  "with patch.object(team_launch, '_new_window', changed):\n"
+                                  "    eng.main(sys.argv[1:])\n")
+        code, _, err = self.add_assistant("--apply", command=late_window)
+        self.assertNotEqual(code, 0)
+        self.assertIn("changed before launch", err)
+        self.assertEqual(self.panes()[:-1], panes)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertNotIn("helper", eng.team()["members"])
+
+    def test_detached_preview_and_apply_with_a_stale_environment_pane(self):
+        busy = CODEX_SCREEN.replace("Example conversation", "Working (1s · esc to interrupt)")
+        pane, episode, _ = self.codex_lead(screen=busy)
+        self.assertEqual(episode["state"], "busy")
+        before = self.panes()
+        result = self.detached(pane)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PLAN", result.stdout)
+        self.assertEqual(self.panes(), before)
+        with eng.data() as db:
+            value(db, "lead_cache_episodes", {"lead": {k: v for k, v in episode.items() if k != "agent"}})
+        result = self.detached(pane, "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.panes()[:-1], before)
+        new = eng.team()["members"]["helper"]["pane"]
+        self.assertEqual(self.panes()[-1].split()[0], new)
+
+    def test_detached_requires_explicit_lead_and_matching_env_server_and_session(self):
+        pane, _, _ = self.codex_lead()
+        before = self.panes()
+        addr = self.tmux("display-message", "-pt", pane, "#{socket_path},#{pid},#{session_id}")
+        socket, pid, session = addr.strip().replace("$", "").rsplit(",", 2)
+        for options, reason in (
+            ({"from_lead": False}, "--from LEAD"), ({"tmux": ""}, "caller identity"),
+            ({"tmux": f"{socket},0,{session}"}, "caller pane, server or session"),
+            ({"tmux": f"{socket},{pid},999"}, "caller pane, server or session"),
+            ({"tmux": f"{socket}-other,{pid},{session}"}, "caller socket"),
+            ({"env_pane": self.spare}, "live caller pane"),
+            ({"marker": "one"}, "member identity"),
+        ):
+            with self.subTest(options=options):
+                result = self.detached(pane, "--apply", **options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+        wrong = self.detached(self.spare, "--apply")
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("configured lead pane", wrong.stderr)
+        wrong = self.detached(pane, "--apply", "--from", "one")
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("only lead", wrong.stderr)
+        wrong = subprocess.run([sys.executable, self.program, "team", "back", "--lead-pane", pane, "--dir", self.team],
+                               capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("only for aem team add", wrong.stderr)
+        self.assertEqual(self.panes(), before)
+
+    def test_detached_rejects_missing_or_changed_lead_identity(self):
+        pane, episode, command = self.codex_lead()
+        bad_birth = {**episode, "pin": [*episode["pin"][:3], "0", episode["pin"][4]]}
+        for saved in ({}, {"lead": bad_birth}, {"lead": {**episode, "agent": "agy"}}):
+            with self.subTest(saved=saved):
+                with eng.data() as db:
+                    value(db, "lead_cache_episodes", saved)
+                result = self.detached(pane, "--apply")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("lead cache pin", result.stderr)
+        with eng.data() as db:
+            value(db, "lead_cache_episodes", {"lead": episode})
+        self.tmux("respawn-pane", "-k", "-t", pane, *command)
+        result = self.detached(pane, "--apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lead cache pin", result.stderr)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_detached_rejects_a_member_marker_and_linked_windows(self):
+        pane, _, _ = self.codex_lead(marker="one")
+        result = self.detached(pane, "--apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("identifies a member", result.stderr)
+        pane, _, _ = self.codex_lead()
+        self.tmux("new-session", "-ds", "linked", "cat")
+        self.tmux("link-window", "-s", "current:spare", "-t", "linked:")
+        result = self.detached(pane, "--apply")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("shared or ambiguous windows", result.stderr)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_explicit_target_cannot_override_the_actual_callers_pane(self):
+        pane, _, _ = self.codex_lead()
+        driver = self.driver("import os\nos.environ['TMUX_PANE'] = '%99999'\neng.main(sys.argv[1:])\n")
+        code, _, err = self.add_assistant("--apply", "--lead-pane", pane, "--from", "lead", command=driver)
+        self.assertNotEqual(code, 0)
+        self.assertIn("live caller pane", err)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_detached_rejects_a_different_fresh_assistant(self):
+        pane, _, _ = self.codex_lead()
+        driver = self.driver("import lead_wake\nfrom unittest.mock import patch\n"
+                             "real = lead_wake._observe\n"
+                             "def changed(*args):\n"
+                             "    return dict(real(*args), agent='agy')\n"
+                             "with patch.object(lead_wake, '_observe', changed):\n"
+                             "    eng.main(sys.argv[1:])\n")
+        result = self.detached(pane, "--apply", command=driver)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fresh lead observation", result.stderr)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_detached_rechecks_fresh_observation_before_starting(self):
+        pane, _, _ = self.codex_lead()
+        driver = self.driver("import lead_wake\nfrom unittest.mock import patch\n"
+                             "real = lead_wake._observe\n"
+                             "observations = []\n"
+                             "def changed(*args):\n"
+                             "    if observations:\n"
+                             "        return None\n"
+                             "    observations.append(True)\n"
+                             "    return real(*args)\n"
+                             "with patch.object(lead_wake, '_observe', changed):\n"
+                             "    eng.main(sys.argv[1:])\n")
+        result = self.detached(pane, "--apply", command=driver)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fresh lead observation", result.stderr)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse(Path(self.team, "launch.json").exists())
+
+    def test_detached_refuses_a_window_link_created_at_launch(self):
+        pane, _, _ = self.codex_lead()
+        self.tmux("new-session", "-ds", "linked", "cat")
+        driver = self.driver("import team_launch\nfrom unittest.mock import patch\n"
+                             "real = team_launch._new_window\n"
+                             "def linked(cfg, caller, argv, names):\n"
+                             "    team_launch.window.tmux(cfg, 'link-window', '-s', 'current:spare', '-t', 'linked:')\n"
+                             "    return real(cfg, caller, argv, names)\n"
+                             "with patch.object(team_launch, '_new_window', linked):\n"
+                             "    eng.main(sys.argv[1:])\n")
+        result = self.detached(pane, "--apply", command=driver)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed before launch", result.stderr)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertNotIn("helper", eng.team()["members"])
