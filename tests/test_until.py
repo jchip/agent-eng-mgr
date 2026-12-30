@@ -350,16 +350,16 @@ class UntilTest(test_send.SendStandIn):
 
         # 9 minutes: under --minutes, no alert.
         self.round(540)
-        self.assertEqual([n for n in self.lead_notices() if "without eng until" in n["text"]], [])
+        self.assertEqual([n for n in self.lead_notices() if "without aem until" in n["text"]], [])
 
         # 11 minutes: over --minutes without until, lead is told once.
         self.round(120)
-        alerts = [n for n in self.lead_notices() if "without eng until" in n["text"]]
+        alerts = [n for n in self.lead_notices() if "without aem until" in n["text"]]
         self.assertEqual(len(alerts), 1, self.lead_notices())
 
         # 13 minutes: not told a second time.
         self.round(120)
-        alerts2 = [n for n in self.lead_notices() if "without eng until" in n["text"]]
+        alerts2 = [n for n in self.lead_notices() if "without aem until" in n["text"]]
         self.assertEqual(len(alerts2), 1)
 
     def test_shell_longer_than_minutes_with_until_does_not_alert(self):
@@ -372,7 +372,7 @@ class UntilTest(test_send.SendStandIn):
         loop.mode("lead", "live")
 
         self.round(660)
-        self.assertEqual([n for n in self.lead_notices() if "without eng until" in n["text"]], [])
+        self.assertEqual([n for n in self.lead_notices() if "without aem until" in n["text"]], [])
 
     # --- File edge cases: missing file, shorter (truncated) file, 100 MB file
     def test_missing_shorter_and_100mb_file_never_stop_round(self):

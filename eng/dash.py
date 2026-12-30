@@ -1,5 +1,5 @@
 """The dashboard: a full screen picture of the team that redraws itself. It only reads.
-`eng run` starts it as a program of its own, so that nothing here can slow or stop the loop."""
+`aem run` starts it as a program of its own, so that nothing here can slow or stop the loop."""
 import os, re, select, shutil, signal, subprocess, sys, termios, time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -48,7 +48,7 @@ def bind(source):
 
 def _configured():
     if _source is None:
-        raise No("the dashboard needs eng startup")
+        raise No("the dashboard needs AEM startup")
     return _source
 
 
@@ -198,7 +198,7 @@ class Screen:
 
 
 def watch():
-    """`eng dash`: until q. Beside a loop its input is a pipe, and it ends when the loop does."""
+    """`aem dash`: until q. Beside a loop its input is a pipe, and it ends when the loop does."""
     os.environ["ENG_DIR"] = folder()
     _configured().team()
     if not sys.stdout.isatty():

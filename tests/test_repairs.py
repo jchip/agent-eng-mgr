@@ -113,11 +113,11 @@ class Repairs(Case):
         eng.report("ada", a, "QUESTION", "which part next?")
         self.assertIn("comes first at ada", eng.answer("lead", a, "try part two"))
         self.assertEqual((self.task(a)["state"], self.task(a)["member"]), ("READY", "ada"))
-        self.no(r"eng free bench --from lead", self.edit, a, only=["ben"])
-        self.no(r"eng free bench --from lead", eng.free_task, "lead", a, "change owner")
-        with self.assertRaisesRegex(SystemExit, r"eng free bench --from lead"):
+        self.no(r"aem free bench --from lead", self.edit, a, only=["ben"])
+        self.no(r"aem free bench --from lead", eng.free_task, "lead", a, "change owner")
+        with self.assertRaisesRegex(SystemExit, r"aem free bench --from lead"):
             eng.main(["free", "bench", "change owner", "--from", "lead"])
-        with self.assertRaisesRegex(SystemExit, r"eng free bench --from lead"):
+        with self.assertRaisesRegex(SystemExit, r"aem free bench --from lead"):
             eng.main(["free", str(a), "--from", "lead"])
         eng.answer("lead", a, "use the attached instructions", self.file, to="ben")
         self.assertIn("try part two", eng.next_task("ben"))

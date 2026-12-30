@@ -37,7 +37,7 @@ def request(data, team, observe, server, seats, now, who):
 
 
 def update_episode(old, seen, now):
-    """Only verified activity starts a new episode, not a process restart of eng."""
+    """Only verified activity starts a new episode, not a process restart of AEM."""
     if not seen or seen["state"] not in ("idle", "busy"):
         return old
     if not old or old.get("pin") != seen["pin"]:
@@ -273,7 +273,7 @@ def expire_notices(db, now):
 def add_notice(db, who, key, now, expiry):
     from domain.notice import notice
     from store import loop_notices
-    text = f"{who}: idle context cache is nearing expiry. Run eng compact --from {who} to request compaction."
+    text = f"{who}: idle context cache is nearing expiry. Run aem compact --from {who} to request compaction."
     loop_notices.insert(db, now, notice("NOW", key, None, None, text, "lead"))
     deadlines = dict(read(db, "lead_cache_notices") or {})
     deadlines[key] = expiry

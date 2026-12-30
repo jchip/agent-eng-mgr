@@ -168,7 +168,7 @@ def _text_prompt(text, human):
 
 
 def _content_prompt(content, origin):
-    """True for a prompt of somebody else than eng, False for none, None when the content is not understood."""
+    """True for a prompt of somebody else than AEM, False for none, None when the content is not understood."""
     kind = origin.get("kind") if isinstance(origin, dict) else None
     if kind == "task-notification":
         return False
@@ -241,7 +241,7 @@ def _anchor(f, offset):
 
 
 def prompt_evidence(file):
-    """user_prompt says if anybody but eng prompted in this transcript. It is absent when that is not certain.
+    """user_prompt says if anybody but AEM prompted in this transcript. It is absent when that is not certain.
     Only what was added since the last look is read."""
     try:
         with open(file, "rb") as f:

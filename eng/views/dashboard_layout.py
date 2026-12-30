@@ -65,7 +65,7 @@ def column(parts, width, height, frame, got=None, nav=None, *, allocate=share, l
 
 def header(s, now, width, *, every):
     beat, mode = s["loop"]["beat"], s["loop"]["mode"]
-    left = f" 🤖 eng  {MODES.get(mode, mode)}  "
+    left = f" 🤖 AEM  {MODES.get(mode, mode)}  "
     last = time.strftime("🕐 %H:%M:%S", time.localtime(beat)) if beat else "🕐 no round yet"
     wait = beat + every - now if beat else 0
     if beat and mode != "off":

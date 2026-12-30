@@ -56,7 +56,7 @@ def act(db, cfg, s, key, flow, pane):
             return []
         return trouble(f"typed at {flow.hm(n['typed'])}, and nothing came of it")
     if pane.external(m):
-        return trouble("eng types only to Claude Code")
+        return trouble("AEM types only to Claude Code")
     before = None if key.startswith((side_wait.PREFIX, idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
     if before and not timed and not stop_key and what not in (Action.RENAME, Action.COMPACT):
@@ -66,7 +66,7 @@ def act(db, cfg, s, key, flow, pane):
         return trouble("path has unsupported characters")
     srv, want = pane.server(cfg), value(db, "tmux")
     if who in cfg.get("numbered", [who]) and (not srv or srv != want):
-        return trouble("tmux restarted, confirm the panes with eng config or eng team apply")
+        return trouble("tmux restarted, confirm the panes with aem config or aem team apply")
     return _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble)
 
 

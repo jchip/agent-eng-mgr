@@ -117,7 +117,7 @@ class ConfigValidator:
             if "level" in kind:
                 self.check(f"kinds.{name}.level", kind["level"], str, levels)
         if "kinds" in c and "look" not in c["kinds"]:
-            self.errors.append("kinds.look: is missing. eng makes tasks of this kind")
+            self.errors.append("kinds.look: is missing. AEM makes tasks of this kind")
         return meta
 
     def _members(self, c, meta):

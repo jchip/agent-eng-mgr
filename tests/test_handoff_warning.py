@@ -47,7 +47,7 @@ class HandoffWarning(Case):
         details = self.schedule_details()
         self.assertIn("Handoff missing", details)
         self.assertIn(self.handoff.name, details)
-        self.assertIn("Resume through eng next", details)
+        self.assertIn("Resume through aem next", details)
 
         self.backup.rename(self.handoff)
         details = self.schedule_details()

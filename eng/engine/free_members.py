@@ -17,7 +17,7 @@ from views.timed import terminal_text
 
 
 def busy_with_work(db, who):
-    """True when member runs a task, holds a machine on a running task, or has an active eng until wait."""
+    """True when member runs a task, holds a machine on a running task, or has an active aem until wait."""
     if running(db, who) or side_running(db, who):
         return True
     if any(u["member"] == who and not u.get("ended") for u in (value(db, "untils") or {}).values()):

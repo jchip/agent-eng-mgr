@@ -32,7 +32,7 @@ class FixedLine(str):
     def __new__(cls, action, who, *, program="", folder="", name=""):
         action = ActionKind(action)
         if not action.is_typed_line():
-            raise ValidationError(f"eng never types: {action.value}")
+            raise ValidationError(f"AEM never types: {action.value}")
         if not PLAIN.fullmatch(who):
             raise ValidationError(f"bad member: {who}")
         if action in (ActionKind.CLEAR, ActionKind.COMPACT):
@@ -49,7 +49,7 @@ class FixedLine(str):
 
     @classmethod
     def is_fixed(cls, text):
-        """True only for a complete line that eng itself can type."""
+        """True only for a complete line that AEM itself can type."""
         try:
             if match := _RUN.fullmatch(text):
                 program, action, folder, who = match.groups()

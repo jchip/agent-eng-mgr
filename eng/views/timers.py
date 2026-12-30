@@ -43,7 +43,7 @@ def timers_part(s, now):
         add(("until", u["id"], u["task"]), "Monitor", u["member"], u["by"], f"Task #{u['task']}",
             f"Requested   {stamp(u['at'])}", f"Deadline   {stamp(u['by'])}",
             f"Log   {u['file']}", "Match   " + " or ".join(u["matches"]), f"Offset   {u['pos']} bytes",
-            "On match or timeout   eng next", u.get("line"), status=u.get("ended") or "watching")
+            "On match or timeout   aem next", u.get("line"), status=u.get("ended") or "watching")
     for task in s["tasks"]:
         if task["state"] != "READY" or not task["not_before"]:
             continue
@@ -58,7 +58,7 @@ def timers_part(s, now):
             handoff = f"{label}   {state_file}"
         add(("task", tid), "Schedule", who, due, f"#{tid} {task['title']}",
             f"Not before   {stamp(due)}", f"Reserved for   {reserved['member']}" if reserved else "",
-            handoff, "Resume through eng next",
+            handoff, "Resume through aem next",
             f"Task instructions   {task['job']}" if task["job"] else "")
     for check in (c for c in s.get("checks", []) if c.get("enabled", True)):
         last = s["check_state"].get(check["name"], {}).get("last_run")

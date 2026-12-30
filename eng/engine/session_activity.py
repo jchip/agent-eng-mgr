@@ -36,7 +36,7 @@ def fresh(db, who, s):
 
 
 def worked(db, who):
-    """Record that eng gave this member a task, new or already running."""
+    """Record that AEM gave this member a task, new or already running."""
     saved = _saved(db)
     saved["members"][who] = {**saved["members"].get(who, {}), "work": time.time()}
     value(db, KEY, saved)

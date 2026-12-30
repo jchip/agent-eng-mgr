@@ -50,12 +50,12 @@ class WorkDeferral:
                 f"Don't sleep on a long timer for task {mine['id']}.\n"
                 f"Save your state to a file and run:\n"
                 f"  {self.command('later', who)} {mine['id']} HH:MM --file <state file>\n"
-                "Then cancel any running timer and end your turn. eng keeps the clock, clears your context, and gives the task back at HH:MM."
+                "Then cancel any running timer and end your turn. AEM keeps the clock, clears your context, and gives the task back at HH:MM."
             )
         if not when:
-            raise No("eng later TASK HH:MM|now --file STATE needs a time (HH:MM or now)")
+            raise No("aem later TASK HH:MM|now --file STATE needs a time (HH:MM or now)")
         if not file:
-            raise No("eng later needs --file STATE")
+            raise No("aem later needs --file STATE")
         _, file = self.checked("-", file)
         now = time.time()
         if now - os.path.getmtime(file) > self.max_age():

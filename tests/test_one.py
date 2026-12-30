@@ -31,7 +31,7 @@ class One(Case):
         new = self.start("wait", "--from", "lead"); self.until(lambda: waiter() != first)
         a = self.add(priority=1); self.gets("ada", a); eng.report("ada", a, "RED", "it broke", self.file)
         self.assertIn("it broke", new.communicate(timeout=30)[0]); out = old.communicate(timeout=30)[0]
-        self.assertIn("another eng wait of this team has taken over", out); self.assertNotIn("it broke", out)
+        self.assertIn("another aem wait of this team has taken over", out); self.assertNotIn("it broke", out)
 
     def test_marks_nothing_after_a_takeover(self):
         with eng.data() as db: loop.value(db, "waiter", "somebody"); loop.keep(db, [loop.notice("NOW", "k", "ada", None, "x", "lead")], time.time())

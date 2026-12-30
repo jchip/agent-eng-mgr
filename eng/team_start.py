@@ -105,7 +105,7 @@ def prepare(cfg, pin):
     session, found = existing(cfg, here)
     running = supervised()
     if running and not launch.records():
-        raise No("this team already has a loop outside eng start")
+        raise No("this team already has a loop outside aem start")
     missing = {who: launch.command(cfg, who) for who in order if who not in found}
     if LOOP in found and not running:
         raise No("the loop window is still closing, try again shortly")
@@ -173,7 +173,7 @@ def start(who, team, data, write):
         mode = loop.value(db, "mode")
         if mode is None:
             mode = loop.value(db, "mode", "live")
-            note(db, who or cfg["meta"]["lead"][0], None, "loop: live (eng start)")
+            note(db, who or cfg["meta"]["lead"][0], None, "loop: live (aem start)")
         places.append(f"loop mode {mode}")
     return "\n".join([*places, *lines])
 

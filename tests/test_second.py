@@ -62,7 +62,7 @@ class WaitsForAnswer(Loop):
         a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
         self.set("ada", "idle", 130, used=900000)
         got = self.round()
-        self.assertTrue(any("eng types no save" in n[3] for n in got), got)
+        self.assertTrue(any("AEM types no save" in n[3] for n in got), got)
         self.assertFalse(any(n[0] == "ACT" and "eng save" in n[3] for n in got), got)
 
 

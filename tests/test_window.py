@@ -287,7 +287,7 @@ class Live(Windows):
 
     def test_another_tool_is_the_leads(self):
         say = [sys.executable, "-c", "print('idle ? ?')"]; self.settings(lambda c: c["members"]["ada"].update(state=say)); self.add(); self.live()
-        self.round(); self.assertIn("eng types only to Claude Code", self.round(130)[0]); self.assertEqual(self.tmux("capture-pane", "-p", "-t", self.pane()).count("Run"), 0)
+        self.round(); self.assertIn("AEM types only to Claude Code", self.round(130)[0]); self.assertEqual(self.tmux("capture-pane", "-p", "-t", self.pane()).count("Run"), 0)
 
     def test_never_types_when_hold_question_or_done_arrives_mid_round(self):
         for kind in ("hold", "question", "done_running", "done"):
@@ -418,7 +418,7 @@ class Live(Windows):
         with open(p, "w") as h: json.dump(s, h)
         self.round(200); got = self.round(130)
         self.assertEqual(self.got(), [])
-        self.assertIn(f"no pane has the session name ada, and {self.pane()} is ben's. eng types nothing to it", got[0])
+        self.assertIn(f"no pane has the session name ada, and {self.pane()} is ben's. AEM types nothing to it", got[0])
 
     def test_lead_named_session_in_pane_is_refused(self):
         self.add(only=["ada"]); self.live()

@@ -255,9 +255,9 @@ class Timed(Case):
             path = Path(TimedRepo(db).get(1)["last"]["log"])
         log = path.read_bytes()
         self.assertEqual(len(log), 1 << 20)
-        self.assertEqual(log.count(b"[eng: log truncated"), 1)
+        self.assertEqual(log.count(b"[AEM: log truncated"), 1)
         self.assertNotIn(b"late-signal", log)
-        self.assertIn("[eng: log truncated", self.cli("job", "log", "1"))
+        self.assertIn("[AEM: log truncated", self.cli("job", "log", "1"))
         self.assertIn("job 1", eng.next_task("ada"))
 
     def test_exact_log_limit_does_not_truncate_or_match_the_marker(self):
@@ -271,7 +271,7 @@ class Timed(Case):
                 path = Path(TimedRepo(db).get(item)["last"]["log"])
             log = path.read_bytes()
             self.assertEqual(len(log), 1 << 20)
-            self.assertEqual(log.count(b"[eng: log truncated"), extra)
+            self.assertEqual(log.count(b"[AEM: log truncated"), extra)
             self.assertNotIn(f"job {item}", eng.next_task("ada"))
 
     def test_archive_list_is_lead_only_and_lists_only_old_settled_artifacts(self):

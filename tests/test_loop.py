@@ -69,7 +69,7 @@ class Rules(Loop):
         # /clear and save are still never typed while a shell runs
         self.set("ada", "shell", 400, used=900000, cache_ends=self.now + 60)
         got = self.round()
-        self.assertTrue(any("eng types no save: a command of its own still runs" in n[3] for n in got), got)
+        self.assertTrue(any("AEM types no save: a command of its own still runs" in n[3] for n in got), got)
         # a task in WAITS from its own QUESTION no longer blocks the next line, also in shell
         self.gets("ben", a); eng.report("ben", a, "QUESTION", "?"); b = self.add()
         self.set("ben", "shell", 400)
@@ -81,9 +81,9 @@ class Rules(Loop):
         a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000)
         got = self.round()
         self.assertEqual(sorted(n[0] for n in got), ["ACT", "NOW"], got)         # the next line yes, the save never
-        self.assertTrue(any(f"eng types no save: task {a} waits for the lead's answer" in n[3] for n in got), got)
+        self.assertTrue(any(f"AEM types no save: task {a} waits for the lead's answer" in n[3] for n in got), got)
         self.assertFalse(any("Run: eng save" in n[3] and n[0] == "ACT" for n in got), got)
-        self.assertIn("WOULD type to ada", self.log()); self.assertNotIn("eng.py save", self.log().replace("eng types no save", ""))
+        self.assertIn("WOULD type to ada", self.log()); self.assertNotIn("eng.py save", self.log().replace("AEM types no save", ""))
 
     def test_red_look_does_not_block_loop_typing_to_reviewer(self):
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])

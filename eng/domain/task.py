@@ -84,7 +84,7 @@ class Task:
         if self.member not in (None, who):
             raise No(f"task {self.id} belongs to {owner}")
         if self.state == "READY" or not self.member:
-            raise No(f"task {self.id} was not started: eng next")
+            raise No(f"task {self.id} was not started: aem next")
         ended = not self.state.is_open()
         if report.keep and (ended or (not self.hold and self.state != "RUNNING")):
             raise No(f"task {self.id} is {self.state.value}, not RUNNING")
@@ -106,4 +106,4 @@ class Task:
             if waits:
                 raise No(f"task {', '.join(map(str, waits))} waits for it. Change or drop that first")
             if machines:
-                raise No(f"it still holds {', '.join(machines)}: eng free")
+                raise No(f"it still holds {', '.join(machines)}: aem free")

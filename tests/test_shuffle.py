@@ -106,7 +106,7 @@ class Team(Case):
         self.no(f"task {a} of cleo holds bench", self.apply, cfg); self.assertEqual(self.used(), {"bench": a})
 
     def test_back(self):
-        self.no("no eng team apply yet", shuffle.back, "lead"); first = self.cfg(); self.apply(named(self.cfg(), m1="ben", m2="ada")); self.eng("next", "--from", "m1")
+        self.no("no aem team apply yet", shuffle.back, "lead"); first = self.cfg(); self.apply(named(self.cfg(), m1="ben", m2="ada")); self.eng("next", "--from", "m1")
         self.eng("out", "ben", "stop", "--from", "lead"); self.assertIn("renamed: ben -> ada (m1)", self.eng("team", "back", "--from", "lead"))
         self.assertEqual(self.cfg(), named({**first, "members": {**first["members"], "m1": {**first["members"]["m1"], "out": "stop"}}})); self.assertEqual(self.eng("next", "--from", "m2").count("Your name"), 0)
         self.assertIn("Your name is ada now (before: ben)", self.eng("next", "--from", "m1"))
@@ -116,7 +116,7 @@ class Team(Case):
                             (dict(m1="-x"), "can have only letters"), (dict(m1="a\nb"), "can have only letters"), (dict(m1="red"), "red is also the name of a member")):
             self.no(why, self.apply, named(self.cfg(), **change))
         self.no("only lead can change the team", shuffle.apply, "m1", json.dumps(self.cfg())); self.no("not a team", shuffle.apply, "lead", "[1]"); self.no("not a team", shuffle.apply, "lead", "{")
-        self.no("members.m1.name: changes only with eng team apply", eng.config, "lead", json.dumps(named(self.cfg(), m1="zoe")))
+        self.no("members.m1.name: changes only with aem team apply", eng.config, "lead", json.dumps(named(self.cfg(), m1="zoe")))
         for pane in ("1", "%", "%1 ;x", "t:1"): cfg = self.cfg(); cfg["members"]["m1"]["pane"] = pane; self.no("m1.pane: must be the number", self.apply, cfg)
         cfg = self.cfg(); cfg["members"]["m1"]["window"] = 3; self.no("ada: no pane has the session name ada", self.apply, cfg)
 

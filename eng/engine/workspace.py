@@ -18,7 +18,7 @@ def warn_free_ok(b, cfg, key=None):
     who = [i for i, m in cfg.get("members", {}).items() if isinstance(m, dict) and "free_ok" in m]
     if not who:
         return ""
-    msg = f"WARNING: free_ok ({', '.join(who)}) is removed and has no effect; use eng idle-ok"
+    msg = f"WARNING: free_ok ({', '.join(who)}) is removed and has no effect; use aem idle-ok"
     if key is None or key not in b.warned_free_ok:
         if key is not None:
             b.warned_free_ok.add(key)
@@ -34,7 +34,7 @@ def team(b):
     except ValueError as e:
         raise No(f"{file} is broken, repair it by hand: {e}") from None
     except FileNotFoundError:
-        raise No(f"no team: {file} is missing. The lead makes it: eng init, then eng config FILE") from None
+        raise No(f"no team: {file} is missing. The lead makes it: aem init, then aem config FILE") from None
     wrong = b.faults(cfg)
     if wrong:
         raise No("\n  ".join([f"{file} is broken, repair it by hand", *wrong]))
@@ -60,7 +60,7 @@ def missed(b, db, old, cfg):
         need("levels", t["level"], cfg["levels"], f"task {t['id']} has it")
         if t["member"]:
             need("members", t["member"], cfg["members"],
-                 f"task {t['id']} is its task. eng team apply hands it on. To give it away: eng edit --only")
+                 f"task {t['id']} is its task. aem team apply hands it on. To give it away: aem edit --only")
         for m in task_store.linked(db, t["id"], "machines"):
             need("machines", m, cfg.get("machines", {}), f"task {t['id']} uses it")
         for who in task_store.named_members(db, t["id"]):
@@ -98,14 +98,14 @@ def init(b):
     with open(os.path.join(d, ".gitignore"), "w") as f:
         f.write("*\n")
     return f"{'made' if new else 'it was there already:'} {d}\n" \
-           "Next: write a team.json (start from team.example.json) and give it: eng config FILE"
+           "Next: write a team.json (start from team.example.json) and give it: aem config FILE"
 
 
 def config(b, who, text):
     """Takes a whole team.json. One fault, and nothing changes."""
     d = b.folder()
     if not os.path.isdir(d):
-        raise No(f"no folder {d}: eng init")
+        raise No(f"no folder {d}: aem init")
     try:
         cfg = json.loads(text)
     except ValueError as e:
@@ -120,7 +120,7 @@ def config(b, who, text):
             current = b.team()
             lead_only(current, who, "change the settings")
             cfg = assign_roles(cfg, previous=current["members"])
-            wrong = [f"members.{i}.{k}: changes only with eng team apply" for i, m in current["members"].items()
+            wrong = [f"members.{i}.{k}: changes only with aem team apply" for i, m in current["members"].items()
                      for k in ("name", "window") if i in cfg["members"] and m.get(k) != cfg["members"][i].get(k)]
             wrong += b.missed(db, current, cfg)
             if wrong:
@@ -176,7 +176,7 @@ def out(b, who, member, why, keep_context=False):
         b.write(cfg)
         member = called(cfg, member)
         b.note(db, who, None, f"{member} is {'out: ' + why if why else 'back'}")
-    return f"{member} is out: it gets no task and no typed line. Back: eng out {member}" if why else f"{member} is back"
+    return f"{member} is out: it gets no task and no typed line. Back: aem out {member}" if why else f"{member} is back"
 
 
 def idle_ok(b, who, target, until=None, why="", off=False):
@@ -197,9 +197,9 @@ def idle_ok(b, who, target, until=None, why="", off=False):
             b.note(db, who, None, f"{name} is no longer idle-ok")
         return f"{name} is no longer idle-ok"
     if not until:
-        raise No('eng idle-ok needs --until HH:MM "WHY"')
+        raise No('aem idle-ok needs --until HH:MM "WHY"')
     if not why or len(why) > 300:
-        raise No("eng idle-ok needs a reason (1 to 300 characters)")
+        raise No("aem idle-ok needs a reason (1 to 300 characters)")
     now = b.now()
     at = b.clock(until)
     if at - now > b.max_idle_ok():
@@ -229,15 +229,15 @@ def hold_machine(b, who, machine, until=None, why="", off=False):
             b.note(db, who, None, f"released {machine}")
         return f"{machine} is no longer held"
     if not until:
-        raise No('eng hold-machine needs "WHY" --until HH:MM')
+        raise No('aem hold-machine needs "WHY" --until HH:MM')
     if not why or len(why) > 300:
-        raise No("eng hold-machine needs a reason (1 to 300 characters)")
+        raise No("aem hold-machine needs a reason (1 to 300 characters)")
     now = b.now()
     at = b.clock(until)
     with b.data() as db:
         use = b.in_use(db)
         if machine in use:
-            raise No(f"{machine} belongs to {holder_label(use[machine])}: first eng free {machine}")
+            raise No(f"{machine} belongs to {holder_label(use[machine])}: first aem free {machine}")
         active, _ = b.machine_holds_state(db, cfg, now)
         active[machine] = {"since": now, "until": at, "why": why, "by": who}
         b.value(db, "machine_holds", active)

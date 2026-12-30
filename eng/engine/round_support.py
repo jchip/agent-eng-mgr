@@ -75,7 +75,7 @@ def last_rounds(folder, /, minutes):
 
 
 def shown(m, s, shuffled):
-    """A member's name in status. After eng team apply it is still both, until its session has the new one."""
+    """A member's name in status. After aem team apply it is still both, until its session has the new one."""
     old = s and s.get("name")
     return f"{old}, will be {m['name']}" if shuffled and old and old != m["name"] else m["name"]
 

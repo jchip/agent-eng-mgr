@@ -42,7 +42,7 @@ def prepare_send(db, cfg, s, key, flow):
     if loop_notices.exists(db, f"not typed {key}"):
         return None, []
     if not uses_send(m, what):
-        return trouble("eng types only to Claude Code")
+        return trouble("AEM types only to Claude Code")
     policy = assistant(m)
     if policy.external and (who not in (*cfg.get("env", ()), *(cfg.get("numbered", ()) if policy.numbered else ()))
                             or not m.get("pane") or s["state"] != "idle"

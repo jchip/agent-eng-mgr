@@ -12,7 +12,7 @@ from domain.values import FixedLine
 def line(allowed, rename, team, program, folder, /, what, who):
     """Build a fixed member command with the current team paths."""
     if what not in allowed():
-        raise ValueError(f"eng never types: {what}")
+        raise ValueError(f"AEM never types: {what}")
     name = team()["members"][who]["name"] if what == rename else ""
     return FixedLine(what, who, name=name, program=os.path.abspath(program()), folder=folder())
 

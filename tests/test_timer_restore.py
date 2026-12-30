@@ -72,7 +72,7 @@ loop.one_round()
             self.assertFalse(any(n[0] == "ACT" for n in self.round(10)))
             self.unconfirmed(end)
         self.screen = ">\n[" + time.strftime("%H:%M:%S", time.localtime(end - 1200)) + "] 20m timer running"
-        self.assertTrue(any("eng later" in n[3] for n in self.round(10)))
+        self.assertTrue(any("aem later" in n[3] for n in self.round(10)))
         self.assertNotIn("unconfirmed", " ".join(self.rows()[0].details))
         self.assertEqual(eng.status()["states"][self.who]["timer_end"], int(end))
 

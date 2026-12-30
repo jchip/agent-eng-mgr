@@ -190,7 +190,7 @@ class Checkin(Loop):
         self.assertEqual(len(got), 1, got)
         lines = got[0][3].splitlines()
         self.assertLessEqual(len(lines), 15, lines)
-        self.assertIn("self:", got[0][3])
+        self.assertIn("self: AEM did", got[0][3])
         self.assertIn("1", got[0][3])
 
     def test_bug1_wait_does_not_steal_reports_from_running_loop_batch(self):

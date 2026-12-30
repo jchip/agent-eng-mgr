@@ -246,7 +246,7 @@ class PaneWatch:
         names = ", ".join(called(seen.cfg, i) for i in sorted(restarted))
         return [notice("NOW", f"tmux {seen.server[0]} {seen.server[1]}", None, None,
                        f"tmux restarted, the panes of {names} may have changed. "
-                       "Confirm them: eng config or eng team apply", "lead")]
+                       "Confirm them: aem config or aem team apply", "lead")]
 
 
 @dataclass(frozen=True)
@@ -284,7 +284,7 @@ class Planner:
         if old != (value(db, "warned_free_ok") or []):
             value(db, "warned_free_ok", old)
             if old:
-                self.log(now, f"WARNING: free_ok ({', '.join(old)}) is removed and has no effect; use eng idle-ok")
+                self.log(now, f"WARNING: free_ok ({', '.join(old)}) is removed and has no effect; use aem idle-ok")
 
 
 @dataclass(frozen=True)

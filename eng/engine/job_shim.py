@@ -16,7 +16,7 @@ import time
 
 LOG_LIMIT = 1 << 20
 CHUNK = 65536
-TRUNCATED = b"\n[eng: log truncated at the per-run size limit]\n"
+TRUNCATED = b"\n[AEM: log truncated at the per-run size limit]\n"
 
 
 class LogOutput:

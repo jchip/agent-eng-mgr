@@ -51,7 +51,7 @@ class HoldMachineCommand(Case):
         plain = self.add("plain", only=["ada"])
         self.gets("ada", plain)
         self.no(f"bench is held until {shown}: external run", eng.take, "ada", "bench", plain, until)
-        self.no("eng hold-machine bench --off", eng.free, "lead", "bench")
+        self.no("aem hold-machine bench --off", eng.free, "lead", "bench")
 
         # eng config cannot drop a held machine.
         cfg = eng.team()

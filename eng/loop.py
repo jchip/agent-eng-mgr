@@ -1,4 +1,4 @@
-"""The loop of eng: looks at every member every 15 seconds, reminds it, has it cleared, tells the lead what it must know.
+"""The AEM loop looks at every member every 15 seconds, reminds it, has it cleared, tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
 import ctypes, glob, json, os, re, signal, subprocess, sys, threading, time, uuid
 from datetime import datetime
@@ -54,7 +54,7 @@ def bind(source):
 
 EVERY = 15                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
-SETTLE = 300                    # after eng save, the turn must end within so long to clear
+SETTLE = 300                    # after aem save, the turn must end within so long to clear
 STUCK = 1500                    # busy, but nothing written for so long
 LATER = 1800                    # what can wait is told after so long (oldest batch item)
 FREE_WAIT = 300                 # a free member waited so long and only the lead can give it work (5 min default)
@@ -86,7 +86,7 @@ SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in
 BOTTLE = 900                    # a READY task of priority 1 or 2 that only busy members may take, for so long
 SAME_REPORT = 300               # the same report again within so long is told once
 ROUNDS_KEEP = 2000              # lines kept in rounds.log
-ME = uuid.uuid4().hex           # this program, among several eng wait
+ME = uuid.uuid4().hex           # this program, among several aem wait
 NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact"
 STOP, LATER_CMD, END_WAIT, RESTART = "stop", "later", "end-wait", "restart"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT, STOP, LATER_CMD, END_WAIT)

@@ -13,7 +13,7 @@ from . import idle_rotation
 
 @dataclass(frozen=True)
 class Gate:
-    """Rechecks a member under the lock: after a switch, a move or eng out nothing comes."""
+    """Rechecks a member under the lock: after a switch, a move or aem out nothing comes."""
     data: Callable
     team: Callable
     signs: Callable

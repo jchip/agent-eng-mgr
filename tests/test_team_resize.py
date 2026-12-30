@@ -156,7 +156,7 @@ class Six(Managed):
     def test_six_mixed_to_three_and_back(self):
         others = [self.windows()[n] for n in (1, 2, 9)]; places = self.places()
         out = self.set("--count", 3, "--model", OPUS, "--apply")
-        self.assertIn("DONE. The way back: eng team back", out)
+        self.assertIn("DONE. The way back: aem team back", out)
         self.assertEqual(self.models_now(), {"m1": OPUS, "m2": OPUS, "m3": OPUS})
         self.assertEqual([self.first["members"]["m1"]["pane"], 3, 4, 5], [self.members()["m1"]["pane"], *(m["window"] for m in self.members().values())])
         self.assertEqual(sorted(self.fake.calls), sorted([("stop", i) for i in ("m4", "m5", "m6")]
@@ -202,7 +202,7 @@ class Six(Managed):
             try: out = self.set("--count", 3, "--model", OPUS, *do); self.assertFalse(do)
             except eng.No as e: out = str(e); self.assertTrue(do)
             for text in (f"(m2): task {task} is RUNNING", f"(m5): task {held} is held", "(m6): it is not idle, but busy",
-                         "(m3): eng did not start the session in " + self.members()["m3"]["pane"]):
+                         "(m3): AEM did not start the session in " + self.members()["m3"]["pane"]):
                 self.assertIn(text, out)
         self.assertEqual((eng.team(), self.windows(), self.fake.calls), (before, at, []))
         self.assertEqual((self.task(task)["state"], self.task(task)["member"]), ("RUNNING", "m2"))
@@ -218,7 +218,7 @@ class Renumbered(Managed):
             self.tmux("kill-pane", "-t", notes); return real(cfg, who, session)
         self.set("--count", 2, "--model", OPUS, "--apply"); self.sound(); self.assertEqual(self.windows()[5][1], notes)
         with mock.patch.object(self.fake, "launch", launch): out = self.back()
-        self.assertIn(f"WARNING: pane {notes} ended meanwhile. eng did not end it", out)
+        self.assertIn(f"WARNING: pane {notes} ended meanwhile. AEM did not end it", out)
         self.assertEqual([m["window"] for m in self.members().values()], [3, 4, 5])
 
 
@@ -256,7 +256,7 @@ class Three(Managed):
     def test_a_new_session_that_does_not_start_then_again(self):
         self.fake.fails = {"m3": "respawn"}; place = self.places()["m3"]
         with self.assertRaises(eng.No) as e: self.set("--count", 4, "--model", OPUS, "--apply")
-        for text in ("its session ended, and the new one did not start: cannot restart m3", "done before that:", "(m2) started", "eng team back"): self.assertIn(text, str(e.exception))
+        for text in ("its session ended, and the new one did not start: cannot restart m3", "done before that:", "(m2) started", "aem team back"): self.assertIn(text, str(e.exception))
         self.assertEqual(self.tmux("display-message", "-p", "-t", place[0], "#{pane_dead}"), "1"); self.assertNotIn("m4", self.members())
         self.fake.fails = {}; self.fake.calls.clear(); out = self.set("--count", 4, "--model", OPUS, "--apply"); self.sound()       # the dead pane is gone too
         self.assertEqual([c[:2] for c in self.fake.calls], [("launch", "m3"), ("launch", "m4")]); self.assertNotIn("WARNING", out)   # m2 is not started twice
@@ -332,7 +332,7 @@ class Three(Managed):
         self.no("only lead can", self.eng, "team", "set", "--count", 2, "--model", OPUS, "--from", "m1")
         self.no("no launch adapter", self.set, "--count", 2, "--model", "claude-unsupported", "--apply")     # m3 would go first
         with open(os.path.join(self.team, "team-set.lock"), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX); self.no("another eng team set", self.set, "--count", 2, "--model", OPUS, "--apply")
+            fcntl.flock(lock, fcntl.LOCK_EX); self.no("another aem team set", self.set, "--count", 2, "--model", OPUS, "--apply")
         cfg = eng.team(); cfg["members"]["m2"].pop("model")
         with mock.patch.object(eng, "team", lambda: cfg): self.no("no model in team.json", self.set, "--count", 2, "--model", OPUS)
         self.assertEqual(self.fake.calls, [])

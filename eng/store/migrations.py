@@ -93,4 +93,4 @@ def upgrade(db, d):
     if version == 6:
         migrate_state(db)
     elif version != VERSION:
-        raise No(f"{d}/eng.db has version {version}, this eng needs {VERSION}")
+        raise No(f"{d}/eng.db has version {version}. AEM needs {VERSION}")

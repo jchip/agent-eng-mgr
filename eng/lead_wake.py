@@ -22,7 +22,7 @@ RETRY_FIRST = 300               # 5 min after first try if still unread
 RETRY_AGAIN = 600               # 10 min between later tries
 ALARM_TRIES = 3                 # after 3 unread tries, dashboard shows red
 BLOCKED_ALARM = 600             # after 10 min unable to type, dashboard shows red with reason
-WAIT_ALIVE = 60                 # max seconds since eng wait's last heartbeat before it counts as dead
+WAIT_ALIVE = 60                 # max seconds since aem wait's last heartbeat before it counts as dead
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def bind(source):
 
 def _configured():
     if _source is None:
-        raise No("lead notice delivery needs eng startup")
+        raise No("lead notice delivery needs AEM startup")
     return _source
 
 
@@ -97,7 +97,7 @@ class LeadWake:
 
     @classmethod
     def waiter_alive(cls, db, now=None):
-        """True only when the current eng wait has a fresh heartbeat and a living process."""
+        """True only when the current aem wait has a fresh heartbeat and a living process."""
         now = time.time() if now is None else now
         heartbeat = read(db, "waiter_live")
         if not isinstance(heartbeat, dict) or not heartbeat.get("id") or heartbeat["id"] != read(db, "waiter"):
@@ -119,7 +119,7 @@ class LeadWake:
 
     @classmethod
     def status(cls, db, now=None):
-        """Snapshot of lead-wake state for eng status and the dashboard."""
+        """Snapshot of lead-wake state for aem status and the dashboard."""
         now = time.time() if now is None else now
         st = dict(read(db, "lead_wake") or {})
         count, oldest = cls.waiting_notices(db, now)
@@ -146,7 +146,7 @@ class LeadWake:
 
     @classmethod
     def read_notices(cls, who):
-        """Returns unread lead notices immediately without waiting or taking over eng wait."""
+        """Returns unread lead notices immediately without waiting or taking over aem wait."""
         source = _configured()
         cfg = source.team()
         lead_only(cfg, who, "read notices")

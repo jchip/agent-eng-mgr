@@ -375,8 +375,8 @@ class Teams(Case):
         with open(os.path.join(ROOT, "team.example.json")) as f:
             text = f.read()
         run = lambda *a, text="": subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *a, "--dir", os.path.join(self.dir, "new")], input=text, capture_output=True, text=True)
-        self.assertIn("eng init", run("config", "-", text=text).stderr)
-        self.assertIn("eng config", run("init").stdout)
+        self.assertIn("aem init", run("config", "-", text=text).stderr)
+        self.assertIn("aem config", run("init").stdout)
         self.assertEqual(run("config", "-", text=text).stdout, "example: 4 members, 4 machines\n")
         self.assertEqual(json.loads(run("config").stdout), json.loads(text))
 

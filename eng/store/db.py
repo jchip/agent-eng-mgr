@@ -100,7 +100,7 @@ def snapshot_db(d, shared):
 
     file = os.path.join(d, "eng.db")
     if not os.path.exists(file):
-        raise No("no tasks yet: eng add")
+        raise No("no tasks yet: aem add")
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
         db.row_factory = sqlite3.Row
         with read(file) as real:
@@ -111,7 +111,7 @@ def snapshot_db(d, shared):
             migrate_state(db)
             db.commit()
         elif version != VERSION:
-            raise No(f"eng.db has version {version}, this eng needs {VERSION}")
+            raise No(f"eng.db has version {version}. AEM needs {VERSION}")
         assignment.ensure(db)
         with read(os.path.join(d, os.path.expanduser(shared or "machines.db"))) as real:
             real.execute("BEGIN")

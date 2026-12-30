@@ -65,7 +65,7 @@ class Claude(Names):
 
     def test_nobody_has_the_name(self):
         self.add(only=["ada"]); self.live(); self.assertEqual(self.round(200), [])
-        self.assertIn("no pane has the session name ada. eng types nothing to it", self.round(130)[0]); self.assertEqual(self.got_file(), [])
+        self.assertIn("no pane has the session name ada. AEM types nothing to it", self.round(130)[0]); self.assertEqual(self.got_file(), [])
         self.assertEqual(self.round(600), [])                                       # told once
         self.call("ada", self.first); self.round(200); self.round(200); self.assertIn(self.line("next"), self.got_file())      # the control
 
@@ -76,7 +76,7 @@ class Claude(Names):
         second = self.window("cleo"); self.call("ada", self.first); self.call("ada", second)
         self.settings(lambda c: c["members"]["ada"].update(pane=self.first))        # the number doesn't decide either
         self.add(only=["ada"]); self.live(); self.round(200); got = self.round(130)
-        self.assertIn(f"more than one claim: the session name ada is in {', '.join(sorted((self.first, second)))}. eng types nothing", got[0])
+        self.assertIn(f"more than one claim: the session name ada is in {', '.join(sorted((self.first, second)))}. AEM types nothing", got[0])
         self.assertEqual(self.got_file(), []); self.assertIn("Not found: ada (more than one claim", self.live())
         self.tmux("kill-pane", "-t", second); self.round(200); self.round(200); self.assertIn(self.line("next"), self.got_file())
 

@@ -119,7 +119,7 @@ class CacheIntegration(Case):
             pending = notices.unread(db, False)
             cache = [item for item in pending if item["key"].startswith("lead cache ")]
             self.assertEqual(len(cache), 1)
-            self.assertIn("eng compact --from lead", cache[0]["text"])
+            self.assertIn("aem compact --from lead", cache[0]["text"])
 
     def test_expired_alert_is_not_shown_by_a_later_manual_read(self):
         self.step(1000, lambda *args: "sent")

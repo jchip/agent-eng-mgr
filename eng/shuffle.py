@@ -1,4 +1,4 @@
-"""New names, windows, members: eng team plan, apply and back. Everything in the database hangs on a member's fixed id,
+"""New names, windows, members: aem team plan, apply and back. Everything in the database hangs on a member's fixed id,
 the key in team.json, so a new name moves nothing. The loop then types /rename where a session has another name."""
 import json, os, time
 from dataclasses import dataclass
@@ -46,7 +46,7 @@ def bind(source):
 
 def _configured():
     if _source is None:
-        raise No("changing the team needs eng startup")
+        raise No("changing the team needs AEM startup")
     return _source
 
 
@@ -64,7 +64,7 @@ def back(who):
         with open(os.path.join(folder(), BEFORE), encoding="utf-8") as f:
             cfg = json.load(f)
     except FileNotFoundError:
-        raise No("there was no eng team apply yet") from None
+        raise No("there was no aem team apply yet") from None
     now = _configured().team()["members"]
     for i, m in cfg["members"].items():
         if i in now:
@@ -95,7 +95,7 @@ def shuffle(who, text, do):
     window.title(now)
     left = [f"NOT MOVED: window of {called(cfg, i)}" for i in window.wanted(now)[0]]
     left += [f"NOT FOUND: {called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
-    return "\n".join(["DONE. The way back: eng team back"] + (out or ["the team is the same"]) + left)
+    return "\n".join(["DONE. The way back: aem team back"] + (out or ["the team is the same"]) + left)
 
 
 def reshuffle(who, do=False, loop_pane=None):
@@ -107,12 +107,12 @@ def reshuffle(who, do=False, loop_pane=None):
     if loop_pane:
         saved = cfg["meta"].get("loop_pane")
         if saved and saved != loop_pane:
-            raise No(f"meta.loop_pane is {saved}, not {loop_pane}. If the loop moved, change it first: eng config")
+            raise No(f"meta.loop_pane is {saved}, not {loop_pane}. If the loop moved, change it first: aem config")
         now["meta"]["loop_pane"] = loop_pane
     with source.data() as db:
         pin = read(db, "tmux")
         if pin and pin != window.server(cfg):
-            raise No("tmux restarted, so the panes may be others now. Confirm them first: eng config")
+            raise No("tmux restarted, so the panes may be others now. Confirm them first: aem config")
         if do:
             lead_cache.require_unfenced(db)
         if source.team() != cfg:
@@ -136,7 +136,7 @@ def _numbers(cfg, new):
 
 
 def _renumber_back(source, new):
-    """eng team back brings the old names and members, but not numbers that other windows have now."""
+    """aem team back brings the old names and members, but not numbers that other windows have now."""
     try:
         with open(os.path.join(folder(), BEFORE), encoding="utf-8") as f:
             cfg = json.load(f)
@@ -220,7 +220,7 @@ def leaves(db, cfg, i, name, to, wrong):
     for t in roster_store.open_tasks(db, i):
         held = machines.held(t["id"])
         if held:
-            wrong.append(f"task {t['id']} of {name} holds {', '.join(held)}: first eng free --force")
+            wrong.append(f"task {t['id']} of {name} holds {', '.join(held)}: first aem free --force")
         ready = dict(state="READY", due=None, note=f"{name} left. {t['note']}".strip())
         new = dict(member=to) if t["hold"] else dict(member=to, **ready)
         put(db, t["id"], **new)
@@ -236,7 +236,7 @@ def leaves(db, cfg, i, name, to, wrong):
 
 # --- what a member hears of it
 def news(db, i):
-    """Its own new name or the lead's, in one line, once. Nothing before the first eng team apply."""
+    """Its own new name or the lead's, in one line, once. Nothing before the first aem team apply."""
     heard, cfg = read(db, "heard"), _configured().team()
     if heard is None or i not in cfg["members"] or heard.get(i) == heard_of(cfg, i):
         return []

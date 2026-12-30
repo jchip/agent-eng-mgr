@@ -12,7 +12,7 @@ def needs_pane(commands, /, m):
 
 
 def numbered(needs_pane, /, m):
-    """A pane number in team.json that eng would type by."""
+    """A pane number in team.json that AEM would type by."""
     return bool(m.get("pane") and member(m).numbered and (member(m).external or not m.get("state") or needs_pane(m)))
 
 
@@ -27,7 +27,7 @@ def placed(data, signs, pin, needs_pane, commands, /, cfg, db=None, seen=None):
     """The settings with each member's pane as it is now, and {pane} in its commands filled in. Never written to a file.
     A Claude Code member is found by its session's name, any other by ENG_MEMBER=<id>. The number in team.json counts
     only when nobody carries the name, and for ENG_MEMBER only until the member had it once.
-    cfg["lost"]: {member: why eng doesn't know its pane}. cfg["numbered"]: who was found only by the number."""
+    cfg["lost"]: {member: why AEM doesn't know its pane}. cfg["numbered"]: who was found only by the number."""
     seen = seen or signs(cfg)
     if db is None:
         with data() as db:
@@ -36,7 +36,7 @@ def placed(data, signs, pin, needs_pane, commands, /, cfg, db=None, seen=None):
 
 
 def pane_claims(members, here, carried, others, pins, pin):
-    # after eng team apply a session has its old name, maybe another member's, until /rename came: it is known by its pid
+    # after aem team apply a session has its old name, maybe another member's, until /rename came: it is known by its pid
     pins = {i: p for i, p in pins.items() if i in members and i not in others}
     owner = {at: i for at, s in here.items() for i, p in pins.items() if pin(s) == p}
     names = {m["name"]: i for i, m in members.items() if i not in others}

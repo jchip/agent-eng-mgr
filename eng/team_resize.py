@@ -1,7 +1,7 @@
-"""eng team set: another size and model for a managed team, and the way back.
+"""aem team set: another size and model for a managed team, and the way back.
 
 Each member changes in one transaction: no open task, new session, team.json. So team.json always tells what is there,
-and the same command goes on after a failure. A new model comes into the same pane. Only sessions that eng started end."""
+and the same command goes on after a failure. A new model comes into the same pane. Only sessions that AEM started end."""
 import fcntl, json, os, subprocess
 from contextlib import contextmanager
 from copy import deepcopy
@@ -30,7 +30,7 @@ class Change:
     who: str                # the lead that asks
     cfg: dict
     goal: dict
-    before: dict            # for eng team back
+    before: dict            # for aem team back
     undo: bool
     unfinished: bool
     panes: dict = field(default_factory=dict)       # {member: its pane, also when its program ended}
@@ -69,7 +69,7 @@ def team_set(who, count, model, agent=None, do=False):
 
 
 def back(who):
-    """Undoes the last eng team set. After an eng team apply it is the way back from that."""
+    """Undoes the last aem team set. After aem team apply it is the way back from that."""
     source = _source(who)
     record = _record(source)
     try:
@@ -104,7 +104,7 @@ def _alone():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise No("another eng team set or back is running") from None
+            raise No("another aem team set or back is running") from None
         yield
 
 
@@ -124,9 +124,9 @@ def _run(change, do):
         _finish(change)
     except FAILURES as e:
         done = "\n  ".join(["done before that:", *change.done]) if change.done else "nothing was changed before that"
-        raise No(f"{e}\n  {done}\n  To go on: the same command again. The way back: eng team back") from None
+        raise No(f"{e}\n  {done}\n  To go on: the same command again. The way back: aem team back") from None
     window.title(change.source.placed(change.source.team()))
-    return "\n".join(["DONE. The way back: eng team back", *lines, *_lost(change)])
+    return "\n".join(["DONE. The way back: aem team back", *lines, *_lost(change)])
 
 
 def _refuse(wrong):
@@ -141,15 +141,15 @@ def _rows(cfg):
 
 
 def _observe(change):
-    """The live pane of each member. A session that eng started but could not write down any more counts too."""
+    """The live pane of each member. A session that AEM started but could not write down any more counts too."""
     cfg, source = change.cfg, change.source
     with source.data() as db:
         pin = read(db, "tmux")
     if pin and pin != window.server(cfg):
-        raise No("tmux restarted, so the panes may be others now: eng start")
+        raise No("tmux restarted, so the panes may be others now: aem start")
     change.rows = _rows(cfg)
     if cfg["meta"]["loop_pane"] not in change.rows:
-        raise No("the loop's window isn't there: eng start")
+        raise No("the loop's window isn't there: aem start")
     placed = source.placed(cfg)["members"]
     live = [p for p, row in change.rows.items() if row[1] == "0"]
     for who in {**cfg["members"], **change.goal["members"]}:
@@ -170,7 +170,7 @@ def _problems(change):
         if not change.live(who):
             continue
         if not team_launch.owned(cfg, who, pane):
-            wrong.append(f"{name}: eng did not start the session in {pane}")
+            wrong.append(f"{name}: AEM did not start the session in {pane}")
             continue
         if [p for p, row in change.rows.items() if p != pane and row[3] == change.rows[pane][3]]:
             wrong.append(f"{name}: its window has another pane too")
@@ -211,7 +211,7 @@ def _work(db, cfg, who, leaves):
     name = f"{called(cfg, who)} ({who})"
     wrong = [f"{name}: task {t['id']} is {'held' if t['hold'] else t['state']}" for t in roster_store.open_tasks(db, who)]
     if leaves:
-        wrong += [f"{name}: its {item['kind']} {item['id']} is {item['status']}: eng {item['kind']} cancel {item['id']}"
+        wrong += [f"{name}: its {item['kind']} {item['id']} is {item['status']}: aem {item['kind']} cancel {item['id']}"
                   for item in TimedRepo(db).items(active=True) if item["owner"] == who]
     return wrong
 
@@ -248,7 +248,7 @@ def _step(change, who):
         husk = None if change.live(who) else _husk(change, who)
         if goal is None and change.live(who):
             if not team_launch.stop_owned(seated, who, pane):
-                raise No(f"{name}: the session in {pane} was not ended. It is busy, or not eng's")
+                raise No(f"{name}: the session in {pane} was not ended. It is busy, or not AEM's")
             change.ended.add(pane)
         if goal:
             cfg = _with(cfg, who, was, goal, pane)
@@ -272,7 +272,7 @@ def _step(change, who):
 
 
 def _husk(change, who):
-    """The pane of an ended session that stays open, if eng made it for this member. A restart that failed leaves one."""
+    """The pane of an ended session that stays open, if AEM made it for this member. A restart that failed leaves one."""
     pane = change.panes[who]
     made = team_launch.records().get("panes", {}).get(who, {})
     return pane if pane in change.rows and (made.get("pane"), made.get("window")) == (pane, change.rows[pane][3]) else None
@@ -337,5 +337,5 @@ def _save(change, db, old, cfg, line):
 def _lost(change):
     """Panes that went away although nothing here ended them."""
     now = _rows(change.cfg)
-    return [f"WARNING: pane {p} ended meanwhile. eng did not end it" for p in change.rows
+    return [f"WARNING: pane {p} ended meanwhile. AEM did not end it" for p in change.rows
             if p not in now and p not in change.ended]

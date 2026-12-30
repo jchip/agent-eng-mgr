@@ -93,7 +93,7 @@ def write_task(new_state, db, who, no, edit):
             new_state(db, who, t, opts)
         if people.get("look_by"):
             for n in task_store.look_ids(db, no):
-                raise No(f"task {n} is its look: eng edit {n} --only")
+                raise No(f"task {n} is its look: aem edit {n} --only")
         if opts:
             put(db, no, **opts)
     return no, t, act

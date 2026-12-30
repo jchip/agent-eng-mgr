@@ -108,7 +108,7 @@ class Reservations:
                 if not why_no:
                     if self.external(m) and not self.uses_send(m, Action.STOP.value):
                         tell("NOW", f"not typed {stop_key}", who, mine["id"],
-                             f"eng types only to Claude Code. It should get \"{self.describe_line(Action.STOP.value, who)}\": timed task {tid_s} due at {self.hm(r['not_before'])}")
+                             f"AEM types only to Claude Code. It should get \"{self.describe_line(Action.STOP.value, who)}\": timed task {tid_s} due at {self.hm(r['not_before'])}")
                     else:
                         tell("ACT", stop_key, who, mine["id"],
                              f"timed task {tid_s} due at {self.hm(r['not_before'])}, bring task {mine['id']} to a safe stop", Action.STOP.value)

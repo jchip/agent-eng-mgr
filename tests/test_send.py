@@ -211,7 +211,7 @@ class SendLoop(Case):
         lg = self.log()
         self.assertIn(f"WOULD send to ada task {a}:", lg)
         self.assertNotIn("WOULD type to ada", lg)
-        self.assertIn(f"ben task {b}: eng types only to Claude Code", lg)
+        self.assertIn(f"ben task {b}: AEM types only to Claude Code", lg)
         self.assertNotIn("WOULD type to ben", lg)
         self.assertNotIn("WOULD send to ben", lg)
         # Same story in live for state-alone member.

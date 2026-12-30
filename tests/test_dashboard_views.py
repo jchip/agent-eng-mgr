@@ -9,6 +9,15 @@ from views import dashboard_layout, dashboard_parts
 
 
 class DashboardViews(Case):
+    def test_dashboard_names_aem_and_preserves_monitor_text(self):
+        data = dash.snapshot()
+        data["untils"] = {"1": dict(id=1, task=1, member="m1", at=10, by=100, file="eng.log",
+                                    matches=["eng next"], pos=0)}
+        self.assertIn("🤖 AEM", dash.plain([dash.header(data, 20, 80)]))
+        monitor = dash.timers_part(data, 20)[4][0]
+        self.assertIn("On match or timeout   aem next", monitor.details)
+        self.assertIn("Match   eng next", monitor.details)
+
     def test_codex_effort_beside_model_and_in_space_details(self):
         data = dash.snapshot()
         seen = dict(agent="codex", state="idle", model="gpt-0.1-sample", context_left=0, quota=70)

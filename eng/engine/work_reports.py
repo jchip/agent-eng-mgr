@@ -41,7 +41,7 @@ def rotation_hold(db, cfg, who):
     if cfg["members"].get(who, {}).get("manage_context"):
         state = (value(db, "states") or {}).get(who, {})
         if idle_rotation.pause_for_checkpoint(db, cfg, who, state, time.time()):
-            return "Context rotation must finish before eng offers more work"
+            return "Context rotation must finish before AEM offers more work"
 
 
 @dataclass(frozen=True)
@@ -97,7 +97,7 @@ class WorkReports:
                 put(db, no, note=line)
                 machines = self.held(db, no)
                 have = f" with {', '.join(machines)}" if machines else ""
-                out.append(f"Task {no} keeps running{have} until you report again or run eng free")
+                out.append(f"Task {no} keeps running{have} until you report again or run aem free")
             elif wait_hm:
                 at = self.clock(wait_hm)
                 self.drop_until(db, no)
@@ -108,7 +108,7 @@ class WorkReports:
                     value(db, "deferred", deferred)
                 note(db, "eng", no, f"not before {self.hm(at)} (from WAIT)")
                 out.append(f"Task {no} is READY, not before {self.hm(at)}")
-                out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in self.held(db, no)]
+                out += [f"{m} stays yours. When nothing of yours runs there: aem free {m}" for m in self.held(db, no)]
             elif outcome.target is not None:
                 out += self.settle_report(db, cfg, t, state, line, file, outcome.target.value)
             big = more and (rotation or self.context_limit(db, cfg, who))
@@ -130,11 +130,11 @@ class WorkReports:
         if fresh(db, who, state) or self.never_type(db, who, "idle"):
             return None
         if limit and used >= limit:
-            return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. eng clears it first, then eng next gives the next task"
+            return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. AEM clears it first, then aem next gives the next task"
         if not m.get("state") and not m.get("send") and used >= self.worth() and not running(db, who):
             t, _ = self.pick(db, cfg, who)
             if t and not self.continues_work(db, t, who):
-                return f"Your context is {used // 1000}k and task {t['id']} is new work. eng clears it first, then eng next gives the next task"
+                return f"Your context is {used // 1000}k and task {t['id']} is new work. AEM clears it first, then aem next gives the next task"
         return None
 
     def settle(self, db, cfg, t, state, line, file, new):
@@ -165,7 +165,7 @@ class WorkReports:
                 note(db, "eng", new, f"made: task {no} needs a look")
                 out.append(f"Task {new} is the second look, somebody else does it")
         else:
-            out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in self.held(db, no)]
+            out += [f"{m} stays yours. When nothing of yours runs there: aem free {m}" for m in self.held(db, no)]
         if state in ("RED", "NOGO"):
             label = "NO GO" if state == "NOGO" else "RED"
             for n in task_store.linked(db, no, "look_at"):

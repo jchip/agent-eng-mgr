@@ -176,7 +176,7 @@ class WorkHandoff:
             return "\n".join(out + [self.stop_text(pending, who)])
         out += [stopped(t) for t in queue.held_tasks(db, who)]
         out += [f"waiting for the lead's answer on task {n}" for n in queue.waiting(db, who)]
-        out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: eng show {t['id']}" for t in
+        out += [f"Side task {t['id']} runs with you too: {t['title']}. All of it: aem show {t['id']}" for t in
                 queue.side_tasks(db, who)]
         t, side = running(db, who), None
         if only is not None:

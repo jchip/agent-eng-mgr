@@ -10,7 +10,7 @@ RULE, PROMPT = "─" * 10, "❯"        # Claude Code draws its input line betwe
 
 def tmux(cfg, *words):
     """The output of one tmux command on the team's own server, or None. $TMUX doesn't count: it names the server of
-    the window that eng runs in."""
+    the window that AEM runs in."""
     server = os.path.expanduser(cfg["meta"].get("tmux", ""))
     where = ["-S" if "/" in server else "-L", server] if server else []
     env = {k: v for k, v in os.environ.items() if k != "TMUX"}

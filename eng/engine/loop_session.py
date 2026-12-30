@@ -25,7 +25,7 @@ def save(data, team, folder, command, checked, session_of, later, /, who, file):
         return ("Write a handoff for yourself, for example " + os.path.join(folder(), f"handoff-{who}.md") + "\n"
                 "Your task, what is done, what comes next, what runs, and all that you must not forget.\n"
                 f"Then, as the last act of your turn: {command('save', who)} --file FILE\n"
-                "Your context is cleared after that. eng next then names the file")
+                "Your context is cleared after that. aem next then names the file")
     _, file = checked("-", file)
     if time.time() - os.path.getmtime(file) > later:
         raise No(f"this file is older than {mins(later)}. Write down where you are now")
@@ -43,7 +43,7 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
     lead_only(cfg, who, "switch the loop")
     if new == "live":
         if not re.fullmatch(r"[\w./-]+", folder() + program()):
-            raise No("eng types its own path and the team's folder: they can have only letters, digits and ._-/")
+            raise No("AEM types its own path and the team's folder: they can have only letters, digits and ._-/")
         cfg = placed(cfg)
         seat = seats(cfg)
         sits = {w: w not in cfg["lost"] and look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
@@ -53,7 +53,7 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
         more += f". It sends to {', '.join(sends)}" if sends else ""
         lost = [called(cfg, w) + (f" ({cfg['lost'][w]})" if w in cfg["lost"] else "") for w in sits if not sits[w]]
         more += f". Not found: {', '.join(lost)}" if lost else ""
-        more += ". The way back: eng mode dry"
+        more += ". The way back: aem mode dry"
     with data() as db:
         lead_cache.require_unfenced(db)
         if new == "live":
@@ -61,7 +61,7 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
             srv = server(cfg) if lead_panes or any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in team()["members"].values()) else None
             want = value(db, "tmux")
             if want and srv and srv != want and (cfg["numbered"] or lead_panes or any(assistant(m).external and assistant(m).numbered for m in cfg["members"].values())):
-                raise No("tmux restarted since the panes were set. Check them and run eng config or eng team apply")
+                raise No("tmux restarted since the panes were set. Check them and run aem config or aem team apply")
             if not want and srv:
                 value(db, "tmux", srv)
         value(db, "mode", new)
@@ -84,12 +84,12 @@ def wait(data, team, me, dead_after, later, keep, of_reports, refresh, /, who, h
     began = moved = time.monotonic()                    # this clock stands still in sleep, and nobody sets it
     seen = None
     problem = dict(mark="NOW", member=None, task=None, helper="lead", types=None,
-                   text="the loop doesn't run, or its rounds fail: eng run, and see loop.log")
+                   text="the loop doesn't run, or its rounds fail: aem run, and see loop.log")
     try:
         while True:
             with data() as db:
                 if value(db, "waiter") != me:
-                    raise No("another eng wait of this team has taken over")
+                    raise No("another aem wait of this team has taken over")
                 value(db, "waiter_live", {"id": me, "pid": os.getpid(), "at": now, "every": every})
                 beat = value(db, "beat") or 0
                 if not (beat and abs(now - beat) <= dead_after and value(db, "mode") != "off"):
@@ -137,7 +137,7 @@ def short(data, team, folder, line_of, idle_ok_state, away_line, /, notices):
     shown = notices if len(notices) < 10 else notices[:8]
     lines = [line_of(n) for n in shown]
     if shown != notices:
-        lines.append(f"and {len(notices) - 8} more: eng wait again")
+        lines.append(f"and {len(notices) - 8} more: aem wait again")
     if not any("idle-ok/out:" in ln for ln in lines):
         cfg = team()
         with data() as db:
@@ -153,4 +153,4 @@ def dead(dead_after, /, db):
     beat = value(db, "beat")
     if not beat or value(db, "mode") == "off" or abs(time.time() - beat) <= dead_after:
         return []
-    return [f"WARNING: no round of the loop for {mins(abs(time.time() - beat))}. The lead starts it: eng run"]
+    return [f"WARNING: no round of the loop for {mins(abs(time.time() - beat))}. The lead starts it: aem run"]

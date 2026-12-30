@@ -76,14 +76,14 @@ class Member:
         if not why_no:
             if self.external(m) and not self.uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
-                     f"eng types only to Claude Code. It should get \"{self.describe_line(what, who)}\": {text}")
+                     f"AEM types only to Claude Code. It should get \"{self.describe_line(what, who)}\": {text}")
                 return False
             tell("ACT", key, who, task, text, what)
             return True
         elif what in (Action.NEXT.value, Action.RENAME.value):
-            tell("LATER", f"{key} never", who, task, f"{text}. eng types nothing: {why_no}")
+            tell("LATER", f"{key} never", who, task, f"{text}. AEM types nothing: {why_no}")
         else:
-            tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {why_no}")
+            tell("NOW", f"{key} never", who, task, f"{text}. AEM types no {what}: {why_no}")
         return False
 
     def out(self):
@@ -133,7 +133,7 @@ class Member:
         if state not in ("idle", "shell", "busy"):
             if idle >= self.timing.remind:
                 self.tell("NOW", f"{state} {self.episode}", who, None,
-                          f"{state} for {mins(idle)}. " + (f"{s['why']}. eng types nothing to it" if s.get("why") else
+                          f"{state} for {mins(idle)}. " + (f"{s['why']}. AEM types nothing to it" if s.get("why") else
                                                            "Look at its window, a question may be open"))
             return
         if state == "busy":
@@ -196,7 +196,7 @@ class Member:
             if not self.context.allowed(saved, s, now, db, who):
                 started = loop_activity.latest_start(db, mine["id"], include_answer=True)
                 self.types(Action.LATER_CMD.value, f"ask-later {who} {mine['id']} {int(started)}", mine["id"],
-                           f"sleeps on a timer until {self.hm(timer_end)}, use eng later", allow_shell=True)
+                           f"sleeps on a timer until {self.hm(timer_end)}, use aem later", allow_shell=True)
 
     def manage_context(self, has_task, mine_u, until_ended):
         db, cfg, who, s, now, tell = self.db, self.cfg, self.who, self.s, self.now, self.tell
@@ -293,7 +293,7 @@ class Member:
             if mine["minutes"] and waited > mine["minutes"] * 60:
                 handed = int(loop_activity.latest_start(db, mine["id"]))
                 tell("NOW", f"shell-over {who} {mine['id']} {handed}", who, mine["id"],
-                     f"waits for a command for {mins(waited)} (over {mine['minutes']} min) without eng until")
+                     f"waits for a command for {mins(waited)} (over {mine['minutes']} min) without aem until")
             elif waited >= self.timing.stuck:
                 tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
                      f"a command of its own runs for {mins(idle)}, and it does nothing else")

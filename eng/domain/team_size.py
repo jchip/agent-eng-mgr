@@ -33,9 +33,9 @@ def strays(m):
 def require_managed(cfg):
     bare = [m["name"] for m in cfg["members"].values() if not m.get("model")]
     if bare:
-        raise No(f"{', '.join(bare)}: no model in team.json. eng team set changes only a team whose members all have one")
+        raise No(f"{', '.join(bare)}: no model in team.json. aem team set changes only a team whose members all have one")
     if not cfg["meta"].get("loop_pane") or not cfg["meta"].get("lead_panes"):
-        raise No("meta.loop_pane or meta.lead_panes is missing. eng start sets them")
+        raise No("meta.loop_pane or meta.lead_panes is missing. aem start sets them")
 
 
 def assistant_for(cfg, model, agent):

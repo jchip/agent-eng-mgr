@@ -35,7 +35,7 @@ def free(team, data, machine_holds_state, /, who, machine, force=False):
         lease = repo.leases().get(machine)
         if not lease:
             if machine in machine_holds_state(db, cfg)[0]:
-                raise No(f"{machine} is held by the lead: eng hold-machine {machine} --off")
+                raise No(f"{machine} is held by the lead: aem hold-machine {machine} --off")
             raise No(f"{machine} is not in use")
         no = lease.holder(repo.team)
         if lease.kind == "job":
@@ -52,7 +52,7 @@ def free(team, data, machine_holds_state, /, who, machine, force=False):
 
 
 def free_hint(who, machines):
-    return ", then ".join(f"eng free {shlex.quote(m)} --from {shlex.quote(who)}" for m in machines)
+    return ", then ".join(f"aem free {shlex.quote(m)} --from {shlex.quote(who)}" for m in machines)
 
 
 def free_task(team, data, held, free_hint, drop_until, record_rest, keep, notice, /, who, no, why):

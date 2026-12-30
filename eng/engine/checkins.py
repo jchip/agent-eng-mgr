@@ -226,7 +226,7 @@ class Checkins:
         done_self = loop_notices.delivery_counts(db, since)
         total_self = sum(r[1] for r in done_self)
         parts = ", ".join(f"{r[1]} {r[0]}" for r in done_self)
-        return f"self: eng did {total_self} acts" + (f" ({parts})" if parts else "")
+        return f"self: AEM did {total_self} acts" + (f" ({parts})" if parts else "")
 
     def refresh(self, db, cfg, now, *, superseded=False, delivering=False):
         """Only the latest unread check-in carries availability. Keep independent events and act counts."""

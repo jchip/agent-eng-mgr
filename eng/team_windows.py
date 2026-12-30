@@ -90,7 +90,7 @@ def _read(cfg, pane):
 
 
 def _members(cfg, at):
-    """The ids of the members that have a window. One that is out, or that eng reaches without tmux, may have none."""
+    """The ids of the members that have a window. One that is out, or that AEM reaches without tmux, may have none."""
     found, lines, wrong = [], [], []
     everywhere = (window.tmux(cfg, "list-panes", "-a", "-F", "#{pane_id}") or "").split()
     for i, m in cfg["members"].items():
@@ -151,7 +151,7 @@ def _loop_pane(cfg):
 
 
 def _running_loop(cfg):
-    """The supervisor carries the token in loop.lock. It is a child of the eng run that sits in the loop's pane."""
+    """The supervisor carries the token in loop.lock. It is a child of the aem run that sits in the loop's pane."""
     try:
         with open(os.path.join(folder(), "loop.lock"), encoding="ascii", errors="replace") as f:
             owner = f.readline(64).split()
