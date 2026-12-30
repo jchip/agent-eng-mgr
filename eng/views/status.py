@@ -8,6 +8,9 @@ def members(s, title, hm):
     for name, pane in s.get("leads", {}).items():
         left = s.get("lead_context", {}).get(name, {}).get("context_left")
         context = f"  {left}% context left" if left is not None else ""
+        unavailable = s["lead_wake"].get("cache_unavailable", {}).get(name)
+        if unavailable:
+            context += f"  {unavailable}"
         out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread{context}")
     for who, has in s["members"].items():
         seen = s["states"].get(who)

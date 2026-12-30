@@ -1,0 +1,285 @@
+"""Durable cache episodes and explicitly requested lead compaction."""
+import os
+import uuid
+
+from domain.errors import No
+from domain.team import lead_only
+from store.state import read, value
+
+
+def request(data, team, observe, server, seats, now, who):
+    cfg = team()
+    lead_only(cfg, who, "request compaction")
+    recover(data, pid_alive)
+    pane = cfg["meta"].get("lead_panes", {}).get(who)
+    if not pane:
+        raise No("lead has no pinned pane")
+    with data() as db:
+        pin = read(db, "tmux")
+        if read(db, "mode") != "live" or not pin or server(cfg) != pin:
+            raise No("lead compaction requires live mode and the pinned tmux server")
+        seen = observe(cfg, who, pane, seats(cfg), pin)
+        if not seen or seen["state"] not in ("idle", "busy"):
+            raise No("lead pane is not a verified agent")
+        requests = dict(read(db, "lead_compact_requests") or {})
+        prior = requests.get(who, {})
+        ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
+        if prior.get("status") == "sending" or (prior.get("status") == "pending"
+                and prior.get("pin") == seen["pin"] and 0 <= now - prior.get("at", now) < ttl):
+            raise No("lead compaction is already pending")
+        requests[who] = dict(pin=seen["pin"], at=now, status="pending")
+        value(db, "lead_compact_requests", requests)
+    return "compaction requested; it will be sent when the lead is idle"
+
+
+def update_episode(old, seen, now):
+    """Only verified activity starts a new episode, not a process restart of eng."""
+    if not seen or seen["state"] not in ("idle", "busy"):
+        return old
+    if not old or old.get("pin") != seen["pin"]:
+        return dict(pin=seen["pin"], at=now, state=seen["state"], alerted=False, asked=seen.get("asked"),
+                    used=seen.get("used"), context_left=seen.get("context_left"))
+    item = dict(old)
+    activity = (item.get("state") == "busy" and seen["state"] == "idle")
+    activity |= bool(seen.get("asked") and seen.get("asked") != item.get("asked"))
+    for field in ("used", "context_left"):
+        if seen.get(field) is not None and item.get(field) is not None and seen[field] != item[field]:
+            activity = True
+    if seen["state"] == "busy" and now <= item.get("wake_until", 0):
+        item["wake_busy"] = True
+    own_wake = now <= item.get("wake_until", 0) or (item.get("wake_busy") and item.get("state") == "busy")
+    if activity and not own_wake:
+        item.update(at=now, alerted=False)
+    if item.get("wake_busy") and item.get("state") == "busy" and seen["state"] == "idle":
+        item.pop("wake_busy", None)
+        item.pop("wake_until", None)
+    item.update(state=seen["state"], asked=seen.get("asked"), used=seen.get("used"),
+                context_left=seen.get("context_left"))
+    return item
+
+
+def observe_round(data, cfg, server, seats, observe, now):
+    with data() as db:
+        pin = read(db, "tmux")
+        if read(db, "mode") != "live" or not pin or server(cfg) != pin:
+            return
+    readings = {name: observe(cfg, name, pane, seats(cfg), pin)
+                for name, pane in cfg["meta"].get("lead_panes", {}).items() if name in cfg["meta"]["lead"]}
+    with data() as db:
+        if read(db, "mode") != "live" or read(db, "tmux") != pin:
+            return
+        episodes = dict(read(db, "lead_cache_episodes") or {})
+        unavailable = dict(read(db, "lead_cache_unavailable") or {})
+        for name, seen in readings.items():
+            if seen:
+                previous = episodes.get(name, {})
+                episodes[name] = update_episode(previous, seen, now)
+                if (episodes[name].get("pin") != previous.get("pin")
+                        or episodes[name].get("at") != previous.get("at")):
+                    unavailable.pop(name, None)
+        value(db, "lead_cache_unavailable", unavailable)
+        value(db, "lead_cache_episodes", episodes)
+
+
+def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
+    from engine.lead_cache_policy import alert_due
+    cfg = team()
+    pane = cfg["meta"].get("lead_panes", {}).get(who)
+    if who not in cfg["meta"].get("lead", ()) or not pane:
+        return None
+    with data() as db:
+        pin = read(db, "tmux")
+        if (read(db, "mode") != "live" or not pin or server(cfg) != pin or waiter_alive(db, now)
+                or read(db, "lead_send_active")):
+            return None
+        seen = observe(cfg, who, pane, seats(cfg), pin)
+        if not seen or seen["state"] != "idle":
+            return None
+        episodes = dict(read(db, "lead_cache_episodes") or {})
+        requests = dict(read(db, "lead_compact_requests") or {})
+        episode, request = episodes.get(who, {}), requests.get(who, {})
+        ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
+        if kind == "compact":
+            if request.get("status") != "pending":
+                return None
+            expiry = min(request["at"] + ttl, seen.get("cache_ends") or float("inf"))
+            if request.get("pin") != seen["pin"] or now < request["at"] or expiry - now <= 10:
+                request["status"] = "expired"
+                value(db, "lead_compact_requests", requests)
+                return None
+            request["status"] = "sending"
+            value(db, "lead_compact_requests", requests)
+        else:
+            start = episode.get("at", now)
+            expiry = min(start + ttl, seen.get("cache_ends") or float("inf"))
+            if episode.get("pin") != seen["pin"] or not alert_due(start, now,
+                    (expiry - start) / 60, seen["state"], seen["nonempty"], episode.get("alerted")):
+                return None
+            if expiry - now <= 10:
+                return None
+            episode["alerted"] = True
+            value(db, "lead_cache_episodes", episodes)
+        value(db, "lead_send_active", {"who": who, "kind": kind, "pid": os.getpid()})
+        return dict(pin=pin, seen=seen, expiry=expiry, kind=kind, who=who, cfg=cfg)
+
+
+def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, claim):
+    who, kind = claim["who"], claim["kind"]
+    key = f"lead cache {who} {uuid.uuid4().hex}"
+    with data() as db:
+        cfg = team()
+        pane = cfg["meta"].get("lead_panes", {}).get(who)
+        current = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
+        if current and current.get("cache_ends"): claim["expiry"] = min(claim["expiry"], current["cache_ends"])
+        unchanged = current and all(current.get(k) == claim["seen"].get(k) for k in ("asked", "used", "context_left"))
+        ready = (cfg["meta"] == claim["cfg"]["meta"] and cfg.get("limits") == claim["cfg"].get("limits")
+                 and read(db, "mode") == "live" and read(db, "tmux") == claim["pin"]
+                 and server(cfg) == claim["pin"] and current and current["pin"] == claim["seen"]["pin"]
+                 and current["state"] == "idle" and unchanged and not waiter_alive(db, now())
+                 and claim["expiry"] - now() > 10)
+        if ready and kind == "alert":
+            add_notice(db, who, key, now(), claim["expiry"])
+    result = send(cfg, who, current, kind, claim["expiry"]) if ready else "blocked"
+    with data() as db:
+        if kind == "alert":
+            if result in ("blocked", "unavailable"):
+                retire_notice(db, key, now())
+                if result == "unavailable":
+                    unavailable = dict(read(db, "lead_cache_unavailable") or {})
+                    unavailable[who] = "cache alert unavailable: idle composer could not be verified"
+                    value(db, "lead_cache_unavailable", unavailable)
+                episodes = dict(read(db, "lead_cache_episodes") or {})
+                item = episodes.get(who, {})
+                if item.get("pin") == claim["seen"]["pin"] and result == "blocked":
+                    item["alerted"] = False
+                    value(db, "lead_cache_episodes", episodes)
+            elif result == "sent":
+                episodes = dict(read(db, "lead_cache_episodes") or {})
+                item = episodes.get(who, {})
+                if item.get("pin") == claim["seen"]["pin"]:
+                    item["wake_until"] = now() + 30
+                    value(db, "lead_cache_episodes", episodes)
+                state = dict(read(db, "lead_wake") or {})
+                state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
+                value(db, "lead_wake", state)
+        else:
+            requests = dict(read(db, "lead_compact_requests") or {})
+            item = requests.get(who, {})
+            if item.get("status") == "sending" and item.get("pin") == claim["seen"]["pin"]:
+                item["status"] = "pending" if result == "blocked" else "done"
+                value(db, "lead_compact_requests", requests)
+        value(db, "lead_send_active", {})
+    return result
+
+
+def claim_notice(data, team, server, seats, observe, checks, now, who):
+    cfg = team()
+    pane = cfg["meta"].get("lead_panes", {}).get(who)
+    agent = cfg["meta"].get("lead_agents", {}).get(who)
+    if not pane or who not in cfg["meta"].get("lead", ()) or agent not in ("codex", "agy"):
+        return None
+    with data() as db:
+        pin = read(db, "tmux")
+        state = dict(read(db, "lead_wake") or {})
+        if (read(db, "mode") != "live" or not pin or server(cfg) != pin or read(db, "lead_send_active")
+                or read(db, "lead_notice_uncertain") or checks.waiter_alive(db, now)
+                or not checks.waiting_notices(db, now)[0] or not checks.due(state, now)):
+            return None
+        seen = observe(cfg, who, pane, seats(cfg), pin)
+        if not seen or seen["state"] != "idle":
+            return None
+        value(db, "lead_send_active", {"who": who, "kind": "notice", "pid": os.getpid()})
+        return dict(pin=pin, seen=seen, who=who, cfg=cfg)
+
+
+def deliver_notice(data, team, server, seats, observe, send, checks, now, claim):
+    who = claim["who"]
+    with data() as db:
+        cfg = team()
+        pane = cfg["meta"].get("lead_panes", {}).get(who)
+        seen = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
+        state = dict(read(db, "lead_wake") or {})
+        ready = (cfg["meta"] == claim["cfg"]["meta"] and read(db, "mode") == "live"
+                 and read(db, "tmux") == claim["pin"] and server(cfg) == claim["pin"]
+                 and seen and seen["pin"] == claim["seen"]["pin"] and seen["state"] == "idle"
+                 and not checks.waiter_alive(db, now()) and checks.waiting_notices(db, now())[0]
+                 and checks.due(state, now()))
+    result = send(cfg, who, seen, "notice", now() + 30) if ready else "blocked"
+    with data() as db:
+        if result == "sent":
+            state = dict(read(db, "lead_wake") or {})
+            state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane,
+                         gone=False, blocked_since=0, blocked_why="")
+            value(db, "lead_wake", state)
+        elif result == "uncertain":
+            value(db, "lead_notice_uncertain", {"who": who})
+        value(db, "lead_send_active", {})
+    return result
+
+
+def recover(data, alive):
+    """A dead sender cannot be retried when delivery may have happened."""
+    with data() as db:
+        recover_in_db(db, alive)
+
+
+def recover_in_db(db, alive):
+    active = read(db, "lead_send_active") or {}
+    if not active or alive(active.get("pid")):
+        return
+    if active.get("kind") == "compact":
+        requests = dict(read(db, "lead_compact_requests") or {})
+        item = requests.get(active.get("who"), {})
+        if item.get("status") == "sending":
+            item["status"] = "done"
+            value(db, "lead_compact_requests", requests)
+    if active.get("kind") == "notice":
+        value(db, "lead_notice_uncertain", {"who": active.get("who")})
+    value(db, "lead_send_active", {})
+
+
+def require_unfenced(db):
+    recover_in_db(db, pid_alive)
+    if read(db, "lead_send_active"):
+        raise No("a lead delivery is in progress; try again when it finishes")
+
+
+def pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def expire_notices(db, now):
+    from store import notices
+    deadlines = dict(read(db, "lead_cache_notices") or {})
+    expired = [key for key, deadline in deadlines.items() if now >= deadline]
+    for key in expired:
+        notices.retire_key(db, key, now)
+        del deadlines[key]
+    if expired:
+        value(db, "lead_cache_notices", deadlines)
+
+
+def add_notice(db, who, key, now, expiry):
+    from domain.notice import notice
+    from store import loop_notices
+    text = f"{who}: idle context cache is nearing expiry. Run eng compact --from {who} to request compaction."
+    loop_notices.insert(db, now, notice("NOW", key, None, None, text, "lead"))
+    deadlines = dict(read(db, "lead_cache_notices") or {})
+    deadlines[key] = expiry
+    value(db, "lead_cache_notices", deadlines)
+
+
+def retire_notice(db, key, now):
+    from store import notices
+    notices.retire_key(db, key, now)
+    deadlines = dict(read(db, "lead_cache_notices") or {})
+    deadlines.pop(key, None)
+    value(db, "lead_cache_notices", deadlines)

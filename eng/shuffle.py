@@ -4,6 +4,7 @@ import json, os, time
 from dataclasses import dataclass
 from typing import Callable
 
+from engine import lead_cache
 from domain.errors import No
 from domain.shuffle_plan import member, heard_of
 from domain.team import called, lead_only
@@ -131,6 +132,7 @@ def _plan(source, db, old, cfg, hands, wrong):
 
 
 def _save(source, db, old, cfg, who, out):
+    lead_cache.require_unfenced(db)
     source.invalidate_models(db, old, cfg)
     roster_store.update_old_names(db, old["members"], cfg["members"])
     heard = {i: heard_of(old, i) for i in old["members"]}

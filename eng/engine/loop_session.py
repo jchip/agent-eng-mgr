@@ -4,6 +4,7 @@ import os
 import re
 import time
 
+from engine import lead_cache
 from domain.clock import mins
 from domain.errors import No
 from domain.team import called, lead_only
@@ -52,6 +53,7 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
         more += f". Not found: {', '.join(lost)}" if lost else ""
         more += ". The way back: eng mode dry"
     with data() as db:
+        lead_cache.require_unfenced(db)
         if new == "live":
             lead_panes = cfg["meta"].get("lead_panes")
             srv = server(cfg) if lead_panes or any(numbered(m) or is_agy(m) for m in team()["members"].values()) else None
@@ -90,6 +92,7 @@ def wait(data, team, me, dead_after, later, keep, of_reports, /, who, hours=10, 
                 beat = value(db, "beat") or 0
                 if not (beat and abs(now - beat) <= dead_after and value(db, "mode") != "off"):
                     keep(db, of_reports(db, cfg, now), now)
+                lead_cache.expire_notices(db, now)
                 new = [dict(r) for r in loop_notices.unread(db, live=value(db, "mode") == "live")]
                 if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - later):
                     return new

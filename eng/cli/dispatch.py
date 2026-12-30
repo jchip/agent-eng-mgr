@@ -124,6 +124,8 @@ def member(b, cmd, who, a):
         return b.idle_ok(who, a["member"], a["until"], a["why"], a["off"])
     if cmd == "hold-machine":
         return b.hold_machine(who, a["machine"], a["until"], a["why"], a["off"])
+    if cmd == "compact":
+        return b.compact(who)
     if cmd == "save":
         return b.save(who, a["file"])
     if cmd == "later":
@@ -158,7 +160,7 @@ def do(b, cmd, who, a):
         return work(b, cmd, who, a)
     if cmd in ("take", "until", "free"):
         return resource(b, cmd, who, a)
-    if cmd in ("out", "idle-ok", "hold-machine", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
+    if cmd in ("out", "idle-ok", "hold-machine", "compact", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
         return member(b, cmd, who, a)
     if a.get("only"):
         print("WARNING: --only can leave a task waiting. Consider --seniority instead.", file=sys.stderr)

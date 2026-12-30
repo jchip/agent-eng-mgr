@@ -98,7 +98,7 @@ class ConfigValidator:
     def _meta(self, c):
         meta = {}
         if "meta" in c:
-            meta = self.fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "tmux": str, "shell_gate": list})
+            meta = self.fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "lead_agents": dict, "tmux": str, "shell_gate": list})
             if "shell_gate" in meta:
                 self.words("meta.shell_gate", meta["shell_gate"])
                 if not meta["shell_gate"] or not str(meta["shell_gate"][0]).startswith("/"):
@@ -131,6 +131,11 @@ class ConfigValidator:
                 self.errors.append(f"meta.lead_panes.{name}: invalid lead id")
             if name not in meta.get("lead", []):
                 self.errors.append(f"meta.lead_panes.{name}: is not in meta.lead")
+        for name, agent in meta.get("lead_agents", {}).items():
+            if name not in meta.get("lead", []):
+                self.errors.append(f"meta.lead_agents.{name}: is not in meta.lead")
+            if agent not in ("codex", "claude", "agy"):
+                self.errors.append(f"meta.lead_agents.{name}: expected codex, claude or agy")
         self._member_options(c, panes, called, levels, meta)
 
     def _member_options(self, c, panes, called, levels, meta):

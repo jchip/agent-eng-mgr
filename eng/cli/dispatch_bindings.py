@@ -45,6 +45,7 @@ class DispatchBindings:
     last_rounds: Callable
     timed_run: Callable
     save: Callable
+    compact: Callable
     mode: Callable
     wait: Callable
     short: Callable

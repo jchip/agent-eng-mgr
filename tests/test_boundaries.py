@@ -150,7 +150,9 @@ class Boundaries(Case):
                 session = dict(state="busy", session=None if fault == "missing session" else "active")
                 servers = [None, None] if fault == "unreachable" else [pin, ["3", "4"] if fault == "restart" else pin]
                 with patch("window.server", side_effect=servers), patch("loop.claude", return_value=session), \
-                     patch("window.seats"), patch("window.type_line", return_value=None) as send:
+                     patch("window.seats"), patch("lead_wake._cache_step", return_value=False), \
+                     patch("lead_wake._external_notice_step", return_value=False), \
+                     patch("window.type_line", return_value=None) as send:
                     lead_wake.LeadWake().step(probed, None, 1000)
                     send.assert_not_called()
                 with eng.data() as db:

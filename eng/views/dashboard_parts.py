@@ -31,6 +31,8 @@ def group(t):
 def lead_part(s, now):
     rows = [[("💀 ", ""), (text, "red")] for text in s["dead"]]
     lw = s.get("lead_wake") or {}
+    for who, reason in lw.get("cache_unavailable", {}).items():
+        rows.append([("🚫 ", ""), (f"{who}: {reason}", "red")])
     if lw.get("lead_gone"):
         rows.append([("👻 ", ""), (f"Lead pane {lw.get('pane') or ''} is gone or its agent has ended", "red")])
     if lw.get("unanswered"):

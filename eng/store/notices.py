@@ -9,7 +9,7 @@ def typed_history(db):
 
 def waiting(db, include_actions, later_cutoff):
     count, oldest = db.execute(f"SELECT count(*), min(at) FROM notice WHERE {UNREAD} "
-                               "AND (mark <> 'LATER' OR at <= ?)", (include_actions, later_cutoff)).fetchone()
+                               "AND key NOT LIKE 'lead cache %' AND (mark <> 'LATER' OR at <= ?)", (include_actions, later_cutoff)).fetchone()
     return count, oldest
 
 
@@ -24,3 +24,7 @@ def mark_read(db, ids, now):
 
 def retire_action(db, action, now):
     db.execute("UPDATE notice SET told = ? WHERE types = ? AND told IS NULL", (now, action))
+
+
+def retire_key(db, key, now):
+    db.execute("UPDATE notice SET told = ? WHERE key = ? AND told IS NULL", (now, key))

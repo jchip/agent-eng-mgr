@@ -3,6 +3,7 @@ import json
 import os
 import sys
 
+from engine import lead_cache
 from domain.clock import ClockTime
 from domain.errors import No
 from domain.machine import holder_label
@@ -118,6 +119,7 @@ def config(b, who, text):
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
     if os.path.exists(file):
         with b.data() as db:
+            lead_cache.require_unfenced(db)
             current = b.team()
             lead_only(current, who, "change the settings")
             wrong = b.missed(db, current, cfg)
@@ -150,6 +152,7 @@ def out(b, who, member, why, keep_context=False):
     ids = {m["name"]: i for i, m in b.team()["members"].items()}
     member = ids.get(member) or b.whose(member)
     with b.data() as db:
+        lead_cache.require_unfenced(db)
         cfg = b.team()
         if member not in cfg["members"]:
             raise No(f"{member} is not a member in team.json")

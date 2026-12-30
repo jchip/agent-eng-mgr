@@ -53,6 +53,7 @@ The lead:
   eng dash                        the dashboard alone, in any window. It only reads. q ends it
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
   eng notices [--json]            prints waiting notices for the lead, marks them read, and ends at once
+  eng compact                     asks the loop to compact the idle lead session once
   eng mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
                                   dry: it only says what it would type
 
@@ -263,6 +264,7 @@ _dispatch = DispatchBindings(
     beside=lambda *a, **kw: dash.beside(*a, **kw), watch=lambda *a, **kw: dash.watch(*a, **kw),
     loop_run=lambda *a, **kw: loop.run(*a, **kw), last_rounds=lambda *a, **kw: loop.last_rounds(*a, **kw),
     timed_run=lambda *a, **kw: timed.run(*a, **kw), save=lambda *a, **kw: loop.save(*a, **kw),
+    compact=lambda who: lead_wake.request_compact(who),
     mode=lambda *a, **kw: loop.mode(*a, **kw), wait=lambda *a, **kw: loop.wait(*a, **kw),
     short=lambda *a, **kw: loop.short(*a, **kw), told=lambda *a, **kw: loop.told(*a, **kw),
     read_notices=lambda *a, **kw: lead_wake.LeadWake.read_notices(*a, **kw), mark_read=lambda *a, **kw: lead_wake.LeadWake.mark_read(*a, **kw),

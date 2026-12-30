@@ -50,7 +50,8 @@ class LeadDelivery:
             state = dict(read(db, "lead_wake") or {})
         server = self.io.server(cfg)
         probed = [(name, pane, self.io.probe(pane, seat)) for name in self.checks.lead_order(cfg, panes)
-                  if (pane := panes.get(name)) and PLAIN.fullmatch(name)]
+                  if (pane := panes.get(name)) and PLAIN.fullmatch(name)
+                  and cfg["meta"].get("lead_agents", {}).get(name, "claude") == "claude"]
         if not probed or not self.track_availability(probed, state, now) or not self.ready(state, now):
             return False
         if not re.fullmatch(r"[\w./-]+", self.io.folder() + self.io.program):
@@ -89,7 +90,8 @@ class LeadDelivery:
             return self.checks.due(state, now)
 
     def recheck_inbox(self, db, now):
-        if read(db, "mode") != "live" or self.checks.waiter_alive(db, now):
+        if (read(db, "mode") != "live" or self.checks.waiter_alive(db, now)
+                or read(db, "lead_send_active") or read(db, "lead_notice_uncertain")):
             return None
         count, _ = self.checks.waiting_notices(db, now)
         current = dict(read(db, "lead_wake") or {})
@@ -131,6 +133,7 @@ class LeadDelivery:
             return None, why
         text = FixedLine(ActionKind.WAKE_LEAD, name, program=os.path.abspath(self.io.program), folder=self.io.folder())
         recorded = []
+        value(db, "lead_send_active", {"who": name, "kind": "notice", "pid": os.getpid()})
 
         def record():
             tries = (state.get("tries") or 0) + 1
@@ -140,6 +143,7 @@ class LeadDelivery:
             recorded.append(tries)
 
         why = self.io.type_line(cfg, pane, text, before_enter=record)
+        value(db, "lead_send_active", {})
         if why:
             return None, why
         if not recorded:

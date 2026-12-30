@@ -5,13 +5,15 @@ from typing import Callable
 
 from domain.errors import No
 from domain.team import lead_only
-from engine import lead_policy
+from engine import lead_policy, lead_cache, team_observation
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
 from store import notices as notice_store
 from store.db import folder
 from store.state import read, value
 
 import window
+from agents.claude_probe import process_started
+from agents import member_probe
 
 RETRY_FIRST = 300               # 5 min after first try if still unread
 RETRY_AGAIN = 600               # 10 min between later tries
@@ -51,6 +53,19 @@ def _delivery_io():
     return DeliveryIO(data=source.data, team=source.team, folder=folder, program=source.program(),
                       server=window.server, seats=window.seats, probe=source.probe,
                       type_line=window.type_line, log=source.log)
+
+
+def _observe(cfg, name, pane, seat, server):
+    source = _configured()
+    return team_observation.lead_agent(window.tmux, source.probe,
+        lambda c, p: member_probe.agy_state(window.tmux, c, p),
+        lambda c, p: member_probe.codex_state(window.tmux, c, p),
+        process_started, cfg, name, pane, seat, server)
+
+
+def request_compact(who):
+    source = _configured()
+    return lead_cache.request(source.data, source.team, _observe, window.server, window.seats, time.time(), who)
 
 
 class LeadWake:
@@ -113,6 +128,7 @@ class LeadWake:
             "blocked": blocked,
             "blocked_since": blocked_since,
             "blocked_why": blocked_why,
+            "cache_unavailable": read(db, "lead_cache_unavailable") or {},
         }
 
     @classmethod
@@ -123,6 +139,7 @@ class LeadWake:
         lead_only(cfg, who, "read notices")
         now = time.time()
         with source.data() as db:
+            lead_cache.expire_notices(db, now)
             beat = read(db, "beat") or 0
             mode = read(db, "mode")
             if not (beat and abs(now - beat) <= source.beat_age() and mode != "off"):
@@ -135,6 +152,7 @@ class LeadWake:
         now = time.time()
         with _configured().data() as db:
             notice_store.mark_read(db, (n.get("id") for n in notices), now)
+            value(db, "lead_notice_uncertain", {})
             st = dict(read(db, "lead_wake") or {})
             if lead_policy.reset_attempts(st):
                 value(db, "lead_wake", st)
@@ -154,6 +172,84 @@ class LeadWake:
 
     def step(self, cfg, seat, now):
         """Track lead availability and send the fixed notices command when due."""
+        if _cache_step(cfg, now):
+            return True
         checks = WakeChecks(lead_order=self._lead_order, waiter_alive=self.waiter_alive,
                             waiting_notices=self.waiting_notices, due=self.due, record_blocked=self._record_blocked)
+        if _external_notice_step(cfg, checks, now):
+            return True
         return LeadDelivery(_delivery_io(), checks).step(cfg, seat, now)
+
+
+def _send_cache_line(cfg, who, seen, kind, expiry):
+    import subprocess
+    import sys
+    from domain.values import ActionKind, FixedLine
+    source = _configured()
+    action = ActionKind.COMPACT if kind == "compact" else ActionKind.WAKE_LEAD
+    line = FixedLine(action, who, program=os.path.abspath(source.program()), folder=folder())
+    if seen["agent"] == "claude":
+        def recheck():
+            current_cfg = source.team()
+            with source.data() as db:
+                pin = read(db, "tmux")
+                live = read(db, "mode") == "live" and not LeadWake.waiter_alive(db, time.time())
+            if current_cfg["meta"] != cfg["meta"] or not live or pin != seen["pin"][0] or window.server(current_cfg) != pin:
+                raise ValueError("lead settings changed before Enter")
+            current = _observe(current_cfg, who, seen["pane"], window.seats(current_cfg), pin)
+            if not current or current["pin"] != seen["pin"] or current["state"] != "idle" or time.time() >= expiry:
+                raise ValueError("lead changed before Enter")
+        try:
+            why = window.type_line(cfg, seen["pane"], line, before_enter=recheck)
+            if not why:
+                return "sent"
+            if why in ("invalid pane", "no input line is to be seen", "a text stands in its input line"):
+                return "blocked"
+            return "uncertain"
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return "uncertain"
+    program = os.path.dirname(os.path.abspath(source.program()))
+    if seen["agent"] == "codex":
+        args = [sys.executable, os.path.join(program, "agents", "codex_input.py"), "--dir", folder(), "--from", who, "--lead"]
+    else:
+        args = [sys.executable, os.path.join(program, "type_line.py"), "--dir", folder(), "--from", who, "--prompt", ">", "--lead"]
+    try:
+        result = subprocess.run(args, input=str(line), text=True, capture_output=True, timeout=8)
+        if result.returncode == 0:
+            return "sent"
+        if (seen["agent"] == "codex" and kind == "alert" and seen.get("context_left") is None
+                and result.returncode == 2):
+            return "unavailable"
+        if seen["agent"] == "agy" or result.returncode == 5:
+            return "uncertain"
+        return "blocked"
+    except (OSError, subprocess.TimeoutExpired):
+        return "uncertain"
+
+
+def _cache_step(cfg, now):
+    source = _configured()
+    lead_cache.recover(source.data, LeadWake.pid_alive)
+    with source.data() as db:
+        lead_cache.expire_notices(db, now)
+    lead_cache.observe_round(source.data, cfg, window.server, window.seats, _observe, now)
+    for who in cfg["meta"].get("lead_panes", {}):
+        for kind in ("compact", "alert"):
+            claim = lead_cache.claim(source.data, source.team, window.server, window.seats, _observe,
+                                     LeadWake.waiter_alive, now, who, kind)
+            if claim:
+                lead_cache.deliver_claim(source.data, source.team, window.server, window.seats, _observe,
+                                         _send_cache_line, LeadWake.waiter_alive, time.time, claim)
+                return True
+    return False
+
+
+def _external_notice_step(cfg, checks, now):
+    source = _configured()
+    for who in cfg["meta"].get("lead_panes", {}):
+        claim = lead_cache.claim_notice(source.data, source.team, window.server, window.seats, _observe, checks, now, who)
+        if claim:
+            lead_cache.deliver_notice(source.data, source.team, window.server, window.seats, _observe,
+                                      _send_cache_line, checks, time.time, claim)
+            return True
+    return False
