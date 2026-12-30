@@ -82,8 +82,11 @@ def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
         seen = s.get("lead_context", {}).get(name, {})
         if "agent" not in seen and "context_left" in seen:
             seen = dict(seen, agent=assistants.LEGACY_PERCENT)
-        status = {"busy": "works", "idle": "free", "waiting": "waits"}.get(seen.get("state"))
+        background = seen.get("state") == "shell"
+        status = {"busy": "works", "idle": "free", "shell": "free", "waiting": "waits"}.get(seen.get("state"))
         role = "" if name.lower() == "lead" else " (lead)"
+        if background:
+            role += " [bg]"
         inbox = [(f"{count} unread ", "yellow" if count else "dim"), (alarm, "red")]
         # Leave room for the selection marker, sign, inbox and context in compact rows.
         room = width - 6 - cells(role + inbox[0][0] + "🧠100% left")
@@ -93,6 +96,8 @@ def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
         details = [f"Pane   {pane or 'not configured'}", "Shared lead inbox", f"Unread   {count}",
                    f"Attempts   {wake['tries']}", f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
                    alarm, wake.get("blocked_why")]
+        if background:
+            details.append("Background command running")
         rows.append(_member_row(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
                                 at=seen.get("since"), now=now, width=width, quota=quota, wide=wide))
     return rows

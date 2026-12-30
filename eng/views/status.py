@@ -39,6 +39,10 @@ def members(s, title, hm):
         lead = s.get("lead_context", {}).get(name, {})
         left = lead.get("context_left")
         context = f"  {left}% context left" if left is not None else ""
+        if lead.get("state") == "shell":
+            context += "  idle (background command running)"
+            if not lead.get("context_unknown") and (used := lead.get("used")) is not None:
+                context += f"  {used // 1000}k context"
         if not assistants.member(lead).external and lead.get("model"):
             context += "  " + _model_effort(lead)
         unavailable = s["lead_wake"].get("cache_unavailable", {}).get(name)

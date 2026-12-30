@@ -10,8 +10,13 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, eng
+from domain.errors import No
+from domain.notice import notice
+from store import loop_notices
 import dash
+import lead_wake
 import loop
+import window
 
 
 class LeadContext(Case):
@@ -173,6 +178,80 @@ class LeadContext(Case):
             seen["name"] = "lead"
             loop.one_round()
             self.assertEqual(dash.snapshot()["lead_context"]["lead"], {"agent": "claude", "state": "idle"})
+
+    def test_claude_background_mark_keeps_the_current_model_effort_and_context(self):
+        self.pin(self.composer("unrecognized footer", prompt="❯"))
+        reading = dict(state="idle", session="sample", model="claude-earlier", effort="low", used=1000)
+        with patch("loop.claude", return_value=reading):
+            loop.one_round()
+            self.assertEqual(json.loads(self.status("--json"))["lead_context"],
+                             {"lead": {"model": "claude-earlier", "effort": "low"}})
+            reading.update(state="shell", model="claude-example", effort="high", used=4200)
+            loop.one_round()
+            self.assertEqual(json.loads(self.status("--json"))["lead_context"],
+                             {"lead": {"state": "shell", "model": "claude-example", "effort": "high", "used": 4200}})
+            self.assertIn("idle (background command running)  4k context  claude-example high", self.status())
+            data = dash.snapshot()
+            self.assertEqual(data["lead_context"]["lead"]["state"], "shell")
+            for width in (40, 80, 140):
+                with self.subTest(width=width):
+                    panel = dash.members_part(data, time.time(), width)
+                    row = panel[4][0]
+                    visible = dash.plain(dash.panel(panel, 1, width, 2, False)).splitlines()[1]
+                    self.assertIn("[bg]", visible)
+                    self.assertIn("🧠   4k", visible)
+                    self.assertIn(("idle", "cyan"), [(text.strip(), colour) for text, colour in row])
+                    self.assertIn("Background command running", row.details)
+                    self.assertIn("Effort   high", row.details)
+                    if width >= 80:
+                        self.assertIn("example high", visible)
+
+            reading.update(state="shell", model=None, effort=None, used=0, context_unknown=True)
+            loop.one_round()
+            self.assertEqual(json.loads(self.status("--json"))["lead_context"],
+                             {"lead": {"state": "shell", "context_unknown": True}})
+            self.assertIn("idle (background command running)", self.status())
+            self.assertNotIn("claude-example", self.status())
+            reading["state"] = "idle"
+            loop.one_round()
+            self.assertEqual(json.loads(self.status("--json"))["lead_context"], {})
+            self.assertNotIn("background command running", self.status())
+            self.assertNotIn("[bg]", "".join(t for t, _ in dash.members_part(dash.snapshot(), time.time(), 80)[4][0]))
+
+    def test_shell_is_display_only_and_external_shell_readings_stay_hidden(self):
+        self.pin(self.composer("unrecognized footer", prompt="❯"))
+        cfg = eng.team()
+        cfg["meta"]["lead_agents"] = {"lead": "claude"}
+        eng.write(cfg)
+        loop.mode("lead", "live")
+        with eng.data() as db:
+            loop_notices.insert(db, time.time() - 120, notice("NOW", "for the lead", None, None, "sample notice", "lead"))
+        tmux = window.tmux
+
+        def read_only(cfg, *args):
+            self.assertNotEqual(args[0], "send-keys")
+            return tmux(cfg, *args)
+
+        with patch("loop.claude", return_value=dict(state="shell", session="sample", model="claude-example", used=4200)), \
+             patch("window.tmux", side_effect=read_only), patch("lead_wake.deliver_line", wraps=lead_wake.deliver_line) as deliver:
+            loop.one_round()
+            self.assertEqual(dash.snapshot()["lead_context"]["lead"]["state"], "shell")
+            with self.assertRaisesRegex(No, "not a verified agent"):
+                lead_wake.request_compact("lead")
+            deliver.assert_called_once()
+            self.assertEqual(deliver.call_args.kwargs["seen"]["state"], "shell")
+            self.assertEqual(dash.snapshot()["lead_wake"]["blocked_why"], "no input line is to be seen")
+        with eng.data() as db:
+            self.assertFalse((loop.value(db, "lead_cache_episodes") or {}).get("lead"))
+            self.assertFalse(loop.value(db, "lead_send_active"))
+        for agent in ("agy", "codex"):
+            with self.subTest(agent=agent):
+                cfg["meta"]["lead_agents"]["lead"] = agent
+                eng.write(cfg)
+                with patch(f"loop.{agent}_state", return_value=dict(state="shell", model="Example", context_left=24)):
+                    loop.one_round()
+                self.assertEqual(json.loads(self.status("--json"))["lead_context"], {})
+                self.assertEqual(dash.snapshot()["lead_context"], {})
 
     def test_changed_pin_and_restarted_server_hide_old_readings(self):
         first = self.composer("gpt-0.1-sample · Context 31% left")

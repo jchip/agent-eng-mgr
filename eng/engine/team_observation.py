@@ -54,7 +54,8 @@ def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
                 seen = selected.lead_context(io, cfg, pane, seat)
         except Exception:  # A failed probe must not hide the other leads.
             continue
-        if seen and seen.get("state") in ("idle", "busy", "waiting"):
+        state = seen.get("state") if seen else None
+        if state in ("idle", "busy", "waiting") or (state == "shell" and not selected.profile.external):
             fields = ("state", "since", "model", "effort", "quota", "context_unknown")
             reading = {key: seen[key] for key in fields if seen.get(key) is not None}
             if seen.get("used"):  # Probes also use zero for missing token counts.
@@ -81,6 +82,8 @@ def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=
             continue
         if detailed:
             visible[name] = {k: v for k, v in reading.items() if k not in ("pane", "configured")}
+        elif reading.get("state") == "shell":
+            visible[name] = {key: reading[key] for key in ("state", "model", "effort", "used", "context_unknown") if key in reading}
         elif reading.get("context_left") is not None:
             visible[name] = {"context_left": reading["context_left"]}
         elif reading.get("agent") == adapter().profile.name and reading.get("model"):
