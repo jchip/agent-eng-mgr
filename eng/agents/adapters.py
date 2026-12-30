@@ -90,6 +90,7 @@ class Adapter:
     screen_nonempty: Optional[Callable] = None
     merge_state: Optional[Callable] = None
     lead_sender: Optional[LeadSender] = None
+    message: Optional[Callable] = None
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -143,8 +144,13 @@ def _agy_failure(code, kind, context_left):
     return "uncertain"
 
 
+def _claude_message(session, line, before_send):
+    from agents import claude_socket
+    return claude_socket.send(session, line, before_send)
+
+
 ADAPTERS = {
-    "claude": Adapter(PROFILES["claude"]),
+    "claude": Adapter(PROFILES["claude"], message=_claude_message),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, activity=_pane_activity),
                      lambda screen, width: not codex_empty(screen, width),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
@@ -160,6 +166,8 @@ def adapter(name=None):
     if (not isinstance(selected, Profile) or selected.name != name
             or not isinstance(registered, Adapter) or registered.profile != selected):
         raise ValidationError(f"invalid adapter registration for assistant: {name}")
+    if registered.message is not None and (selected.external or not callable(registered.message)):
+        raise ValidationError(f"invalid session message sender for assistant: {name}")
     if selected.external:
         if not callable(registered.probe) or not callable(registered.screen_nonempty):
             raise ValidationError(f"external assistant needs pane probes: {name}")

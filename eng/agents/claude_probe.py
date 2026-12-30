@@ -35,16 +35,23 @@ def pin(s):
     return [s["pid"], s.get("procStart")]
 
 
-def claude(sessions, model_process, last_step, /, pane, seat):
-    """The Claude Code session whose program runs in this pane. One that it started itself is further from the pane."""
+def registration(sessions, /, pane, seat):
+    """The session file of the program that runs in this pane. One that it started itself is further from the pane."""
     found = [(-steps, s.get("statusUpdatedAt") or 0, s["sessionId"], s) for at, steps, s in sessions(seat) if at == pane]
-    if not found:
+    return max(found, key=lambda f: f[:3])[3] if found else None
+
+
+def claude(sessions, model_process, last_step, /, pane, seat):
+    """The state of the Claude Code session whose program runs in this pane."""
+    s = registration(sessions, pane, seat)
+    if not s:
         return dict(state="gone", since=None, used=0)
-    s = max(found, key=lambda f: f[:3])[3]
     since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
     state = s.get("status") if isinstance(s.get("status"), str) and s.get("status") else "unknown"
     name = s.get("name") if isinstance(s.get("name"), str) else None
     out = dict(state=state, since=since, used=0, session=s["sessionId"], name=name)
+    if s.get("messagingSocketPath"):
+        out["message_channel"] = True
     identity = model_process(pane, s)
     if identity:
         out["_model_identity"] = identity

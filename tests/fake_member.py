@@ -3,8 +3,9 @@ Default mode mimics Claude Code ($HOME/.claude, input line, $HOME/NAME.got).
 --external mimics an external tool with a status file ($HOME/NAME.state: STATE TOKENS QUOTA) that clears to
 idle 0 on /clear and runs 'Run: ...' lines, reading the job file and report command from line 1 of the output.
 The file $HOME/NAME.how says how it behaves:
+SOCKET in the environment: it takes messages there and records them, unless it is mute.
 dialog: a menu instead of an input line. deaf: Enter does nothing. slip: it adds a letter to what is typed."""
-import json, os, re, shlex, subprocess, sys, termios, time, tty, uuid
+import json, os, re, shlex, socket, subprocess, sys, termios, threading, time, tty, uuid
 
 name, home = sys.argv[1], os.environ["HOME"]
 external = "--external" in sys.argv[2:]
@@ -22,6 +23,8 @@ s = dict(pid=os.getpid(), sessionId=str(uuid.uuid4()),
          status="busy" if "busy" in how() else "idle",
          statusUpdatedAt=int(os.environ.get("STATUS_AT", str(int(time.time() * 1000)))),
          name=os.environ.get("SESSION_NAME", "its-old-name"))
+if os.environ.get("SOCKET"):
+    s.update(messagingSocketPath=os.environ["SOCKET"], peerProtocol=1)
 ext = dict(state="idle", tokens=int(os.environ.get("TOKENS", "0")), quota=os.environ.get("QUOTA", "90.0"))
 text = os.environ.get("DRAFT", "")
 
@@ -40,6 +43,20 @@ def record(kind, content, **more):
     now = time.time(); at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03}Z"
     with open(os.path.join(base, "projects/x", s["sessionId"] + ".jsonl"), "a") as f:
         f.write(json.dumps({"type": kind, "timestamp": at, "message": {"content": content, **more}}) + "\n")
+
+
+def messages():
+    os.makedirs(os.path.dirname(s["messagingSocketPath"]), 0o700, exist_ok=True)
+    server = socket.socket(socket.AF_UNIX); server.bind(s["messagingSocketPath"])
+    os.chmod(s["messagingSocketPath"], 0o600); server.listen()
+    while True:
+        link = server.accept()[0]
+        with link, link.makefile() as f: rows = f.readlines()
+        for row in rows:
+            with open(os.path.join(home, name + ".socket"), "a") as f: f.write(json.loads(row)["message"]["content"] + "\n")
+            if "mute" in how(): continue
+            with open(os.path.join(base, "projects/x", s["sessionId"] + ".jsonl"), "a") as f:
+                f.write(json.dumps({"type": "queue-operation", "operation": "enqueue", "content": json.loads(row)["message"]["content"]}) + "\n")
 
 
 def draw():
@@ -69,6 +86,7 @@ def run_external(line):
     keep(state="idle", tokens=50_000)
 
 
+if s.get("messagingSocketPath"): threading.Thread(target=messages, daemon=True).start(); time.sleep(0.1)
 tty.setraw(0); termios.tcflush(0, termios.TCIFLUSH); keep(); draw()
 while True:
     for c in os.read(0, 1000).decode():

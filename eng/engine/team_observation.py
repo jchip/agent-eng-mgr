@@ -111,6 +111,6 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
         return {"agent": selected.profile.name, "pane": pane, "pin": [server, pane, pid, str(birth), identity],
                 "state": seen.get("state"), "nonempty": nonempty, "asked": seen.get("asked"),
                 "context_left": seen.get("context_left"), "used": seen.get("used"),
-                "cache_ends": seen.get("cache_ends")}
+                "cache_ends": seen.get("cache_ends"), "message_channel": seen.get("message_channel")}
     except (OSError, ValueError, TypeError, IndexError, subprocess.TimeoutExpired):
         return None

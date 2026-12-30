@@ -2,6 +2,7 @@
 import os, time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable
 
 from domain.assistants import PROFILES
@@ -14,8 +15,8 @@ from store.db import folder
 from store.state import read, value
 
 import window
-from agents.claude_probe import process_started
-from agents import lead_input, member_probe
+from agents.claude_probe import process_started, registration, sessions
+from agents import lead_input, member_probe, session_delivery
 
 RETRY_FIRST = 300               # 5 min after first try if still unread
 RETRY_AGAIN = 600               # 10 min between later tries
@@ -50,11 +51,18 @@ def _configured():
     return _source
 
 
+# For members and leads. Slash commands and sessions without a message channel are typed under guard.
+deliver_line = partial(session_delivery.deliver, session_delivery.SessionIO(
+    team=lambda: _configured().team(), server=lambda cfg: window.server(cfg), seats=lambda cfg: window.seats(cfg),
+    registration=partial(registration, lambda seat: sessions(seat)), started=lambda pid: process_started(pid),
+    composer=lambda cfg, pane: window.input_line(cfg, pane), type_line=lambda *args, **kw: window.type_line(*args, **kw)))
+
+
 def _delivery_io():
     source = _configured()
     return DeliveryIO(data=source.data, team=source.team, folder=folder, program=source.program(),
                       server=window.server, seats=window.seats, probe=source.probe,
-                      type_line=window.type_line, log=source.log)
+                      type_line=deliver_line, log=source.log)
 
 
 def _observe(cfg, name, pane, seat, server):
@@ -226,12 +234,15 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
             if not current or current["pin"] != seen["pin"] or current["state"] != "idle" or time.time() >= expiry:
                 raise ValueError("lead changed before Enter")
         try:
-            why = window.type_line(cfg, seen["pane"], line, before_enter=recheck)
+            why = deliver_line(cfg, seen["pane"], line, before_enter=recheck,
+                               seen={**seen, "session": seen["pin"][-1]}, agent=seen["agent"])
             if not why:
                 return "sent"
-            if why in ("invalid pane", "no input line is to be seen", "a text stands in its input line"):
-                return "blocked"
-            return "uncertain"
+            if why == session_delivery.UNCERTAIN:       # the unread notice must not send the same line again
+                with source.data() as db:
+                    value(db, "lead_notice_uncertain", {"who": who})
+                LeadWake()._record_blocked(time.time(), why)
+            return "blocked" if why in session_delivery.UNSENT else "uncertain"
         except (ValueError, OSError, subprocess.SubprocessError):
             return "uncertain"
     return lead_input.send(seen["agent"], line, who, kind, seen.get("context_left"), source.program(), folder())

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import time
 from typing import Callable
 
+from agents.session_delivery import UNCERTAIN
 from domain.idle_cache import request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action
@@ -115,7 +116,7 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
     if end is not None and time.time() >= end:
         return []
     if n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR)):
-        return _type_rotation(db, cfg, {**s, **again}, n, flow, pane, info)
+        return _type_rotation(db, cfg, {**s, **again}, n, flow, pane, info, trouble)
     recorded = False
 
     def record():
@@ -127,9 +128,12 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
         recorded = True
 
     try:
-        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=record)
+        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=record,
+                             seen=again)
     except RotationCancelled:
         return []
+    if why == UNCERTAIN:
+        return trouble(why)
     if why:
         return trouble(f"can't type: {why}") if now - n["at"] >= flow.tell else []
     if not recorded:
@@ -142,7 +146,7 @@ class RotationCancelled(Exception):
     pass
 
 
-def _type_rotation(db, cfg, s, n, flow, pane, info):
+def _type_rotation(db, cfg, s, n, flow, pane, info, trouble):
     who, what, key = n["member"], n["types"], n["key"]
     attempt = None
 
@@ -160,9 +164,12 @@ def _type_rotation(db, cfg, s, n, flow, pane, info):
         loop_notices.commit_delivery(db)
 
     try:
-        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=claim)
+        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=claim,
+                             seen=s)
     except RotationCancelled:
         return []
+    if why == UNCERTAIN:
+        return trouble(why)
     if attempt and not why and what == Action.SAVE:
         n["typed"] = attempt["at"]
         loop_notices.mark_typed(db, n["id"], n["typed"])

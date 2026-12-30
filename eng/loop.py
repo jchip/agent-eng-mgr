@@ -256,7 +256,7 @@ def run_send(job, now, typed_acts=None):
     return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, agy_ready, recheck, pane_look, invoke_send, keep)
 
 def act(db, cfg, seat, s, key):
-    guard = pane.Pane(window.server, window.seats, look, external, window.type_line, WORTH, CACHE_ENDS)
+    guard = pane.Pane(window.server, window.seats, look, external, lead_wake.deliver_line, WORTH, CACHE_ENDS)
     return pane.act(db, cfg, s, key, _delivery(), guard)
 
 

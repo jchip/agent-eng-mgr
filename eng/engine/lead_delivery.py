@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import os
 import re
 
+from agents.session_delivery import UNCERTAIN
 from domain.assistants import PROFILES, profile
 from domain.values import ActionKind, FixedLine, PLAIN
 from store.state import read, value
@@ -146,7 +147,10 @@ class LeadDelivery:
             db.commit()
             recorded.append(tries)
 
-        why = self.io.type_line(cfg, pane, text, before_enter=record)
+        why = self.io.type_line(cfg, pane, text, before_enter=record, seen=again,
+                                agent=cfg["meta"].get("lead_agents", {}).get(name))
+        if why == UNCERTAIN:            # wait until the lead reads its notices
+            value(db, "lead_notice_uncertain", {"who": name})
         value(db, "lead_send_active", {})
         if why:
             return None, why
