@@ -60,7 +60,7 @@ def timers_part(s, now):
             f"Not before   {stamp(due)}", f"Reserved for   {reserved['member']}" if reserved else "",
             handoff, "Resume through eng next",
             f"Task instructions   {task['job']}" if task["job"] else "")
-    for check in s.get("checks", []):
+    for check in (c for c in s.get("checks", []) if c.get("enabled", True)):
         last = s["check_state"].get(check["name"], {}).get("last_run")
         every = check.get("every", 60)
         add(("check", check["name"]), "Monitor", "team", last + every if last else None, check["name"],
