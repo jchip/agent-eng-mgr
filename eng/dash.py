@@ -112,6 +112,7 @@ def members_part(s, now, width):
     title, rows = {t["id"]: t["title"] for t in s["tasks"]}, lead_rows(s, names)
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
+        codex = seen.get("agent") == "codex"
         sign, word, colour = STATES.get(re.split(r"[ :,]", plain)[0], ("❔", "unknown", "dim"))
         if seen.get("state") == "gone" and who not in s["out"]:
             sign, word, colour = "👻", "gone", "red"
@@ -123,11 +124,14 @@ def members_part(s, now, width):
         row = [(sign + " ", ""), (cut(s["names"][who], names) + " ", "bold")]
         row += [(cut(models[who], wide) + " ", "blue")] if wide else []
         row += [(cut(word, 8), colour), (f"{since:>6} ", "dim"),
-                (f"🧠{used // 1000:>4}k ", "red" if limit and used >= limit else ""),
+                (f"🧠{used // 1000:>4}k " if not codex or used else "🧠   - ", "red" if limit and used >= limit else ""),
                 (f"🔋{left:>3.0f}% " if left is not None and left >= loop.QUOTA else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
                  "red" if left is not None and left < loop.QUOTA else ""), (text, "" if has else "dim")]
         rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",
-                        f"Context   {used:,} tokens", f"Quota   {left}%" if left is not None else "",
+                        "Agent   Codex" if codex else "",
+                        f"Context   {used:,} tokens" if not codex or used else "",
+                        f"Context remaining   {seen['context_left']}%" if codex and seen.get("context_left") is not None else "",
+                        f"Quota   {left}%" if left is not None else "",
                         seen.get("model"), seen.get("why"), s["out"].get(who)))
     return "👥", "Members", "blue", "", rows
 
