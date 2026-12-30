@@ -3,7 +3,7 @@ Dry, as it starts: it types into no window and only says what it would type. Liv
 import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
 from datetime import datetime
 
-import eng, window
+import eng, lead_wake, window
 
 EVERY = 60                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
@@ -12,9 +12,6 @@ STUCK = 1500                    # busy, but nothing written for so long
 LATER = 1800                    # what can wait is told after so long (oldest batch item)
 FREE_WAIT = 300                 # a free member waited so long and only the lead can give it work (5 min default)
 FREE_AGAIN = 1200               # a free member that was told to the lead is told again after so long (20 min default)
-LEAD_WAKE_WAIT = 300            # unread lead notice older than 5 min with no live eng wait -> wake lead
-LEAD_WAKE_AGAIN = 600           # wake lead at most once every 10 min
-WAIT_ALIVE = 60                 # max seconds since eng wait's last heartbeat before it counts as dead
 P1_WAIT = 600                   # a finished result that a priority 1 task waits for is so old
 UNBLOCK_SOON = 900              # a task or look becomes free for a member within so long
 ONLY_SOON = 1200                # 20 min: skip idle-ok task hint if an --only member is free or gets free within this
@@ -1830,8 +1827,14 @@ def decide_notify(db, cfg, states, now):
         and ready_count == 0
         and not in_quiet_time(cfg, now)
     )
+    thin_queue = (
+        bool(thin)
+        and bool(free_long)
+        and any(f["who"] in fresh_ids for f in free_long)
+        and not in_quiet_time(cfg, now)
+    )
     decision_free = free_lacks_decision(db, cfg, states, [f for f in free_long if f["who"] in fresh_ids], now, free_again)
-    free_urgent = half_team_free or bool(decision_free)
+    free_urgent = half_team_free or thin_queue or bool(decision_free)
     prev_last = value(db, "checkin_last") or {}
     prev_free = set((prev_last.get("free") or {}).keys())
     new_free = [f for f in free_long if f["who"] not in prev_free]
@@ -1868,6 +1871,9 @@ def decide_notify(db, cfg, states, now):
     elif decision_free:
         names = ", ".join(eng.called(cfg, w) for w in decision_free)
         trigger = f"free member lacks decision ({names})"
+    elif thin_queue:
+        names = ", ".join(eng.called(cfg, f["who"]) for f in free_out)
+        trigger = f"fewer READY tasks ({thin[0]}) than free members ({thin[1]}): {names}"
     elif old_p1:
         trigger = f"priority 1 task {old_p1[0][1][0]} waits for result ({mins(old_p1[0][2])})"
     elif has_change and summary_wait >= LATER:
@@ -2293,7 +2299,7 @@ def one_round():
     finally:
         for t in threads:
             t.join()
-    wake_lead(cfg, seat, now)
+    lead_wake.LeadWake().step(cfg, seat, now)
     with eng.data() as db:
         log_round(db, cfg, states, typed_acts, decision, out, now)
 
@@ -2895,109 +2901,6 @@ def mode(who, new):
 
 
 # --- the lead waits
-def pid_alive(pid):
-    """True when a process with this PID exists."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
-def waiter_alive(db, now=None):
-    """True only when the current eng wait has a fresh heartbeat and a living process."""
-    now = time.time() if now is None else now
-    w = value(db, "waiter_live")
-    if not isinstance(w, dict) or not w.get("id") or w.get("id") != value(db, "waiter"):
-        return False
-    at = w.get("at")
-    if not isinstance(at, (int, float)):
-        return False
-    ttl = max(WAIT_ALIVE, (w.get("every") or 5) * 4)
-    if not -5 <= now - at <= ttl:
-        return False
-    return pid_alive(w.get("pid"))
-
-
-def lead_waiting(db, now=None):
-    """(count, oldest_at) of unread notices waiting for the lead right now."""
-    now = time.time() if now is None else now
-    mine = "told IS NULL" + (" AND types IS NULL" if value(db, "mode") == "live" else "")
-    rows = eng.col(db, f"SELECT at FROM notice WHERE {mine} AND (mark <> 'LATER' OR at <= ?)", now - LATER)
-    return (len(rows), min(rows)) if rows else (0, None)
-
-
-def lead_not_listening(db, now=None):
-    """{"count": n, "oldest": ts} when notices wait for the lead and no eng wait is alive, else None."""
-    now = time.time() if now is None else now
-    count, oldest = lead_waiting(db, now)
-    if count and not waiter_alive(db, now):
-        return {"count": count, "oldest": oldest}
-    return None
-
-
-def wake_lead(cfg, seat, now):
-    """If lead notices have waited >= 5 min and no eng wait is alive, type one fixed line into an idle lead pane."""
-    lead_panes = cfg["meta"].get("lead_panes") or {}
-    if not lead_panes or not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
-        return False
-    with eng.data() as db:
-        if value(db, "mode") != "live" or waiter_alive(db, now):
-            return False
-        if now - (value(db, "lead_woke") or 0) < LEAD_WAKE_AGAIN:
-            return False
-        count, oldest = lead_waiting(db, now)
-        if not count or now - oldest < LEAD_WAKE_WAIT:
-            return False
-        want = value(db, "tmux")
-    srv = window.server(cfg)
-    if want and srv and srv != want:
-        return False
-    members = {o["name"] for o in cfg["members"].values()} | set(cfg["members"])
-    leads = [n for n in cfg["meta"].get("lead", []) if n in lead_panes]
-    leads += [n for n in lead_panes if n not in leads]
-    for name in leads:
-        pane = lead_panes.get(name)
-        if not pane or not PLAIN.fullmatch(name):
-            continue
-        st = claude(pane, seat)
-        if st.get("state") != "idle" or (st.get("name") and st["name"] in members):
-            continue
-        with eng.data() as db:
-            if value(db, "mode") != "live" or waiter_alive(db, now):
-                return False
-            if now - (value(db, "lead_woke") or 0) < LEAD_WAKE_AGAIN:
-                return False
-            count, oldest = lead_waiting(db, now)
-            if not count or now - oldest < LEAD_WAKE_WAIT:
-                return False
-            again = claude(pane, window.seats(cfg))
-            if (again.get("state") != "idle" or again.get("session") != st.get("session")
-                    or again.get("since") != st.get("since")
-                    or (again.get("name") and again["name"] in members)):
-                continue
-            text = f"eng: {count} notices wait, no eng wait is running. Run: {eng.command('wait', name)}"
-            recorded = []
-
-            def record():
-                value(db, "lead_woke", now)
-                db.execute("COMMIT")
-                recorded.append(True)
-
-            why = window.type_line(cfg, pane, text, before_enter=record)
-            if why:
-                continue
-            if not recorded:
-                record()
-        log(now, f"WAKE-LEAD {name} ({pane}): {text}")
-        return True
-    return False
-
-
 def wait(who, hours=10, every=5):
     """What the lead must know: [notices]. They come again until they are told(). What came before comes at once,
     then all but LATER, which is collected for half an hour. Reports come also when no loop runs.

@@ -126,10 +126,12 @@ def group(t):
 # --- the parts: each is (sign, title, colour, more for the title, rows). A row is a list of (text, colour)
 def lead_part(s, now):
     rows = [[("💀 ", ""), (text, "red")] for text in s["dead"]]
-    if s.get("lead_unheard"):
-        u = s["lead_unheard"]
-        n, age = u["count"], ago(now - u["oldest"])
-        rows.append([("🔕 ", ""), (f"Lead is not listening (no eng wait): {n} notice{'s' if n != 1 else ''} waiting, oldest {age}", "red")])
+    lw = s.get("lead_wake") or {}
+    if lw.get("lead_gone"):
+        rows.append([("👻 ", ""), (f"Lead pane {lw.get('pane') or ''} is gone or its agent has ended", "red")])
+    if lw.get("unanswered"):
+        n, age = lw["count"], ago(now - lw["oldest"])
+        rows.append([("🔕 ", ""), (f"Lead doesn't answer ({lw['tries']} tries, {n} notice{'s' if n != 1 else ''} waiting, oldest {age})", "red")])
     for who, seen in s["states"].items():
         if seen.get("state") == "waiting" and who in s["members"] and who not in s["out"]:
             rows.append([("💬 ", ""), (s["called"][who], "bold"), (" has an open dialog in its window", "yellow")])

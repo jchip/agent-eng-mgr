@@ -269,12 +269,13 @@ class IdleOkLoop(Loop):
         self.assertNotIn("cleo", eng.status()["idle_ok"])
 
     def test_staggered_free_members_consolidate_and_refresh_timer(self):
-        # Nothing READY: 2 of 4 active members (half team) free triggers consolidated notice & refreshes timers.
+        # Nothing READY: ben (0 READY < 1 free) wakes at 5m; cleo joins 10m later -> consolidated notice & refreshes timers.
         self.now += loop.LEAD_QUIET + 10
 
-        # t=5m: ben alone (1/4) stays quiet; cleo joins (2/4, half team) -> ONE notice with both.
         self.set("ben", "idle", 5 * 60)
-        self.assertEqual(self.round(), [])
+        got1 = self.round()
+        self.assertEqual(len(got1), 1, got1)
+        self.assertIn("ben free 5 min", got1[0][3])
         self.now += 10 * 60
         self.set("cleo", "idle", 5 * 60)
         got2 = self.round()

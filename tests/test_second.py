@@ -100,6 +100,7 @@ class FreeOnce(Loop):
 
     def test_a_new_free_member_consolidates_all_free_members(self):
         self.add(level="high", only=["ada"], priority=3)
+        self.add(level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", loop.LATER); self.round()
         self.set("dora", "idle", loop.LATER)

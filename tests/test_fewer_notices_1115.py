@@ -119,10 +119,12 @@ class FewerNoticesLoop(Loop):
         self.assertEqual(self.round(30 * MIN), [])
 
     def test_1_half_team_free_nothing_ready_and_quiet_window(self):
-        # Nothing READY: 1 of 4 free is quiet at 5m; 2 of 4 (half team) wakes NOW.
+        # 1161: fewer READY than free wakes NOW even before the queue is empty or half the team is free.
         self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", 5 * MIN)
-        self.assertEqual(self.round(), [])
+        got0 = self.round()
+        self.assertEqual(len(got0), 1, got0)
+        self.assertIn("cleo free", got0[0][3])
         self.set("dora", "idle", 5 * MIN)
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
@@ -130,15 +132,17 @@ class FewerNoticesLoop(Loop):
         self.assertIn("cleo free", got[0][3])
         self.assertIn("dora free", got[0][3])
 
-        # With an assignable READY task, half team free does NOT wake at once.
+        # With at least as many assignable READY tasks as free members (2 READY for 2 free), does NOT wake at once.
         self.set("cleo", "busy", 0, wrote=self.now); self.set("dora", "busy", 0, wrote=self.now); self.round(60)
-        self.add("high only", level="high", only=["ada"], priority=3)
+        t1 = self.add("high only 1", level="high", only=["ada"], priority=3)
+        t2 = self.add("high only 2", level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", 5 * MIN); self.set("dora", "idle", 5 * MIN)
         self.assertEqual(self.round(), [])
 
-        # In planned quiet time, half team free with nothing READY is switched off (both same-day and overnight windows).
-        self.edit(1, state="DROPPED")
+        # In planned quiet time, half team free / thin queue is switched off (both same-day and overnight windows).
+        self.edit(t1, state="DROPPED")
+        self.edit(t2, state="DROPPED")
         start_hm = self.hhmm_at(-60 * MIN)
         end_hm = self.hhmm_at(60 * MIN)
         cfg = eng.team()
@@ -171,6 +175,7 @@ class FewerNoticesLoop(Loop):
 
         # Case B: P1 READY task blocked by --only (ada busy > 20m) wakes when cleo is free; P3 does NOT.
         self.edit(a, state="DROPPED")
+        self.set("ben", "busy", 0, wrote=self.now)
         busy_ada = self.add("ada long", level="high", only=["ada"], minutes=60)
         self.gets("ada", busy_ada); self.set("ada", "busy", 0, wrote=self.now)
         p3 = self.add("p3 only ada", level="low", priority=3, only=["ada"])

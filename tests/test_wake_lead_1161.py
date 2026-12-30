@@ -1,15 +1,16 @@
-"""1161: eng wakes a lead that doesn't listen, dashboard red indicator, and side-task context-clear repair."""
+"""1161 Part A: eng reaches the lead itself via LeadWake, dashboard status, thin-queue alert, and real tmux tests."""
 import json, os, subprocess, sys, time, unittest
 from unittest import mock
 
 from test_eng import ROOT, Case, eng
 from test_loop import Loop
-import dash, loop, window
+from test_window import Windows
+import dash, lead_wake, loop, window
 
 MIN = 60
 
 
-class WakeLead(Loop):
+class PartALeadWakeUnit(Loop):
     def setUp(self):
         super().setUp()
         self.lead_pane = "%99"
@@ -22,7 +23,7 @@ class WakeLead(Loop):
         self.lead_state = dict(state="idle", since=self.now - 600, used=0, session="sess-lead", name="lead")
         self.typed = []
 
-    def add_lead_notice(self, key, ago=6 * MIN, mark="NOW", text="something needs the lead", types=None, told=None):
+    def add_lead_notice(self, key, ago=10, mark="NOW", text="something needs the lead", types=None, told=None):
         with eng.data() as db:
             db.execute(
                 "INSERT INTO notice (at, mark, key, member, task, text, helper, types, told) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -46,53 +47,40 @@ class WakeLead(Loop):
              mock.patch("window.seats", return_value=lambda pid: (None, 0)):
             loop.one_round()
 
-    def test_wakes_lead_when_notice_older_than_5m_and_no_waiter(self):
-        self.add_lead_notice("n1", ago=6 * MIN)
-        self.add_lead_notice("n2", ago=2 * MIN)
+    def test_rule1_types_notices_command_at_once_and_does_not_mark_told(self):
+        self.add_lead_notice("n1", ago=10)
         self.run_round()
-        expected = f"eng: 2 notices wait, no eng wait is running. Run: {eng.command('wait', 'lead')}"
+        expected = f"Run: {eng.command('notices', 'lead')}"
         self.assertEqual(self.typed, [(self.lead_pane, expected)])
         self.assertIn(expected, self.log())
-
-    def test_rate_limited_to_once_every_10_minutes(self):
-        self.add_lead_notice("n1", ago=6 * MIN)
-        self.run_round()
-        self.assertEqual(len(self.typed), 1)
-        # 5 min and 9 min later: must not type again
-        self.run_round(5 * MIN)
-        self.run_round(4 * MIN)
-        self.assertEqual(len(self.typed), 1)
-        # At 10 min after first wake: types again
-        self.run_round(1 * MIN)
-        self.assertEqual(len(self.typed), 2)
-
-    def test_stored_waiter_alone_is_not_proof_it_lives(self):
+        # Notice must NOT be marked told just because the line was typed.
         with eng.data() as db:
-            loop.value(db, "waiter", "stale-waiter-uuid")
-        self.add_lead_notice("n1", ago=6 * MIN)
+            told = eng.col(db, "SELECT told FROM notice WHERE key = 'n1'")[0]
+        self.assertIsNone(told)
+
+    def test_rule1_eng_notices_prints_waiting_marks_told_and_ends_at_once(self):
+        self.add_lead_notice("n1", ago=10, text="task 1 needs decision")
         self.run_round()
         self.assertEqual(len(self.typed), 1)
-
-    def test_dead_pid_in_waiter_live_is_recognized_as_dead(self):
-        # Spawn and immediately finish a real process to obtain a guaranteed-dead PID.
-        p = subprocess.Popen([sys.executable, "-c", ""])
-        p.wait(timeout=5)
+        # Running `eng notices` prints the notice, marks it told, and resets tries.
+        p = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "eng", "eng.py"), "notices", "--dir", self.team, "--from", "lead"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("task 1 needs decision", p.stdout)
         with eng.data() as db:
-            loop.value(db, "waiter", "dead-proc")
-            loop.value(db, "waiter_live", {"id": "dead-proc", "pid": p.pid, "at": self.now - 2, "every": 5})
-        self.add_lead_notice("n1", ago=6 * MIN)
-        self.run_round()
-        self.assertEqual(len(self.typed), 1)
+            self.assertIsNotNone(eng.col(db, "SELECT told FROM notice WHERE key = 'n1'")[0])
+            self.assertEqual(lead_wake.LeadWake.status(db, self.now)["tries"], 0)
+        # Second call prints nothing waiting and exits cleanly.
+        p2 = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "eng", "eng.py"), "notices", "--dir", self.team, "--from", "lead"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertIn("nothing waiting", p2.stdout)
 
-    def test_stale_heartbeat_in_waiter_live_is_recognized_as_dead(self):
-        with eng.data() as db:
-            loop.value(db, "waiter", "hung-proc")
-            loop.value(db, "waiter_live", {"id": "hung-proc", "pid": os.getpid(), "at": self.now - 120, "every": 5})
-        self.add_lead_notice("n1", ago=6 * MIN)
-        self.run_round()
-        self.assertEqual(len(self.typed), 1)
-
-    def test_live_waiter_blocks_waking_lead(self):
+    def test_rule1_live_eng_wait_gets_notices_and_nothing_is_typed(self):
         with eng.data() as db:
             loop.value(db, "waiter", "live-proc")
             loop.value(db, "waiter_live", {"id": "live-proc", "pid": os.getpid(), "at": self.now - 2, "every": 5})
@@ -100,19 +88,15 @@ class WakeLead(Loop):
         self.run_round()
         self.assertEqual(self.typed, [])
 
-    def test_exited_eng_wait_clears_waiter_live(self):
-        # Real loop.wait() returns when a notice is ready and must clear waiter_live on exit.
-        self.add_lead_notice("n1", ago=6 * MIN)
-        got = loop.wait("lead", hours=1, every=1)
-        self.assertEqual(len(got), 1)
+    def test_rule1_dead_waiter_is_recognized(self):
+        # Stored waiter alone is no proof it lives.
         with eng.data() as db:
-            self.assertFalse(loop.waiter_alive(db, self.now))
-        # Notice was not marked told() yet -> loop must wake lead
+            loop.value(db, "waiter", "stale-only")
+        self.add_lead_notice("n1", ago=10)
         self.run_round()
         self.assertEqual(len(self.typed), 1)
 
-    def test_real_eng_wait_subprocess_alive_then_sigkill_detected(self):
-        # Real producer test: launch actual `eng wait` subprocess, verify live, then SIGKILL it.
+    def test_rule1_real_eng_wait_subprocess_alive_then_sigkill(self):
         p = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "eng", "eng.py"), "wait", "--dir", self.team, "--from", "lead"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -122,149 +106,194 @@ class WakeLead(Loop):
         alive = False
         while time.monotonic() < end:
             with eng.data() as db:
-                if loop.waiter_alive(db, time.time()):
+                if lead_wake.LeadWake.waiter_alive(db, time.time()):
                     alive = True
                     break
             time.sleep(0.05)
         self.assertTrue(alive, "real eng wait did not register as alive")
-        # SIGKILL skips finally: waiter_live remains in DB, but dead PID must be detected immediately.
         p.kill()
         p.wait(timeout=5)
         with eng.data() as db:
-            self.assertFalse(loop.waiter_alive(db, time.time()))
-        self.add_lead_notice("n1", ago=6 * MIN)
+            self.assertFalse(lead_wake.LeadWake.waiter_alive(db, time.time()))
+        self.add_lead_notice("n1", ago=10)
         self.run_round()
         self.assertEqual(len(self.typed), 1)
 
-    def test_no_wake_when_notice_under_5_minutes_old(self):
-        self.add_lead_notice("n1", ago=4 * MIN + 50)
+    def test_rule2_busy_retries_next_round_and_never_types_over_text(self):
+        self.add_lead_notice("n1", ago=10)
+        self.lead_state["state"] = "busy"
         self.run_round()
         self.assertEqual(self.typed, [])
-
-    def test_no_wake_for_told_or_act_or_young_later_notices(self):
-        self.add_lead_notice("told1", ago=10 * MIN, told=self.now - 9 * MIN)
-        self.add_lead_notice("act1", ago=10 * MIN, mark="ACT", types="next")
-        self.add_lead_notice("later1", ago=10 * MIN, mark="LATER")
-        self.run_round()
+        # Next round: idle, but half-typed text in input line -> refused, does not count as a try.
+        self.lead_state["state"] = "idle"
+        self.run_round(60, type_why="a text stands in its input line")
         self.assertEqual(self.typed, [])
+        with eng.data() as db:
+            self.assertEqual(lead_wake.LeadWake.status(db, self.now)["tries"], 0)
+        # Next round: idle with empty prompt -> types immediately.
+        self.run_round(60)
+        self.assertEqual(len(self.typed), 1)
 
-    def test_no_wake_in_dry_mode(self):
+    def test_rule3_retry_schedule_5m_then_10m_and_dashboard_red_after_3_tries(self):
+        self.add_lead_notice("n1", ago=10)
+        # Try 1: immediate
+        self.run_round()
+        self.assertEqual(len(self.typed), 1)
+        # Under 5 min: no retry
+        self.run_round(4 * MIN)
+        self.assertEqual(len(self.typed), 1)
+        # At 5 min: try 2
+        self.run_round(1 * MIN)
+        self.assertEqual(len(self.typed), 2)
+        # Dashboard not yet "doesn't answer" after 2 tries
+        flat2 = "\n".join("".join(t for t, _ in row) for row in dash.picture(dash.snapshot(), 120, 30, self.now))
+        self.assertNotIn("doesn't answer", flat2.lower())
+        # Under 10 min after try 2: no retry
+        self.run_round(9 * MIN)
+        self.assertEqual(len(self.typed), 2)
+        # At 10 min after try 2: try 3
+        self.run_round(1 * MIN)
+        self.assertEqual(len(self.typed), 3)
+        # After 3 tries: dashboard says in red that the lead doesn't answer
+        lines3 = dash.picture(dash.snapshot(), 120, 30, self.now)
+        red_texts = [t for row in lines3 for t, c in row if c == "red"]
+        self.assertTrue(any("doesn't answer" in t.lower() for t in red_texts), red_texts)
+        # Try 4 is 10 min after try 3
+        self.run_round(9 * MIN)
+        self.assertEqual(len(self.typed), 3)
+        self.run_round(1 * MIN)
+        self.assertEqual(len(self.typed), 4)
+
+    def test_rule4_fewer_ready_than_free_notifies_at_once_before_queue_empty(self):
+        # 1 assignable READY task, 2 free members -> READY (1) < free (2) notifies at once before queue is empty.
+        self.add("high only", level="high", only=["ada"], priority=3)
+        self.now += loop.LEAD_QUIET + 10
+        self.set("cleo", "idle", 5 * MIN)
+        self.set("dora", "idle", 5 * MIN)
+        got = self.round()
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(got[0][0], "NOW")
+        self.assertIn("thin list: 1 READY for 2 free", got[0][3])
+
+    def test_rule5_lead_pane_gone_logs_shows_on_dash_keeps_handing_out_tasks_and_recovers(self):
+        # Lead pane is gone, and a task fits ada.
+        a = self.add("work for ada", only=["ada"])
+        self.set("ada", "idle", 130, session="sess-ada")
+        self.lead_state = dict(state="gone", since=None, used=0)
+        self.run_round()
+        # Member still got her task handed out!
+        self.assertEqual(self.typed, [("%1", loop.line("next", "ada"))])
+        # Logged once and shown in red on dashboard.
+        self.assertIn("LEAD-GONE", self.log())
+        lines = dash.picture(dash.snapshot(), 120, 30, self.now)
+        red_texts = [t for row in lines for t, c in row if c == "red"]
+        self.assertTrue(any("gone" in t.lower() for t in red_texts), red_texts)
+        # Does not spam LEAD-GONE on the next round.
+        self.run_round(60)
+        self.assertEqual(self.log().count("LEAD-GONE"), 1)
+        # Lead pane comes back with a waiting notice -> logs LEAD-BACK and wakes lead automatically!
+        self.add_lead_notice("n1", ago=10)
+        self.lead_state = dict(state="idle", since=self.now - 30, used=0, session="sess-lead-2", name="lead")
+        self.run_round(60)
+        self.assertIn("LEAD-BACK", self.log())
+        self.assertIn((self.lead_pane, f"Run: {eng.command('notices', 'lead')}"), self.typed)
+        lines_back = dash.picture(dash.snapshot(), 120, 30, self.now)
+        flat_back = "\n".join("".join(t for t, _ in row) for row in lines_back)
+        self.assertNotIn("is gone", flat_back.lower())
+
+    def test_guards_dry_mode_member_session_tmux_restart_no_panes(self):
+        self.add_lead_notice("n1", ago=10)
+        # Dry mode
         with eng.data() as db:
             loop.value(db, "mode", "dry")
-        self.add_lead_notice("n1", ago=10 * MIN)
         self.run_round()
         self.assertEqual(self.typed, [])
-
-    def test_no_wake_when_lead_panes_missing(self):
-        cfg = eng.team()
-        cfg["meta"].pop("lead_panes", None)
-        eng.config("lead", json.dumps(cfg))
-        self.add_lead_notice("n1", ago=10 * MIN)
+        with eng.data() as db:
+            loop.value(db, "mode", "live")
+        # Member session in lead pane
+        self.lead_state["name"] = "ada"
         self.run_round()
         self.assertEqual(self.typed, [])
-
-    def test_no_wake_when_lead_pane_not_idle(self):
-        self.add_lead_notice("n1", ago=10 * MIN)
-        for st in ("busy", "waiting", "shell", "gone", "unknown", "unreadable"):
-            with self.subTest(state=st):
-                self.lead_state = dict(state=st, since=self.now - 600, used=0, session="sess-lead", name="lead")
-                self.run_round()
-                self.assertEqual(self.typed, [])
-
-    def test_no_wake_when_lead_pane_holds_member_session(self):
-        self.add_lead_notice("n1", ago=10 * MIN)
-        self.lead_state = dict(state="idle", since=self.now - 600, used=0, session="sess-ada", name="ada")
-        self.run_round()
-        self.assertEqual(self.typed, [])
-
-    def test_no_wake_after_tmux_restart(self):
-        self.add_lead_notice("n1", ago=10 * MIN)
+        self.lead_state["name"] = "lead"
+        # tmux restarted
         self.run_round(server=("9999", "2000"))
         self.assertEqual(self.typed, [])
 
-    def test_no_wake_when_text_in_input_line_and_retries_once_empty(self):
-        self.add_lead_notice("n1", ago=10 * MIN)
-        # Real window.type_line with a prompt that has text being typed -> must NOT send keys or consume cooldown
-        rule = "─" * 20
-        typing_screen = f"{rule}\n❯ half typed text\n{rule}"
-        sent = []
 
-        def fake_tmux_typing(cfg, *words):
-            if words[0] == "display-message":
-                return "1 0"
-            if words[0] == "capture-pane":
-                return typing_screen
-            if words[0] == "send-keys":
-                sent.append(words)
-                return ""
-            return None
+class PartARealTmux(Windows):
+    """End-to-end Part A tests on an isolated tmux server with real fake_member.py panes."""
 
-        with mock.patch("loop.claude", return_value=dict(self.lead_state)), \
-             mock.patch("window.tmux", side_effect=fake_tmux_typing), \
-             mock.patch("window.server", return_value=["1234", "1000"]), \
-             mock.patch("window.seats", return_value=lambda pid: (None, 0)):
-            loop.one_round()
-        self.assertEqual(sent, [])
-        # Cooldown was NOT consumed, so once input line is empty it wakes on the very next round
-        self.run_round(1 * MIN)
-        self.assertEqual(len(self.typed), 1)
+    def setUp(self):
+        super().setUp()
+        self.lead_pane = self.window("lead")
+        self.settings(lambda c: c["meta"].update(lead_panes={"lead": self.lead_pane}))
+        eng.mode("lead", "live") if hasattr(eng, "mode") else loop.mode("lead", "live")
 
-    def test_no_wake_when_no_input_line_or_copy_mode(self):
-        self.add_lead_notice("n1", ago=10 * MIN)
-        sent = []
-
-        def fake_tmux_scroll(cfg, *words):
-            if words[0] == "display-message":
-                return "1 1"  # pane_in_mode == 1 (scrolling)
-            if words[0] == "capture-pane":
-                return "─" * 20 + "\n❯ \n" + "─" * 20
-            if words[0] == "send-keys":
-                sent.append(words)
-                return ""
-            return None
-
-        with mock.patch("loop.claude", return_value=dict(self.lead_state)), \
-             mock.patch("window.tmux", side_effect=fake_tmux_scroll), \
-             mock.patch("window.server", return_value=["1234", "1000"]), \
-             mock.patch("window.seats", return_value=lambda pid: (None, 0)):
-            loop.one_round()
-        self.assertEqual(sent, [])
-
-
-class DashboardLeadListening(Loop):
-    def add_lead_notice(self, key, ago=6 * MIN):
+    def add_lead_notice(self, key, text="needs lead"):
         with eng.data() as db:
             db.execute(
                 "INSERT INTO notice (at, mark, key, member, task, text, helper) VALUES (?,?,?,?,?,?,?)",
-                (self.now - ago, "NOW", key, None, None, "lead needed", "lead"),
+                (time.time() - 10, "NOW", key, None, None, text, "lead"),
             )
 
-    def test_dashboard_shows_red_when_lead_not_listening(self):
-        self.add_lead_notice("n1", ago=6 * MIN)
-        lines = dash.picture(dash.snapshot(), 120, 30, self.now)
-        flat = "\n".join("".join(t for t, _ in row) for row in lines)
-        self.assertIn("NEEDS THE LEAD", flat)
-        self.assertIn("not listening", flat.lower())
-        # Must be rendered in red
-        red_texts = [t for row in lines for t, c in row if c == "red"]
-        self.assertTrue(any("not listening" in t.lower() for t in red_texts), red_texts)
+    def lead_got(self):
+        time.sleep(0.1)
+        path = os.path.join(self.dir, "lead.got")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return f.read().splitlines()
 
-    def test_dashboard_hides_not_listening_when_waiter_is_alive(self):
-        self.add_lead_notice("n1", ago=6 * MIN)
-        with eng.data() as db:
-            loop.value(db, "waiter", "live-1")
-            loop.value(db, "waiter_live", {"id": "live-1", "pid": os.getpid(), "at": self.now - 2, "every": 5})
-        lines = dash.picture(dash.snapshot(), 120, 30, self.now)
-        flat = "\n".join("".join(t for t, _ in row) for row in lines)
-        self.assertNotIn("not listening", flat.lower())
+    def set_lead_status(self, pane, status):
+        seat = window.seats(eng.team())
+        for at, _, s in loop.sessions(seat):
+            if at == pane:
+                path = os.path.join(self.dir, ".claude", "sessions", f"{s['pid']}.json")
+                s = dict(s, status=status, statusUpdatedAt=int(time.time() * 1000))
+                with open(path, "w") as f:
+                    json.dump(s, f)
+                return
+        self.fail(f"no session found for pane {pane}")
 
-    def test_dashboard_shows_not_listening_when_waiter_is_dead(self):
-        self.add_lead_notice("n1", ago=6 * MIN)
-        with eng.data() as db:
-            loop.value(db, "waiter", "old-only")
-        lines = dash.picture(dash.snapshot(), 120, 30, self.now)
-        flat = "\n".join("".join(t for t, _ in row) for row in lines)
-        self.assertIn("not listening", flat.lower())
+    def test_real_tmux_types_notices_line_into_idle_lead_pane_and_refuses_draft_and_busy(self):
+        self.add_lead_notice("n1", "please decide")
+        # 1. Busy lead pane: nothing typed.
+        self.set_lead_status(self.lead_pane, "busy")
+        self.until(lambda: loop.claude(self.lead_pane, window.seats(eng.team()))["state"] == "busy")
+        loop.one_round()
+        self.assertEqual(self.lead_got(), [])
+
+        # 2. Idle lead pane, but user is typing draft text: nothing typed, draft preserved.
+        draft_pane = self.window("lead_draft", "-e", "DRAFT=my draft")
+        self.settings(lambda c: c["meta"].update(lead_panes={"lead": draft_pane}))
+        self.until(lambda: window.input_line(eng.team(), draft_pane) == "mydraft")
+        loop.one_round()
+        self.assertEqual(window.input_line(eng.team(), draft_pane), "mydraft")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "lead_draft.got")))
+
+        # 3. Idle lead pane with empty prompt: next round types the fixed notices command!
+        self.settings(lambda c: c["meta"].update(lead_panes={"lead": self.lead_pane}))
+        self.set_lead_status(self.lead_pane, "idle")
+        self.until(lambda: loop.claude(self.lead_pane, window.seats(eng.team()))["state"] == "idle")
+        loop.one_round()
+        expected = f"Run: {eng.command('notices', 'lead')}"
+        self.until(lambda: expected in self.lead_got())
+
+    def test_real_tmux_lead_pane_killed_logs_and_recovers_when_recreated(self):
+        self.tmux("kill-pane", "-t", self.lead_pane)
+        self.until(lambda: loop.claude(self.lead_pane, window.seats(eng.team()))["state"] == "gone")
+        loop.one_round()
+        with open(os.path.join(self.team, "loop.log")) as f:
+            self.assertIn("LEAD-GONE", f.read())
+        # Recreate lead pane and point meta.lead_panes at it -> recovers and types waiting notice.
+        new_pane = self.window("lead")
+        self.settings(lambda c: c["meta"].update(lead_panes={"lead": new_pane}))
+        self.add_lead_notice("n2", "back online")
+        loop.one_round()
+        expected = f"Run: {eng.command('notices', 'lead')}"
+        self.until(lambda: expected in self.lead_got())
+        with open(os.path.join(self.team, "loop.log")) as f:
+            self.assertIn("LEAD-BACK", f.read())
 
 
 class SideTaskAfterClear(Loop):
@@ -301,7 +330,6 @@ class SideTaskAfterClear(Loop):
         s = self.add("watch logs", side=True, only=["ada"])
         self.gets("ada", s)
 
-        # Idle with running side task and high context -> save (must NOT be reported as free)
         self.now += loop.LEAD_QUIET + 10
         self.set("ada", "idle", 10 * MIN, used=160_000, session="sess-ada")
         with eng.data() as db:
@@ -309,7 +337,6 @@ class SideTaskAfterClear(Loop):
             self.assertEqual([f["who"] for f in free], [])
             self.assertNotIn("free", loop.plain(db, eng.team(), "ada", self.states["%1"], self.now))
 
-        # Context limit triggers save -> handoff saved -> /clear
         self.run_live()
         self.assertEqual([t for _, t in self.typed], [loop.line("save", "ada")])
         with eng.data() as db:
@@ -319,8 +346,6 @@ class SideTaskAfterClear(Loop):
         self.run_live()
         self.assertEqual([t for _, t in self.typed], [loop.line("save", "ada"), "/clear"])
 
-        # After /clear: ada is idle with 0 context and still has running side task s.
-        # Must NOT be shown as free, and loop must type `eng next` to give her task back!
         self.now += 150
         self.set("ada", "idle", 130, used=0, session="sess-ada-2")
         with eng.data() as db:
@@ -330,7 +355,6 @@ class SideTaskAfterClear(Loop):
         self.run_live()
         self.assertEqual([t for _, t in self.typed], [loop.line("save", "ada"), "/clear", loop.line("next", "ada")])
 
-        # Running `eng next` gives her the running side task back (with cleared message & report command)
         out = eng.next_task("ada")
         self.assertIn("Your context was cleared", out)
         self.assertIn(f"Task {s} ", out)

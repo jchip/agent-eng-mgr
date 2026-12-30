@@ -42,6 +42,7 @@ The lead:
                                   In a terminal it shows the dashboard
   eng dash                        the dashboard alone, in any window. It only reads. q ends it
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
+  eng notices [--json]            prints waiting notices for the lead, marks them read, and ends at once
   eng mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
                                   dry: it only says what it would type
 
@@ -56,7 +57,7 @@ To give it to another: --only.
 import argparse, json, os, re, shlex, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
-import loop, shuffle, dash
+import dash, lead_wake, loop, shuffle
 
 VERSION = 6             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
@@ -1601,10 +1602,10 @@ def status(source=None):
         plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         busy = loop.busy_resources(db, cfg, now)
         held_m, _ = loop.machine_holds_state(db, cfg, now)
-        lead_unheard = loop.lead_not_listening(db, now)
+        lw_status = lead_wake.LeadWake.status(db, now)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
-    return {"project": cfg["meta"]["project"], "dead": dead, "lead_unheard": lead_unheard,
+    return {"project": cfg["meta"]["project"], "dead": dead, "lead_wake": lw_status,
             "loop": {"mode": of_loop.get("mode", "dry"), "beat": of_loop.get("beat")},
             "states": of_loop.get("states", {}), "plain": plain,
             "names": {i: loop.shown(m, of_loop.get("states", {}).get(i), of_loop.get("shuffled"))
@@ -1825,7 +1826,7 @@ def parser():
     c.add_argument("what", choices=("plan", "apply", "back"))
     c.add_argument("file", nargs="?")
     add("mode").add_argument("mode", choices=("live", "dry", "off"))
-    for c in ("status", "wait"):
+    for c in ("status", "wait", "notices"):
         p_c = add(c)
         p_c.add_argument("--json", action="store_true")
         if c == "status":
@@ -1926,6 +1927,13 @@ def do(cmd, who, a):
         text, shown = (as_json(new), new) if a["json"] else loop.short(new)
         print(text, flush=True)
         return loop.told(shown)
+    if cmd == "notices":
+        new = lead_wake.LeadWake.read_notices(who)
+        if not new:
+            return "[]" if a["json"] else "nothing waiting"
+        text, shown = (as_json(new), new) if a["json"] else loop.short(new)
+        print(text, flush=True)
+        return lead_wake.LeadWake.mark_read(shown)
     return change(who, a.pop("task", None), a)          # add and edit
 
 

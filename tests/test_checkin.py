@@ -118,6 +118,7 @@ class Checkin(Loop):
 
     def test_a_free_member_is_told_once_until_another_is_free(self):
         self.add(level="high", only=["ada"], priority=3)
+        self.add(level="high", only=["ada"], priority=3)
         self.advance_past_lead_quiet()
         self.set("cleo", "idle", loop.LATER)
         got = self.round()
