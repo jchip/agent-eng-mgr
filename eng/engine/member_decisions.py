@@ -9,7 +9,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import idle_rotation, ready_assignment, side_wait
+from . import eligibility, idle_rotation, ready_assignment, side_wait
 from .member_context import manage_context
 from .session_activity import fresh
 
@@ -115,7 +115,7 @@ class Member:
             return False
         why_no = self.never_type(self.db, who, self.s["state"], allow_shell=allow_shell, what=what,
                             answer=key.startswith(("answer ", side_wait.PREFIX)),
-                            stop_key=key if what == Action.STOP.value else None)
+                            stop_key=key if what == Action.STOP.value else None, target=eligibility.wake_target(key, task))
         if not why_no:
             if self.external(m) and not self.uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
@@ -297,7 +297,7 @@ class Member:
         handed = int(loop_activity.latest_start(db, mine["id"]))
         answer = loop_activity.answer_for(db, mine["id"], who)
         idle_ok, _ = self.context.idle_ok(db, self.cfg, now)
-        due = idle >= self.timing.remind and not loop_tasks.has_open_question(db, who) and not clearing
+        due = idle >= self.timing.remind and not clearing
         sent = loop_notices.typed_at(db, answer["key"]) if answer else None
         settled = answer and (sent or (m.get("send") and answer["state"] == "ANSWER"))
         if answer and not answer["read"]:
@@ -310,7 +310,8 @@ class Member:
                   and now - sent >= self.timing.remind and not loop_notices.exists(db, f"not typed {answer['key']}")):
                 if (end := request_deadline(self.cfg, who, self.s, Action.NEXT, "remind ")) is None or now < end:
                     types(Action.NEXT.value, answer["key"], mine["id"], "its answer came and it is idle")
-        elif due and who not in idle_ok and not settled and (not m.get("send") or m.get("answer_send")):
+        elif (due and who not in idle_ok and not settled and not loop_tasks.has_open_question(db, who)
+              and (not m.get("send") or m.get("answer_send"))):
             types(Action.NEXT.value, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
         if idle >= self.timing.tell and who not in idle_ok and not never:
             tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],

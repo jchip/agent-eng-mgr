@@ -10,10 +10,23 @@ from store.queue import running
 from store.state import value
 
 
-def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pending_stop):
+def wake_target(key, task):
+    """The task that a log or answer wake is for. Other wakes have no target."""
+    return task if key.startswith(("answer ", "until ")) else None
+
+
+def target_paused(db, n, never_type):
+    """True when the task of a prepared wake no longer runs, or a stop came in between."""
+    who, target = n["member"], wake_target(n["key"], n["task"])
+    return target is not None and bool(not loop_activity.runs_with(db, target, who)
+                                       or never_type(db, who, "idle", what=n["types"], answer=True, target=target))
+
+
+def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pending_stop, target=None):
     """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
     does not keep the next line from a member: aem next then gives a second task. Not with a send command: that
-    may clear the context first. An answer line never clears. /compact never starts or continues work."""
+    may clear the context first. An answer line never clears. /compact never starts or continues work.
+    With a target that runs with this member, its other paused tasks don't block. An unconfirmed stop still does."""
     member = team()["members"].get(who, {}) if what else {}
     if member.get("manage_context") and what in (Action.SAVE, Action.CLEAR):
         if state != "idle" or member.get("out") or pending_stop(db, who)[0] or loop_tasks.member_stopped(db, who):
@@ -28,7 +41,10 @@ def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pendin
         if state != "idle" or pending_stop(db, who)[1] != stop_key:
             return "no matching idle stop request"
         return None
-    waits = loop_tasks.waiting_for_member(db, who, skip_questions=typed_next)
+    if target is not None and loop_activity.runs_with(db, target, who):
+        waits = pending_stop(db, who)[0]
+    else:
+        waits = loop_tasks.waiting_for_member(db, who, skip_questions=typed_next)
     if waits:
         return f"task {waits['id']} is stopped" if waits["hold"] else f"task {waits['id']} waits for the lead's answer"
     mine = running(db, who)

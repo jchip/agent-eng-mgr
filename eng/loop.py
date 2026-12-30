@@ -153,8 +153,8 @@ def of_timed_machine(db, cfg, now, tell):
 def of_bottleneck(db, cfg, states, now, tell):
     return task_alerts.of_bottleneck(db, cfg, states, now, tell, _source.member_free, _source.no_machine, _source.blocked, _source.misfit, BOTTLE)
 
-def never_type(db, who, state, allow_shell=False, what=None, answer=False, stop_key=None):
-    return eligibility.never_type(db, who, state, allow_shell, what, answer, stop_key, _source.team, _source.pending_stop)
+def never_type(db, who, state, allow_shell=False, what=None, answer=False, stop_key=None, target=None):
+    return eligibility.never_type(db, who, state, allow_shell, what, answer, stop_key, _source.team, _source.pending_stop, target)
 def can_type_ctx(m): return eligibility.can_type_ctx(m)
 def uses_send(m, what): return eligibility.uses_send(m, what)
 def agy_ready(who, cfg, member, idle=True):

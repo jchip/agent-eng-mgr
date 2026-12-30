@@ -12,6 +12,7 @@ from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, ready_assignment, side_wait
 from .delivery import previous, reopen_boundary
+from .eligibility import wake_target
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,8 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
         if name and name != m["name"] and name in others - mine_old:
             return trouble(f"pane has {name}'s session")
     answer = timed or key.startswith(("answer ", side_wait.PREFIX))
-    if flow.never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key):
+    if flow.never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key,
+                       target=wake_target(key, n["task"])):
         return []
     if key.startswith(side_wait.PREFIX) and not side_wait.matches(db, cfg, again, n, now, flow.pick):
         return []

@@ -10,7 +10,7 @@ from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, ready_assignment, side_wait
 from .delivery import previous, reopen_boundary
-from .eligibility import external_send_allowed, uses_send
+from .eligibility import external_send_allowed, target_paused, uses_send, wake_target
 from .member_context import external_clear_blocked
 
 
@@ -56,7 +56,7 @@ def prepare_send(db, cfg, s, key, flow):
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (Action.LATER_CMD, Action.END_WAIT, Action.RESTART))
     answer = timed or waiting_side or key.startswith("answer ") or (m.get("manage_context") and what == Action.NEXT)
-    if flow.never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key):
+    if flow.never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key, target=wake_target(key, n["task"])):
         return None, []
     if waiting_side and not side_wait.matches(db, cfg, s, n, now, flow.pick):
         return None, []
@@ -245,7 +245,7 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
                 or idle_rotation.entry(db, who) != job["rotation_seen"]):
             return False
         if (not idle_rotation.permits(db, cfg, who, state, now, what, key)
-                or flow.never_type(db, who, state["state"], what=what, answer=what == Action.NEXT, stop_key=stop_key)
+                or flow.never_type(db, who, state["state"], what=what, answer=what == Action.NEXT, stop_key=stop_key, target=wake_target(key, n["task"]))
                 or not _task_current(db, n, not key.startswith(("next ", "side ")), stop_key)):
             return False
         if timed:
@@ -268,7 +268,8 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     n = dict(job["notice"])
     if (n["types"] == Action.NEXT and n["task"]) or ready_assignment.MARKER in n["key"]:
         with data() as db:
-            if n["id"] <= reopen_boundary(db, n) or not ready_assignment.matches(db, flow.team(), n, flow.pick):
+            if (n["id"] <= reopen_boundary(db, n) or target_paused(db, n, flow.never_type)
+                    or not ready_assignment.matches(db, flow.team(), n, flow.pick)):
                 return
             if n["key"].startswith("side ") and not _task_current(db, n, False, None):
                 return

@@ -96,7 +96,7 @@ def latest_report(db, task):
     return db.execute("SELECT state, at, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", (task,)).fetchone()
 
 
-def _runs_with(db, task, who):
+def runs_with(db, task, who):
     return db.execute("SELECT 1 FROM task WHERE id = ? AND member = ? AND state = 'RUNNING' AND hold = ''",
                       (task, who)).fetchone() is not None
 
@@ -109,7 +109,7 @@ def answer_for(db, task, who):
         return None
     receipt = (value(db, "answer_receipts") or {}).get(who) or {}
     known = (receipt.get("task"), receipt.get("report"), receipt.get("start")) == (task, report["id"], last["id"])
-    if ((report["state"] == "ANSWER_KEEP" and known and _runs_with(db, task, who))
+    if ((report["state"] == "ANSWER_KEEP" and known and runs_with(db, task, who))
             or (report["state"] == "ANSWER" and last["act"] == "answer started")):
         return dict(report, read=known and receipt["read"], key=f"answer {who} {task} {report['id']}")
 
@@ -117,7 +117,7 @@ def answer_for(db, task, who):
 def answer_unread(db, n):
     """False when the answer behind this wake was read, replaced or is no longer for this member."""
     answer = answer_for(db, n["task"], n["member"])
-    return bool(answer and not answer["read"] and answer["key"] == n["key"] and _runs_with(db, n["task"], n["member"]))
+    return bool(answer and not answer["read"] and answer["key"] == n["key"] and runs_with(db, n["task"], n["member"]))
 
 
 def latest_answer(db, task):
