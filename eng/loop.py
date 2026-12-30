@@ -4,7 +4,7 @@ import ctypes, glob, json, os, re, signal, subprocess, sys, threading, time, uui
 from datetime import datetime
 from functools import partial
 
-from agents import claude_probe, claude_transcript, member_probe
+from agents import adapters, claude_probe, claude_transcript, member_probe
 from agents.claude_probe import ProcessInfo, pin, process_started, sessions
 from agents.claude_transcript import _is_compact_user
 from agents.member_probe import asked, external, is_agy, is_codex
@@ -104,13 +104,12 @@ agy_state = partial(member_probe.agy_state, _tmux)
 codex_state = partial(member_probe.codex_state, _tmux)
 live_lead_panes = partial(team_observation.live_lead_panes, _tmux)
 _live_lead_panes = lambda cfg, server: live_lead_panes(cfg, server)
-read_lead_context = partial(team_observation.read_lead_context, _live_lead_panes, lambda cfg, pane: codex_state(cfg, pane),
-                            lambda cfg, pane: agy_state(cfg, pane), lambda pane, seat: look({"pane": pane}, seat))
-visible_lead_context = partial(team_observation.visible_lead_context, _live_lead_panes)
-
 _claude = lambda pane, seat: claude(pane, seat)
-look = partial(member_probe.look, lambda: _source.team(), lambda command: asked(command),
-               lambda cfg, pane: agy_state(cfg, pane), lambda cfg, pane: codex_state(cfg, pane), _claude)
+_observation = adapters.ProbeIO(_tmux, _claude, {"agy": lambda cfg, pane: agy_state(cfg, pane),
+                                               "codex": lambda cfg, pane: codex_state(cfg, pane)})
+read_lead_context = partial(team_observation.read_lead_context, _live_lead_panes, _observation)
+visible_lead_context = partial(team_observation.visible_lead_context, _live_lead_panes)
+look = partial(member_probe.look, _observation, lambda: _source.team(), lambda command: asked(command))
 _sessions = lambda seat: sessions(seat)
 tops = partial(claude_probe.tops, _sessions)
 needs_pane = partial(member_placement.needs_pane, COMMANDS)

@@ -1,9 +1,9 @@
 """Member agent selection and state observations."""
 
-import os
 import subprocess
+from functools import partial
 
-from agents import agy, codex
+from agents.adapters import adapter
 
 
 def is_codex(m):
@@ -18,60 +18,17 @@ def external(m):
     return is_codex(m) or is_agy(m) or bool(m.get("state"))
 
 
-def agy_state(tmux, /, cfg, pane):
-    """Observe only a live foreground agy in the selected pane."""
-    if not pane:
-        return dict(state="gone")
+def _pane_state(name, tmux, /, cfg, pane):
+    return adapter(name).probe(tmux, cfg, pane)
+
+
+agy_state = partial(_pane_state, "agy")
+codex_state = partial(_pane_state, "codex")
+
+
+def look(io, team, asked, /, m, seat):
     try:
-        where = tmux(cfg, "display-message", "-p", "-t", pane,
-                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}")
-        if not where:
-            return dict(state="gone")
-        y, x, mode, dead, command = where.split()
-        if int(dead):
-            return dict(state="gone")
-        if int(mode) or os.path.basename(command) != "agy":
-            return dict(state="unreadable")
-        text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        return agy.observe(text, int(y), int(x), int(mode))
-    except (ImportError, ValueError, OSError, subprocess.TimeoutExpired):
-        return dict(state="unreadable")
-
-
-def codex_state(tmux, /, cfg, pane):
-    """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
-    if not pane:
-        return dict(state="gone")
-    try:
-        where = tmux(cfg, "display-message", "-p", "-t", pane, "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead}")
-        if not where:
-            return dict(state="gone")
-        y, x, mode, dead = map(int, where.split())
-        if dead:
-            return dict(state="gone")
-        text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        return codex.observe(text, y, x, mode)
-    except (ValueError, OSError, subprocess.TimeoutExpired):
-        return dict(state="unreadable")
-
-
-def look(team, asked, agy_state, codex_state, claude, /, m, seat):
-    try:
-        if is_agy(m):
-            seen = asked(m["state"]) if m.get("state") else None
-            observed = agy_state(team(), m.get("pane"))
-            if seen is not None:
-                if seen["state"] == "idle" and observed["state"] != "idle":
-                    seen["state"] = observed["state"]
-                if seen.get("model") and seen["model"] != observed.get("model"):
-                    return seen  # The footer's effort belongs to a different model.
-                return {**seen, **{k: observed[k] for k in ("model", "effort") if k in observed}}
-            return dict(since=None, used=0, **observed)
-        if m.get("state"):
-            return asked(m["state"])
-        if is_codex(m):
-            return dict(since=None, used=0, **codex_state(team(), m.get("pane")))
-        return claude(m["pane"], seat) if m.get("pane") else None
+        return adapter(m.get("agent")).member(io, team, asked, m, seat)
     except Exception:                                   # files of another program, in any shape: it hides nobody else
         return dict(state="unreadable", since=None, used=0)
 
