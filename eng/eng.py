@@ -1367,6 +1367,13 @@ def screen(s):
             if seen.get("agent") == "codex":
                 remaining = seen.get("context_left")
                 context = f"{remaining}% left" if remaining is not None else "-"
+            elif seen.get("agent") == "agy":
+                used = seen.get("used")
+                items = [f"{used // 1000:>4}k" if used else "-", "agy"]
+                items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
+                if (quota := seen.get("quota")) is not None:
+                    items.append(f"quota {quota:g}%")
+                context = "  ".join(items)
             else:
                 context = f"{seen['used'] // 1000:>4}k"
             look = f"{seen['state']:<8}{context}  "

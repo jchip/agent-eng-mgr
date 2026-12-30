@@ -111,12 +111,14 @@ def lead_rows(s, names):
 
 def members_part(s, now, width):
     names = min(max([cells(clean(n)) for n in s["names"].values()] or [4]), 22 if width >= 100 else 12)
-    models = {w: re.sub(r"^claude-", "", (s["states"].get(w) or {}).get("model") or "") for w in s["members"]}
+    models = {w: re.sub(r"^claude-", "", seen.get("model") or "") for w in s["members"]
+              if (seen := s["states"].get(w) or {}).get("agent") != "agy"}
     wide = max(map(cells, models.values()), default=0) if width >= 100 else 0
     title, rows = {t["id"]: t["title"] for t in s["tasks"]}, lead_rows(s, names)
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
         codex = seen.get("agent") == "codex"
+        agy = seen.get("agent") == "agy"
         sign, word, colour = STATES.get(re.split(r"[ :,]", plain)[0], ("❔", "unknown", "dim"))
         if seen.get("state") == "gone" and who not in s["out"]:
             sign, word, colour = "👻", "gone", "red"
@@ -126,19 +128,32 @@ def members_part(s, now, width):
         if has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
             text = f"{clean(text)[:30].rstrip()} · {plain}"
         remaining = seen.get("context_left")
-        brain = (f"🧠{remaining}% left " if remaining is not None else "🧠   - ") if codex else f"🧠{used // 1000:>4}k "
+        brain = f"🧠{used // 1000:>4}k "
+        if codex and remaining is not None:
+            brain = f"🧠{remaining}% left "
+        elif codex or (agy and not used):
+            brain = "🧠   - "
         row = [(sign + " ", ""), (cut(s["names"][who], names) + " ", "bold")]
-        row += [(cut(models[who], wide) + " ", "blue")] if wide else []
-        row += [(cut(word, 8), colour), (f"{since:>6} ", "dim"),
-                (brain, "red" if not codex and limit and used >= limit else ""),
-                (f"🔋{left:>3.0f}% " if left is not None and left >= loop.QUOTA else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
-                 "red" if left is not None and left < loop.QUOTA else ""), (text, "" if has else "dim")]
+        metrics = [(cut(word, 8), colour), (f"{since:>6} ", "dim"),
+                   (brain, "red" if not codex and limit and used >= limit else ""),
+                   (f"🔋{left:>3.0f}% " if left is not None and left >= loop.QUOTA else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
+                    "red" if left is not None and left < loop.QUOTA else "")]
+        model, effort = seen.get("model"), seen.get("effort")
+        if agy and model:
+            model = clean(model)
+            # Leave space for the frame, selection marker, and model separator.
+            room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
+            if room > 0:
+                row.append((cut(model, min(cells(model), room)) + " ", "blue"))
+        elif not agy and wide:
+            row.append((cut(models[who], wide) + " ", "blue"))
+        row += metrics + [(text, "" if has else "dim")]
         rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",
-                        "Agent   Codex" if codex else "",
-                        f"Context   {used:,} tokens" if not codex or used else "",
+                        "Agent   Codex" if codex else "Agent   agy" if agy else "",
+                        f"Context   {used:,} tokens" if used or not (codex or agy) else "",
                         f"Context remaining   {seen['context_left']}%" if codex and seen.get("context_left") is not None else "",
                         f"Quota   {left}%" if left is not None else "",
-                        seen.get("model"), seen.get("why"), s["out"].get(who)))
+                        model, f"Effort   {clean(effort)}" if agy and effort else "", seen.get("why"), s["out"].get(who)))
     return "👥", "Members", "blue", "", rows
 
 
