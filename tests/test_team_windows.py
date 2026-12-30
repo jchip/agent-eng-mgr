@@ -111,7 +111,7 @@ class Order(Fixture):
 
     def test_a_pane_that_went_to_another_window_or_a_record_that_is_old(self):
         self.go(); self.tmux("split-window", "-d", "-t", self.p["ada"], "cat"); self.tmux("break-pane", "-d", "-s", self.p["ada"], "-t", "t:20")
-        self.go(); self.assertEqual({n: self.rows()[n] for n in WILL}, {**WILL, "x": 7, "y": 8} if self.rows()["x"] == 7 else {**WILL, "x": 6, "y": 7})
+        self.go(); self.assertEqual({n: self.rows()[n] for n in WILL}, {**WILL, "x": 7, "y": 8})
         fresh = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t:30", "-e", "ENG_MEMBER=ada", sys.executable, "-c", "import time; time.sleep(99)")
         self.until(lambda: loop.placed(eng.team())["members"]["ada"].get("pane") == fresh)
         old, self.p["ada"] = self.p["ada"], fresh; self.go(); self.assertEqual({n: self.rows()[n] for n in ("lead", "loop", "ada", "ben", "cleo")}, {n: WILL[n] for n in ("lead", "loop", "ada", "ben", "cleo")})
