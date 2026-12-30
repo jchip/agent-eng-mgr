@@ -11,8 +11,9 @@ Members:
         A look task takes GO or NOGO, not DONE. --escalate wakes the lead at once on NOGO.
         DONE, GO, NOGO and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
+  eng stop                        shows how to stop safely for a hold or a timed task
   eng later [TASK HH:MM|now --file F]
-                                  saves your state and hands the clock to eng; eng clears you and gives TASK back at HH:MM
+                                  saves your state for later. On a lead's hold, now confirms the stop and leaves TASK held.
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng until TASK --file LOG --match TEXT --by HH:MM
                                   wait for plain text in a local log (one or more --match), until HH:MM
@@ -622,6 +623,22 @@ def message(db, who, text):
 def stopped(t): return f"STOPPED: task {t['id']}: {t['hold']}. Don't go on with it"
 
 
+def pending_stop(db, who):
+    """The first unacknowledged hold of work this member was running."""
+    stops = loop.value(db, "hold_stops") or {}
+    for no, request in stops.items():
+        if request["member"] == who:
+            t = get(db, int(no))
+            if t["state"] == "WAITS" and t["hold"] and t["member"] == who:
+                return t, request["key"]
+    return None, None
+
+
+def stop_instructions(t, who):
+    return (f"{stopped(t)}. Once safely stopped and no longer using its machines, save your state and confirm with:\n"
+            f"  {command('later', who)} {t['id']} now --file <state file>")
+
+
 def is_look(db, t):
     return t["kind"] == "look" or bool(col(db, "SELECT 1 FROM task_looks_at WHERE task = ?", t["id"]))
 
@@ -695,6 +712,9 @@ def give(db, cfg, who, only=None):
     """The task this member has, or the best one that fits, which starts. The answer to print.
     With only: exactly this task, or an error that says why not."""
     out = loop.dead(db) + messages(db, who)
+    pending, _ = pending_stop(db, who)
+    if pending:
+        return "\n".join(out + [stop_instructions(pending, who)])
     out += [stopped(t) for t in db.execute("SELECT * FROM task WHERE hold <> '' AND member = ?", (who,))]
     waits = ("SELECT id FROM task WHERE state IN ('WAITS','RED') AND hold = '' AND member = ? "
              f"AND NOT (state = 'RED' AND {LOOK}) ORDER BY id")
@@ -918,7 +938,7 @@ def drop_until(db, no):
 
 
 def later(who, no=None, when=None, file=""):
-    """Hands the clock for a running task to eng: checks state file, returns task to READY, schedules context clear."""
+    """Save a handoff for a deferred task or acknowledge a lead's hold."""
     cfg = team()
     if who not in cfg["members"]:
         raise No(f"{who} is not a member in team.json")
@@ -946,15 +966,22 @@ def later(who, no=None, when=None, file=""):
     entry = dict(at=now, file=file, deferred_task=no, **({"session": cur["session"]} if cur.get("session") else {}))
     with data() as db:
         t = get(db, no)
-        if t["state"] != "RUNNING" or t["member"] != who:
+        pending, _ = pending_stop(db, who)
+        stopping = pending is not None and pending["id"] == no and not_before is None
+        if not stopping and (t["state"] != "RUNNING" or t["member"] != who):
             raise No(f"task {no} does not run with {called(cfg, who)}")
         drop_until(db, no)
         MachineRepo(db).release(no)
-        put(db, no, state="READY", member=None, due=None, not_before=not_before)
         deferred = dict(loop.value(db, "deferred") or {})
         deferred[str(no)] = {"file": file, "prefer": who, "at": now}
         loop.value(db, "deferred", deferred)
-        loop.value(db, "saved", {**(loop.value(db, "saved") or {}), who: entry})
+        if not stopping or not (running(db, who) or side_running(db, who)):
+            loop.value(db, "saved", {**(loop.value(db, "saved") or {}), who: entry})
+        if stopping:
+            put(db, no, member=None)
+            note(db, who, no, f"stopped safely: {file}")
+            return f"Task {no} stays on hold. State saved ({file}). End your turn now."
+        put(db, no, state="READY", member=None, due=None, not_before=not_before)
         when_label = hm(not_before) if not_before else "now"
         note(db, who, no, f"later until {when_label}: {file}")
     if not_before:
@@ -963,11 +990,14 @@ def later(who, no=None, when=None, file=""):
 
 
 def stop_msg(who):
-    """Fixed instructions printed when a reserved busy member runs `eng stop`."""
+    """A lead's hold takes precedence over a timed reservation."""
     cfg = team()
     if who not in cfg["members"]:
         raise No(f"{who} is not a member in team.json")
     with data() as db:
+        pending, _ = pending_stop(db, who)
+        if pending:
+            return stop_instructions(pending, who)
         reservations = loop.value(db, "reservations") or {}
         res = next(((int(tid), r) for tid, r in reservations.items() if r.get("member") == who), None)
         mine = running(db, who)
@@ -1228,8 +1258,19 @@ def new_state(db, who, t, opts):
         waits = col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND {OPEN}", no)
         machines = held(db, no)
     Task.from_record(t).check_edit(state, called(team(), t["member"]), waits, machines)
+    stops = loop.value(db, "hold_stops") or {}
+    if t["state"] == "RUNNING" and opts.get("hold"):
+        stops[str(no)] = dict(member=t["member"], key=f"hold-stop {no} {time.time_ns()}")
+        loop.value(db, "hold_stops", stops)
     if t["hold"] and not opts.get("hold"):
-        note(db, who, no, f"the hold ended: {t['hold']}")
+        request = stops.pop(str(no), None)
+        if request:
+            loop.value(db, "hold_stops", stops)
+            if state == "READY" and not t["member"]:
+                opts["member"] = request["member"]
+        # Like an answered task, this is a new handout even without a clear.
+        back = "back to READY: " if state == "READY" else ""
+        note(db, who, no, f"{back}the hold ended: {t['hold']}")
     opts["hold"] = opts.get("hold", "")
     opts["due"] = None
 

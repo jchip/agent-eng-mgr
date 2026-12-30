@@ -93,11 +93,13 @@ class Rules(Loop):
         got = self.round()
         self.assertIn(("ACT", "ben", c), [n[:3] for n in got], got)
 
-    def test_nothing_is_typed_to_a_member_with_a_stop_or_done_report(self):
+    def test_hold_requests_only_stop_until_acknowledged(self):
         a = self.add(); self.gets("ada", a); self.edit(a, hold="wait for lead"); self.add(); self.set("ada", ago=400)
-        self.assertEqual(self.round(), [])                                              # LATER is collected
-        got = self.round(loop.LATER); self.assertIn(f"task {a} is stopped", got[0][3])
-        self.assertNotIn("WOULD", self.log())
+        self.one(self.round(), "ACT", "ada", a, "Run: eng stop")
+        self.assertEqual(self.round(loop.LATER), [])
+        self.assertNotIn("eng.py next", self.log())
+
+    def test_nothing_is_typed_to_a_member_with_a_done_report(self):
         b = self.add(only=["ben"]); self.assertIn(f"YOUR TASK\nTask {b} ", eng.next_task("ben", b))
         with eng.data() as db: eng.store(db, b, "DONE", "ben", "all done", self.file)
         self.set("ben", ago=400); self.assertEqual(self.round(400), [])

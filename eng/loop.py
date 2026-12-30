@@ -625,7 +625,7 @@ def of_bottleneck(db, cfg, states, now, tell):
     value(db, "bottle", seen)
 
 
-def never_type(db, who, state, allow_shell=False, what=None, answer=False):
+def never_type(db, who, state, allow_shell=False, what=None, answer=False, stop_key=None):
     """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
     does not keep the next line from a member: eng next then gives a second task. Not with a send command: that
     may clear the context first. An answer line never clears. /compact never starts or continues work."""
@@ -634,6 +634,10 @@ def never_type(db, who, state, allow_shell=False, what=None, answer=False):
     typed_next = what == NEXT and (answer or not eng.team()["members"].get(who, {}).get("send"))
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
+    if what == STOP and stop_key:
+        if state != "idle" or eng.pending_stop(db, who)[1] != stop_key:
+            return "no matching idle stop request"
+        return None
     waits = db.execute(
         "SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') "
         f"AND NOT (state = 'RED' AND {eng.LOOK}) "
@@ -1079,7 +1083,8 @@ def of_member(db, cfg, who, s, now, tell):
 
     def types(what, key, task, text, allow_shell=False):
         """Types it, or says why not: to a member in one of these states nothing is ever typed. Returns True if ACT."""
-        why_no = never_type(db, who, state, allow_shell=allow_shell, what=what, answer=key.startswith("answer "))
+        why_no = never_type(db, who, state, allow_shell=allow_shell, what=what, answer=key.startswith("answer "),
+                            stop_key=key if what == STOP else None)
         if not why_no:
             if external(m) and not uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
@@ -1092,6 +1097,11 @@ def of_member(db, cfg, who, s, now, tell):
         else:
             tell("NOW", f"{key} never", who, task, f"{text}. eng types no {what}: {why_no}")
         return False
+    pending, stop_key = eng.pending_stop(db, who)
+    if pending:
+        if state == "idle":
+            types(STOP, stop_key, pending["id"], f"bring held task {pending['id']} to a safe stop")
+        return
     untils = value(db, "untils") or {}
     mine = eng.running(db, who)
     side_mine = eng.side_running(db, who)
@@ -2493,13 +2503,14 @@ def prepare_send(db, cfg, s, key):
     key_filter = "AND key NOT LIKE 'next %'" if n["key"].startswith("remind ") else ""
     before = eng.col(db, f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ?",
                      who, what, n["task"], max(cleared, answered, returned, until_at))[0]
-    if before:
+    stop_key = key if what == STOP and key.startswith("hold-stop ") else None
+    if before and not stop_key:
         tkey = f"not typed save {who} {int(before)}" if what == SAVE else None
         return trouble(f"not sent again, it came at {eng.hm(before)}", tkey=tkey)
     if what != RESTART and not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (LATER_CMD, END_WAIT, RESTART))
-    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer ")):
+    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer "), stop_key=stop_key):
         return None, []
     defer_timer = s.get("timer_end") if (s.get("timer_end") and s["timer_end"] - now > TIMER_MIN) else None
     if what == RESTART:
@@ -2538,7 +2549,7 @@ def prepare_send(db, cfg, s, key):
             if not may_clear(saved, s, now, db, who):
                 return None, []
             clear_info = ("handoff", saved["file"])
-    if n["task"]:
+    if n["task"] and not stop_key:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
         if no_clear and (not t or t["state"] != "RUNNING" or t["member"] != who):
             return None, []
@@ -2924,7 +2935,8 @@ def act(db, cfg, seat, s, key):
     key_filter = "AND key NOT LIKE 'next %'" if n["key"].startswith("remind ") else ""
     before = eng.col(db, f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ?",
                      who, what, n["task"], max(cleared, answered, returned, until_at))[0]
-    if before and what not in (RENAME, COMPACT):         # each apply renames once; compact is keyed per cache period
+    stop_key = key if what == STOP and key.startswith("hold-stop ") else None
+    if before and not stop_key and what not in (RENAME, COMPACT):
         tkey = f"not typed save {who} {int(before)}" if what == SAVE else None
         return trouble(f"not typed again, it came at {eng.hm(before)}", tkey=tkey)
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
@@ -2947,7 +2959,7 @@ def act(db, cfg, seat, s, key):
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer ")):
+    if never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer "), stop_key=stop_key):
         return []
     direct_file = None
     if what == CLEAR:
@@ -2959,7 +2971,7 @@ def act(db, cfg, seat, s, key):
             return []
     if what == COMPACT and not (again["used"] >= WORTH and 0 < again.get("cache_ends", 0) - now <= CACHE_ENDS):
         return []
-    if what in (NEXT, STOP, LATER_CMD) and n["task"]:
+    if what in (NEXT, STOP, LATER_CMD) and n["task"] and not stop_key:
         t = db.execute("SELECT state, member, side FROM task WHERE id = ?", (n["task"],)).fetchone()
         if (what in (STOP, LATER_CMD) or n["key"].startswith(("remind ", "until "))) and (not t or t["state"] != "RUNNING" or t["member"] != who):
             return []

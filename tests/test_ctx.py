@@ -86,7 +86,7 @@ class Part1Compact(FakeLive):
                 self.round()
                 self.assertEqual(len(self.typed_to("ada")), before, label)
 
-    def test_waits_question_and_held_task_get_compact(self):
+    def test_waits_question_gets_compact_but_hold_gets_stop_first(self):
         a = self.add(only=["ada"])
         self.gets("ada", a)
         eng.report("ada", a, "QUESTION", "keep old format?")
@@ -95,13 +95,13 @@ class Part1Compact(FakeLive):
         self.assertEqual(self.typed_to("ada"), ["/compact"])
         self.assertEqual(self.task(a)["state"], "WAITS")
 
-        # Held (stopped) task: also gets /compact and stays stopped.
+        # The member needs the stop request before context maintenance.
         b = self.add(only=["ben"])
         self.gets("ben", b)
         self.edit(b, hold="wait for owner")
         self.set("ben", "idle", 60, used=150_000, cache_ends=self.now + 5 * MIN)
         self.round()
-        self.assertEqual(self.typed_to("ben"), ["/compact"])
+        self.assertEqual(self.typed_to("ben"), [loop.line(loop.STOP, "ben")])
         self.assertEqual((self.task(b)["state"], self.task(b)["hold"]), ("WAITS", "wait for owner"))
 
     def test_until_ended_same_round_types_wakeup_and_no_compact(self):

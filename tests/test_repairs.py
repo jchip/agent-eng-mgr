@@ -85,9 +85,11 @@ class Repairs(Case):
         a = self.add(machines=["bench"]); b = self.add(); self.gets("ada", a)
         self.edit(a, hold="the bench is needed")
         out = eng.next_task("ada")
-        self.assertIn(f"STOPPED: task {a}: the bench is needed", out); self.assertIn(f"Task {b} ", out)
-        self.assertIn("STOPPED", eng.next_task("ada"))
+        self.assertIn(f"STOPPED: task {a}: the bench is needed", out)
+        self.assertNotIn(f"Task {b} ", out)
         self.assertEqual(self.used(), {"bench": a})
+        eng.later("ada", a, "now", self.file)
+        self.gets("ada", b)
         self.edit(a, state="READY")
         self.assertIn("belongs to ada", eng.next_task("ben"))
         c = self.add(priority=1, never=["ben"])
@@ -99,7 +101,8 @@ class Repairs(Case):
         self.refused("ada", a, "somebody else"); self.gets("ben", a)
 
     def test_a_stop_without_other_work(self):
-        a = self.add(); self.gets("ada", a); self.edit(a, hold="wait"); self.assertRegex(eng.next_task("ada"), "STOPPED(.*\n)NO TASK FITS")
+        a = self.add(); self.gets("ada", a); self.edit(a, hold="wait")
+        self.assertIn(f"{a} now --file", eng.next_task("ada"))
         eng.report("ada", a, "QUESTION", "why?"); self.assertEqual(self.task(a)["hold"], "wait")       # it stays stopped
         self.no("nobody waits", eng.answer, "lead", a, "so"); self.edit(a, state="READY")
         self.no("was not started", self.done, "ada", a)

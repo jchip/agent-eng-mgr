@@ -39,7 +39,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - **Nobody looks at own work,** and who looked at a work never gets that work.
 - **A task that comes back is kept for its member** and comes first at their next `eng next`: after an answer, a hold, a red look. The lead gives it to another with `--only`.
 - **An answer** starts the task again at once when its member is free and its machine is too.
-- **A hold on a running task** is a stop. Only the lead ends it. `eng next` and `eng report` tell the member. A report is kept, also DONE, but the task stays stopped and nothing that waits for it starts.
+- **A hold on a running task** asks the member to stop safely. The loop sends `eng stop` at an idle prompt. Once stopped and finished with the machines, the member confirms with `eng later N now --file STATE`. This frees the member and the task's machines. The task stays held, even after a DONE report, until the lead uses `eng edit N --state READY`. The original member gets it back first with the saved file unless the lead reassigns it.
 - **A task that is dropped or given to somebody else, and a machine that is taken by force:** its member hears it once, at the next `eng next` or `eng report`.
 - **Side tasks** are named in every `eng next`, so that a cleared member knows them.
 - **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long. `RED --keep` tells the lead at once while keeping the task running until the member reports again or runs `free`.
