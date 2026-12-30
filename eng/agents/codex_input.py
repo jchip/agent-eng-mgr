@@ -76,9 +76,12 @@ class Frame(NamedTuple):
             return Footer(models[0], contexts[0], location, bool(shortcuts))
         return None
 
+    def _empty_composer(self):
+        return 0 <= self.y < len(self.rows) and self.x == 2 and self.rows[self.y] in ("›", _PLACEHOLDER)
+
     def idle(self):
         footer = self.footer()
-        if not footer or not footer.shortcuts or self.x != 2 or self.rows[self.y] not in ("›", _PLACEHOLDER):
+        if not footer or not footer.shortcuts or not self._empty_composer():
             return None
         # Only the UI directly above the composer can describe an active job.
         above = [row.strip() for row in self.rows[max(0, self.y - 3):self.y] if row.strip()]
@@ -87,6 +90,11 @@ class Frame(NamedTuple):
         if above and _ACTIVE_STATUS.fullmatch(above[-1]):
             return None
         return footer if codex.observe("\n".join(self.rows), self.y, self.x, False)["state"] == "idle" else None
+
+    def submitted(self):
+        if not self._empty_composer():
+            return False
+        return bool(self.idle()) or codex.observe("\n".join(self.rows), self.y, self.x, False)["state"] == "busy"
 
     def fresh(self):
         footer = self.idle()

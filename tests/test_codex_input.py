@@ -46,11 +46,13 @@ mode = sys.argv[7]
 log = Path(sys.argv[1])
 tty.setraw(0)
 draft = ""
+draft_at = 0
 history = old
+continuation = False
 
 def draw():
     menu = ""
-    if draft.startswith("/") and mode != "no-menu":
+    if draft.startswith("/") and mode != "no-menu" and not continuation:
         marker = "  " if mode == "unselected" else "› "
         command = "/clear-extra" if mode == "wrong-menu" else draft
         description = "clear the terminal and start a new chat" if draft == "/clear" else "example description"
@@ -65,6 +67,9 @@ def draw():
     if not draft:
         text += "\\r\\n" + shortcuts
     y = 1 + above.count("\\n")
+    if continuation:
+        text = above + row + "\\r\\n  \\r\\n\\r\\n" + footer
+        y, x = y + 1, 2
     os.write(1, ("\\x1b[2J\\x1b[H" + text + f"\\x1b[{y};{x + 1}H").encode())
 
 draw()
@@ -72,10 +77,21 @@ while data := os.read(0, 4096):
     command, enter, rest = data.partition(b"\\r")
     if command:
         draft += command.decode()
+        draft_at = time.monotonic()
         if rest:
             raise RuntimeError("multiple writes")
         draw()
     if enter:
+        with log.with_name("enter-events").open("a") as f:
+            f.write(draft + "\\n")
+        if mode == "linger":
+            continue
+        if mode == "newline" or (mode == "paste-burst" and time.monotonic() - draft_at < 0.6):
+            continuation = True
+            draw()
+            continue
+        if mode == "slow-submit":
+            time.sleep(0.7)
         with log.open("a") as f:
             f.write(draft + "\\n")
         if draft == "/clear" and mode != "stale-clear":
@@ -129,6 +145,16 @@ class FrameChecks(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 changed = echo._replace(rows=tuple(row.replace(fragment, replacement) for row in echo.rows))
                 self.assertFalse(changed.echo(idle, line, 2 + len(line)))
+
+    def test_submission_requires_a_new_empty_composer_at_the_cursor(self):
+        line = "Run: example"
+        self.assertTrue(self.frame(above="› " + line).submitted())
+        busy = self.frame(above="› " + line + "\n\n• Working (3s • esc to interrupt)",
+                          below=FOOTER + "\n  esc to interrupt")
+        self.assertTrue(busy.submitted())
+        self.assertFalse(self.frame(prompt="› " + line, x=2 + len(line)).submitted())
+        self.assertFalse(self.frame(above="› " + line, prompt="", below=FOOTER).submitted())
+        self.assertFalse(self.frame(below="Press enter to confirm or esc to cancel").submitted())
 
     def test_installed_fresh_header_requires_location_and_local_mode(self):
         below = INSTALLED_FOOTER.replace("37%", "100%") + "\n" + INSTALLED_SHORTCUTS
@@ -436,6 +462,62 @@ probe.foreground = foreground
             self.assertLess(time.monotonic(), until)
             time.sleep(0.02)
         self.assertEqual(self.received(), [line])
+
+    def test_paste_burst_settles_before_enter_for_member_and_lead_lines(self):
+        self.pane(mode="paste-burst", installed=True)
+        member = [self.line(action) for action in ("next", "save", "stop")] + ["/clear"]
+        lead = [self.line("notices", "owner"), "/compact"]
+        for i, line in enumerate(member, 1):
+            result = self.send(line)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(self.received(), member[:i])
+        self.cfg["meta"]["lead_panes"] = {"owner": self.pane(marker="", mode="paste-burst", installed=True)}
+        self.configure()
+        for i, line in enumerate(lead, 1):
+            result = self.send(line, "--lead", who="owner")
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(self.received(), member + lead[:i])
+
+    def test_lingering_draft_and_paste_newline_are_uncertain_without_retry(self):
+        for mode, line in (("linger", self.line("next")), ("newline", self.line("stop")), ("newline", "/clear")):
+            with self.subTest(mode=mode, line=line):
+                pane = self.pane(mode=mode)
+                result = self.send(line)
+                self.assertEqual(result.returncode, 5, result)
+                self.assertIn("Do not retry automatically", result.stdout)
+                screen = self.tmux("capture-pane", "-p", "-t", pane)
+                self.assertIn("› " + line, screen)
+                if mode == "newline":
+                    self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{cursor_x}"), "2")
+                self.assertEqual(self.received(), [])
+                events = self.path / "enter-events"
+                self.assertEqual(events.read_text().splitlines(), [line])
+                events.unlink()
+                self.tmux("kill-pane", "-t", pane)
+
+    def test_slow_submission_waits_for_the_composer_update(self):
+        self.pane(mode="slow-submit", installed=True)
+        line = self.line("save")
+        result = self.send(line)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.received(), [line])
+        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
+
+    def test_expiring_deadline_after_literal_never_sends_enter(self):
+        pane = self.pane()
+        seam = """saved = a.Delivery.send
+def expire(self, target, frame, line=None):
+    saved(self, target, frame, line)
+    if line is not None:
+        self.deadline = a.time.monotonic() + 0.1
+a.Delivery.send = expire
+"""
+        line = self.line("next")
+        result = self.send(line, seam=seam)
+        self.assertEqual(result.returncode, 5, result)
+        self.assertIn("settle", result.stdout)
+        self.assertIn("› " + line, self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertFalse((self.path / "enter-events").exists())
 
     def test_rechecks_server_pin_after_echo(self):
         self.pane()

@@ -28,6 +28,8 @@ from views.cells import cells, clean
 
 
 _LIMIT = 9
+_PASTE_SETTLE = 0.6
+_SUBMISSION_WAIT = 1.5
 _LOCK_DIR = Path("/tmp") / f"eng-codex-input-{os.geteuid()}"
 _PROGRAM = str(Path(__file__).resolve().parents[1] / "eng.py")
 _PANE_FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "pane_tty", "pane_dead",
@@ -218,6 +220,9 @@ class Delivery:
         if self.capture(target) != idle:
             raise Refused("Codex composer changed before typing", 2)
         self.send(target, idle, line)
+        if self.remaining() <= _PASTE_SETTLE:
+            raise Refused("not enough time to settle Codex paste input before Enter")
+        time.sleep(_PASTE_SETTLE)
 
         until = min(self.deadline, time.monotonic() + 1.5)
         while True:
@@ -231,15 +236,23 @@ class Delivery:
         if self.capture(target) != echoed:
             raise Refused("Codex echo changed before Enter")
         self.send(target, echoed)
-        if line == "/clear":
-            while self.deadline - time.monotonic() > 0.12:
+        self.verify_submission(target, clearing=line == "/clear")
+
+    def verify_submission(self, target, *, clearing):
+        check = codex_input.Frame.fresh if clearing else codex_input.Frame.submitted
+        until = self.deadline if clearing else min(self.deadline, time.monotonic() + _SUBMISSION_WAIT)
+        while until - time.monotonic() > 0.12:
+            if check(self.capture(target)):
+                if not clearing:
+                    return
+                self.recheck(target)
                 if self.capture(target).fresh():
-                    self.recheck(target)
-                    if self.capture(target).fresh():
-                        return
-                    break
-                time.sleep(0.08)
+                    return
+                break
+            time.sleep(0.08)
+        if clearing:
             raise Refused("fresh blank Codex chat at 100% context could not be verified")
+        raise Refused("Codex did not show an empty composer after Enter")
 
 
 def _stdin(deadline):
