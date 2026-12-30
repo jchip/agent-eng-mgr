@@ -7,6 +7,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 |---|---|---|
 | `eng run` | once, own tmux window | The loop. One round every 60 seconds. In a terminal it shows the dashboard, in a pipe nothing |
 | `eng dash` | everybody | The dashboard alone. A program of its own that copies the data into memory and only reads, so it can't slow or stop a loop. Its faults go to `loop.log` when it runs beside a loop |
+| `eng notices` | the lead | Prints what waits for the lead, marks it as read and ends at once. The loop types this command into the lead's pane |
 | `eng wait` | the lead, in the background | Ends when the lead is needed and prints why, in a few lines |
 | `eng report <task> <state> "<line>" --file F` | members | Sets the task, then answers with the member's next task |
 | `eng next` | members | Starts the next task, shows the running one again, or says why there is none |
@@ -43,6 +44,8 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 - **Machines** go with the task and are free when it is done. A question, a red and a stop keep them: something may still run there. The loop tells the lead when that lasts too long. `RED --keep` tells the lead at once while keeping the task running until the member reports again or runs `free`.
 - **A team whose folder isn't there** keeps its machines: it may be moved, or its disk is away. `eng status` shows it, and `eng free --force` is the lead's way out.
 - **Shown first, then marked.** `eng wait` marks only what it has printed. More than nine: it shows eight, and the next `eng wait` the rest. A line may come twice, but none is lost. Red and questions come before what the loop would type. A new `eng wait` takes over, and the old one ends without marking anything. In dry mode the lead also gets what the loop would type.
+- **The loop wakes the lead.** When something waits and no `eng wait` runs, the loop types `Run: ... eng.py notices` into the pane in `meta.lead_panes`. The screen decides if it may type: the input line must be empty and no dialog open. The session's own status counts only when it is gone or shows a dialog, because a lead with background tasks looks busy for hours. Unread after 5 minutes: it types again, then every 10 minutes. The dashboard shows red after 3 unread tries, after 10 minutes in which it could not type (with the reason), and when the pane is gone.
+- **Fewer READY tasks than free members** wakes the lead before the list is empty.
 - **A dead loop** is named by `eng status`, `eng next` and `eng wait`.
 - **A question is never lost.** `eng wait` reads the reports itself, also when no loop runs, and returns at once for all that the lead hasn't seen.
 

@@ -1,5 +1,18 @@
 # Architecture of eng
 
+**Status:** design approved after two rounds of review. Built step by step, see section 11. Until a step is in `main`, `design.md` describes what runs.
+
+## What was decided, and why
+| Decision | Why |
+|---|---|
+| Real objects for member, task, machine and the rest. Each owns its data and its behaviour | The old code is functions on top of functions. Nobody can change it safely |
+| One window, one `eng-mgr`. It holds the dashboard and every timer, watcher, schedule and loop | Loops spread over windows and agent sessions die unseen |
+| `eng` watches, repairs and wakes by itself. No watcher in an agent's session | A team once stood idle for over an hour because the lead's own watcher had ended |
+| An agent hands over a command, a script text or a script file, to run now, at a time, after a delay, every N minutes or daily | Timers in an agent's session end with the session |
+| Plugins add behaviour without touching eng's code. Built-in parts use the same interface | Each team has its own needs. The first one is a status check of a team's test machines |
+| SQLite stays, one file for each team, one more for shared machines | One computer, few writers, a backup is one file. The loose key table `loop` goes away |
+| Every step deletes the code it replaces, keeps all tests green and can go live alone | No second version beside the old one, no big switch at the end |
+
 ## 1. Goals and Today's Problems
 
 Today (branch `wake-lead-1161`), `eng` spans 7 files and 5,983 lines with 254 functions/methods and only 4 small classes (`No`, `Planned`, `Screen`, `LeadWake`).

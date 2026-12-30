@@ -31,6 +31,7 @@ eng report 2 GO "clean, all checks green" --file look.md --from ben        # a l
 eng report 1 QUESTION "WAIT 09:00 paused" --file state.md --from ada       # sets not-before itself without waking the lead
 eng idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
 eng hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
+eng notices --from lead                       # prints what waits for the lead and ends. The loop types this into the lead's pane by itself
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
 eng dash                                      # the dashboard in any window: members, tasks, machines, what needs the lead. It only reads, q ends it
 eng status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
