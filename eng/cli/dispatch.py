@@ -42,6 +42,8 @@ def basic(b, cmd, who, a):
 
 
 def view(b, cmd, who, a):
+    if cmd == "start":
+        return b.start_team(who)
     if cmd == "run":
         try:
             if a["rounds"] is not None:
@@ -160,7 +162,7 @@ def member(b, cmd, who, a):
 def do(b, cmd, who, a):
     if cmd in ("init", "plugin", "show", "stats"):
         return basic(b, cmd, who, a)
-    if cmd in ("run", "dash", "status", "config"):
+    if cmd in ("start", "run", "dash", "status", "config"):
         return view(b, cmd, who, a)
     who = b.me(who)
     if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):

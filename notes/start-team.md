@@ -1,0 +1,21 @@
+# Start a configured team
+
+From the project, run `eng start`. Use `eng start --dir TEAM_DIR` to pick an existing folder explicitly. The usual `ENG_DIR` and main checkout defaults also work. The folder must already contain a valid `team.json`. Leave the pane fields out for a new setup. Use `meta.repo` to choose the working directory, otherwise start from the directory where the assistants should work.
+
+Inside tmux, run the command from the session where the team should work. It checks the caller’s socket, server PID, session ID and pane ID. A stale pane, linked window, session group or conflict with the team’s configured server blocks startup. When `meta.tmux` is absent, the command saves the verified socket. The lead windows come first, then the loop and members in team order, starting at the session’s base index. Your shell and other windows keep their programs and relative order at the end. The active window stays selected.
+
+Outside tmux, a first start opens a detached `aem-PROJECT` session. Attach with `tmux attach -t aem-PROJECT` using the printed session name. For a named server, put `-L NAME` before `attach`, or use `-S SOCKET` for a socket path.
+
+**The first explicit start enables live dispatch when the team has no saved mode.** To start paused, set `eng mode off --from lead` first, using your configured lead ID. Use `eng mode dry --from lead` for observation without delivery. Startup preserves each saved mode and prints the mode, server, session, windows and pane IDs.
+
+* Members start before the loop and leads. Numbered members launch first. Managed members use the names assigned from their model roles. Each member receives its ID in `ENG_MEMBER` and the team folder in `ENG_DIR`.
+* Each lead starts in its own window with one fixed `Run: python3 …/eng.py notices --dir … --from …` command. Member launches have no prompt. The team folder and program paths must be valid for fixed commands.
+* The loop window runs the normal supervised `eng run`. Closing a window can leave the supervisor running. Use `eng run --stop` to request shutdown.
+
+Install and sign in to the selected CLIs first. The built-in adapters use [Claude Code](https://code.claude.com/docs/en/cli-reference), [Codex](https://developers.openai.com/codex/cli/reference/) and [agy](https://antigravity.google/docs/cli/reference/). Claude is the default. Select external assistants with member `agent` or `meta.lead_agents`. A member's `model` or a lead's entry in `meta.lead_models` supplies a single `--model` argument. Otherwise `meta.model_defaults` can supply a model by assistant ID. With neither setting the CLI uses its own default. Claude sessions get `--name`. The agy lead uses `-i` for interactive startup. A custom tool needs a built-in launch adapter. Startup cannot answer a login, trust or permission prompt.
+
+## Recovery
+
+Repeat `eng start` to check the team and restore missing panes. The command keeps verified running assistants, including their conversations, and restores just the dashboard if the supervisor survived. A newly launched assistant starts a fresh session. A change of model takes effect on the next launch.
+
+The command writes member `pane`, `meta.lead_panes` and `meta.loop_pane` in `team.json`. Keep `launch.json` with that folder. It records each launch separately so a retry after partial startup can find its work. The checks include server identity, session, window, pane, PID, process birth and executable. An unrelated same-name session outside tmux, a moved window, a shell replacement or an unverifiable process can block startup. Inspect those windows before retrying. A manually managed team can keep using `eng run`. Startup never takes over live panes or stops existing assistants.

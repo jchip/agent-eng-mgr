@@ -50,6 +50,7 @@ The lead:
                                   the team's windows first: leads, loop, members. Without --apply: only the plan
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
+  eng start                       start or restore this team in tmux. Live if no mode was set. See notes/start-team.md
   eng run                         the supervised loop, once per team. One round every 15 seconds.
                                   In a terminal it shows the dashboard. Use eng run --stop to stop it.
   eng dash                        the dashboard alone, in any window. It only reads. q ends it
@@ -95,7 +96,7 @@ from store.tasks import LINKS, OPEN, LOOK, names, set_lists
 from store.queue import last_task, running, side_running
 from store.reports import message
 
-import dash, lead_wake, loop, shuffle
+import dash, lead_wake, loop, shuffle, team_start
 from engine import workspace
 from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
@@ -264,6 +265,7 @@ _dispatch = DispatchBindings(
     change=lambda *a, **kw: change(*a, **kw), whose=lambda *a, **kw: whose(*a, **kw),
     parser=lambda *a, **kw: parser(*a, **kw), do=lambda *a, **kw: do(*a, **kw),
     terminal_text=lambda *a, **kw: terminal_text(*a, **kw), plugin_run=lambda *a, **kw: machine_plugins.run(*a, **kw),
+    start_team=lambda who: team_start.start(who, team, data, write),
     request_stop=lambda *a, **kw: supervisor.request_stop(*a, **kw), supervisor_run=lambda *a, **kw: supervisor.run(*a, **kw),
     beside=lambda *a, **kw: dash.beside(*a, **kw), watch=lambda *a, **kw: dash.watch(*a, **kw),
     loop_run=lambda *a, **kw: loop.run(*a, **kw), last_rounds=lambda *a, **kw: loop.last_rounds(*a, **kw),

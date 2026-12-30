@@ -92,6 +92,7 @@ class Adapter:
     merge_state: Optional[Callable] = None
     lead_sender: Optional[LeadSender] = None
     message: Optional[Callable] = None
+    launch: Optional[Callable] = None
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -150,12 +151,30 @@ def _claude_message(session, line, before_send):
     return claude_socket.send(session, line, before_send)
 
 
+def _interactive(name, model, prompt, *, executable, named=False, initial=()):
+    args = [executable]
+    if named:
+        args.extend(["--name", name])
+    if model is not None:
+        if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,255}", model):
+            raise ValidationError(f"invalid model for {name}")
+        args.extend(["--model", model])
+    if prompt is not None:
+        if not isinstance(prompt, FixedLine) or " notices " not in prompt:
+            raise ValidationError("expected a fixed notices command")
+        args.extend([*initial, prompt])
+    return args
+
+
 ADAPTERS = {
-    "claude": Adapter(PROFILES["claude"], message=_claude_message),
+    "claude": Adapter(PROFILES["claude"], message=_claude_message,
+                      launch=partial(_interactive, executable="claude", named=True)),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity),
                      lambda screen, width: not codex_empty(screen, width),
+                     launch=partial(_interactive, executable="codex"),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
+                   launch=partial(_interactive, executable="agy", initial=("-i",)),
                    lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure)),
 }
 

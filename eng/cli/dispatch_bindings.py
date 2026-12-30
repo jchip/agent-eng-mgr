@@ -38,6 +38,7 @@ class DispatchBindings:
     terminal_text: Callable
     plugin_run: Callable
     request_stop: Callable
+    start_team: Callable
     supervisor_run: Callable
     beside: Callable
     watch: Callable
