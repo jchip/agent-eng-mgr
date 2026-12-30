@@ -7,11 +7,13 @@ _PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
 _CHOICE = re.compile(r" *(› +)?[1-9][0-9]*\. (?:yes|no)[, .]", re.I)
 _CONFIRM = re.compile(r"press enter to confirm or esc to cancel(?: or \S+ to open thread)?", re.I)
 _RUNNING = re.compile(r".+ \([0-9]+[hms](?: [0-9]+[hms])* [•·] esc to interrupt\)(?: · .*)?", re.I)
+_TIP = re.compile(r" +└ Tip: .+")
 _MODEL = re.compile(r"(?:model: )?(gpt-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*(?: [a-z][a-z0-9-]*)?)")
 _EFFORT = re.compile(r"(?: (?:none|minimal|low|medium|high|xhigh|max|ultra|fast|flex|priority))+$")
 _CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left)")
 _FIELDS = re.compile(r" +[·•|] +| {2,}")
 _SHORTCUTS = "? for shortcuts"
+_PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
 
 
@@ -60,6 +62,17 @@ def _prompt(rows, cursor_y):
     return None
 
 
+def _running_above(rows, prompt_y):
+    for y in range(prompt_y - 1, max(-1, prompt_y - 4), -1):
+        row = rows[y]
+        if row:
+            # A working tip is drawn directly below its status row.
+            if y > 0 and _TIP.fullmatch(row):
+                row = rows[y - 1]
+            return _RUNNING.fullmatch(row.strip()) is not None
+    return False
+
+
 def observe(text, cursor_y, cursor_x, in_mode):
     """Classify one capture using zero-based cursor coordinates. None means no pane."""
     if text is None:
@@ -86,10 +99,10 @@ def observe(text, cursor_y, cursor_x, in_mode):
         draft.pop()
     if any(row and not row.startswith(" " * input_x) for row in draft):
         return {"state": "unreadable"}
-    status = next((row for row in reversed(rows[max(0, y - 3):y]) if row), "")
-    if hints & _BUSY_HINTS or _RUNNING.fullmatch(status.strip()):
+    placeholder = input_text == _PLACEHOLDER and _SHORTCUTS in hints
+    if hints & _BUSY_HINTS or _running_above(rows, y):
         result["state"] = "busy"
-    elif marker == "!" or draft or cursor_x > input_x or (input_text and _SHORTCUTS not in hints):
+    elif marker == "!" or draft or cursor_x > input_x or (input_text and not placeholder):
         result["state"] = "waiting"
     elif result or _SHORTCUTS in hints:
         result["state"] = "idle"

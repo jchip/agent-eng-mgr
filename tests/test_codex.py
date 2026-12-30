@@ -12,12 +12,12 @@ class CodexObservation(unittest.TestCase):
         self.assertEqual(observe(text, 2, 2, False),
                          {"state": "idle", "model": "gpt-0.1-sample", "context_left": 82})
 
-    def test_shortcuts_identify_empty_composer_with_hint_text(self):
-        text = "  › Example suggestion\n\n    ? for shortcuts                            100% context left"
+    def test_shortcuts_identify_empty_composer_with_placeholder(self):
+        text = "  › Ask Codex to do anything\n\n    ? for shortcuts                        100% context left"
         self.assertEqual(observe(text, 0, 4, False), {"state": "idle", "context_left": 100})
 
     def test_double_angle_prompt_with_ultra_effort_and_separate_hint(self):
-        text = "» Example suggestion\n\n  gpt-0.1-sample ultra\n  ? for shortcuts"
+        text = "» Ask Codex to do anything\n\n  gpt-0.1-sample ultra\n  ? for shortcuts"
         self.assertEqual(observe(text, 0, 2, False), {"state": "idle", "model": "gpt-0.1-sample"})
 
     def test_busy_from_nearby_status_or_interrupt_footer(self):
@@ -27,6 +27,21 @@ class CodexObservation(unittest.TestCase):
         footer = "›\n\n  gpt-0.1-sample · Context 0% left\n  esc to interrupt"
         self.assertEqual(observe(footer, 0, 2, False),
                          {"state": "busy", "model": "gpt-0.1-sample", "context_left": 0})
+
+    def test_running_status_above_tip_and_status_footer(self):
+        text = ("• Working (3m 31s • esc to interrupt) · 1 background terminal running\n"
+                "  └ Tip: sample\n\n\n"
+                "› Ask Codex to do anything\n\n"
+                "  GPT-0.1 Sample high · folder · main · Context 72% left\n"
+                "  ← for agents · ? for shortcuts")
+        self.assertEqual(observe(text, 4, 2, False),
+                         {"state": "busy", "model": "gpt-0.1-sample", "context_left": 72})
+
+    def test_earlier_chat_with_status_shape_does_not_make_pane_busy(self):
+        text = ("• Working (3m 31s • esc to interrupt)\n\n"
+                "  └ Tip: sample\n\n\n"
+                "› Ask Codex to do anything\n\n  ? for shortcuts")
+        self.assertEqual(observe(text, 5, 2, False), {"state": "idle"})
 
     def test_approval_needs_choices_and_confirm_footer(self):
         choices = "Example approval\n\n› 1. Yes, proceed (y)\n  2. No, continue (esc)\n\n"
@@ -42,6 +57,10 @@ class CodexObservation(unittest.TestCase):
                 self.assertEqual(observe(text, y, 2, False), {"state": "waiting", "context_left": 37})
         self.assertEqual(observe("› Example draft", 0, 5, False), {"state": "waiting"})
         self.assertEqual(observe("›\n\n  ? for shortcuts", 0, 3, False), {"state": "waiting"})
+
+    def test_home_position_and_shortcuts_do_not_hide_a_draft(self):
+        text = "› Example draft\n\n  Context 37% left\n  ? for shortcuts"
+        self.assertEqual(observe(text, 0, 2, False), {"state": "waiting", "context_left": 37})
 
     def test_draft_continuation_cannot_supply_footer_fields(self):
         text = "› Example draft\n  gpt-0.1-sample · Context 20% left"
