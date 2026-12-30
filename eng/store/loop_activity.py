@@ -70,6 +70,14 @@ def member_work_times(db, who):
     return started or 0, reported or 0
 
 
+def latest_member_work(db, who):
+    """The last task start, answer, log wait or report. Saves and deferrals only keep context."""
+    return db.execute("""SELECT coalesce(max(at), 0) FROM (
+                      SELECT at FROM log WHERE who = :who AND task IS NOT NULL
+                      AND (act IN ('started', 'answer started') OR act LIKE 'waits for %')
+                      UNION ALL SELECT at FROM report WHERE member = :who)""", {"who": who}).fetchone()[0]
+
+
 def latest_member_report(db, task, who, since):
     return db.execute("SELECT state, file, at FROM report WHERE task = ? AND member = ? AND at >= ? ORDER BY id DESC LIMIT 1",
                       (task, who, since)).fetchone()

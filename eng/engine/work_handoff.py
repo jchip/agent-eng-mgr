@@ -13,6 +13,7 @@ from store.db import get, note, put
 from store.queue import running, side_running
 from store.state import value
 from store.tasks import LINKS, names
+from . import session_activity
 
 NAMES = ("only", "never", "look_by")
 
@@ -104,6 +105,7 @@ class WorkHandoff:
 
     def present(self, db, who, t, head, out):
         """Adds the lines that tell a member its task."""
+        session_activity.worked(db, who)
         look = is_look(db, t)
         word = "GO|NOGO" if look else "DONE"
         rep = f"{self.format_command('report', who)} {t['id']} {word} \"<one line>\" --file <report file>"

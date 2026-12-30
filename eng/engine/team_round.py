@@ -8,6 +8,7 @@ from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import value
+from . import session_activity
 
 
 @dataclass
@@ -101,8 +102,9 @@ def apply_observations(team, dead, model_config, retain_models, end_wait_at, set
     before = value(db, "states") or {}
     apply_models(team, model_config, retain_models, db, states, configured, model_epochs)
     apply_busy_transitions(end_wait_at, settle, db, states, before, now, configured["members"])
-    value(db, "states", record_timers(states, before, readings, now))
     observe_clear_contexts(db, states)
+    session_activity.observe(db, states, now)
+    value(db, "states", record_timers(states, before, readings, now))
     value(db, "lead_context", lead_context)
     apply_untils(db, scanned, now)
 
