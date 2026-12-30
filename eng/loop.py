@@ -2143,7 +2143,16 @@ def scan_log(path, pos, matches):
                                     idx = matched.find(text)
                                     lo = max(0, idx - 100) if idx >= 0 else 0
                                     matched = matched[lo:lo + 300]
-                                return pos, text, matched
+                                # Consume every complete hit, but leave a split marker for the next scan.
+                                tail = buf[max(buf.rfind(b"\n") + 1, len(buf) - LOG_TAIL):]
+                                used = max((i + len(n) for _, n in needles if (i := tail.rfind(n)) >= 0), default=0)
+                                keep = 0
+                                for _, n in needles:
+                                    for k in range(min(len(n) - 1, len(tail) - used), keep, -1):
+                                        if tail.endswith(n[:k]):
+                                            keep = k
+                                            break
+                                return pos - keep, text, matched
                 nl = buf.rfind(b"\n")
                 carry = buf[nl + 1:] if nl >= 0 else buf[-LOG_TAIL:]
                 if len(carry) > LOG_TAIL:
