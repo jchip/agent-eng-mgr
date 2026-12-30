@@ -28,6 +28,8 @@ from views.cells import cells, clean
 
 
 _LIMIT = 9
+_PROCESS_REOBSERVE_DELAY = 0.04
+_PROCESS_REOBSERVE_LIMIT = 0.25
 _PASTE_SETTLE = 0.6
 _SUBMISSION_WAIT = 1.5
 _LOCK_DIR = Path("/tmp") / f"eng-codex-input-{os.geteuid()}"
@@ -101,9 +103,9 @@ class Delivery:
             raise Refused("delivery timed out")
         return remaining
 
-    def run(self, *words):
+    def run(self, *words, limit=_LIMIT):
         return subprocess.run(words, capture_output=True, text=True, encoding="utf-8", check=True,
-                              timeout=self.remaining(), env=self.env).stdout
+                              timeout=min(limit, self.remaining()), env=self.env).stdout
 
     def panes(self, tmux, pin):
         panes = {}
@@ -120,35 +122,58 @@ class Delivery:
             raise Refused("ambiguous tmux pane process")
         return panes
 
-    def probes(self, panes):
-        table = codex_input.process_table(self.run)
+    def probes(self, panes, expected=None, *, limit=_LIMIT):
+        table = codex_input.process_table(lambda *words: self.run(*words, limit=limit))
+        probes, missing = {}, set()
+        blocked = False
         for pane, fields in panes.items():
             self.remaining()
             try:
                 found = codex_input.foreground(int(fields[3]), fields[4].removeprefix("/dev/"), table)
                 if found:
                     native, chain = found
-                    yield pane, (native, chain, codex_input.member_markers(native))
+                    probes[pane] = native, chain, codex_input.member_markers(native)
+                elif expected and pane == expected.pane[2] and expected.processes[-1][0] not in table:
+                    missing.add(pane)
+            except codex_input.ForegroundMissing:
+                missing.add(pane)
+            except codex_input.ForegroundConflict:
+                blocked = True
             except OSError:
                 if self.lead:
                     raise
+                blocked = True
+        return probes, None if blocked else missing
 
-    def placement(self, panes, cfg):
+    def member_placement(self, panes, members, expected, *, limit=_LIMIT):
+        probes, missing = self.probes(panes, expected, limit=limit)
+        carried = {pane: seen[2] for pane, seen in probes.items()}
+        matches = pane_claims(members, {}, carried, members.keys(), {}, claude_pin).get(self.who, set())
+        return probes, matches, missing
+
+    def placement(self, panes, cfg, expected):
         leads, members = cfg["meta"].get("lead_panes", {}), cfg["members"]
         if self.lead:
             pane = leads.get(self.who)
             if pane not in panes or self.who not in cfg["meta"]["lead"] or list(leads.values()).count(pane) != 1:
                 raise Refused("lead has no unique configured pane pin")
-            probes = dict(self.probes({pane: panes[pane]}))
+            probes, _ = self.probes({pane: panes[pane]})
             if pane not in probes:
                 raise Refused("pane has no unique foreground Codex process")
             return pane, probes[pane], (pane,)
 
         if self.who not in members:
             raise Refused("unknown member")
-        probes = dict(self.probes(panes))
-        carried = {pane: seen[2] for pane, seen in probes.items()}
-        matches = pane_claims(members, {}, carried, members.keys(), {}, claude_pin).get(self.who, set())
+        probes, matches, missing = self.member_placement(panes, members, expected)
+        if missing and expected:
+            missing.intersection_update((expected.pane[2],))
+        if not matches and missing and self.remaining() > _PROCESS_REOBSERVE_DELAY:
+            time.sleep(_PROCESS_REOBSERVE_DELAY)
+            until = time.monotonic() + _PROCESS_REOBSERVE_LIMIT
+            probes, fresh, fresh_missing = self.member_placement(
+                panes, members, expected, limit=_PROCESS_REOBSERVE_LIMIT)
+            if time.monotonic() < until and fresh_missing is not None and fresh <= missing:
+                matches = fresh
         if len(matches) != 1:
             raise Refused("member has no unique foreground Codex environment placement")
         pane = next(iter(matches))
@@ -156,7 +181,7 @@ class Delivery:
             raise Refused("member placement conflicts with a configured lead pane")
         return pane, probes[pane], (members[self.who],)
 
-    def resolve(self):
+    def resolve(self, expected=None):
         with open(Path(self.folder, "team.json"), encoding="utf-8") as source:
             cfg = json.load(source)
         if ConfigValidator.validate(cfg):
@@ -169,7 +194,7 @@ class Delivery:
         if server:
             tmux += ("-S" if "/" in server else "-L", server)
         panes = self.panes(tmux, pin)
-        pane, (native, chain, markers), settings = self.placement(panes, cfg)
+        pane, (native, chain, markers), settings = self.placement(panes, cfg, expected)
         fields = panes[pane]
         if fields[6:8] != ("0", "1"):
             raise Refused("pane is not active or is in a tmux mode", 2)
@@ -197,7 +222,7 @@ class Delivery:
         return codex_input.Frame(tuple(screen.splitlines()), y, x, width, height, self.lead)
 
     def recheck(self, target):
-        if self.resolve() != target:
+        if self.resolve(target) != target:
             raise Refused("team placement or process changed")
 
     def send(self, target, frame, line=None):

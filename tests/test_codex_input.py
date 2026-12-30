@@ -277,6 +277,104 @@ a._LIMIT = 2.5
     def received(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def missing_process(self, observations, *panes, children=False):
+        pids = tuple(int(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")) for pane in panes)
+        return f"""process_table = probe.process_table
+observations = 0
+def observe(run):
+    global observations
+    observations += 1
+    (a._LOCK_DIR.parent / 'observations').write_text(str(observations))
+    table = process_table(run)
+    if observations in {observations!r}:
+        pids = [pid for pid, row in table.items() if row[0] in {pids!r}] if {children!r} else {pids!r}
+        for pid in pids:
+            table.pop(pid, None)
+    return table
+probe.process_table = observe
+"""
+
+    def test_missing_member_process_is_observed_once_more_before_input(self):
+        pane = self.pane(mode="paste-burst")
+        line = self.line("next")
+        result = self.send(line, seam=self.missing_process((1, 3, 5), pane))
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual((self.path / "observations").read_text(), "6")
+        self.assertEqual(self.received(), [line])
+        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
+
+    def test_missing_native_child_is_observed_again_before_enter(self):
+        pane = self.pane(wrapper=True)
+        line = self.line("next")
+        result = self.send(line, seam=self.missing_process((3,), pane, children=True))
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual((self.path / "observations").read_text(), "4")
+        self.assertEqual(self.received(), [line])
+        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
+
+    def test_persistent_missing_member_process_refuses_after_one_fresh_observation(self):
+        for missing, count, code in (((1, 2), 2, 4), ((3, 4), 4, 5)):
+            with self.subTest(missing=missing):
+                pane = self.pane()
+                line = self.line("next")
+                result = self.send(line, seam=self.missing_process(missing, pane))
+                self.assertEqual(result.returncode, code, result)
+                self.assertIn("no unique foreground", result.stdout)
+                self.assertEqual((self.path / "observations").read_text(), str(count))
+                screen = self.tmux("capture-pane", "-p", "-t", pane)
+                self.assertIn(PLACEHOLDER if code == 4 else "› " + line, screen)
+                self.assertEqual(self.received(), [])
+                self.assertFalse((self.path / "enter-events").exists())
+                self.tmux("kill-pane", "-t", pane)
+
+    def test_ambiguous_member_placement_refuses_on_either_observation(self):
+        other = self.pane()
+        pane = self.pane()
+        for seam, count in ((self.missing_process((2,), pane), "1"),
+                            (self.missing_process((1,), other, pane), "2")):
+            with self.subTest(count=count):
+                result = self.send(self.line("next"), seam=seam)
+                self.assertEqual(result.returncode, 4, result)
+                self.assertIn("no unique foreground", result.stdout)
+                self.assertEqual((self.path / "observations").read_text(), count)
+                self.assertEqual(self.received(), [])
+                self.assertFalse((self.path / "enter-events").exists())
+
+    def test_missing_member_process_does_not_retry_past_probe_errors(self):
+        other = self.pane(marker="other")
+        pane = self.pane()
+        pid = self.tmux("display-message", "-p", "-t", other, "#{pane_pid}")
+        for error in ("PermissionError", "probe.ForegroundConflict"):
+            with self.subTest(error=error):
+                seam = self.missing_process((1,), pane) + f"""foreground = probe.foreground
+def inspect(root, tty, table):
+    if observations == 1 and root == {pid}:
+        raise {error}
+    return foreground(root, tty, table)
+probe.foreground = inspect
+"""
+                result = self.send(self.line("next"), seam=seam)
+                self.assertEqual(result.returncode, 4, result)
+                self.assertIn("no unique foreground", result.stdout)
+                self.assertEqual((self.path / "observations").read_text(), "1")
+                self.assertEqual(self.received(), [])
+
+    def test_changed_member_process_after_a_missing_observation_refuses_enter(self):
+        pane = self.pane()
+        seam = self.missing_process((3,), pane) + """started = a.process_started
+def identity(pid):
+    return started(pid) if observations < 4 else ['replacement']
+a.process_started = identity
+"""
+        line = self.line("next")
+        result = self.send(line, seam=seam)
+        self.assertEqual(result.returncode, 5, result)
+        self.assertIn("placement or process changed", result.stdout)
+        self.assertEqual((self.path / "observations").read_text(), "4")
+        self.assertIn("› " + line, self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertEqual(self.received(), [])
+        self.assertFalse((self.path / "enter-events").exists())
+
     def test_next_save_and_stop_once_each_through_a_wrapper(self):
         pane = self.pane(wrapper=True)
         root = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")

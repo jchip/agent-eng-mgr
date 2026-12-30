@@ -196,21 +196,35 @@ def process_table(run):
     return table
 
 
+class ForegroundMissing(ValueError):
+    """The snapshot has no pane root or foreground group."""
+
+
+class ForegroundConflict(ValueError):
+    """The snapshot shows an inconsistent or ambiguous foreground job."""
+
+
 def foreground(root, tty, table):
     """Return the native PID and its pane ancestry without reading any environment."""
     if root not in table:
-        return None
+        raise ForegroundMissing
     _, _, group, root_tty = table[root]
-    if group <= 0 or root_tty != tty:
-        return None
+    if root_tty != tty:
+        raise ForegroundConflict
+    if group <= 0:
+        raise ForegroundMissing
     job = {pid for pid, (_, pgid, fg, at) in table.items() if pgid == fg == group and at == tty}
+    if not job:
+        raise ForegroundMissing
     candidates = []
     for pid in job:
         chain = tuple(_ancestors(pid, table))
         if root not in chain:
-            return None
+            raise ForegroundConflict
         if _NATIVE.fullmatch(os.path.basename(_executable(pid))):
             candidates.append((pid, chain[:chain.index(root) + 1]))
-    if len(candidates) == 1 and job.issubset(candidates[0][1]):
-        return candidates[0]
-    return None
+    if not candidates:
+        return None
+    if len(candidates) != 1 or not job.issubset(candidates[0][1]):
+        raise ForegroundConflict
+    return candidates[0]
