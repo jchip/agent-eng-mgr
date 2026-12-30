@@ -1277,8 +1277,11 @@ def status(source=None):
         lw_status = lead_wake.LeadWake.status(db, now)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
+    mode = of_loop.get("mode", "dry")
+    lead_context = (loop.visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"))
+                    if mode != "off" and not dead else {})
     return {"project": cfg["meta"]["project"], "dead": dead, "lead_wake": lw_status,
-            "loop": {"mode": of_loop.get("mode", "dry"), "beat": of_loop.get("beat")},
+            "loop": {"mode": mode, "beat": of_loop.get("beat")},
             "states": of_loop.get("states", {}), "plain": plain,
             "names": {i: loop.shown(m, of_loop.get("states", {}).get(i), of_loop.get("shuffled"))
                       for i, m in cfg["members"].items()},
@@ -1286,6 +1289,7 @@ def status(source=None):
             "idle_ok": idle_ok_map,
             "rest": rest,
             "leads": {name: cfg["meta"].get("lead_panes", {}).get(name) for name in cfg["meta"]["lead"]},
+            "lead_context": lead_context,
             "members": has, "tasks": tasks, "ended": ended,
             "machines": {m: {"task": use.get(m),
                              "until": leases[m].until if m in use else (held_m[m]["until"] if m in held_m else None),
@@ -1354,7 +1358,9 @@ def screen(s):
     out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}"]
     out += s["dead"] + ["MEMBERS"]
     for name, pane in s.get("leads", {}).items():
-        out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread")
+        left = s.get("lead_context", {}).get(name, {}).get("context_left")
+        context = f"  {left}% context left" if left is not None else ""
+        out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread{context}")
     for who, has in s["members"].items():
         seen = s["states"].get(who)
         if seen:

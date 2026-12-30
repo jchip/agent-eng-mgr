@@ -94,11 +94,15 @@ def lead_rows(s, names):
     for name, pane in s.get("leads", {}).items():
         state = "gone" if pane and wake["lead_gone"] else "blocked" if wake["blocked"] else "unanswered" if wake["unanswered"] else ""
         count = wake["count"]
+        left = s.get("lead_context", {}).get(name, {}).get("context_left")
         role = "" if name.lower() == "lead" else " (lead)"
         parts = [("👤 ", ""), (cut(name, max(names, cells(name))), "bold"), (role + "  ", "cyan"),
                  ((pane or "no pane") + "  ", "dim"), (f"{count} unread  ", "yellow" if count else "dim"),
                  (state, "red")]
+        if left is not None:
+            parts.append((f"{'  ' if state else ''}{left}% context left", "dim"))
         rows.append(Row(parts, ("lead", name), f"Lead · {name}", f"Pane   {pane or 'not configured'}",
+                        f"Context remaining   {left}%" if left is not None else "",
                         "Shared lead inbox", f"Unread   {count}", f"Attempts   {wake['tries']}",
                         f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
                         state, wake.get("blocked_why")))

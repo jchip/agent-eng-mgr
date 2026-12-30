@@ -99,6 +99,39 @@ def codex_state(cfg, pane):
         return dict(state="unreadable")
 
 
+def live_lead_panes(cfg, server):
+    """Pane numbers are meaningful only on the pinned tmux server."""
+    if not server:
+        return set()
+    try:
+        listed = window.tmux(cfg, "list-panes", "-a", "-F", "#{pid} #{start_time} #{pane_id} #{pane_dead}")
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {fields[2] for row in (listed or "").splitlines() if len(fields := row.split()) == 4
+            and fields[:2] == server and fields[3] == "0"}
+
+
+def read_lead_context(cfg, server):
+    pins = cfg["meta"].get("lead_panes", {})
+    live = live_lead_panes(cfg, server) if pins else set()
+    readings = {}
+    for name, pane in pins.items():
+        if pane in live:
+            seen = codex_state(cfg, pane)
+            if seen["state"] in ("idle", "busy", "waiting") and (left := seen.get("context_left")) is not None:
+                readings[name] = {"pane": pane, "context_left": left}
+    return {"server": server, "panes": readings} if readings else {}
+
+
+def visible_lead_context(cfg, server, observed):
+    if not observed or observed["server"] != server:
+        return {}
+    live = live_lead_panes(cfg, server)
+    pins = cfg["meta"].get("lead_panes", {})
+    return {name: {"context_left": reading["context_left"]} for name, reading in observed["panes"].items()
+            if pins.get(name) == reading["pane"] and reading["pane"] in live}
+
+
 def look(m, seat):
     try:
         if m.get("state"):
@@ -2105,6 +2138,7 @@ def keep(db, notices, now):
 def remember_tmux(db, cfg):
     """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
     db.execute("DELETE FROM loop WHERE name = 'had_env'")           # the lead looked at the numbers: they count again
+    value(db, "lead_context", {})
     srv = window.server(cfg) if cfg["meta"].get("lead_panes") or any(map(numbered, cfg["members"].values())) else None
     if srv:
         value(db, "tmux", srv)
@@ -2218,6 +2252,8 @@ def one_round():
         if value(db, "mode") == "off":
             return value(db, "beat", time.time())
         active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
+        lead_server = value(db, "tmux")
+    lead_context = read_lead_context(cfg, lead_server)
     srv = window.server(cfg) if any(map(numbered, cfg["members"].values())) else None
     cfg = placed(cfg)
     seat = window.seats(cfg)
@@ -2261,6 +2297,7 @@ def one_round():
         if ew_changed:
             value(db, "end_wait_busy", ew_seen)
         value(db, "states", record_timers(states, before, readings, now))
+        value(db, "lead_context", lead_context)
         apply_untils(db, scanned, now)
         check_notices = apply_checks(db, cfg, check_results, now)
         fok = sorted(i for i, m in cfg["members"].items() if "free_ok" in m)
