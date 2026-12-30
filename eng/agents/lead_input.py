@@ -36,4 +36,10 @@ def send(agent, line, who, kind, context_left, program, folder):
         result = subprocess.run(args, input=str(line), text=True, capture_output=True, timeout=8)
     except (OSError, subprocess.TimeoutExpired):
         return "uncertain"
-    return "sent" if result.returncode == 0 else sender.failure(result.returncode, kind, context_left)
+    if result.returncode == 0:
+        return "sent"
+    try:
+        outcome = sender.failure(result.returncode, kind, context_left)
+    except Exception:
+        return "uncertain"  # The sender may already have typed the line.
+    return outcome if type(outcome) is str and outcome in ("blocked", "uncertain", "unavailable") else "uncertain"

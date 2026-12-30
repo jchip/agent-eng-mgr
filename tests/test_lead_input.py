@@ -154,6 +154,29 @@ class Routing(Case):
         self.assertEqual(self.state("lead_wake")["tries"], 1)
         self.type_line.assert_not_called()
 
+    def test_invalid_failure_classification_clears_the_claim_and_prevents_retry(self):
+        class Unhashable(str):
+            __hash__ = None
+
+        self.run_cmd.return_value = SimpleNamespace(returncode=1)
+        with patch.dict(PROFILES, fourth=FOURTH):
+            for result in ({"side_effect": RuntimeError("classification failed")}, {"return_value": "blokced"},
+                           {"return_value": None}, {"return_value": []}, {"return_value": Unhashable("blocked")},
+                           {"return_value": "sent"}):
+                failure = Mock(**result)
+                fourth = replace(FOURTH_ADAPTER, lead_sender=replace(SENDER, failure=failure))
+                with self.subTest(result=result), patch.dict(adapters.ADAPTERS, fourth=fourth):
+                    with eng.data() as db:
+                        for key in ("lead_send_active", "lead_notice_uncertain", "lead_wake"):
+                            value(db, key, {})
+                    self.run_cmd.reset_mock()
+                    self.assertTrue(self.external_step())
+                    self.assertEqual(self.state("lead_send_active"), {})
+                    self.assertEqual(self.state("lead_notice_uncertain"), {"who": "lead"})
+                    self.assertFalse(self.state("lead_wake").get("tries"))
+                    self.assertFalse(self.external_step(now=2000))
+                    self.run_cmd.assert_called_once()
+
     def test_a_missing_sender_is_reported_and_the_next_lead_still_gets_the_notice(self):
         with patch.dict(PROFILES, fourth=FOURTH), patch.dict(adapters.ADAPTERS, fourth=FOURTH_READER):
             self.assertFalse(self.external_step())
