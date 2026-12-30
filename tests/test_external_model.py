@@ -19,7 +19,7 @@ class ExternalModel(Case):
     def test_three_fields_unknowns_and_malformed_values(self):
         expected = dict(state="idle", used=4200, quota=7.5, since=None)
         self.assertEqual(loop.asked(command("idle 4200 7.5   ")), expected)
-        self.assertEqual(loop.asked(command("busy ? ?")), dict(state="busy", used=0, quota=None, since=None))
+        self.assertEqual(loop.asked(command("busy ? ?")), dict(state="busy", used=0, quota=None, since=None, context_unknown=True))
         for output in ("idle 42", "idle bad 10 Example", "idle 42 bad Example"):
             self.assertEqual(loop.asked(command(output))["state"], "unreadable")
         state = loop.asked(command(" idle\t4200  7.5  " + MODEL + "  "))

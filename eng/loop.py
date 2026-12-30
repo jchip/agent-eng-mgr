@@ -187,7 +187,10 @@ def asked(command):
     try:
         words = subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.split(None, 3)
         number = lambda n: None if words[n] == "?" else float(words[n])
-        seen = dict(state=words[0], since=None, used=int(number(1) or 0), quota=number(2))
+        context = number(1)
+        seen = dict(state=words[0], since=None, used=int(context or 0), quota=number(2))
+        if context is None:
+            seen["context_unknown"] = True
         if len(words) == 4:
             model = "".join(c if c.isprintable() else " " for c in words[3]).strip()
             if model and model != "?":
@@ -1019,6 +1022,39 @@ def _emit_clear(db, cfg, who, s, episode, reason, direct, tell, types_fn):
         return True
     key = f"clear-direct {episode}" if direct else f"clear {episode}"
     return types_fn(CLEAR, key, None, reason)
+
+
+def measured_context(s):
+    if s and s["state"] in ("idle", "busy", "shell", "waiting") and not s.get("context_unknown"):
+        return s.get("used")
+
+
+def record_clear_context(db, n, used):
+    if used is None:
+        return
+    clears = value(db, "clear_contexts") or {}
+    who = n["member"]
+    clears[who] = {**clears.get(who, {}), "typed": n["typed"], "used": used}
+    value(db, "clear_contexts", clears)
+
+
+def observe_clear_contexts(db, states):
+    clears = value(db, "clear_contexts") or {}
+    changed = False
+    for who, clear in clears.items():
+        used = measured_context(states.get(who))
+        if clear["typed"] > clear.get("confirmed", 0) and used is not None and used < clear["used"]:
+            clear["confirmed"] = clear["typed"]
+            changed = True
+    if changed:
+        value(db, "clear_contexts", clears)
+
+
+def clear_completed(db, n):
+    who, typed = n["member"], n["typed"]
+    clear = (value(db, "clear_contexts") or {}).get(who, {})
+    return clear.get("confirmed", 0) >= typed or db.execute(
+        "SELECT 1 FROM log WHERE who = ? AND act = 'started' AND at > ? LIMIT 1", (who, typed)).fetchone() is not None
 
 
 def of_out_member(db, cfg, who, s, now, tell):
@@ -2421,6 +2457,7 @@ def one_round():
         if ew_changed:
             value(db, "end_wait_busy", ew_seen)
         value(db, "states", record_timers(states, before, readings, now))
+        observe_clear_contexts(db, states)
         value(db, "lead_context", lead_context)
         apply_untils(db, scanned, now)
         check_notices = apply_checks(db, cfg, check_results, now)
@@ -2553,7 +2590,9 @@ def prepare_send(db, cfg, s, key):
     if n["typed"]:
         if n["key"].startswith(("answer ", "remind ")):  # the idle alert of of_member covers a member that does nothing
             return None, []
-        return trouble(f"sent at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else (None, [])
+        if now - n["typed"] < TELL or (what == CLEAR and clear_completed(db, n)):
+            return None, []
+        return trouble(f"sent at {eng.hm(n['typed'])}, and nothing came of it")
     if eng.col(db, "SELECT 1 FROM notice WHERE key = ?", f"not typed {key}"):
         return None, []
     if not uses_send(m, what):
@@ -2629,6 +2668,8 @@ def prepare_send(db, cfg, s, key):
             return None, []
     job = dict(cmd=list(m["answer_send" if no_clear else "send"]), text=line(what, who), notice=n,
                who=who, key=key, clear_info=clear_info, defer_timer=defer_timer)
+    if what == CLEAR:
+        job["clear_used"] = measured_context(s)
     if is_codex(m):
         job["codex"] = (cfg["meta"].get("tmux"), m)
     if is_agy(m):
@@ -2959,6 +3000,8 @@ def run_send(job, now, typed_acts=None):
         elif ok:
             n["typed"] = time.time()
             db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
+            if n["types"] == CLEAR:
+                record_clear_context(db, n, job.get("clear_used"))
             if n["types"] in (CLEAR, RESTART):
                 saved = dict(value(db, "saved") or {})
                 entry = saved.pop(job["who"], None)
@@ -3010,7 +3053,9 @@ def act(db, cfg, seat, s, key):
     if n["typed"]:
         if what == COMPACT or n["key"].startswith("remind "):
             return []
-        return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it") if now - n["typed"] >= TELL else []
+        if now - n["typed"] < TELL or (what == CLEAR and clear_completed(db, n)):
+            return []
+        return trouble(f"typed at {eng.hm(n['typed'])}, and nothing came of it")
     if external(m):
         return trouble("eng types only to Claude Code")
     # One line for a member and a task. A clear or a new answer to that task makes it new.
@@ -3074,6 +3119,7 @@ def act(db, cfg, seat, s, key):
         n["typed"] = time.time()
         db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
         if what == CLEAR:
+            record_clear_context(db, n, measured_context(again))
             saved = dict(value(db, "saved") or {})
             entry = saved.pop(who, None)
             value(db, "saved", saved)

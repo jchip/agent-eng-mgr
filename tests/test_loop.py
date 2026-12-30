@@ -391,7 +391,7 @@ class Sources(Case):
     def test_a_status_command(self):
         say = lambda s: loop.look({"state": [sys.executable, "-c", f"print({s!r})"], "pane": "%7"}, None)
         self.assertEqual(say("busy 1200 45.5"), dict(state="busy", since=None, used=1200, quota=45.5))
-        self.assertEqual(say("idle ? ?"), dict(state="idle", since=None, used=0, quota=None))
+        self.assertEqual(say("idle ? ?"), dict(state="idle", since=None, used=0, quota=None, context_unknown=True))
         for bad in ("", "idle", "idle x y"): self.assertEqual(say(bad)["state"], "unreadable")
         self.assertEqual(loop.look({"state": ["/no/such/program"]}, None)["state"], "unreadable")
         self.assertIsNone(loop.look({"group": "red"}, None))              # nothing to look at

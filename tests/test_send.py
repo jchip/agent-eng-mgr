@@ -80,6 +80,93 @@ class SendLoop(Case):
         cfg["members"][who].update(fields)
         eng.config("lead", json.dumps(cfg))
 
+    def clear_sender(self):
+        hit = os.path.join(self.dir, "clear-lines")
+        answer = self.script("answer.sh", f"cat >> {hit}; echo typed")
+        self.set_member("ada", state=self.state_cmd("idle 430000 90.0"), send=["false"], answer_send=[answer])
+        loop.mode("lead", "live")
+        return hit
+
+    def save_for_clear(self):
+        with eng.data() as db:
+            loop.value(db, "saved", {"ada": {"at": self.now, "file": self.file}})
+
+    def clear_warnings(self):
+        with eng.data() as db:
+            return eng.col(db, "SELECT text FROM notice WHERE mark = 'NOW' AND text LIKE '%nothing came of it%/clear%'")
+
+    def test_sent_clear_stays_confirmed_after_context_grows_again(self):
+        hit = self.clear_sender()
+        self.save_for_clear()
+        self.round()
+        self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
+
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"))
+        self.round(60)
+        self.assertEqual(eng.status()["states"]["ada"]["used"], 0)
+        self.set_member("ada", state=self.state_cmd("idle 430000 90.0"))
+        self.save_for_clear()
+        self.round(loop.TELL)
+        self.assertEqual(self.clear_warnings(), [])
+        self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
+
+    def test_direct_clear_is_confirmed_if_member_starts_and_finishes_next_task(self):
+        hit = self.clear_sender()
+
+        def finish_task():
+            task = self.add(only=["ada"])
+            self.gets("ada", task)
+            self.now += 1
+            os.utime(self.file, (self.now, self.now))
+            self.done("ada", task)
+            until = time.strftime("%H:%M", time.localtime(self.now + 1800))
+            eng.idle_ok("lead", "ada", until, "wait for work")
+
+        finish_task()
+        self.round()
+        self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
+        self.now += 60
+        finish_task()
+        self.round(loop.TELL)
+        self.assertEqual(self.clear_warnings(), [])
+        self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
+
+    def test_sent_clear_with_no_progress_still_warns_once(self):
+        hit = self.clear_sender()
+        self.save_for_clear()
+        self.round()
+        self.set_member("ada", state=self.state_cmd("idle ? 90.0"))
+        self.round(60)
+        other = self.add(only=["ben"])
+        self.gets("ben", other)
+        self.done("ben", other)
+        self.set_member("ada", state=self.state_cmd("idle 430000 90.0"))
+        self.save_for_clear()
+        self.round(loop.TELL - 61)
+        self.assertEqual(self.clear_warnings(), [])
+        self.round(1)
+        self.round(60)
+        self.assertEqual(len(self.clear_warnings()), 1)
+        self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
+
+    def test_confirmed_clear_does_not_hide_a_later_failed_clear(self):
+        hit = self.clear_sender()
+        self.save_for_clear()
+        self.round()
+        self.set_member("ada", state=self.state_cmd("idle 0 90.0"))
+        self.round(60)
+        self.set_member("ada", state=self.state_cmd("busy 430000 90.0"))
+        self.round(5)
+        self.set_member("ada", state=self.state_cmd("idle 430000 90.0"))
+        self.round(5)
+        self.save_for_clear()
+        self.round()
+        self.assertEqual(self.read_text(hit).splitlines(), ["/clear", "/clear"])
+        self.now += loop.TELL
+        self.save_for_clear()
+        self.round()
+        self.assertEqual(len(self.clear_warnings()), 1)
+
     def test_state_member_never_gets_save_clear_or_rename(self):
         hit = os.path.join(self.dir, "hit")
         snd = self.script("snd.sh", f"cat >> {hit}; echo started")
