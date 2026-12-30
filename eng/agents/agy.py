@@ -13,6 +13,8 @@ _INTERRUPT = "esc to interrupt"
 _CONFIRM = "press enter to confirm or esc to cancel"
 _FOOTER = re.compile(r"\s*(\? for shortcuts|esc to interrupt)\s{2,}(\S.*)", re.I)
 _CANCEL_FOOTER = re.compile(r"esc to cancel\s{2,}(\S.*)", re.I)
+_NEEDS_YOU = re.compile(r"(auto · .+) · ⚑ [1-9]\d* needs you · alt\+\[ agents")
+_COMMAND_HINT = "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
 _PERMISSION = re.compile(r"\s*Requesting permission for:\s*(.*)", re.I)
 _CHOICE = re.compile(r"(>\s+)?([1-4])\.\s+(.+)")
 _TOOL = re.compile(r"(?:^|[|│·]\s*|\s{2,})(?:(?i:status|state):\s*)?(?:TOOL|\[TOOL\])(?=$|\s*[|│·]|\s{2,})")
@@ -52,15 +54,41 @@ def screen_rows(text):
     return rows
 
 
+def _command_block(rows, start, inline, command):
+    rule = start - 1
+    if rule >= 0 and not rows[rule].strip():
+        rule -= 1
+    if rule > 0 and _RULE.fullmatch(rows[rule].strip()) and rows[rule - 1].strip() != "Command":
+        return False
+    # A word may wrap to column zero only if it and its separator would not fit.
+    width = cells(rows[-1])
+    previous, ended = 0, False
+    for i, row in enumerate([rows[start], *command]):
+        line = row.strip() if i else inline
+        if not line:
+            ended = bool(previous)
+            continue
+        size = cells(row)
+        if (ended or size > width
+                or (previous and not row.startswith(" ") and previous + 1 + cells(line.split(maxsplit=1)[0]) <= width)
+                or line.casefold() in ("interrupted", _CONFIRM)
+                or _PROMPT.fullmatch(line) or _DIVIDER.fullmatch(line) or _OPTION.fullmatch(line)
+                or _ACTIVE.fullmatch(line) or _FOOTER.fullmatch(line) or _CANCEL_FOOTER.fullmatch(line)):
+            return False
+        previous = size
+    return True
+
+
 def _permission_status(rows, cursor_y, label):
     start = next((y for y in range(len(rows) - 2, -1, -1) if _PERMISSION.fullmatch(rows[y])), -1)
     if not 0 <= start <= cursor_y:
         return None
-    body = [row.strip() for row in rows[start + 1:-1] if row.strip()]
-    question = next((i for i, row in enumerate(body) if row.casefold() == "run this command?"), -1)
-    if question < 0 or (question == 0 and not _PERMISSION.fullmatch(rows[start])[1]):
+    body = rows[start + 1:-1]
+    question = next((i for i, row in enumerate(body) if row.strip().casefold() == "run this command?"), -1)
+    inline = _PERMISSION.fullmatch(rows[start])[1]
+    if question < 0 or not (inline or any(row.strip() for row in body[:question])):
         return None
-    menu = body[question + 1:]
+    menu = [row.strip() for row in body[question + 1:] if row.strip()]
     matched = [_CHOICE.fullmatch(row) for row in menu]
     split = next((i for i, match in enumerate(matched) if match is None), len(menu))
     choices, hints = matched[:split], menu[split:]
@@ -71,6 +99,16 @@ def _permission_status(rows, cursor_y, label):
         return None
     if sum(choice[1] is not None for choice in choices) != 1 or any(matched[split:]):
         return None
+    if "⚑" in label:
+        match = _NEEDS_YOU.fullmatch(label)
+        yes = ("Yes, and ", "Yes, allow ", "Yes, always ")
+        if (not match or len(choices) != 4 or hints != [_COMMAND_HINT]
+                or not choices[1][3].startswith(yes)
+                or not (choices[2][3].startswith(yes) or choices[2][3] == "Change the command")
+                or not _command_block(rows, start, inline, body[:question])):
+            return None
+        result = _model_status(match[1])
+        return {"dialog": "Run this command?", **result} if result and " · " not in result["model"] else None
     controls = " ".join(hints)
     if (not re.search(_MOVE, controls, re.I) or not re.search(_MENU_KEY, controls, re.I)
             or not all(_NAVIGATION.search(hint) for hint in hints)):
@@ -80,7 +118,7 @@ def _permission_status(rows, cursor_y, label):
 
 
 def _grant_status(rows, cursor_y, label):
-    match = re.fullmatch(r"(auto · .+) · ⚑ [1-9]\d* needs you · alt\+\[ agents", label)
+    match = _NEEDS_YOU.fullmatch(label)
     panel = [line.strip() for line in rows[-15:]]
     size = 15 if [i for i, line in enumerate(panel) if not line] == [2, 4, 12] else 12  # spaced or compact
     if not match or len(rows) < size or cursor_y < len(rows) - size or not (result := _model_status(match[1])):

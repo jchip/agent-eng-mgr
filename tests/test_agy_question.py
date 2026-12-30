@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from test_agy import GRANT, SPACED, screen
+from test_agy import COMMAND, GRANT, SPACED, screen
 import test_ctx
 from test_eng import eng
 from test_loop import REAL_LOOK
@@ -94,6 +94,13 @@ class ToolQuestion(test_ctx.FakeLive):
         self.assertEqual(len(show(MENU, 1)), 3)
         self.assertEqual(self.typed, [])
 
+    def test_command_notifies_once_without_copying_or_sending(self):
+        menu = COMMAND.replace("echo sample", "echo sample\n  secret argument")
+        text = self.permission_notice(menu)
+        self.assertIn("Run this command?", text)
+        self.assertNotIn("sample", text)
+        self.assertNotIn("secret", text)
+
     def test_grant_menu_overrides_busy_and_notifies_once_without_input(self):
         self.grant_is_told_once(GRANT)
 
@@ -101,17 +108,24 @@ class ToolQuestion(test_ctx.FakeLive):
         self.grant_is_told_once(SPACED)
 
     def grant_is_told_once(self, menu):
+        text = self.permission_notice(menu)
+        self.assertIn("tool:manage_task", text)
+        self.assertIn("Grant requested permission?", text)
+
+    def permission_notice(self, menu):
         self.gets("ada", self.add(only=["ada"]))
         self.states[self.pane] = self.reading(menu, "busy")
         self.round()
         self.assertEqual(len(self.lead_notices()), 1)
         notice, = self.lead_notices()
         self.assertEqual((notice["mark"], notice["helper"]), ("NOW", "lead"))
-        self.assertIn("tool:manage_task", notice["text"])
-        self.assertIn("Grant requested permission?", notice["text"])
-        self.round(loop.REMIND + 1)
+        self.states[self.pane] = self.reading(menu, "idle")
+        with patch("loop.invoke_send") as send:
+            self.round(loop.REMIND + 1)
+            send.assert_not_called()
         self.assertEqual(self.lead_notices(), [notice])
         self.assertEqual(self.typed, [])
+        return notice["text"]
 
     def test_timed_and_managed_wakes_cannot_send(self):
         self.add(only=["ada"])

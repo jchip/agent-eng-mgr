@@ -20,11 +20,12 @@ def cancel(suffix=""):
 ACTIVE = cancel()
 TASK_ROW = "  ● [14:13:07] sample running"
 TASKS = cancel(" · 1 task(s) · /tasks")
+NEEDS_YOU = cancel(" · ⚑ 1 needs you · alt+[ agents")
 GRANT = "\n".join(("Tool", RULE, "tool:manage_task", "Grant requested permission?",
                    "> 1. Yes, grant permission", "  2. Yes, always grant for this conversation",
                    "  3. Yes, always grant (save to settings)", "  4. No, deny permission",
                    "  5. No, always deny for this conversation", "  6. No, always deny (save to settings)",
-                   "  ↑/↓ Navigate · tab Amend", cancel(" · ⚑ 1 needs you · alt+[ agents")))
+                   "  ↑/↓ Navigate · tab Amend", NEEDS_YOU))
 
 _ROWS = GRANT.split("\n")
 SPACED = "\n".join((*_ROWS[:2], "", _ROWS[2], "", *_ROWS[3:10], "", *_ROWS[10:]))
@@ -40,6 +41,10 @@ def permission(selected=1, footer="esc to cancel                              Ex
     items = [f"{'> ' if n == selected else '  '}{n}. {choice}" for n, choice in enumerate(choices, 1)]
     return ["Requesting permission for:", "  echo sample", "", "Run this command?", *items,
             "↑/↓ to navigate · Enter to select", "", footer]
+
+
+COMMAND = "\n".join((*permission()[:-3], "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", NEEDS_YOU))
+PANEL = "\n".join(("Command", RULE, "", COMMAND))
 
 
 class AgyObservation(unittest.TestCase):
@@ -335,6 +340,75 @@ class AgyObservation(unittest.TestCase):
                          ("settings.json", "disk"), ("and always deny", "and always grant")):
             with self.subTest(new=new):
                 self.assertEqual(observe(text.replace(old, new), row, 0, 0), {"state": "unreadable"})
+
+    def test_command_with_needs_you_shows_only_the_question(self):
+        expected = {"state": "waiting", "dialog": "Run this command?", "model": "Example Model", "effort": "high"}
+        wrapped = COMMAND.replace("echo sample", "echo sample\n  more sample\n  last part")
+        moved = wrapped.replace("> 1.", "  1.").replace("  4.", "> 4.").replace("1 needs", "2 needs")
+        inline = COMMAND.replace(":\n  echo", ": echo").replace("\n\n", "\n")
+        full = COMMAND.replace("  echo sample", "x" * len(RULE) + "\ncontinued")
+        always = COMMAND.replace("allow for this session", "and always allow 'sample' for this conversation")
+        always = always.replace("Change the command", "Yes, and always allow 'sample' (save to settings)")
+        for text in (COMMAND, wrapped, moved, inline, full, always, PANEL):
+            with self.subTest(text=text):
+                y = text.count("\n")
+                self.assertEqual(observe(text, y, 99, 0), expected)
+                self.assertEqual(observe(text, 4, 0, 0), expected)
+                capture = Capture((), y, 99, len(RULE), text)
+                with self.assertRaises(ValueError):
+                    capture.idle()
+                self.assertIsNone(capture.input_text(capture))
+
+    def test_command_with_needs_you_wraps_a_word_at_column_zero(self):
+        argument = "tests/test_more_arguments_and_options.py"
+        command = "   check " + "x" * 148
+        self.assertEqual(len(command), 157)
+        panel = PANEL.replace(RULE, "─" * 190).replace("esc to cancel", "esc to cancel" + " " * 90)
+        panel = panel.replace("  echo sample", command + "\n" + argument)
+        panel = panel.replace("allow for this session", "and always allow in this conversation for commands that start with 'check'")
+        panel = panel.replace("Change the command", "Yes, and always allow for commands that start with 'check' (Persist to settings.json)")
+        y = panel.count("\n")
+        self.assertEqual(len(panel.splitlines()[-1]), 190)
+        expected = {"state": "waiting", "dialog": "Run this command?", "model": "Example Model", "effort": "high"}
+        for word in (argument, "x" * 33, "界" * 17):
+            text = panel.replace(argument, word) + "\n" * 11
+            self.assertEqual(observe(text, y, 0, 0), expected)
+            with self.assertRaises(ValueError):
+                Capture((), y, 0, 190, text).idle()
+        for word in ("x" * 32, "界" * 16, "x" * 191, "other " + argument, "\n" + argument, "> " + argument):
+            text = panel.replace(argument, word)
+            self.assertEqual(observe(text, text.count("\n"), 0, 0), {"state": "unreadable"})
+        self.assertEqual(observe(panel, 0, 0, 0), {"state": "unreadable"})
+
+    def test_command_with_needs_you_rejects_incomplete_or_interrupted_menus(self):
+        for old, new in (("Command", "Tool"), ("Requesting permission", "Earlier permission"), ("echo sample", ""),
+                         (":\n  echo sample", ": > draft"), ("echo sample", "echo sample\n  Interrupted"),
+                         ("echo sample", "echo sample\n  Press Enter to confirm or Esc to cancel"),
+                         ("echo sample", "echo sample\n  ? for shortcuts    Example Model · high"),
+                         ("echo sample", "echo sample\n  esc to cancel    Example Model · high"),
+                         ("echo sample", "echo sample\nother"), ("high", "high · medium"),
+                         ("Run this", "  more\nRun this"), ("agents", "agents · high"),
+                         ("Yes, allow for this session", "Yes, grant permission"),
+                         ("Run this command?", "Grant requested permission?"), ("Run this", "more\nRun this"),
+                         ("echo sample", "echo sample\n> draft"), ("echo sample", "echo sample\n  esc to interrupt"),
+                         ("echo sample", "echo sample\n  " + RULE[2:]), ("echo sample", "echo sample\n  1. Other"),
+                         ("> 1.", "  1."), ("  2.", "> 2."), ("1. Yes", "1. No"), ("2.", "3."),
+                         ("  2. Yes, allow for this session\n", ""), ("3. Change the command", "3. Other"),
+                         ("4. No", "4. Yes"), ("4. No", "more\n4. No"), ("↑/↓", "Enter"),
+                         ("tab Amend", "tab Other"), ("ctrl+g", "ctrl+x"), ("expand command", "expand command\nEnter"),
+                         ("esc to cancel", "esc to interrupt"), ("auto · ", ""), ("high", "invalid"),
+                         ("⚑", "●"), ("1 needs", "0 needs"), ("alt+[", "alt+]"), ("agents", "agents extra")):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, PANEL)
+                text = PANEL.replace(old, new)
+                self.assertEqual(observe(text, text.count("\n"), 0, 0), {"state": "unreadable"})
+        missing = COMMAND.replace("  2. Yes, allow for this session\n", "").replace("Change the command", "Yes, allow once")
+        self.assertEqual(observe(missing, 4, 0, 0), {"state": "unreadable"})
+        self.assertEqual(observe(COMMAND, 4, 0, 1), {"state": "unreadable"})
+        self.assertEqual(observe("earlier\n" + COMMAND, 0, 0, 0), {"state": "unreadable"})
+        self.assertEqual(observe(COMMAND + "\nmore", 4, 0, 0), {"state": "unreadable"})
+        text, y = screen(before=COMMAND.splitlines())
+        self.assertEqual(observe(text, y, 2, 0)["state"], "idle")
 
     def test_auto_cancel_permission_still_needs_a_decision(self):
         menu = permission(footer=ACTIVE)
