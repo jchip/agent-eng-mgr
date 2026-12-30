@@ -44,11 +44,14 @@ eng stats --hours 12                          # per member: time worked, waited,
 
 Both `eng dash` and the terminal view of `eng run` support keyboard navigation. Viewing details leaves the team unchanged.
 
-Tab skips empty panes. If only Members has rows, focus stays there. Add a task and Tasks becomes selectable on the next refresh. The dashboard highlights the focused pane title and marks the selected row with `>`.
+The dashboard starts in **C**, the full view. **A** shows only Members and Tasks. **B** shows only Timers, Machines and Typed. If **B** is empty, press `L` or `l` to return to **C**.
+
+Tab skips empty panes and panes outside the current layout. If just one pane has rows, focus stays there. In **A** or **C**, adding a task makes an empty Tasks pane selectable on the next refresh. The dashboard highlights the focused pane title and marks the selected row with `>`.
 
 | Key | Action |
 |---|---|
-| Tab / Shift-Tab | Move forward or back through nonempty panes |
+| L / l | Cycle through layouts C → A → B → C |
+| Tab / Shift-Tab | Move forward or back through panes with rows in the current layout |
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
 | Page Up / Page Down | Scroll one page |
 | Home / End | Jump to the first or last row |
