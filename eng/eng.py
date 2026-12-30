@@ -33,7 +33,8 @@ The lead:
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
           [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
-  eng answer TASK "TEXT" [--file F]        the member goes on with the task
+  eng answer TASK "TEXT" [--file F] [--to MEMBER]
+                                  the member goes on with the task, or hand it to a free fitting member
                                   after RED --keep, the member can read the answer with eng next
   eng out MEMBER ["WHY"] [--keep-context]
                                   stops everything new for one member, at once. Without WHY: it is back
@@ -1101,16 +1102,23 @@ def free(who, machine, force=False):
     return f"{machine} is free"
 
 
+def free_hint(who, machines):
+    return ", then ".join(f"eng free {shlex.quote(m)} --from {shlex.quote(who)}" for m in machines)
+
+
 def free_task(who, no, why):
     """Hands a running task back: READY again, never for the same member, and the lead gets a notice."""
     cfg = team()
-    why, _ = checked(why, "")
+    why = report_text(why, attachment=False)
     with data() as db:
         t = get(db, no)
+        machines = held(db, no)
         if t["member"] != who or t["state"] != "RUNNING":
-            raise No(f"task {no} does not run with you")
-        if held(db, no):
-            raise No(f"it still holds {', '.join(held(db, no))}: eng free")
+            hint = f". To free its machines: {free_hint(who, machines)}" if machines and (
+                t["member"] == who or who in cfg["meta"]["lead"]) else ""
+            raise No(f"task {no} does not run with you{hint}")
+        if machines:
+            raise No(f"it still holds {', '.join(machines)}: {free_hint(who, machines)}")
         put(db, no, state="READY", member=None, due=None, note=f"{called(cfg, who)} handed it back: {why}")
         drop_until(db, no)
         db.execute("INSERT OR IGNORE INTO task_who VALUES (?,?,?)", (no, who, "never"))
@@ -1137,30 +1145,49 @@ def pending_red_keep(db, t):
                t["id"], act) == [act]
 
 
-def answer(who, no, text, file=""):
-    """The member goes on with the task: at once, or first of all when they have another one or its machine is taken."""
+def answer(who, no, text, file="", *, to=None):
+    """Resume with the current member or hand the task directly to the named member."""
     cfg = team()
     lead_only(cfg, who, "answer")
     text, file = checked(text, file)
     with data() as db:
         t = get(db, no)
-        if pending_red_keep(db, t):
+        if to is None and pending_red_keep(db, t):
             store(db, no, "ANSWER_KEEP", who, text, file)
             reply = f"Lead's answer to task {no}: {text}" + (f" ({file})" if file else "")
             message(db, t["member"], reply)
             return f"stored. Task {no} keeps running with {called(cfg, t['member'])}"
-        if t["state"] not in ("WAITS", "RED") or t["hold"] or not t["member"]:
+        queued = to is not None and t["state"] == "READY" and answered_own_task(db, t, t["member"])
+        if (t["state"] not in ("WAITS", "RED") and not queued) or t["hold"] or not t["member"]:
             raise No(f"nobody waits for an answer to task {no}: it is {t['state']}")
+        old = target = t["member"]
+        if to is not None:
+            target = to if to in cfg["members"] else next((i for i, m in cfg["members"].items() if m["name"] == to), None)
+            if target is None:
+                raise No(f"unknown member for --to: {to}")
+            if why := misfit(db, cfg, dict(t, member=None), target):
+                raise No(f"task {no} cannot go to {called(cfg, target)}: {why}")
         store(db, no, "ANSWER", who, text, file)
-        put(db, no, state="READY", note="")
+        put(db, no, state="READY", note="", member=target)
         t = get(db, no)
-        away = cfg["members"][t["member"]].get("out")
-        busy = side_running if t["side"] else running
-        if not away and not busy(db, t["member"]) and not blocked(db, cfg, t):
-            start(db, cfg, t, t["member"])
-            note(db, t["member"], no, "answer started")
-            return f"stored. Task {no} runs again with {called(cfg, t['member'])}"
-        return f"stored. Task {no} comes first at {called(cfg, t['member'])}'s next: eng next"
+        if to is not None:
+            why = blocked(db, cfg, t)
+            reservations = loop.value(db, "reservations") or {}
+            if not why and not member_free(db, cfg, target, t, None, reservations):
+                why = "the member is not free for this task"
+            if why:
+                raise No(f"task {no} cannot go to {called(cfg, target)}: {why}")
+            if target != old:
+                message(db, old, f"STOPPED: task {no} was handed to {called(cfg, target)}. Don't go on with it")
+                note(db, who, no, f"handed over from {called(cfg, old)} to {called(cfg, target)}")
+        else:
+            busy = side_running if t["side"] else running
+            if cfg["members"][target].get("out") or busy(db, target) or blocked(db, cfg, t):
+                return f"stored. Task {no} comes first at {called(cfg, target)}'s next: eng next"
+        start(db, cfg, t, target)
+        note(db, target, no, "answer started")
+        verb = "runs again" if target == old else "runs"
+        return f"stored. Task {no} {verb} with {called(cfg, target)}"
 
 
 def change(who, no, opts):
@@ -1242,8 +1269,9 @@ def change(who, no, opts):
             raise No(f"it runs with {called(cfg, now['member'])}. First --hold WHY")
         if now["state"] == "READY" and now["member"]:           # it goes back to its member, if that may still have it
             if now["member"] not in cfg["members"] or not_for(db, cfg, now, now["member"]):
-                if held(db, no):
-                    raise No(f"it still holds {', '.join(held(db, no))}: eng free")
+                machines = held(db, no)
+                if machines:
+                    raise No(f"it still holds {', '.join(machines)}: {free_hint(who, machines)}")
                 put(db, no, member=None)
         if t and t["member"] and t["state"] not in ("DONE", "DROPPED"):
             if opts.get("state") == "DROPPED":
@@ -1561,7 +1589,9 @@ def parser():
     c.add_argument("--file", default="")
     c.add_argument("--keep", action="store_true")
     c.add_argument("--escalate", action="store_true")
-    add("answer", "task", "line").add_argument("--file", default="")
+    c = add("answer", "task", "line")
+    c.add_argument("--file", default="", help="attach a file with more detail")
+    c.add_argument("--to", metavar="MEMBER", help="hand the task and its machines to a free fitting member")
     c = add("out", "member")
     c.add_argument("why", nargs="?", default="")
     c.add_argument("--keep-context", action="store_true")
@@ -1663,7 +1693,7 @@ def do(cmd, who, a):
     if cmd == "report":
         return report(who, a["task"], a["state"], a["line"], a["file"], a["keep"], a["escalate"])
     if cmd == "answer":
-        return answer(who, a["task"], a["line"], a["file"])
+        return answer(who, a["task"], a["line"], a["file"], to=a["to"])
     if cmd == "team":
         if a["what"] == "back":
             return shuffle.back(who)
@@ -1682,10 +1712,17 @@ def do(cmd, who, a):
             try:
                 no = whole(a["what"])
             except ValueError:
+                if a["what"] in team().get("machines", {}):
+                    raise No(f"to free this machine, use {free_hint(who, [a['what']])}") from None
                 raise No(f"not a task number: {a['what']}") from None
             return free_task(who, no, a["why"])
         if a["what"].isdigit() and a["what"] not in team().get("machines", {}):
-            raise No('eng free TASK "WHY" needs a reason')
+            cfg = team()
+            with data() as db:
+                t = db.execute("SELECT id, member FROM task WHERE id = ?", (a["what"],)).fetchone()
+                machines = held(db, t["id"]) if t and (who in cfg["meta"]["lead"] or t["member"] == who) else []
+            hint = f". To free its machines: {free_hint(who, machines)}" if machines else ""
+            raise No('eng free TASK "WHY" needs a reason' + hint)
         return free(who, a["what"], a["force"])
     if cmd == "out":
         return out(who, a["member"], a["why"].strip(), keep_context=a["keep_context"])

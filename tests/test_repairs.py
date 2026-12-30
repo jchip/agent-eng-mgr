@@ -75,6 +75,86 @@ class Repairs(Case):
         self.refused("ada", a, f"bench belongs to task {b}"); self.done("ben", b); self.gets("ada", a)
         self.assertEqual(self.used(), {"bench": a})
 
+    def test_answer_to_moves_a_priority_one_task_and_its_leases(self):
+        cfg = eng.team()
+        cfg["members"]["ben"]["name"] = "helper"
+        eng.write(cfg)
+        a = self.add(priority=1, machines=["bench"], minutes=30, only=["ada", "ben"])
+        b = self.add(minutes=75, only=["ada"])
+        self.gets("ada", a)
+        eng.take("ada", "vm-1", a, "23:45")
+        eng.report("ada", a, "QUESTION", "which part next?")
+        before = self.task(b)
+        with eng.data() as db:
+            extra = db.execute("SELECT * FROM machine_use WHERE machine = 'vm-1'").fetchone()
+
+        result = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), "answer", str(a),
+                                 "try part two", "--to", "helper", "--file", self.file, "--from", "lead"],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("runs with helper", result.stdout)
+        self.assertEqual((self.task(a)["state"], self.task(a)["member"]), ("RUNNING", "ben"))
+        self.assertEqual(self.task(b), before)
+        self.assertEqual(self.used(), {"bench": a, "vm-1": a})
+        due = self.task(a)["due"]
+        with eng.data() as db:
+            self.assertEqual(db.execute("SELECT * FROM machine_use WHERE machine = 'vm-1'").fetchone(), extra)
+            self.assertEqual(eng.col(db, "SELECT until FROM machine_use WHERE machine = 'bench'"), [due])
+        self.no("belongs to task", eng.free, "ada", "bench")
+        self.assertIn(f"STOPPED: task {a} was handed to helper", eng.next_task("ada"))
+        self.assertIn(f"Answer: try part two ({self.file})", eng.next_task("ben"))
+        self.done("ben", a)
+        self.assertEqual(self.used(), {})
+
+    def test_answer_to_moves_a_queued_priority_two_answer(self):
+        a = self.add(priority=2, minutes=30, machines=["bench"])
+        b = self.add(priority=3, minutes=75, only=["ada"])
+        self.gets("ada", a)
+        eng.report("ada", a, "QUESTION", "which part next?")
+        self.assertIn("comes first at ada", eng.answer("lead", a, "try part two"))
+        self.assertEqual((self.task(a)["state"], self.task(a)["member"]), ("READY", "ada"))
+        self.no(r"eng free bench --from lead", self.edit, a, only=["ben"])
+        self.no(r"eng free bench --from lead", eng.free_task, "lead", a, "change owner")
+        with self.assertRaisesRegex(SystemExit, r"eng free bench --from lead"):
+            eng.main(["free", "bench", "change owner", "--from", "lead"])
+        with self.assertRaisesRegex(SystemExit, r"eng free bench --from lead"):
+            eng.main(["free", str(a), "--from", "lead"])
+        eng.answer("lead", a, "use the attached instructions", self.file, to="ben")
+        self.assertIn("try part two", eng.next_task("ben"))
+        self.assertEqual(self.task(b)["state"], "RUNNING")
+        self.assertEqual(self.used(), {"bench": a})
+
+    def test_answer_to_refuses_invalid_targets_without_mutating_the_task_or_lease(self):
+        a = self.add(priority=1, minutes=30, machines=["bench"], only=["ada", "ben"], level="medium")
+        self.add(minutes=75, only=["ada"])
+        c = self.add(priority=3, only=["ben"])
+        self.gets("ada", a)
+        eng.report("ada", a, "QUESTION", "which part next?")
+        self.gets("ben", c)
+        before, history = self.task(a), eng.show(a)
+        with eng.data() as db:
+            lease = db.execute("SELECT * FROM machine_use WHERE machine = 'bench'").fetchone()
+        for to, why in (("missing", "unknown member"), ("cleo", "for somebody else"), ("ben", "not free")):
+            self.no(why, eng.answer, "lead", a, "try part two", to=to)
+            self.assertEqual((self.task(a), eng.show(a)), (before, history))
+            with eng.data() as db:
+                self.assertEqual(db.execute("SELECT * FROM machine_use WHERE machine = 'bench'").fetchone(), lease)
+        self.no("only lead", eng.answer, "ada", a, "part two", to="ben")
+        self.no(r"300 characters.*--file FILE", eng.answer, "lead", a, "a" * 301, to="ben")
+        self.assertIn(f"waiting for the lead's answer on task {a}", eng.next_task("ada"))
+
+    def test_answer_to_rolls_back_when_another_task_holds_the_machine(self):
+        a = self.add(priority=1, machines=["bench"])
+        self.gets("ada", a)
+        eng.report("ada", a, "QUESTION", "which part next?")
+        eng.free("ada", "bench")
+        b = self.add(machines=["bench"], only=["cleo"])
+        self.gets("cleo", b)
+        before = self.task(a), eng.show(a)
+        self.no(f"bench belongs to task {b}", eng.answer, "lead", a, "part two", to="ben")
+        self.assertEqual((self.task(a), eng.show(a)), before)
+        self.assertEqual(self.used(), {"bench": b})
+
     # 3
     def test_next_prints_the_running_task_again(self):
         a = self.add(done_when="all is green"); first = eng.next_task("ada")

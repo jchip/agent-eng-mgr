@@ -9,10 +9,11 @@ from .values import ReportKind, TaskState
 REPORTS = ("GREEN", "DONE", "RED", "QUESTION", "GO", "NOGO")
 
 
-def report_text(text):
+def report_text(text, *, attachment=True):
     line = " ".join(text.split())
     if not line or len(line) > 300:
-        raise No("the line is empty or over 300 characters. Put more into the file")
+        hint = ". Put more into a file and pass it with --file FILE" if attachment else ""
+        raise No("the line is empty or over 300 characters" + hint)
     return line
 
 
