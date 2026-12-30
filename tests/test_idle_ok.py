@@ -1,5 +1,6 @@
 """992 (finding 20): 5/20 min free notices, batched free + actionable tasks, free_ok removed, and eng idle-ok."""
 import json, os, re, subprocess, sys, time, unittest
+from unittest.mock import patch
 
 from test_eng import ROOT, Case, eng
 from test_loop import Loop
@@ -40,6 +41,19 @@ class IdleOkCommand(Case):
         off_out = eng.idle_ok("lead", "cleo", off=True)
         self.assertIn("cleo is no longer idle-ok", off_out)
         self.assertEqual(eng.status()["idle_ok"], {})
+
+    def test_idle_ok_refusal_shows_latest_allowed_minute(self):
+        for start, limit, latest, too_late in (
+            ((14, 0, 0), 45, "14:45", "14:46"),
+            ((23, 30, 27), 45, "00:15", "00:16"),
+            ((14, 0, 0), 20, "14:20", "14:21"),
+        ):
+            now = time.mktime((2025, 1, 15, *start, 0, 0, -1))
+            with self.subTest(start=start, limit=limit), patch("time.time", return_value=now), \
+                    patch.object(eng, "MAX_IDLE_OK", limit * 60):
+                eng.idle_ok("lead", "cleo", latest, "waiting")
+                self.no(rf"^idle-ok is at most 45 minutes ahead \(latest {latest}\)$",
+                        eng.idle_ok, "lead", "cleo", too_late, "waiting")
 
     def test_idle_ok_cli_and_config_limits_validation(self):
         def run(*a, ok=True):

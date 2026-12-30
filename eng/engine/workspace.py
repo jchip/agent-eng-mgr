@@ -202,8 +202,9 @@ def idle_ok(b, who, target, until=None, why="", off=False):
         raise No("aem idle-ok needs a reason (1 to 300 characters)")
     now = b.now()
     at = b.clock(until)
-    if at - now > b.max_idle_ok():
-        raise No("idle-ok is at most 45 minutes ahead")
+    latest = now + b.max_idle_ok()
+    if at > latest:
+        raise No(f"idle-ok is at most 45 minutes ahead (latest {b.strftime('%H:%M', b.localtime(latest))})")
     with b.data() as db:
         active, _ = b.idle_ok_state(db, cfg, now)
         active[member] = {"since": now, "until": at, "why": why}
