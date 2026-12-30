@@ -503,7 +503,8 @@ def of_time(db, now, tell):
 
 def of_bottleneck(db, cfg, states, now, tell):
     """A READY task of priority 1 or 2 that only busy members may take, for BOTTLE seconds or more, with what would free it."""
-    free = {w for w, s in states.items() if s["state"] in ("idle", "shell") and not eng.running(db, w)}
+    free = {w for w, s in states.items()
+            if s["state"] in ("idle", "shell") and not eng.running(db, w) and not eng.rest_until(db, cfg, w, now)}
     since, seen = dict(value(db, "bottle") or {}), {}
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' AND priority <= 2 ORDER BY id").fetchall():
         machines = eng.col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"])
@@ -673,9 +674,9 @@ def prepare_timed(db, cfg, states, now, tell):
                 if w not in taken_members and _can_reserve(db, cfg, states, t, w)
             ]
             prefer = (deferred.get(tid_s) or {}).get("prefer")
-            free_cands = [w for w in eligible if eng.running(db, w) is None]
+            free_cands = [w for w in eligible if eng.running(db, w) is None and not eng.rest_until(db, cfg, w, now)]
             chosen = None
-            if prefer in free_cands:
+            if prefer in eligible and eng.running(db, prefer) is None:
                 chosen = prefer
             elif free_cands:
                 chosen = min(free_cands, key=lambda w: (
@@ -699,6 +700,15 @@ def prepare_timed(db, cfg, states, now, tell):
                         rem = (mine["due"] - now) if mine["due"] else float("inf")
                         return (not has_rep, rem, -mine["priority"], w)
                     chosen = min(busy_cands, key=busy_score)
+                else:
+                    only = set(eng.names(db, t["id"], "only"))
+                    explicit = [
+                        w for w in eligible
+                        if eng.running(db, w) is None and eng.rest_until(db, cfg, w, now)
+                        and (t["member"] == w or {w, cfg["members"][w]["group"]} & only)
+                    ]
+                    if explicit:
+                        chosen = min(explicit)
             if chosen:
                 res[tid_s] = {"member": chosen, "not_before": t["not_before"], "at": now, "warned_late": False}
     # Notify reserved busy members (once, at next idle turn end) and warn lead at <= 1 min.
@@ -1493,13 +1503,16 @@ def actionable_tasks(db, cfg, members, now=None):
     return out
 
 
-def member_free_within(db, states, who, now, horizon=ONLY_SOON):
+def member_free_within(db, states, who, now, horizon=ONLY_SOON, cfg=None):
     """True when who is free now or its running task is due within horizon seconds."""
     s = states.get(who)
     mine = eng.running(db, who)
     if mine:
         return bool(mine["due"] and now < mine["due"] <= now + horizon)
     if busy_with_work(db, who):
+        return False
+    until = eng.rest_until(db, cfg or eng.team(), who, now)
+    if until and until > now + horizon:
         return False
     if db.execute(
         "SELECT 1 FROM task WHERE member = ? AND state IN ('WAITS','RED') "
@@ -1514,7 +1527,7 @@ def of_idle_ok_tasks(db, cfg, states, now):
     and will not get free within ONLY_SOON. Never NOW and never triggers a notice by itself."""
     idle_ok, _ = idle_ok_state(db, cfg, now)
     free_ok = [w for w in idle_ok
-               if w in states and not cfg["members"][w].get("out")
+               if w in states and not cfg["members"][w].get("out") and not eng.rest_until(db, cfg, w, now)
                and states[w]["state"] in ("idle", "shell") and not busy_with_work(db, w)]
     if not free_ok:
         return []
@@ -1550,7 +1563,7 @@ def free_members_info(db, cfg, states, now):
     free, skipped = [], []
     for who, s in states.items():
         m = cfg["members"][who]
-        if m.get("out") or who in idle_ok or s["state"] not in ("idle", "shell") or busy_with_work(db, who):
+        if m.get("out") or who in idle_ok or eng.rest_until(db, cfg, who, now) or s["state"] not in ("idle", "shell") or busy_with_work(db, who):
             continue
         t, why = eng.pick(db, cfg, who)
         allow_shell = s["state"] == "shell" and not m.get("state") and now - s["since"] >= TELL
@@ -1584,6 +1597,8 @@ def free_members_info(db, cfg, states, now):
 def no_fit(why):
     """The short reason from the long ones that eng.pick gives, why no READY task fits a member."""
     joined = " ".join(why)
+    if "rests until " in joined:
+        return next((w.strip().split(": ", 1)[1] for w in why if "rests until " in w), "resting")
     if "left for " in joined:
         return next((w.strip().split(": ", 1)[1] for w in why if "left for " in w), "left for another")
     if "reserved for " in joined:
@@ -1629,9 +1644,15 @@ def plain(db, cfg, who, s, now=None):
         return f"waits, idle with task {mine['id']}, since {since}"
     if mine:
         return "works" + task
+    now_ts = time.time() if now is None else now
     t, why = eng.pick(db, cfg, who)
+    until = eng.rest_until(db, cfg, who, now_ts)
+    if until:
+        if t:
+            return f"rests until {eng.hm(until)}, task {t['id']} fits and is not handed out yet"
+        return f"rests until {eng.hm(until)}"
     head = f"free since {since}, "
-    active, _ = idle_ok_state(db, cfg, time.time() if now is None else now)
+    active, _ = idle_ok_state(db, cfg, now_ts)
     q = active.get(who)
     q_note = f" (idle-ok since {eng.hm(q['since'])} until {eng.hm(q['until'])}: {q['why']})" if q else ""
     if t:
@@ -1666,9 +1687,11 @@ def assignable_ready_count(db, cfg):
 
 def thin_list_info(db, cfg, states, now=None):
     """(assignable READY count, free member count) when READY < free, else None."""
-    idle_ok, _ = idle_ok_state(db, cfg, time.time() if now is None else now)
+    now_ts = time.time() if now is None else now
+    idle_ok, _ = idle_ok_state(db, cfg, now_ts)
     free_count = sum(1 for who, s in states.items()
                      if not cfg["members"][who].get("out") and who not in idle_ok
+                     and not eng.rest_until(db, cfg, who, now_ts)
                      and s["state"] in ("idle", "shell") and not busy_with_work(db, who))
     if not free_count:
         return None
@@ -1942,7 +1965,7 @@ def log_round(db, cfg, states, acts_found, d, out, now):
             work += 1
         elif mine or s["state"] == "waiting":
             wait += 1
-        elif s["state"] in ("idle", "shell"):
+        elif s["state"] in ("idle", "shell") and not eng.rest_until(db, cfg, who, now):
             free_who.append(who)
     unfit = 0
     for t in db.execute("SELECT * FROM task WHERE state = 'READY'").fetchall():

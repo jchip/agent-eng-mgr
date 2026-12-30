@@ -235,7 +235,7 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "takes_first": list, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
+    may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
            "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
@@ -253,6 +253,8 @@ def faults(cfg):
             for n, lv in enumerate(m["takes_first"]):
                 if lv in levels and lv not in m["levels"]:
                     out.append(f"members.{name}.takes_first[{n}]: {lv} is not in its levels")
+        if "rest_minutes" in m and m["rest_minutes"] < 1:
+            out.append(f"members.{name}.rest_minutes: must be 1 or more")
         words(f"members.{name}.state", m.get("state", []))
         words(f"members.{name}.send", m.get("send", []))
         if "send" in m and not m["send"]:
@@ -723,10 +725,53 @@ def misfit(db, cfg, t, who):
     return not_for(db, cfg, t, who)
 
 
+def rest_until(db, cfg, who, now=None):
+    """Timestamp until which member who rests after its last ended task, or None."""
+    mins = cfg["members"].get(who, {}).get("rest_minutes")
+    if not mins:
+        return None
+    ended = (loop.value(db, "rest_from") or {}).get(who)
+    if ended is None:
+        return None
+    until = ended + mins * 60
+    return until if until > (time.time() if now is None else now) else None
+
+
+def record_rest(db, who, at=None):
+    """Records when member who finished a non-side task (DONE, GO, RED, NOGO, handed back)."""
+    rest = dict(loop.value(db, "rest_from") or {})
+    rest[who] = time.time() if at is None else at
+    loop.value(db, "rest_from", rest)
+
+
+def answered_own_task(db, t, who):
+    """True when READY task t belongs to who and its latest report is an ANSWER."""
+    if t["member"] != who:
+        return False
+    last = db.execute("SELECT state FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", (t["id"],)).fetchone()
+    return bool(last and last["state"] == "ANSWER")
+
+
+def rest_reason(db, cfg, t, who, reservations=None, now=None):
+    """Reason why resting member who cannot take READY task t now, or None."""
+    until = rest_until(db, cfg, who, now)
+    if not until:
+        return None
+    if reservations is None:
+        reservations = loop.value(db, "reservations") or {}
+    if reservations.get(str(t["id"]), {}).get("member") == who:
+        return None
+    if answered_own_task(db, t, who):
+        return None
+    return f"rests until {hm(until)}"
+
+
 def member_free(db, cfg, who, t, states, reservations):
-    """True when member who can take READY task t right now (not running, not out, quota left, not held)."""
+    """True when member who can take READY task t right now (not running, not out, not resting, quota left, not held)."""
     m = cfg["members"].get(who)
     if not m or m.get("out"):
+        return False
+    if rest_until(db, cfg, who):
         return False
     if running(db, who) is not None:
         return False
@@ -785,7 +830,7 @@ def pick(db, cfg, who, side_only=False):
     my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
     now = time.time()
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
-        reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
+        reason = blocked(db, cfg, t) or misfit(db, cfg, t, who) or rest_reason(db, cfg, t, who, reservations, now)
         if not reason and t["side"] and aside:
             reason = "one side task at a time"
         if not reason and not t["side"]:
@@ -918,7 +963,7 @@ def ask(db, cfg, who, no, mine):
     t = get(db, no)
     if t["state"] != "READY":
         return f"it is {t['state']}" + (f" ({called(cfg, t['member'])})" if t["member"] else "")
-    reason = blocked(db, cfg, t) or misfit(db, cfg, t, who)
+    reason = blocked(db, cfg, t) or misfit(db, cfg, t, who) or rest_reason(db, cfg, t, who)
     if reason:
         return reason
     if not t["side"] and mine:
@@ -980,7 +1025,9 @@ def give(db, cfg, who, only=None):
         t, why = pick(db, cfg, who)
         if not t:
             out += consume_untils(db, who, None)
-            return "\n".join(out + ["NO TASK FITS"] + (why or ["  no task is READY"]))
+            until = rest_until(db, cfg, who)
+            empty = [f"  rests until {hm(until)}"] if until else ["  no task is READY"]
+            return "\n".join(out + ["NO TASK FITS"] + (why or empty))
         start(db, cfg, t, who)
 
     out += consume_untils(db, who, None)
@@ -1140,6 +1187,8 @@ def settle(db, cfg, t, state, line, file):
     drop_until(db, no)
     new = "RED" if t["state"] == "RED" and state == "QUESTION" else REPORTS[state]
     put(db, no, state=new, note=line, due=None)
+    if state in ("DONE", "GO", "RED", "NOGO") and not t["side"] and t["member"]:
+        record_rest(db, t["member"])
     if state in ("DONE", "GO"):
         db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
         for key in ("deferred", "reservations", "task_quiet"):
@@ -1340,6 +1389,8 @@ def free_task(who, no, why):
         drop_until(db, no)
         db.execute("INSERT OR IGNORE INTO task_who VALUES (?,?,?)", (no, who, "never"))
         at = time.time()
+        if not t["side"]:
+            record_rest(db, who, at)
         lid = db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)",
                          (at, who, no, f"handed back: {why}")).lastrowid
         loop.keep(db, [loop.notice("NOW", f"freed {lid}", who, no, f"handed back: {why}", "lead")], at)
@@ -1538,6 +1589,8 @@ def status():
         dead = loop.dead(db)
         now = time.time()
         idle_ok_map, _ = loop.idle_ok_state(db, cfg, now)
+        rest = {w: u for w, m in cfg["members"].items()
+                if not m.get("out") and not running(db, w) and (u := rest_until(db, cfg, w, now))}
         seen = of_loop.get("states", {})
         plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         busy = loop.busy_resources(db, cfg, now)
@@ -1551,6 +1604,7 @@ def status():
                       for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
             "idle_ok": idle_ok_map,
+            "rest": rest,
             "members": has, "tasks": tasks, "ended": ended,
             "machines": {m: {"task": use.get(m),
                              "until": until.get(m) if m in use else (held_m[m]["until"] if m in held_m else None),
@@ -1653,6 +1707,8 @@ def screen(s):
         if who in s.get("idle_ok", {}):
             q = s["idle_ok"][who]
             tags.append(f"idle-ok since {hm(q['since'])} until {hm(q['until'])}: {q['why']}")
+        if who in s.get("rest", {}):
+            tags.append(f"rests until {hm(s['rest'][who])}")
         tag = f" ({'; '.join(tags)})" if tags else ""
         out.append(f"  {s['names'][who]:<18}{look}{work}{tag}")
         out.append(f"      {s['plain'][who]}")

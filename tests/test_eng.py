@@ -21,7 +21,7 @@ class Case(unittest.TestCase):
         os.environ["ENG_DIR"] = os.path.join(self.dir, name)
         with open(os.path.join(ROOT, "team.example.json")) as f:
             cfg = {**json.load(f), **more}
-        cfg["members"] = {m["name"]: {k: v for k, v in m.items() if k not in ("first", "takes_first")} for m in cfg["members"].values()}         # name and id differ in test_shuffle.py
+        cfg["members"] = {m["name"]: {k: v for k, v in m.items() if k not in ("first", "takes_first", "rest_minutes")} for m in cfg["members"].values()}         # name and id differ in test_shuffle.py
         cfg["meta"]["project"] = name
         eng.init(); eng.config(None, json.dumps(cfg))
         return os.environ["ENG_DIR"]
@@ -292,7 +292,7 @@ class Settings(Case):
             "meta": lambda c: c.pop("meta"), "meta.lead": lambda c: c["meta"].update(lead=[]), "meta.lead[0]": lambda c: c["meta"].update(lead=[1]),
             "meta.project": lambda c: c["meta"].update(project=" "), "levels": lambda c: c.update(levels="low"), "colour": lambda c: c.update(colour="x"),
             "kinds.read.level": lambda c: c["kinds"]["read"].update(level="x"), "kinds.look": lambda c: c["kinds"].pop("look"), "kinds.code.helper": lambda c: c["kinds"]["code"].pop("helper"),
-            "members.ada.levels[1]": lambda c: m(c).update(levels=["low", "x"]), "members.ada.levles": lambda c: m(c).update(levles=[]), "members.ada.first": lambda c: m(c).update(first="yes"), "members.ada.takes_first": lambda c: m(c).update(takes_first="high"), "members.ben.takes_first[0]": lambda c: c["members"]["ben"].update(takes_first=["high"]),
+            "members.ada.levels[1]": lambda c: m(c).update(levels=["low", "x"]), "members.ada.levles": lambda c: m(c).update(levles=[]), "members.ada.first": lambda c: m(c).update(first="yes"), "members.ada.takes_first": lambda c: m(c).update(takes_first="high"), "members.ben.takes_first[0]": lambda c: c["members"]["ben"].update(takes_first=["high"]), "members.ada.rest_minutes": lambda c: m(c).update(rest_minutes=0),
             "members.ada.group": lambda c: m(c).update(group="ben"), "members.ben.pane": lambda c: c["members"]["ben"].update(pane="%1"), "members.ada": lambda c: c["members"].update(ada=3),
             "machines.vm-1.group": lambda c: c["machines"]["vm-1"].update(group="x"), "limits.machine_groups.vm": lambda c: c["limits"]["machine_groups"].update(vm=True),
             "limits.running_at_most.9": lambda c: c["limits"]["running_at_most"].update({"9": 1}), "limits.running_at_most.3": lambda c: c["limits"]["running_at_most"].update({"3": -1})}.items():

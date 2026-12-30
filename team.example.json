@@ -12,7 +12,7 @@
   "read": {"level": "low", "helper": "Sonnet"}
  },
  "members": {
-  "m1": {"name": "ada", "group": "red", "levels": ["low", "medium", "high"], "pane": "%1", "takes_first": ["high"]},
+  "m1": {"name": "ada", "group": "red", "levels": ["low", "medium", "high"], "pane": "%1", "takes_first": ["high"], "rest_minutes": 240},
   "m2": {"name": "ben", "group": "red", "levels": ["low", "medium"], "pane": "%2"},
   "m3": {"name": "cleo", "group": "red", "levels": ["low"], "pane": "%3"},
   "m4": {"name": "dora", "group": "blue", "levels": ["low", "medium", "high"], "pane": "%4", "first": true}
