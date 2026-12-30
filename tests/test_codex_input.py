@@ -74,6 +74,8 @@ def draw():
     x = 2 + len(draft)
     if mode == "cursor-changed" and draft:
         x -= 1
+    if draft and mode == "cursor-redraw" and not log.with_name("finish-redraw").exists():
+        x = 2
     if mode.startswith("suffix") and draft and not at_end:
         x = min(42, x - 1)
         style = "\\x1b[38;2;7;120;20m" if mode == "suffix-unhighlighted" else "\\x1b[7m"
@@ -113,7 +115,7 @@ while data := os.read(0, 4096):
         if rest:
             raise RuntimeError("multiple writes")
         draw()
-        if mode == "partial-redraw":
+        if mode in ("partial-redraw", "cursor-redraw"):
             release = log.with_name("finish-redraw")
             while not release.exists() and not select.select([0], [], [], 0.02)[0]:
                 pass
@@ -191,10 +193,50 @@ class FrameChecks(unittest.TestCase):
         return (line, self.frame(), self.frame(prompt="› " + line[:-3], x=end, below=FOOTER),
                 self.frame(prompt="› " + line, x=end, below=FOOTER))
 
-    def test_partial_echo_cannot_wait_past_existing_bound(self):
+    def notices_frames(self):
+        line = FixedLine("notices", "owner", program=f"/example/{'p' * 64}/eng.py", folder="/example/team")
+        history = "\n".join(f"• Earlier answer {i}" for i in range(38))
+        idle = self.frame(above=history, below=INSTALLED_FOOTER + "\n" + INSTALLED_SHORTCUTS,
+                          width=190)._replace(height=43, lead=True)
+        exact = idle._replace(x=2 + cells(line), rows=(*idle.rows[:idle.y], "› " + line, "", INSTALLED_FOOTER, ""))
+        self.assertEqual((exact.y, exact.x), (39, 136))
+        return line, idle, exact._replace(x=idle.x), exact
+
+    def test_full_notices_echo_waits_for_the_cursor_redraw(self):
+        line, idle, stale, exact = self.notices_frames()
+        delivery = Mock(deadline=9)
+        delivery.capture.side_effect = [stale, stale, exact]
+        with patch.object(process, "time", Mock(monotonic=lambda: 0)):
+            self.assertEqual(process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells), exact)
+        self.assertEqual(delivery.capture.call_count, 3)
+        delivery.send.assert_not_called()
+
+    def test_stale_cursor_redraw_refuses_other_changes(self):
+        line, idle, stale, exact = self.notices_frames()
+        y = stale.y
+        changed = (
+            ("working timer", (*stale.rows[:y - 2], "• Working (4s • esc to interrupt)", *stale.rows[y - 1:])),
+            ("history shift", (*stale.rows[:y - 2], "", stale.rows[y - 2], *stale.rows[y:])),
+            ("footer", (*stale.rows[:y + 2], INSTALLED_FOOTER.replace("37%", "38%"), "")),
+            ("draft", (*stale.rows[:y], "› " + line + "x", *stale.rows[y + 1:])),
+        )
+        for label, rows in changed:
+            for earlier in ([], [stale]):
+                with self.subTest(change=label, earlier_stale=bool(earlier)):
+                    invalid = stale._replace(rows=rows, x=exact.x if earlier else stale.x)
+                    delivery = Mock(deadline=9)
+                    delivery.capture.side_effect = [*earlier, invalid, exact]
+                    with patch.object(process, "time", Mock(monotonic=lambda: 0)), self.assertRaises(process.Refused):
+                        process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
+                    self.assertEqual(delivery.capture.call_count, len(earlier) + 1)
+                    delivery.send.assert_not_called()
+
+    def test_incomplete_echo_cannot_wait_past_existing_bound(self):
         line, idle, partial, exact = self.save_frames()
-        for deadline, capture_delay in ((0.08, 0), (9, 0), (9, 1.5)):
-            with self.subTest(deadline=deadline, capture_delay=capture_delay):
+        stale = exact._replace(x=idle.x)
+        cases = ((partial, 0.08, 0), (partial, 9, 0), (partial, 9, 1.5), (stale, 0.08, 0), (stale, 9, 1.5))
+        for redraw, deadline, capture_delay in cases:
+            with self.subTest(cursor=redraw.x, deadline=deadline, capture_delay=capture_delay):
                 now = 0.0
                 bound = min(deadline, 1.5)
                 observed = []
@@ -208,7 +250,7 @@ class FrameChecks(unittest.TestCase):
                     observed.append(now)
                     if len(observed) > 1:
                         now += capture_delay
-                    return partial if now < bound else exact
+                    return redraw if now < bound else exact
 
                 delivery = Mock(deadline=deadline)
                 delivery.capture.side_effect = capture
@@ -874,6 +916,27 @@ a.Delivery.capture = capture
         self.assertFalse((self.path / "end-events").exists())
         self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
         self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
+        self.assertEqual(self.received(), [line])
+
+    def test_lead_notices_submits_once_after_full_echo_gets_its_cursor(self):
+        pane = self.pane(marker="", mode="cursor-redraw", installed=True, width=190)
+        self.cfg["meta"]["lead_panes"] = {"owner": pane}
+        self.configure()
+        line = self.line("notices", "owner")
+        seam = f"""snapshot = a.Delivery.capture
+def capture(self, target, *, selection_y=None):
+    shown = snapshot(self, target, selection_y=selection_y)
+    if self.attempted and selection_y is None and shown.x == 2 and shown.rows[shown.y] == {('› ' + line)!r}:
+        Path(self.folder, 'finish-redraw').touch()
+    return shown
+a.Delivery.capture = capture
+"""
+        result = self.send(line, "--lead", who="owner", seam=seam)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertTrue((self.path / "finish-redraw").exists())
+        self.assertFalse((self.path / "end-events").exists())
+        for event in ("paste-events", "enter-events"):
+            self.assertEqual((self.path / event).read_text().splitlines(), [line])
         self.assertEqual(self.received(), [line])
 
     def test_lasting_partial_redraw_never_sends_end_or_enter(self):
