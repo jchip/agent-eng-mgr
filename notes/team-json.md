@@ -46,12 +46,20 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |
 | `machines_db` | no | A database that several teams share for `take` and `free`, seen from the team's folder. All of them must use the same machine names. Each team's own limits count the machines of all |
 | `queues` | no | Optional list of path patterns for `lockf` lock files. The loop watches for processes waiting on them without a child |
-| `checks` | no | Optional list of project checks: `{"name", "run": ["cmd", "arg"], "every": 60, "timeout": 10}`. `eng` runs each due check without a shell, passes state JSON on stdin, and reads `{"busy", "tell"}` JSON from stdout |
+| `checks` | no | List of project checks. Each needs a `name` and a `run` argument list. Optional `every` and `timeout` values are in seconds and default to `60` and `10`. `enabled` defaults to `true`. See [Project checks](#project-checks) |
 
 New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `eng team apply` may drop a member named only in `--never` of open tasks (the name is removed there). `machines_db` can't change while a machine is in use.
 The loop takes new settings at its next round.
 
 The file for `eng team plan` and `eng team apply` is a whole `team.json`: take `eng config`, change it, keep the ids. It can have one more field, `hands`: `{"m3": "m1"}` gives the open tasks of m3, which leaves, to m1.
+
+## Project checks
+
+`enabled` is a boolean that defaults to `true`. For a check with `"enabled": false`, the loop skips the check and ignores its busy reports when deciding which machines are available. Enabled checks remain visible in Timers alongside ordinary monitors.
+
+The Plugins pane is limited to configured project check scripts. In layouts **B** and **C**, press `f` or `F` to focus it. Select a check and press Space to see its configuration, whether it is enabled, its status, its last and next run times, and its five most recent run summaries. The summaries persist across restarts. Enter does nothing on a check row. Ordinary log and command monitors appear only in Timers.
+
+Configure only trusted commands and scripts. The loop executes the `run` argument list directly without a shell. The check runs unsandboxed with the loop’s OS permissions, receives state JSON on stdin, and can report `busy` and `tell` in JSON on stdout. [Project check example](../README.md#project-checks)
 
 ## Hosted commands
 

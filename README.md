@@ -44,9 +44,9 @@ eng stats --hours 12                          # per member: time worked, waited,
 
 Both `eng dash` and the terminal view of `eng run` support keyboard navigation. Viewing details leaves the team unchanged.
 
-The dashboard starts in **C**, the full view. **A** shows only Members and Tasks. **B** shows only Timers, Machines and Typed. If **B** is empty, press `L` or `l` to return to **C**.
+The dashboard starts in **C**, the full view. **A** shows only Members and Tasks. **B** shows only Timers, Machines, Typed, and Plugins. If **B** is empty, press `L` or `l` to return to **C**.
 
-Use `a` through `e` to focus a pane directly, even if it has no rows. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
+Use `a` through `f` to focus a pane directly, even if it has no rows. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
 
 Tab and Shift-Tab skip empty panes and stay within the current layout. If just one pane has rows, they select that pane. In **A** or **C**, adding a task makes an empty Tasks pane reachable by Tab on the next refresh. The dashboard highlights the focused pane title and marks the selected row with `>`.
 
@@ -58,6 +58,7 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | `c` | Focus Timers |
 | `d` | Focus Machines |
 | `e` | Focus Typed |
+| `f` / `F` | Focus Plugins |
 | Tab / Shift-Tab | Move forward or back through panes with rows in the current layout |
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
 | Page Up / Page Down | Scroll one page |
@@ -69,7 +70,9 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 
 Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Tasks includes open work and today's completions. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
 
-Timers brings together member timers, deferred tasks, log watches, project checks, schedules and hosted commands. Select a row and press Space for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
+Timers brings together member timers, deferred tasks, log watches, enabled project checks, schedules and hosted commands. Ordinary log and command monitors appear only in Timers. Select a row and press Space for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
+
+`[f] Plugins` is the sixth dashboard pane and appears in layouts **B** and **C**. Select a check and press Space to see its configuration, whether it is enabled, its status, its last and next run times, and its five most recent run summaries. AEM stores those summaries across restarts. Enter does nothing on a check row.
 
 ## Timed requests
 
@@ -114,13 +117,18 @@ The same report twice within 5 minutes is stored and told to the lead once. A pr
 `eng` keeps contexts fresh while caches are still warm. When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once. When a free member has no fitting READY task and its context is over its group's limit (`limits.idle_context`, default 50k), `eng` clears it in the next round if `idle-ok` is set or its group's `limits.cache_minutes` is under 10, and after 10 minutes free otherwise (always before its cache ends). If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears. When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` runs at once and the next task names that report; otherwise `eng` asks for `eng save` first. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
 
 ## Project checks
-A project can plug its own check scripts into `team.json` under `checks`:
+
+Plugin support is limited to configured project check scripts under `checks` in `team.json`.
+
 ```json
 "checks": [
-  {"name": "bench-check", "run": ["python3", "scripts/check_bench.py"], "every": 60, "timeout": 10}
+  {"name": "bench-check", "run": ["python3", "scripts/check_bench.py"], "every": 60, "timeout": 10, "enabled": true}
 ]
 ```
-The loop runs each due check directly with its argument list (never through a shell). It sends JSON on stdin with `project`, `now`, `members` (`id`, `name`, `state`, `task`) and `resources` (`name`, `held_by_task`, `member`). The script prints JSON on stdout with optional `busy` (`{resource: reason}`) and `tell` (`[{"key", "text", "now"}]`). Checks only report: `eng` keeps busy resources from being handed out (for at most 5 minutes from the last good answer), shows the reason in `status`, and forwards `tell` notices to the lead. It never types check text into a window and never frees or takes a task.
+
+`enabled` is a boolean that defaults to `true`. With `"enabled": false`, the loop skips the check and ignores its busy reports when deciding which machines are available.
+
+The loop runs each due check directly from its argument list, unsandboxed and with the loop’s OS permissions. Configure only trusted commands and scripts. The loop sends JSON on stdin with `project`, `now`, `members` (`id`, `name`, `state`, `task`) and `resources` (`name`, `held_by_task`, `member`). The script prints JSON on stdout with optional `busy` (`{resource: reason}`) and `tell` (`[{"key", "text", "now"}]`). For enabled checks, `eng` keeps reported busy resources from being handed out for up to five minutes from the last good answer, shows the reason in `status`, and forwards `tell` notices to the lead. It never types check text into a window and never frees or takes a task.
 ```python
 #!/usr/bin/env python3
 import json, os, sys
