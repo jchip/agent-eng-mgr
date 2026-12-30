@@ -1,14 +1,18 @@
 """Member requests for scheduled messages, commands, and scripts."""
 from dataclasses import asdict
+import fcntl
+import json
 from pathlib import Path
 import sys
 import time
 
 from domain.clock import ClockTime
 from domain.errors import No
+from domain.team import lead_only
 from domain.timed import Trigger, duration
 from engine.job_shim import digest as file_digest
 from engine.logs import log_anchor, open_log
+from store.db import folder
 from store.timed import TimedRepo
 from views.timed import details
 from views.timers import stamp
@@ -18,7 +22,7 @@ def register(add):
     for kind in ("schedule", "job", "monitor"):
         parser = add(kind)
         actions = ["list", "show", "pause", "resume", "cancel"]
-        actions += ["add"] if kind == "schedule" else ["run", "log"] if kind == "job" else ["add", "log"]
+        actions += ["add"] if kind == "schedule" else ["run", "log", "archive-list"] if kind == "job" else ["add", "log"]
         parser.add_argument("operation", choices=actions)
         parser.add_argument("id", type=int, nargs="?")
         parser.add_argument("--name")
@@ -112,6 +116,11 @@ def run(kind, who, args, cfg, data):
     if who not in cfg["members"] and who not in cfg["meta"]["lead"]:
         raise No("unknown owner")
     op, item = args["operation"], args["id"]
+    if op == "archive-list":
+        lead_only(cfg, who, "list runs for archival")
+        with data() as db:
+            rows = TimedRepo(db).archive_candidates(time.time() - 7 * 86400, item)
+        return archive_list(rows)
     if op in ("add", "run"):
         if item is not None:
             raise No("new request cannot specify an id")
@@ -136,7 +145,33 @@ def run(kind, who, args, cfg, data):
         raise No("no log yet")
     with open_log(path) as (f, info):
         f.seek(max(0, info.st_size - 65536))
-        return f.read().decode(errors="replace")
+        return f.read(65536).decode(errors="replace")
+
+
+def archive_list(rows):
+    root = Path(folder(), "jobs")
+    found = []
+    if root.is_symlink():
+        return "[]"
+    for row in rows:
+        base = Path(row["log"])
+        directory = root / str(row["item"])
+        if base.parent != directory or base.name != f"{row['token']}.log" or directory.is_symlink():
+            continue
+        lock = base.with_suffix(".lock")
+        if lock.is_symlink():
+            continue
+        if lock.exists():
+            try:
+                with open_log(lock) as (stream, _):
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                continue
+        paths = [base.with_suffix(ext) for ext in (".log", ".sh", ".exit", ".lock", ".cancel")]
+        files = [str(path) for path in paths if not path.is_symlink() and path.is_file()]
+        if files:
+            found.append({k: row[k] for k in ("run", "item", "kind", "ended")} | {"files": files})
+    return json.dumps(found, indent=2)
 
 
 def change(repo, row, op):

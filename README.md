@@ -92,6 +92,7 @@ eng monitor add --every 1m --max-runs 3 --from m1 -- python3 -V
 eng job list --all --from m1
 eng job show 3 --from m1
 eng job log 3 --from m1
+eng job archive-list --from lead
 ```
 
 Restart with `eng run --dir TEAM_DIR` using the same team directory. AEM restores the mode, tasks, pending messages, schedules, jobs, monitors, deferred work and log offsets. Paused and cancelled requests keep their state. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching modes leaves running commands alone.
@@ -105,8 +106,13 @@ Polling normally takes up to two seconds between rounds. A slow round can delay 
 - Jobs and command monitors require a trusted [command wrapper](notes/team-json.md). Put `--from`, `--dir` and other options before `--`. Use `--file FILE -- ARG ...` for an executable file, or `--stdin` for an inline shell script. Optional settings include `--cwd`, `--machine`, `--timeout` and either `--wake always|fail|never` or `--wake-match TEXT` for a literal output match.
 - A member gets results through the normal task flow, including `eng next`. In live mode, a job or monitor with a result to deliver wakes its idle owner with the fixed `eng next` line. Members with a `send` command need `answer_send` for this wake. The wake line carries only the command to fetch the result. Lead requests go to the lead inbox.
 - Each request has an ID. Use `list`, `list --all` or `show ID` with its command. The owner or a lead can `pause ID`, `resume ID` or `cancel ID`. For commands, `log ID` reads the last 64 KiB of the latest output.
+- Each hosted run keeps up to 1 MiB of combined output, including a marker if the output is truncated. The runner continues reading discarded output for `--wake-match`.
 
-Keep secrets out of requests and logs. Other team members can inspect request details. The team folder retains run logs and scripts.
+Keep secrets out of requests and logs. Other team members can inspect request details.
+
+The lead can run `eng job archive-list [ID] --from lead` to list local run files eligible for manual archival. It includes hosted jobs and command monitors that completed at least seven days ago. Running, uncertain, and most recent runs of open requests stay out of the list. The option prints paths without modifying the artifacts or run records.
+
+To archive a run, move only the listed files for that run to a location outside the team folder. Keep the paths relative to the team folder so the files can be restored. A completed request's archived log is available through `eng job log` again after its files are restored to those paths.
 
 ## Tell the members
 Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `eng next`, reads its task and asks whether it may do it.

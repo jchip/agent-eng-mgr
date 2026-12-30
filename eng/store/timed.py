@@ -59,6 +59,16 @@ class TimedRepo:
             query += " AND status NOT IN ('cancelled','done')"
         return [self.record(r) for r in self.db.execute(query + " ORDER BY due, id", (kind, kind))]
 
+    def archive_candidates(self, cutoff, item):
+        if not self.exists():
+            return []
+        return self.db.execute("""
+            SELECT job_run.id AS run, item, kind, ended, log, token FROM job_run JOIN timed ON timed.id = item
+            WHERE ended <= ? AND log IS NOT NULL AND result <> 'wrapper lost' AND (? IS NULL OR item = ?)
+              AND (timed.status IN ('cancelled', 'done') OR job_run.id <
+                   (SELECT max(newer.id) FROM job_run AS newer WHERE newer.item = timed.id))
+            ORDER BY ended, job_run.id""", (cutoff, item, item)).fetchall()
+
     def advance(self, item, due):
         self.db.execute("UPDATE timed SET spec=?,due=?,status=? WHERE id=?",
                         (json.dumps(item["spec"]), due, "active" if due else "done", item["id"]))

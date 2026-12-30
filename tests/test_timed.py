@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -239,6 +240,80 @@ class Timed(Case):
         self.assertIn("Runs   1", self.cli("job", "show", "1"))
         self.assertNotIn("bench", self.used())
         self.assertIsNone(eng.status()["machines"]["bench"]["task"])
+
+    def test_noisy_job_caps_the_log_and_still_matches_discarded_output(self):
+        self.gate()
+        self.live()
+        code = ("import os, time\n"
+                "for _ in range(384): os.write(1, b'x' * 8192)\n"
+                "os.write(2, b'late-')\n"
+                "time.sleep(0.2)\n"
+                "os.write(2, b'signal\\n')\n")
+        self.cli("job", "run", "--timeout", "5s", "--wake-match", "late-signal", "--", sys.executable, "-c", code)
+        self.finish("Exit   0")
+        with eng.data() as db:
+            path = Path(TimedRepo(db).get(1)["last"]["log"])
+        log = path.read_bytes()
+        self.assertEqual(len(log), 1 << 20)
+        self.assertEqual(log.count(b"[eng: log truncated"), 1)
+        self.assertNotIn(b"late-signal", log)
+        self.assertIn("[eng: log truncated", self.cli("job", "log", "1"))
+        self.assertIn("job 1", eng.next_task("ada"))
+
+    def test_exact_log_limit_does_not_truncate_or_match_the_marker(self):
+        self.gate()
+        self.live()
+        for item, extra in ((1, 0), (2, 1)):
+            code = f"import sys; sys.stdout.buffer.write(b'x' * ((1 << 20) + {extra}))"
+            self.cli("job", "run", "--wake-match", "log truncated", "--", sys.executable, "-c", code)
+            self.finish("Exit   0", item=str(item))
+            with eng.data() as db:
+                path = Path(TimedRepo(db).get(item)["last"]["log"])
+            log = path.read_bytes()
+            self.assertEqual(len(log), 1 << 20)
+            self.assertEqual(log.count(b"[eng: log truncated"), extra)
+            self.assertNotIn(f"job {item}", eng.next_task("ada"))
+
+    def test_archive_list_is_lead_only_and_lists_only_old_settled_artifacts(self):
+        now = time.time()
+        old = now - 8 * 86400
+        with eng.data() as db:
+            repo = TimedRepo(db)
+
+            def attempt(item, name, ended, result="finished", due=None):
+                base = Path(eng.folder(), "jobs", str(item), name)
+                base.parent.mkdir(parents=True, exist_ok=True)
+                artifacts = [base.with_suffix(suffix) for suffix in (".log", ".lock", ".exit", ".sh")]
+                for path in artifacts:
+                    path.write_text("fixture")
+                repo.start(repo.get(item), old - 1, name, str(artifacts[0]))
+                if ended is not None:
+                    repo.finish(repo.get(item), ended, 0, result, due, False)
+                return artifacts
+
+            job = repo.add("job", "sample", "ada", old - 1, {})
+            archived_job = attempt(job, "settled", old, due=old)
+            current = attempt(job, "running", None)
+            monitor = repo.add("monitor", "sample", "ada", old - 1, {})
+            archived_monitor = attempt(monitor, "completed", old)
+            unsure = repo.add("job", "sample", "ada", old - 1, {})
+            uncertain = attempt(unsure, "lost", old, result="wrapper lost")
+            fresh = repo.add("job", "sample", "ada", old - 1, {})
+            recent = attempt(fresh, "recent", now)
+            repeat = repo.add("job", "sample", "ada", old - 1, {})
+            latest_open = attempt(repeat, "latest", old, due=now)
+
+        with self.assertRaisesRegex(SystemExit, "only lead"):
+            self.cli("job", "archive-list")
+        rows = json.loads(self.cli("job", "archive-list", who="lead"))
+        self.assertEqual({(r["kind"], r["item"]) for r in rows}, {("job", job), ("monitor", monitor)})
+        self.assertEqual({p for r in rows for p in r["files"]}, set(map(str, archived_job + archived_monitor)))
+        self.assertEqual({r["item"] for r in json.loads(self.cli("job", "archive-list", str(job), who="lead"))}, {job})
+        with archived_job[1].open("rb") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            self.assertEqual({r["item"] for r in json.loads(self.cli("job", "archive-list", who="lead"))}, {monitor})
+        for path in archived_job + current + archived_monitor + uncertain + recent + latest_open:
+            self.assertEqual(path.read_text(), "fixture")
 
     def test_file_missing_and_changed(self):
         self.gate()
