@@ -78,8 +78,33 @@ def is_codex(m):
     return m.get("agent") == "codex"
 
 
+def is_agy(m):
+    return m.get("agent") == "agy"
+
+
 def external(m):
-    return is_codex(m) or bool(m.get("state"))
+    return is_codex(m) or is_agy(m) or bool(m.get("state"))
+
+
+def agy_state(cfg, pane):
+    """Observe only a live foreground agy in the selected pane."""
+    if not pane:
+        return dict(state="gone")
+    try:
+        where = window.tmux(cfg, "display-message", "-p", "-t", pane,
+                            "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}")
+        if not where:
+            return dict(state="gone")
+        y, x, mode, dead, command = where.split()
+        if int(dead):
+            return dict(state="gone")
+        if int(mode) or os.path.basename(command) != "agy":
+            return dict(state="unreadable")
+        from agents import agy
+        text = window.tmux(cfg, "capture-pane", "-p", "-t", pane)
+        return agy.observe(text, int(y), int(x), int(mode))
+    except (ImportError, ValueError, OSError, subprocess.TimeoutExpired):
+        return dict(state="unreadable")
 
 
 def codex_state(cfg, pane):
@@ -134,6 +159,14 @@ def visible_lead_context(cfg, server, observed):
 
 def look(m, seat):
     try:
+        if is_agy(m):
+            seen = asked(m["state"]) if m.get("state") else None
+            observed = agy_state(eng.team(), m.get("pane"))
+            if seen is not None:
+                if seen["state"] == "idle" and observed["state"] != "idle":
+                    seen["state"] = observed["state"]
+                return {**seen, **{k: observed[k] for k in ("model", "effort") if k in observed}}
+            return dict(since=None, used=0, **observed)
         if m.get("state"):
             return asked(m["state"])
         if is_codex(m):
@@ -184,7 +217,7 @@ def needs_pane(m): return any("{pane}" in w for k in COMMANDS for w in m.get(k, 
 
 def numbered(m):
     """A pane number in team.json that eng would type by."""
-    return bool(m.get("pane") and not is_codex(m) and (not m.get("state") or needs_pane(m)))
+    return bool(m.get("pane") and not is_codex(m) and (is_agy(m) or not m.get("state") or needs_pane(m)))
 
 
 def signs(cfg):
@@ -228,14 +261,15 @@ def placed(cfg, db=None, seen=None):
         if len(at) > 1 or (at and [i for i, panes in claims.items() if i != who and at[0] in panes]):
             cfg["lost"][who] = f"more than one claim: {sign} is in {', '.join(at)}" if len(at) > 1 else \
                 f"pane {at[0]} carries the signs of two members"
-        elif at and is_codex(m) and (carried[at[0]] != {who} or at[0] in cfg["meta"].get("lead_panes", {}).values()):
+        elif at and (is_codex(m) or is_agy(m)) and (carried[at[0]] != {who} or at[0] in cfg["meta"].get("lead_panes", {}).values()):
             cfg["lost"][who] = f"pane {at[0]} has conflicting identities"
         elif at:
             m["pane"] = at[0]
-        elif number and not taken and who not in had and not is_codex(m):
+        elif number and not taken and who not in had and not is_codex(m) and not (is_agy(m) and
+                (number in carried or number in here or number in cfg["meta"].get("lead_panes", {}).values())):
             m["pane"] = number
             cfg["numbered"].append(who)
-        elif is_codex(m) or who not in others or needs_pane(m):
+        elif is_codex(m) or is_agy(m) or who not in others or needs_pane(m):
             cfg["lost"][who] = f"no pane has {sign}" + (f", and {number} is {members[taken[0]]['name']}'s" if taken else "")
         for k in COMMANDS:
             if k in m and "pane" in m:
@@ -643,16 +677,36 @@ def cache_left(cfg, who, s, now):
 
 def can_type_ctx(m):
     """True when eng can send /clear and save to this member (Claude Code, or external member with answer_send)."""
-    return not is_codex(m) and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
+    return not (is_codex(m) or is_agy(m)) and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
 
 
 def uses_send(m, what):
     """True when eng delivers this action through the member's send/answer_send/restart command rather than act()."""
-    if is_codex(m) and what not in (NEXT, STOP):
+    if (is_codex(m) or is_agy(m)) and what not in (NEXT, STOP):
         return False
     if what == RESTART:
         return bool(m.get("restart"))
     return bool(m.get("send") and (what == NEXT or (m.get("answer_send") and what in (SAVE, CLEAR, STOP, LATER_CMD, END_WAIT))))
+
+
+def agy_ready(who, cfg, member, idle=True):
+    """Recheck the pin, current placement and foreground before delivery."""
+    try:
+        with eng.data() as db:
+            saved = value(db, "tmux")
+        if not saved or window.server(cfg) != saved:
+            return False
+        current = placed(eng.team())
+        if (current["meta"].get("tmux") != cfg["meta"].get("tmux") or current["members"].get(who) != member
+                or who not in (*current.get("env", ()), *current.get("numbered", ())) or not member.get("pane")):
+            return False
+        if idle:
+            return look(member, None)["state"] == "idle"
+        where = window.tmux(cfg, "display-message", "-p", "-t", member["pane"],
+                            "#{pane_in_mode} #{pane_dead} #{pane_current_command}")
+        return bool(where and where.split() == ["0", "0", "agy"])
+    except (eng.No, eng.DatabaseError, OSError, subprocess.SubprocessError):
+        return False
 
 
 def external_clear_blocked(m, s):
@@ -2139,7 +2193,7 @@ def remember_tmux(db, cfg):
     """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
     db.execute("DELETE FROM loop WHERE name = 'had_env'")           # the lead looked at the numbers: they count again
     value(db, "lead_context", {})
-    srv = window.server(cfg) if cfg["meta"].get("lead_panes") or any(map(numbered, cfg["members"].values())) else None
+    srv = window.server(cfg) if cfg["meta"].get("lead_panes") or any(numbered(m) or is_agy(m) for m in cfg["members"].values()) else None
     if srv:
         value(db, "tmux", srv)
     else:
@@ -2254,14 +2308,17 @@ def one_round():
         active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
         lead_server = value(db, "tmux")
     lead_context = read_lead_context(cfg, lead_server)
-    srv = window.server(cfg) if any(map(numbered, cfg["members"].values())) else None
+    srv = window.server(cfg) if any(numbered(m) or is_agy(m) for m in cfg["members"].values()) else None
     cfg = placed(cfg)
     seat = window.seats(cfg)
     lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
+    for who, member in cfg["members"].items():
+        if is_agy(member) and (not lead_server or srv != lead_server):
+            lost[who] = dict(state="gone", since=None, used=0, why="tmux server is not pinned")
     states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
     for who, s in states.items():
-        if is_codex(cfg["members"][who]):
-            s["agent"] = "codex"
+        if is_codex(cfg["members"][who]) or is_agy(cfg["members"][who]):
+            s["agent"] = cfg["members"][who]["agent"]
     now = time.time()
     readings = {who: read_timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
     scanned = {k: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor"))) for k, u in active_untils.items()}
@@ -2344,7 +2401,7 @@ def one_round():
                 current = cur["members"].get(who, {})
                 if current.get("pane") != m.get("pane"):        # it moved since the round began
                     break
-                if (is_codex(m) or is_codex(current)) and (m != current or cfg["meta"].get("tmux") != cur["meta"].get("tmux")):
+                if (is_codex(m) or is_codex(current) or is_agy(m) or is_agy(current)) and (m != current or cfg["meta"].get("tmux") != cur["meta"].get("tmux")):
                     break
                 is_out = bool(cur["members"].get(who, {}).get("out"))
                 if who in cur["members"] and (not is_out or n["types"] in (SAVE, CLEAR, END_WAIT, RESTART)):
@@ -2365,7 +2422,7 @@ def one_round():
     try:
         for who, cands in acts_by_member.items():
             m = cfg["members"].get(who, {})
-            if who in restarted or is_codex(m):
+            if who in restarted or is_codex(m) or is_agy(m):
                 continue
             for n in cands:
                 if uses_send(m, n["types"]):
@@ -2415,6 +2472,9 @@ def prepare_send(db, cfg, s, key):
     if not uses_send(m, what):
         return trouble("eng types only to Claude Code")
     if is_codex(m) and (who not in cfg.get("env", ()) or not m.get("pane") or s["state"] != "idle"):
+        return None, []
+    if is_agy(m) and (who not in (*cfg.get("env", ()), *cfg.get("numbered", ())) or not m.get("pane")
+                      or not value(db, "tmux") or s["state"] != "idle"):
         return None, []
     cleared = eng.col(db, "SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types IN (?, ?)", who, CLEAR, RESTART)[0]
     answered = eng.col(db, "SELECT coalesce(max(at), 0) FROM report WHERE task = ? AND state = 'ANSWER'",
@@ -2483,6 +2543,8 @@ def prepare_send(db, cfg, s, key):
                who=who, key=key, clear_info=clear_info, defer_timer=defer_timer)
     if is_codex(m):
         job["codex"] = (cfg["meta"].get("tmux"), m)
+    if is_agy(m):
+        job["agy"] = (cfg, m)
     return job, []
 
 
@@ -2769,6 +2831,11 @@ def run_send(job, now, typed_acts=None):
             return
         if codex_state(cfg, member["pane"])["state"] != "idle":
             return
+    if "agy" in job:
+        with eng.data() as db:
+            live = value(db, "mode") == "live"
+        if not live or not agy_ready(job["who"], *job["agy"]):
+            return
     ok, detail = invoke_send(job["cmd"], job["text"])
     n = dict(job["notice"])
     with eng.data() as db:
@@ -3001,9 +3068,9 @@ def mode(who, new):
     with eng.data() as db:
         if new == "live":
             lead_panes = cfg["meta"].get("lead_panes")
-            srv = window.server(cfg) if lead_panes or any(map(numbered, eng.team()["members"].values())) else None
+            srv = window.server(cfg) if lead_panes or any(numbered(m) or is_agy(m) for m in eng.team()["members"].values()) else None
             want = value(db, "tmux")
-            if want and srv and srv != want and (cfg["numbered"] or lead_panes):
+            if want and srv and srv != want and (cfg["numbered"] or lead_panes or any(map(is_agy, cfg["members"].values()))):
                 raise eng.No("tmux restarted since the panes were set. Check them and run eng config or eng team apply")
             if not want and srv:
                 value(db, "tmux", srv)

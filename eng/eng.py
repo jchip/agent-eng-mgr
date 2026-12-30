@@ -846,7 +846,7 @@ def over_limit(db, cfg, who):
     """A line when this member's context must be cleared before the next task. Else None.
     A member that waits for an answer is never cleared, so it goes on at once."""
     m = cfg["members"][who]
-    if loop.is_codex(m):
+    if loop.is_codex(m) or loop.is_agy(m):
         return None
     limit = m.get("context")
     used = (loop.value(db, "states") or {}).get(who, {}).get("used", 0)

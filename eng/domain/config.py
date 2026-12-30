@@ -117,7 +117,7 @@ class ConfigValidator:
                "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str}
         for name, m in self.each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
             if "agent" in m:
-                self.check(f"members.{name}.agent", m["agent"], str, ("codex",))
+                self.check(f"members.{name}.agent", m["agent"], str, ("codex", "agy"))
             for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
                 if not PLAIN.fullmatch(text):
                     self.errors.append(f"{place}: can have only letters, digits and ._-, at most 40")

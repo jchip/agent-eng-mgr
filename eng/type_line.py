@@ -27,6 +27,32 @@ allowed = {loop.line(what, a.who) for what in (loop.NEXT, loop.SAVE, loop.CLEAR,
 text = next((line for line in allowed if line == raw), None)
 if text is None:
     stop(6, "not the fixed next line")
+if loop.is_agy(m):
+    if not m.get("send") or a.prompt != ">" or text not in (loop.line(loop.NEXT, a.who), loop.line(loop.STOP, a.who)):
+        stop(6, "agy requires its configured send and prompt")
+    if not loop.agy_ready(a.who, cfg, m):
+        stop(2, "agy is not idle in its pinned pane")
+
+    def before_enter():
+        # Check the same foreground and frame again with our fixed line removed from the capture.
+        if not loop.agy_ready(a.who, cfg, m, idle=False) or window.input_line(cfg, pane, ">") != "".join(text.split()):
+            raise ValueError("agy changed before Enter")
+        where = window.tmux(cfg, "display-message", "-p", "-t", pane, "#{cursor_y} #{cursor_x} #{pane_in_mode}")
+        capture = window.tmux(cfg, "capture-pane", "-p", "-t", pane)
+        if not where or capture is None:
+            raise ValueError("agy capture unavailable")
+        y, x, mode = map(int, where.split())
+        rows = capture.splitlines()
+        top = next((i for i in range(min(y, len(rows)) - 1, -1, -1) if rows[i].startswith(window.RULE)), None)
+        end = next((i for i in range(y + 1, len(rows)) if rows[i].startswith(window.RULE)), None)
+        if top is None or end is None:
+            raise ValueError("agy frame unavailable")
+        from agents import agy
+        cleaned = "\n".join(rows[:top + 1] + [">"] + rows[end:])
+        if agy.observe(cleaned, top + 1, 2, mode).get("state") != "idle" or not loop.agy_ready(a.who, cfg, m, idle=False):
+            raise ValueError("agy is no longer idle")
+else:
+    before_enter = None
 allow_shell_text = text in (loop.line(loop.LATER_CMD, a.who), loop.line(loop.END_WAIT, a.who))
 if m.get("state"):
     s = loop.asked(m["state"])
@@ -36,7 +62,10 @@ if m.get("state"):
         stop(3, "no quota")
 if text == loop.line(loop.CLEAR, a.who) and m.get("state") and window.screen_timer(cfg, pane) is not None:
     stop(2, "timer running")
-why = window.type_line(cfg, pane, text, prompt=a.prompt or window.PROMPT)
+try:
+    why = window.type_line(cfg, pane, text, before_enter=before_enter, prompt=a.prompt or window.PROMPT)
+except (ValueError, OSError):
+    stop(2, "agy changed before Enter")
 if why:
     stop(2, why)
 print("typed")

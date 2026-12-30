@@ -1,0 +1,235 @@
+"""Synthetic agy members and fail-closed delivery guards."""
+import json
+import unittest
+from unittest import mock
+
+from test_eng import Case, ROOT, eng
+from agents import agy
+import loop
+
+
+class AgyMembers(Case):
+    def configure(self, **values):
+        cfg = eng.team()
+        cfg["members"]["ben"].update(agent="agy", **values)
+        eng.config("lead", json.dumps(cfg))
+        return cfg
+
+    def test_config_and_pane_resolution(self):
+        cfg = self.configure(pane="%19")
+        with eng.data() as db:
+            numbered = loop.placed(cfg, db, ({}, {}))
+            self.assertEqual(numbered["members"]["ben"]["pane"], "%19")
+            self.assertIn("ben", numbered["numbered"])
+            claimed = loop.placed(cfg, db, ({}, {"%20": {"ben"}}))
+            self.assertEqual(claimed["members"]["ben"]["pane"], "%20")
+            self.assertIn("ben", claimed["env"])
+            for carriers in ({"%19": {"other"}}, {"%20": {"ben", "other"}},
+                             {"%20": {"ben"}, "%21": {"ben"}}):
+                self.assertNotIn("pane", loop.placed(cfg, db, ({}, carriers))["members"]["ben"])
+
+    def test_observe_foreground_and_explicit_state_metadata(self):
+        cfg = self.configure(pane="%19", state=["example"])
+        def tmux(cfg, command, *args):
+            return "0 2 0 0 agy" if command == "display-message" else "> "
+        with mock.patch.object(agy, "observe", return_value={"state": "idle", "model": "sample", "effort": "high"}), \
+             mock.patch("window.tmux", tmux), \
+             mock.patch("loop.asked", return_value={"state": "busy", "since": None, "used": 12}):
+            state = loop.look(cfg["members"]["ben"], None)
+            self.assertEqual((state["state"], state["model"], state["effort"]), ("busy", "sample", "high"))
+            self.assertEqual(loop.agy_state(cfg, "%19")["state"], "idle")
+        with mock.patch("loop.asked", return_value={"state": "idle", "since": None, "used": 12}), \
+             mock.patch("loop.agy_state", return_value={"state": "waiting", "model": "sample"}):
+            self.assertEqual(loop.look(cfg["members"]["ben"], None)["state"], "waiting")
+        for response in ("0 2 0 0 sh", "0 2 1 0 agy", "0 2 0 1 agy", ""):
+            with self.subTest(response=response), mock.patch("window.tmux", return_value=response):
+                self.assertNotEqual(loop.agy_state(cfg, "%19")["state"], "idle")
+
+    def test_unsafe_actions_and_context_are_blocked(self):
+        cfg = self.configure()
+        m = cfg["members"]["ben"]
+        self.assertTrue(loop.external(m))
+        self.assertFalse(loop.can_type_ctx(m))
+        self.assertFalse(loop.uses_send(m, loop.NEXT))
+        m.update(send=["send"], answer_send=["answer"])
+        self.assertTrue(loop.uses_send(m, loop.NEXT))
+        for action in (loop.CLEAR, loop.SAVE, loop.COMPACT, loop.RESTART):
+            self.assertFalse(loop.uses_send(m, action))
+        with eng.data() as db:
+            loop.value(db, "states", {"ben": {"used": 999999}})
+            m["context"] = 1
+            self.assertIsNone(eng.over_limit(db, cfg, "ben"))
+
+    def test_ready_requires_pinned_server_identity_and_idle(self):
+        cfg = self.configure(pane="%19", send=["example"])
+        with eng.data() as db:
+            loop.value(db, "tmux", ["1", "2"])
+        placed = loop.placed(cfg, seen=({}, {}))
+        with mock.patch("loop.placed", return_value=placed), mock.patch("window.server", return_value=["1", "2"]), \
+             mock.patch("loop.agy_state", return_value={"state": "idle"}):
+            self.assertTrue(loop.agy_ready("ben", placed, placed["members"]["ben"]))
+            with mock.patch("window.server", return_value=["3", "4"]):
+                self.assertFalse(loop.agy_ready("ben", placed, placed["members"]["ben"]))
+            with mock.patch("loop.agy_state", return_value={"state": "waiting"}):
+                self.assertFalse(loop.agy_ready("ben", placed, placed["members"]["ben"]))
+            with mock.patch("loop.placed", return_value={**placed, "members": {}}):
+                self.assertFalse(loop.agy_ready("ben", placed, placed["members"]["ben"]))
+
+
+class AgyTmux(__import__("test_window").Windows):
+    def create_agy(self, draft="", env=False, menu=False):
+        import os
+        import shutil
+        import subprocess
+        from pathlib import Path
+        binary = Path(self.dir, "agy")
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("C compiler unavailable for private foreground fixture")
+        out = Path(self.dir, "received")
+        program = Path(self.dir, "fixture.c")
+        rule = "─" * 60
+        frame = rule + "\r\n> " + draft + "\r\n" + rule + "\r\n? for shortcuts    Example Model · medium"
+        if menu:
+            frame += "\r\n1. Yes\r\n2. No\r\nPress Enter to confirm or Esc to cancel"
+        program.write_text('#include <stdio.h>\nint main(int n,char **v){char line[8192];'
+                           'printf("%s\\033[2;3H",' + json.dumps(frame, ensure_ascii=False) + ');fflush(stdout);'
+                           'if(fgets(line,sizeof(line),stdin)){FILE *f=fopen(v[1],"w");'
+                           'if(f){fputs(line,f);fclose(f);}}return 0;}\n')
+        subprocess.run([compiler, str(program), "-o", str(binary)], check=True, capture_output=True, timeout=20)
+        args = ["new-window", "-d", "-P", "-F", "#{pane_id}"]
+        if env:
+            args += ["-e", "ENG_MEMBER=ben"]
+        pane = self.tmux(*args, str(binary), str(out))
+        self.tmux("resize-window", "-t", pane, "-x", "300", "-y", "30")
+        self.until(lambda: "shortcuts" in self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_current_command}"), "agy")
+        return pane, out
+
+    def configure_agy(self, pane, numbered=True):
+        import sys
+        send = [sys.executable, "-c", "import sys; sys.stdin.read()"]
+        def set_member(cfg):
+            member = cfg["members"]["ben"]
+            member.update(agent="agy", send=send, answer_send=send)
+            if numbered:
+                member["pane"] = pane
+        self.settings(set_member)
+
+    def test_numbered_agy_status_and_guarded_type_line(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        pane, output = self.create_agy()
+        self.configure_agy(pane)
+        self.round()
+        seen = eng.status()["states"]["ben"]
+        self.assertEqual((seen["agent"], seen["state"], seen["model"], seen["effort"]),
+                         ("agy", "idle", "Example Model", "medium"))
+        command = [sys.executable, os.path.join(ROOT, "eng", "type_line.py"), "--dir", self.team,
+                   "--from", "ben", "--prompt", ">"]
+        result = subprocess.run(command, input=str(loop.line(loop.NEXT, "ben")) + "\n", capture_output=True,
+                                text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.until(output.exists)
+        self.assertEqual(output.read_text().strip(), str(loop.line(loop.NEXT, "ben")))
+
+    def test_draft_and_copy_mode_refuse_delivery(self):
+        import os
+        import subprocess
+        import sys
+        pane, output = self.create_agy(draft="draft")
+        self.configure_agy(pane)
+        command = [sys.executable, os.path.join(ROOT, "eng", "type_line.py"), "--dir", self.team,
+                   "--from", "ben", "--prompt", ">"]
+        line = str(loop.line(loop.NEXT, "ben")) + "\n"
+        p = subprocess.run(command, input=line, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(output.exists())
+        self.tmux("kill-pane", "-t", pane)
+        pane, output = self.create_agy()
+        self.configure_agy(pane)
+        self.tmux("copy-mode", "-t", pane)
+        p = subprocess.run(command, input=line, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(output.exists())
+
+    def test_claimed_member_delivers_only_with_hook_and_idle(self):
+        import sys
+        from pathlib import Path
+        pane, output = self.create_agy(env=True)
+        sent = Path(self.dir, "sent")
+        self.configure_agy(pane, numbered=False)
+        def hook(route):
+            return [sys.executable, "-c", "import sys; open(sys.argv[1], 'a').write(sys.argv[2] + ' ' + sys.stdin.read())", str(sent), route]
+        self.settings(lambda c: c["members"]["ben"].update(send=hook("start"), answer_send=hook("answer")))
+        task = self.add(only=["ben"])
+        self.live()
+        self.round()
+        self.round(130)
+        self.gets("ben", task)
+        eng.report("ben", task, "QUESTION", "Continue?")
+        eng.answer("lead", task, "continue")
+        self.round()
+        self.assertEqual(sent.read_text().splitlines(), [f"{route} {loop.line(loop.NEXT, 'ben')}" for route in ("start", "answer")])
+        self.assertFalse(output.exists())
+
+    def test_stale_server_blocks_observation_and_delivery(self):
+        import os
+        import subprocess
+        import sys
+        pane, output = self.create_agy()
+        self.configure_agy(pane)
+        with eng.data() as db:
+            loop.value(db, "tmux", ["0", "0"])
+        self.round()
+        self.assertEqual(eng.status()["states"]["ben"]["state"], "gone")
+        command = [sys.executable, os.path.join(ROOT, "eng", "type_line.py"), "--dir", self.team,
+                   "--from", "ben", "--prompt", ">"]
+        p = subprocess.run(command, input=str(loop.line(loop.NEXT, "ben")), capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(output.exists())
+
+    def test_confirmation_menu_refuses_delivery(self):
+        import os
+        import subprocess
+        import sys
+        pane, output = self.create_agy(menu=True)
+        self.configure_agy(pane)
+        command = [sys.executable, os.path.join(ROOT, "eng", "type_line.py"), "--dir", self.team,
+                   "--from", "ben", "--prompt", ">"]
+        p = subprocess.run(command, input=str(loop.line(loop.NEXT, "ben")), capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(output.exists())
+
+    def test_change_to_copy_mode_before_hook_blocks_dispatch(self):
+        import sys
+        from pathlib import Path
+        pane, output = self.create_agy()
+        sent = Path(self.dir, "sent")
+        self.configure_agy(pane)
+        self.settings(lambda c: c["members"]["ben"].update(send=[sys.executable, "-c",
+                      "import sys; open(sys.argv[1], 'w').write(sys.stdin.read())", str(sent)]))
+        self.add(only=["ben"])
+        self.live()
+        self.round()
+        judge = loop.judge
+        def change(*args):
+            actions = judge(*args)
+            self.tmux("copy-mode", "-t", pane)
+            return actions
+        with mock.patch("loop.judge", change):
+            self.round(130)
+        self.assertFalse(sent.exists())
+        self.assertFalse(output.exists())
+
+    def test_without_hook_never_types(self):
+        pane, output = self.create_agy()
+        self.settings(lambda c: c["members"]["ben"].update(agent="agy", pane=pane))
+        self.add(only=["ben"])
+        self.live()
+        with mock.patch("window.type_line", side_effect=AssertionError("unexpected direct typing")):
+            self.round()
+            self.round(130)
+        self.assertFalse(output.exists())
