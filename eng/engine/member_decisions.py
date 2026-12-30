@@ -210,7 +210,6 @@ class Member:
         saved = (value(db, "saved") or {}).get(who)
         fitting = None if (has_task or state != "idle") else self.pick(db, cfg, who)[0]
         ready = None if (fitting is None or idle < self.timing.remind or m.get("send")) else fitting
-        idle_ok, _ = self.context.idle_ok(db, cfg, now)
         ckey = f"compact {who} {int(s.get('cache_ends', 0))} {s.get('session', '')}"
 
         def clear_or_save(reason, force_save=False):
@@ -233,6 +232,7 @@ class Member:
         elif ready and used >= self.timing.worth and not self.continues_work(db, ready, who):
             clearing = clear_or_save(f"idle with {used // 1000}k context, task {ready['id']} is new work")
         elif not has_task and state == "idle" and fitting is None and used >= grp_limit:
+            idle_ok, _ = self.context.idle_ok(db, cfg, now)
             clearing = self.idle_context(idle, idle_ok, ttl, ends, clear_or_save)
         elif not m.get("state") and not has_task and state == "shell" and used >= self.timing.worth and ends is not None and 0 < ends <= self.timing.cache_ends:
             clearing = types(Action.SAVE.value, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context (save first)")
@@ -309,6 +309,7 @@ class Member:
         idle = min(now - self.s["since"], now - mine["changed"])         # it may have got the task just now
         handed = int(loop_activity.latest_start(db, mine["id"]))
         answer = loop_activity.answer_for(db, mine["id"], who)
+        idle_ok, _ = self.context.idle_ok(db, self.cfg, now)
         due = idle >= self.timing.remind and not loop_tasks.has_open_question(db, who) and not clearing
         sent = loop_notices.typed_at(db, answer["key"]) if answer else None
         settled = answer and (sent or (m.get("send") and answer["state"] == "ANSWER"))
@@ -322,19 +323,17 @@ class Member:
                   and now - sent >= self.timing.remind and not loop_notices.exists(db, f"not typed {answer['key']}")):
                 if (end := request_deadline(self.cfg, who, self.s, Action.NEXT, "remind ")) is None or now < end:
                     types(Action.NEXT.value, answer["key"], mine["id"], "its answer came and it is idle")
-        elif due and not settled and (not m.get("send") or m.get("answer_send")):
+        elif due and who not in idle_ok and not settled and (not m.get("send") or m.get("answer_send")):
             types(Action.NEXT.value, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
-        if idle >= self.timing.tell and not never:
+        if idle >= self.timing.tell and who not in idle_ok and not never:
             tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")
 
     def free(self, side_mine, untils):
         db, cfg, who, now = self.db, self.cfg, self.who, self.now
         idle, m, episode, types = now - self.s["since"], cfg["members"][who], self.episode, self.types
-        res_due = any(
-            r.get("member") == who and (r.get("not_before") or 0) <= now
-            for r in (value(db, "reservations") or {}).values()
-        )
+        res_due = any(r.get("member") == who and (r.get("not_before") or 0) <= now
+                      for r in (value(db, "reservations") or {}).values())
         if idle >= self.timing.remind or res_due:
             t, _ = self.pick(db, cfg, who)
             if t:
