@@ -21,8 +21,7 @@ from engine.delivery import Clear, Delivery
 from engine import loop_runtime, loop_session, round_delivery, round_support, team_round
 from engine import eligibility, member_context, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
-                                   _end_wait_at, _emit_clear, measured_context,
-                                   record_clear_context, observe_clear_contexts, clear_completed)
+                                   _emit_clear, measured_context, record_clear_context, clear_completed)
 from engine.member_decisions import Context, Member as MemberDecision, Timing
 from engine import idle_rotation
 from engine.reservations import Reservations
@@ -37,7 +36,7 @@ from engine.idle_status import IdleStatus, deferred_tasks_summary, unblock_hint
 from engine.jam_detection import JamDetection, find_queues as scan_queues, ps_secs
 from engine.job_runner import JobRunner
 from engine.logs import log_anchor, scan_log, scan_tracked
-from engine.round_support import apply_untils, record_timers, shown
+from engine.round_support import shown
 from store import loop_activity, loop_notices, loop_tasks
 from store.machines import MachineRepo
 from store.state import discard, value
@@ -220,16 +219,23 @@ def log_round(db, cfg, states, acts_found, d, out, now):
     return round_support.log_round(_folder, _source.rest_until, _source.blocked, _source.misfit, ROUNDS_KEEP, db, cfg, states, acts_found, d, out, now)
 
 
+def _planner():
+    return team_round.Planner(team_round.PaneWatch(_team, numbered, needs_pane),
+                              team_round.Rules(judge, of_jams, collect_batch, checkin), keep, log)
+
+
+def _dispatcher():
+    return round_delivery.Dispatcher(round_delivery.Gate(_data, _team, signs, placed), uses_send, prepare_send, run_send, act, keep)
+
+
 def one_round():
-    return team_round.one_round(
-        _team, _data, _folder, read_lead_context, scan_tracked,
-        partial(team_round.observe, window.server, numbered, placed, window.seats, look),
-        partial(team_round.read_timers, read_timer), partial(team_round.check_projects, due_checks, check_input, run_checks),
-        partial(team_round.apply_observations, _team, DEAD, model_config, retain_models, _end_wait_at, SETTLE,
-                record_timers, observe_clear_contexts, apply_untils),
-        apply_checks, lambda *args: team_round.decide(_team, log, numbered, needs_pane, judge, of_jams, collect_batch, checkin, keep, *args),
-        lambda *args: round_delivery.deliver(_data, _team, signs, placed, uses_send, prepare_send, keep, run_send, act, *args),
-        lambda cfg, seat, now: lead_wake.LeadWake().step(cfg, seat, now), log_round)
+    return team_round.Round(
+        data=_data, team=_team,
+        observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer),
+        plugins=team_round.MachinePlugins(_data, _team, _folder),
+        checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
+        recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=_dispatcher(),
+        wake_lead=lambda cfg, seat, now: lead_wake.LeadWake().step(cfg, seat, now), log=log_round).run()
 
 
 def _delivery():

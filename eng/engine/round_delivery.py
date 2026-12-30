@@ -1,6 +1,9 @@
 """Schedule checked sends and direct typing for a round."""
 
 import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Callable
 
 from domain.assistants import member
 from store import loop_notices
@@ -8,93 +11,145 @@ from store.state import value
 from . import idle_rotation
 
 
-def deliver(data, team, signs, placed, uses_send, prepare_send, keep, run_send, act, /,
-            cfg, states, seat, restarted, acts_found, now):
-    acts_by_member = {}
-    for n in acts_found:
+@dataclass(frozen=True)
+class Gate:
+    """Rechecks a member under the lock: after a switch, a move or eng out nothing comes."""
+    data: Callable
+    team: Callable
+    signs: Callable
+    placed: Callable
+
+    @contextmanager
+    def recheck(self, cfg, who, signs):
+        """Yields the database and the team as it is now, or None for the team if this member gets nothing more."""
+        with self.data() as db:
+            now = self.placed(self.team(), db, signs) if value(db, "mode") == "live" else None
+            if now and now["members"].get(who, {}).get("pane") != cfg["members"].get(who, {}).get("pane"):
+                now = None                              # it moved since the round began
+            yield db, now
+
+
+@dataclass(frozen=True)
+class Dispatcher:
+    """Delivers a round's actions: send commands in threads, and at the same time typing into panes."""
+    gate: Gate
+    uses_send: Callable
+    prepare_send: Callable
+    run_send: Callable
+    act: Callable
+    keep: Callable
+
+    def dispatch(self, seen, plan):
+        """Returns the notices that were typed."""
+        pending = {who: ns for who, ns in by_member(seen.cfg, plan.actions).items() if who not in plan.restarted}
+        typed, threads = [], []
+        for job in SendRoute(self, seen).collect(pending):
+            t = threading.Thread(target=self.run_send, args=(job, seen.now, typed))
+            t.start()
+            threads.append(t)
+        try:
+            TypeRoute(self, seen, typed).walk(pending)
+        finally:
+            for t in threads:
+                t.join()
+        return typed
+
+
+def by_member(cfg, actions):
+    """{member: its actions}. For a managed member a stop comes first, then its context rotation."""
+    found = {}
+    for n in actions:
         if n["types"]:
-            acts_by_member.setdefault(n["member"], []).append(n)
-    for who, cands in acts_by_member.items():
+            found.setdefault(n["member"], []).append(n)
+    for who, notices in found.items():
         if cfg["members"].get(who, {}).get("manage_context"):
-            cands.sort(key=lambda n: (n["types"] != "stop", not n["key"].startswith("hold-stop "),
-                                      not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR))))
-    typed_acts = []
-    send_jobs = collect_jobs(data, team, signs, placed, uses_send, prepare_send, keep,
-                             cfg, states, restarted, acts_by_member, now)
-    threads = []
-    for job in send_jobs:
-        t = threading.Thread(target=run_send, args=(job, now, typed_acts))
-        t.start()
-        threads.append(t)
-    try:
-        perform_direct(data, team, signs, placed, uses_send, keep, act,
-                       cfg, states, seat, restarted, acts_by_member, typed_acts, now)
-    finally:
-        for t in threads:
-            t.join()
-    return typed_acts
+            notices.sort(key=lambda n: (n["types"] != "stop", not n["key"].startswith("hold-stop "),
+                                        not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR))))
+    return found
 
 
-def collect_jobs(data, team, signs, placed, uses_send, prepare_send, keep,
-                 cfg, states, restarted, acts_by_member, now):
-    send_jobs, claimed = [], set()
-    seen = signs(cfg) if acts_by_member else None
-    for who, cands in acts_by_member.items():
-        m = cfg["members"].get(who, {})
-        if who in restarted:
-            continue
-        for n in cands:
-            if not uses_send(m, n["types"]):
-                continue
-            if n["task"] and n["task"] in claimed:
-                continue
-            with data() as db:
-                if value(db, "mode") != "live":
+class Route:
+    """One way to deliver. A member gets one action; only an undelivered reminder or managed stop lets the next one try."""
+    WHILE_OUT = ("save", "clear", "end-wait")
+
+    def __init__(self, dispatcher, seen):
+        self.dispatcher, self.seen = dispatcher, seen
+
+    def walk(self, pending):
+        for who, notices in pending.items():
+            m = self.seen.cfg["members"].get(who, {})
+            for n in notices:
+                if not self.takes(m, n):
+                    continue
+                if self.finish(who, m, n) or not (n["key"].startswith("remind ") or (m.get("manage_context") and n["types"] == "stop")):
                     break
-                cur = placed(team(), db, seen)
-                current = cur["members"].get(who, {})
-                if current.get("pane") != m.get("pane"):        # it moved since the round began
-                    break
-                if (member(m).external or member(current).external) and (m != current or cfg["meta"].get("tmux") != cur["meta"].get("tmux")):
-                    break
-                is_out = bool(cur["members"].get(who, {}).get("out"))
-                if who in cur["members"] and (not is_out or n["types"] in ("save", "clear", "end-wait", "restart")):
-                    job, notices = prepare_send(db, cur, states[who], n["key"])
-                    keep(db, notices, now)
-                    if job:
-                        if n["task"]:
-                            claimed.add(n["task"])
-                        send_jobs.append(job)
-                        break
-            if not (n["key"].startswith("remind ") or (m.get("manage_context") and n["types"] == "stop")):
-                break
-    return send_jobs
+
+    def allows(self, now, who, n):
+        return who in now["members"] and (not now["members"][who].get("out") or n["types"] in self.WHILE_OUT)
+
+    def takes(self, m, n):
+        """True if this route delivers the action."""
+        raise NotImplementedError
+
+    def finish(self, who, m, n):
+        """Tries the action. True if the member gets nothing else on this route."""
+        raise NotImplementedError
 
 
-def perform_direct(data, team, signs, placed, uses_send, keep, act,
-                   cfg, states, seat, restarted, acts_by_member, typed_acts, now):
-    for who, cands in acts_by_member.items():
-        m = cfg["members"].get(who, {})
-        if who in restarted or member(m).external:
-            continue
-        for n in cands:
-            if uses_send(m, n["types"]):
-                continue
-            seen = signs(cfg)
-            with data() as db:                      # it holds the lock while it types: after a switch nothing comes
-                if value(db, "mode") != "live":
-                    break
-                cur = placed(team(), db, seen)      # as it is now: eng out waits for the same lock
-                if cur["members"].get(who, {}).get("pane") != m.get("pane"):
-                    break
-                is_out = bool(cur["members"].get(who, {}).get("out"))
-                if who not in cur["members"] or (is_out and n["types"] not in ("save", "clear", "end-wait")):
-                    break
-                was_typed = loop_notices.typed_at(db, n["key"])
-                keep(db, act(db, cur, seat, states[who], n["key"]), now)
-                now_typed = loop_notices.typed_at(db, n["key"])
-            if not was_typed and now_typed:
-                typed_acts.append(n)
-                break
-            if not (n["key"].startswith("remind ") or (m.get("manage_context") and n["types"] == "stop")):
-                break
+class SendRoute(Route):
+    """Prepares jobs for members with a send command. A task goes to one member only."""
+    WHILE_OUT = (*Route.WHILE_OUT, "restart")
+
+    def collect(self, pending):
+        self.jobs, self.claimed = [], set()
+        self.signs = self.dispatcher.gate.signs(self.seen.cfg) if pending else None
+        self.walk(pending)
+        return self.jobs
+
+    def takes(self, m, n):
+        return self.dispatcher.uses_send(m, n["types"]) and not (n["task"] and n["task"] in self.claimed)
+
+    def finish(self, who, m, n):
+        d = self.dispatcher
+        with d.gate.recheck(self.seen.cfg, who, self.signs) as (db, now):
+            if now is None or self._changed(who, m, now):
+                return True
+            if not self.allows(now, who, n):
+                return False
+            job, notices = d.prepare_send(db, now, self.seen.states[who], n["key"])
+            d.keep(db, notices, self.seen.now)
+        if job:
+            self.claimed.add(n["task"])
+            self.jobs.append(job)
+        return bool(job)
+
+    def _changed(self, who, m, now):
+        """An external member must be exactly the one that was observed, on the same tmux server."""
+        current = now["members"].get(who, {})
+        return ((member(m).external or member(current).external)
+                and (m != current or self.seen.cfg["meta"].get("tmux") != now["meta"].get("tmux")))
+
+
+class TypeRoute(Route):
+    """Types into the panes of native members. It holds the lock while it types."""
+
+    def __init__(self, dispatcher, seen, typed):
+        super().__init__(dispatcher, seen)
+        self.typed = typed
+
+    def takes(self, m, n):
+        return not member(m).external and not self.dispatcher.uses_send(m, n["types"])
+
+    def finish(self, who, m, n):
+        d, seen = self.dispatcher, self.seen
+        signs = d.gate.signs(seen.cfg)                  # fresh for each action, and outside the lock
+        with d.gate.recheck(seen.cfg, who, signs) as (db, now):
+            if now is None or not self.allows(now, who, n):
+                return True
+            before = loop_notices.typed_at(db, n["key"])
+            d.keep(db, d.act(db, now, seen.seat, seen.states[who], n["key"]), seen.now)
+            after = loop_notices.typed_at(db, n["key"])
+        if not before and after:
+            self.typed.append(n)
+            return True
+        return False

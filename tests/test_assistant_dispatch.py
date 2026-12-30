@@ -93,9 +93,12 @@ class AssistantDispatch(unittest.TestCase):
         act = unittest.mock.Mock(return_value=[])
         with patch('engine.round_delivery.value', return_value='live'), \
              patch('engine.round_delivery.loop_notices.typed_at', return_value=None):
-            round_delivery.perform_direct(data, lambda: self.cfg, lambda cfg: {},
-                lambda cfg, db, seen: cfg, lambda *a: False, lambda *a: None, act,
-                self.cfg, {'m': {}}, None, set(), {'m': [{'types': 'next', 'key': 'next m'}]}, [], 0)
+            gate = round_delivery.Gate(data, lambda: self.cfg, lambda cfg: {}, lambda cfg, db, signs: cfg)
+            dispatcher = round_delivery.Dispatcher(gate, uses_send=lambda *a: False, prepare_send=None, run_send=None,
+                                                   act=act, keep=lambda *a: None)
+            seen = SimpleNamespace(cfg=self.cfg, states={'m': {}}, seat=None, now=0)
+            plan = SimpleNamespace(restarted=set(), actions=[{'member': 'm', 'types': 'next', 'key': 'next m', 'task': None}])
+            self.assertEqual(dispatcher.dispatch(seen, plan), [])
         act.assert_not_called()
 
 

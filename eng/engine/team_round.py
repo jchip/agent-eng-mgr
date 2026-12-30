@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 from domain.assistants import member as assistant
 from domain.notice import notice
@@ -9,190 +10,299 @@ from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import value
 from . import session_activity
+from .logs import scan_tracked
+from .member_context import _end_wait_at, observe_clear_contexts
+from .model_cache import model_config, retain_models
+from .round_delivery import Dispatcher
+from .round_support import apply_untils, record_timers
 
 
-@dataclass
+@dataclass(frozen=True)
+class Baseline:
+    """What the database said before the slow reads. A change since then makes a reading stale."""
+    untils: dict
+    server: object
+    model_epochs: dict
+
+    @classmethod
+    def read(cls, db):
+        return cls({k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")},
+                   value(db, "tmux"), value(db, "claude_model_epochs") or {})
+
+
+@dataclass(frozen=True)
 class Observation:
+    """Everything one round saw outside the lock. cfg is configured with the panes found now."""
+    configured: dict
+    baseline: Baseline
     cfg: dict
     seat: object
     states: dict
     server: object
+    lead_context: dict
+    now: float
+    timers: dict
+    waits: dict
 
 
-def one_round(team, data, folder, read_lead_context, scan_tracked, observe, read_timers, check_projects, apply_observations,
-              apply_checks, decide, deliver, wake_lead, log_round):
-    configured = team()
-    with data() as db:
-        if value(db, "mode") == "off":
-            return value(db, "beat", time.time())
-        active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
-        lead_server = value(db, "tmux")
-        model_epochs = value(db, "claude_model_epochs") or {}
-    observation = observe(configured, lead_server)
-    lead_context = read_lead_context(configured, lead_server, observation.seat)
-    cfg, states = observation.cfg, observation.states
-    now = time.time()
-    readings = read_timers(observation, now)
-    scanned = scan_waits(scan_tracked, active_untils)
-    plugin_saved, plugin_results = collect_plugins(data, folder, cfg, now)
-    check_results = check_projects(data, cfg, states, now)
-    with data() as db:
-        apply_observations(db, observation, configured, model_epochs, readings, lead_context, scanned, now)
-        check_notices = apply_checks(db, cfg, check_results, now)
-        apply_plugins(team, db, cfg, plugin_saved, plugin_results, now)
-        restarted, acts_found, decision, out = decide(db, observation, check_notices, now)
-    typed = deliver(cfg, states, observation.seat, restarted, acts_found, now)
-    wake_lead(cfg, observation.seat, now)
-    with data() as db:
-        log_round(db, cfg, states, typed, decision, out, now)
+@dataclass(frozen=True)
+class Plan:
+    """What the round decided. Members in restarted get nothing until their panes are confirmed."""
+    restarted: set
+    actions: list
+    decision: object
+    checkin: Optional[dict]
 
 
-def observe(server, numbered, placed, seats, look, /, cfg, lead_server):
-    srv = server(cfg) if any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in cfg["members"].values()) else None
-    cfg = placed(cfg)
-    seat = seats(cfg)
-    lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
-    for who, member in cfg["members"].items():
-        if assistant(member).external and assistant(member).numbered and (not lead_server or srv != lead_server):
-            lost[who] = dict(state="gone", since=None, used=0, why="tmux server is not pinned")
-    states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
-    for who, s in states.items():
-        if assistant(cfg["members"][who]).external:
-            s["agent"] = cfg["members"][who]["agent"]
-    return Observation(cfg, seat, states, srv)
+@dataclass(frozen=True)
+class Observer:
+    """Reads panes, sessions, timers and logs. It is slow, so it never holds the lock."""
+    server: Callable
+    seats: Callable
+    numbered: Callable
+    placed: Callable
+    look: Callable
+    lead_context: Callable
+    timer: Callable
+
+    def observe(self, configured, baseline):
+        pinned = any(self.numbered(m) or _needs_pin(m) for m in configured["members"].values())
+        server = self.server(configured) if pinned else None
+        cfg = self.placed(configured)
+        seat = self.seats(cfg)
+        states = self._states(cfg, seat, not baseline.server or server != baseline.server)
+        lead_context = self.lead_context(configured, baseline.server, seat)
+        now = time.time()
+        timers = {who: self.timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
+        waits = {key: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor")))
+                 for key, u in baseline.untils.items()}
+        return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits)
+
+    def _states(self, cfg, seat, unpinned):
+        lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
+        for who, member in cfg["members"].items():
+            if unpinned and _needs_pin(member):
+                lost[who] = dict(state="gone", since=None, used=0, why="tmux server is not pinned")
+        states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or self.look(m, seat))}
+        for who, s in states.items():
+            if assistant(cfg["members"][who]).external:
+                s["agent"] = cfg["members"][who]["agent"]
+        return states
 
 
-def read_timers(read_timer, /, observation, now):
-    cfg, states = observation.cfg, observation.states
-    return {who: read_timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
+def _needs_pin(member):
+    return assistant(member).external and assistant(member).numbered
 
 
-def scan_waits(scan_tracked, active_untils):
-    return {key: (wait["id"], wait["pos"], wait.get("anchor"),
-                  *scan_tracked(wait["file"], wait["pos"], wait["matches"], wait.get("anchor")))
-            for key, wait in active_untils.items()}
+@dataclass(frozen=True)
+class Recorder:
+    """Stores an observation. What changed while it was made is not overwritten."""
+    team: Callable
+    dead_after: int
+    settle: int
+
+    def record(self, db, seen):
+        states, now = seen.states, seen.now
+        if not 0 <= now - (value(db, "beat") or now) <= self.dead_after:
+            value(db, "awake", now)
+        before = value(db, "states") or {}
+        self._models(db, seen)
+        self._busy_transitions(db, seen, before)
+        observe_clear_contexts(db, states)
+        session_activity.observe(db, states, now)
+        value(db, "states", record_timers(states, before, seen.timers, now))
+        value(db, "lead_context", seen.lead_context)
+        apply_untils(db, seen.waits, now)
+
+    def _models(self, db, seen):
+        models = value(db, "claude_models") or {}
+        members, current = seen.configured["members"], self.team()["members"]
+        epochs = value(db, "claude_model_epochs") or {}
+        for who, state in seen.states.items():
+            if (model_config(members.get(who)) != model_config(current.get(who))
+                    or seen.baseline.model_epochs.get(who, 0) != epochs.get(who, 0)):
+                for key in ("model", "effort", "_model_identity"):
+                    state.pop(key, None)
+        saved = retain_models(model_config, {"members": current}, seen.states, models)
+        if saved != models:
+            value(db, "claude_models", saved)
+
+    def _busy_transitions(self, db, seen, before):
+        now, members = seen.now, seen.configured["members"]
+        busy_after = dict(value(db, "busy_after_idle") or {})
+        ew_seen = dict(value(db, "end_wait_busy") or {})
+        busy_changed = ew_changed = False
+        for who, s in seen.states.items():
+            old = before.get(who, {})
+            managed = members.get(who, {}).get("manage_context")
+            if s["since"] is None:
+                same = old.get("state") == s["state"] and (not managed or old.get("session") == s.get("session"))
+                s["since"] = old["since"] if same else now
+                if managed and s["state"] == "idle":
+                    s["idle_since_estimated"] = old.get("idle_since_estimated", True) if same else old.get("state") != "busy"
+            if s["state"] == "busy" and (old.get("state") in ("idle", "shell") or (managed and old.get("state") != "busy")):
+                ew_at = _end_wait_at(db, who, max(ew_seen.get(who, 0), now - self.settle))
+                if ew_at and ew_at > ew_seen.get(who, 0):
+                    ew_seen[who] = ew_at
+                    ew_changed = True
+                else:
+                    busy_after[who] = now
+                    busy_changed = True
+        if busy_changed:
+            value(db, "busy_after_idle", busy_after)
+        if ew_changed:
+            value(db, "end_wait_busy", ew_seen)
 
 
-def collect_plugins(data, folder, cfg, now):
-    if not cfg.get("machine_plugins"):
-        return {}, []
-    with data() as db:
-        saved = value(db, "machine_plugins") or {}
-    return saved, machine_plugins.collect(folder(), cfg, saved, now)
+@dataclass(frozen=True)
+class ProjectChecks:
+    """The project's own checks: due ones run outside the lock."""
+    data: Callable
+    due: Callable
+    payload: Callable
+    run: Callable
+    notices: Callable
+
+    def collect(self, seen):
+        checks = seen.cfg.get("checks", [])
+        if not checks:
+            return []
+        with self.data() as db:
+            due = self.due(checks, value(db, "checks") or {}, seen.now)
+            payload = self.payload(db, seen.cfg, seen.states, seen.now) if due else None
+        return self.run(due, payload) if due else []
+
+    def apply(self, db, seen, results):
+        return self.notices(db, seen.cfg, results, seen.now)
 
 
-def check_projects(due_checks, check_input, run_checks, /, data, cfg, states, now):
-    checks = cfg.get("checks", [])
-    check_results = []
-    if checks:
-        with data() as db:
-            due = due_checks(checks, value(db, "checks") or {}, now)
-            payload = check_input(db, cfg, states, now) if due else None
-        if due:
-            check_results = run_checks(due, payload)
-    return check_results
+@dataclass(frozen=True)
+class MachinePlugins:
+    """Machine inventories: read outside the lock, kept only for plugins that are still configured the same."""
+    data: Callable
+    team: Callable
+    folder: Callable
+
+    def collect(self, seen):
+        if not seen.cfg.get("machine_plugins"):
+            return {}, []
+        with self.data() as db:
+            saved = value(db, "machine_plugins") or {}
+        return saved, machine_plugins.collect(self.folder(), seen.cfg, saved, seen.now)
+
+    def apply(self, db, seen, collected):
+        (plugin_saved, plugin_results), cfg, now = collected, seen.cfg, seen.now
+        if cfg.get("machine_plugins") or plugin_saved:
+            current = {p["name"]: p for p in self.team().get("machine_plugins", [])}
+            configured = {name for name, p in current.items() if p.get("enabled", False)}
+            before_plugins = value(db, "machine_plugins") or {}
+            saved = {name: item for name, item in before_plugins.items() if name in current}
+            original = {p["name"]: p for p in cfg.get("machine_plugins", [])}
+            for name, result in plugin_results:
+                if name not in configured or current[name] != original[name]:
+                    continue
+                old = saved.get(name, {})
+                summary = f"{len(result['machines'])} machines" if result["ok"] else result["error"]
+                history = old.get("history", [])[-4:] + [dict(at=now, ok=result["ok"], summary=summary)]
+                saved[name] = dict(last_run=now, ok=result["ok"], ok_at=now if result["ok"] else old.get("ok_at"),
+                                   err_seq=None if result["ok"] else 1, history=history,
+                                   machines=result.get("machines", []), observed_at=result.get("observed_at"), config=current[name])
+            if saved != before_plugins:
+                value(db, "machine_plugins", saved)
 
 
-def apply_observations(team, dead, model_config, retain_models, end_wait_at, settle, record_timers,
-                       observe_clear_contexts, apply_untils, /, db, observation, configured, model_epochs,
-                       readings, lead_context, scanned, now):
-    states = observation.states
-    if not 0 <= now - (value(db, "beat") or now) <= dead:
-        value(db, "awake", now)
-    before = value(db, "states") or {}
-    apply_models(team, model_config, retain_models, db, states, configured, model_epochs)
-    apply_busy_transitions(end_wait_at, settle, db, states, before, now, configured["members"])
-    observe_clear_contexts(db, states)
-    session_activity.observe(db, states, now)
-    value(db, "states", record_timers(states, before, readings, now))
-    value(db, "lead_context", lead_context)
-    apply_untils(db, scanned, now)
+@dataclass(frozen=True)
+class PaneWatch:
+    """Finds the members whose pane number says nothing any more, because tmux restarted."""
+    team: Callable
+    numbered: Callable
+    needs_pane: Callable
+
+    def restarted(self, db, seen):
+        cfg, states = seen.cfg, seen.states
+        want = value(db, "tmux")
+        by_number = {i for i in cfg["numbered"] if self.numbered(cfg["members"][i]) or self.needs_pane(self.team()["members"].get(i, {}))}
+        value(db, "had_env", sorted({*(value(db, "had_env") or []), *cfg["env"]}))
+        pins = value(db, "pins") or {}
+        left = {i: p for i, p in pins.items() if i in cfg["members"] and states.get(i, {}).get("name") != cfg["members"][i]["name"]}
+        if left != pins:
+            value(db, "pins", left)
+        return by_number if want and seen.server and seen.server != want else set()
+
+    @staticmethod
+    def notices(seen, restarted):
+        if not restarted:
+            return []
+        names = ", ".join(called(seen.cfg, i) for i in sorted(restarted))
+        return [notice("NOW", f"tmux {seen.server[0]} {seen.server[1]}", None, None,
+                       f"tmux restarted, the panes of {names} may have changed. "
+                       "Confirm them: eng config or eng team apply", "lead")]
 
 
-def apply_models(team, model_config, retain_models, db, states, configured, model_epochs):
-    models = value(db, "claude_models") or {}
-    current_members = team()["members"]
-    current_epochs = value(db, "claude_model_epochs") or {}
-    for who, state in states.items():
-        if (model_config(configured["members"].get(who)) != model_config(current_members.get(who))
-                or model_epochs.get(who, 0) != current_epochs.get(who, 0)):
-            state.pop("model", None)
-            state.pop("effort", None)
-            state.pop("_model_identity", None)
-    saved_models = retain_models({"members": current_members}, states, models)
-    if saved_models != models:
-        value(db, "claude_models", saved_models)
+@dataclass(frozen=True)
+class Rules:
+    """What the members and the lead should get for an observation."""
+    judge: Callable
+    jams: Callable
+    batch: Callable
+    checkin: Callable
 
 
-def apply_busy_transitions(end_wait_at, settle, db, states, before, now, members):
-    busy_after = dict(value(db, "busy_after_idle") or {})
-    ew_seen = dict(value(db, "end_wait_busy") or {})
-    busy_changed = ew_changed = False
-    for who, s in states.items():
-        old = before.get(who, {})
-        managed = members.get(who, {}).get("manage_context")
-        if s["since"] is None:
-            same = old.get("state") == s["state"] and (not managed or old.get("session") == s.get("session"))
-            s["since"] = old["since"] if same else now
-            if managed and s["state"] == "idle":
-                s["idle_since_estimated"] = old.get("idle_since_estimated", True) if same else old.get("state") != "busy"
-        if s["state"] == "busy" and (old.get("state") in ("idle", "shell") or (managed and old.get("state") != "busy")):
-            ew_at = end_wait_at(db, who, max(ew_seen.get(who, 0), now - settle))
-            if ew_at and ew_at > ew_seen.get(who, 0):
-                ew_seen[who] = ew_at
-                ew_changed = True
-            else:
-                busy_after[who] = now
-                busy_changed = True
-    if busy_changed:
-        value(db, "busy_after_idle", busy_after)
-    if ew_changed:
-        value(db, "end_wait_busy", ew_seen)
+@dataclass(frozen=True)
+class Planner:
+    """Turns an observation into stored notices and the actions of this round."""
+    panes: PaneWatch
+    rules: Rules
+    keep: Callable
+    log: Callable
+
+    def plan(self, db, seen, check_notices):
+        cfg, states, now, rules = seen.cfg, seen.states, seen.now, self.rules
+        self._warn_free_ok(db, cfg, now)
+        restarted = self.panes.restarted(db, seen)
+        found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
+        actions = rules.batch(db, found + self.panes.notices(seen, restarted), now)
+        checkin, decision = rules.checkin(db, cfg, states, now)
+        self.keep(db, actions + ([checkin] if checkin else []), now)
+        value(db, "beat", now)
+        return Plan(restarted, actions, decision, checkin)
+
+    def _warn_free_ok(self, db, cfg, now):
+        old = sorted(i for i, m in cfg["members"].items() if "free_ok" in m)
+        if old != (value(db, "warned_free_ok") or []):
+            value(db, "warned_free_ok", old)
+            if old:
+                self.log(now, f"WARNING: free_ok ({', '.join(old)}) is removed and has no effect; use eng idle-ok")
 
 
-def apply_plugins(team, db, cfg, plugin_saved, plugin_results, now):
-    if cfg.get("machine_plugins") or plugin_saved:
-        current = {p["name"]: p for p in team().get("machine_plugins", [])}
-        configured = {name for name, p in current.items() if p.get("enabled", False)}
-        before_plugins = value(db, "machine_plugins") or {}
-        saved = {name: item for name, item in before_plugins.items() if name in current}
-        original = {p["name"]: p for p in cfg.get("machine_plugins", [])}
-        for name, result in plugin_results:
-            if name not in configured or current[name] != original[name]:
-                continue
-            old = saved.get(name, {})
-            summary = f"{len(result['machines'])} machines" if result["ok"] else result["error"]
-            history = old.get("history", [])[-4:] + [dict(at=now, ok=result["ok"], summary=summary)]
-            saved[name] = dict(last_run=now, ok=result["ok"], ok_at=now if result["ok"] else old.get("ok_at"),
-                               err_seq=None if result["ok"] else 1, history=history,
-                               machines=result.get("machines", []), observed_at=result.get("observed_at"), config=current[name])
-        if saved != before_plugins:
-            value(db, "machine_plugins", saved)
+@dataclass(frozen=True)
+class Round:
+    """One round: read without the lock, decide in one transaction, deliver, then log."""
+    data: Callable
+    team: Callable
+    observer: Observer
+    plugins: MachinePlugins
+    checks: ProjectChecks
+    recorder: Recorder
+    planner: Planner
+    dispatcher: Dispatcher
+    wake_lead: Callable
+    log: Callable
 
-
-def decide(team, log, numbered, needs_pane, judge, of_jams, collect_batch, checkin, keep, /,
-           db, observation, check_notices, now):
-    cfg, states, seat, srv = observation.cfg, observation.states, observation.seat, observation.server
-    fok = sorted(i for i, m in cfg["members"].items() if "free_ok" in m)
-    if fok != (value(db, "warned_free_ok") or []):
-        value(db, "warned_free_ok", fok)
-        if fok:
-            log(now, f"WARNING: free_ok ({', '.join(fok)}) is removed and has no effect; use eng idle-ok")
-    want = value(db, "tmux")
-    by_number = {i for i in cfg["numbered"] if numbered(cfg["members"][i]) or needs_pane(team()["members"].get(i, {}))}
-    restarted = by_number if want and srv and srv != want else set()
-    value(db, "had_env", sorted({*(value(db, "had_env") or []), *cfg["env"]}))
-    pins = value(db, "pins") or {}
-    left = {i: p for i, p in pins.items() if i in cfg["members"] and states.get(i, {}).get("name") != cfg["members"][i]["name"]}
-    if left != pins:
-        value(db, "pins", left)
-    found = judge(db, cfg, states, now) + of_jams(db, cfg, states, seat, now) + check_notices
-    if restarted:
-        found.append(notice("NOW", f"tmux {srv[0]} {srv[1]}", None, None,
-                            f"tmux restarted, the panes of {', '.join(called(cfg, i) for i in sorted(restarted))} may have changed. "
-                            "Confirm them: eng config or eng team apply", "lead"))
-    acts_found = collect_batch(db, found, now)
-    out, decision = checkin(db, cfg, states, now)
-    keep(db, acts_found + ([out] if out else []), now)
-    value(db, "beat", now)
-    return restarted, acts_found, decision, out
+    def run(self):
+        configured = self.team()
+        with self.data() as db:
+            if value(db, "mode") == "off":
+                return value(db, "beat", time.time())
+            baseline = Baseline.read(db)
+        seen = self.observer.observe(configured, baseline)
+        machines, results = self.plugins.collect(seen), self.checks.collect(seen)
+        with self.data() as db:
+            self.recorder.record(db, seen)
+            check_notices = self.checks.apply(db, seen, results)
+            self.plugins.apply(db, seen, machines)
+            plan = self.planner.plan(db, seen, check_notices)
+        typed = self.dispatcher.dispatch(seen, plan)
+        self.wake_lead(seen.cfg, seen.seat, seen.now)
+        with self.data() as db:
+            self.log(db, seen.cfg, seen.states, typed, plan.decision, plan.checkin, seen.now)
