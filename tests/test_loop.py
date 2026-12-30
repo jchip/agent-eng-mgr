@@ -98,7 +98,7 @@ class Rules(Loop):
         self.assertEqual(self.round(), [])                                              # LATER is collected
         got = self.round(loop.LATER); self.assertIn(f"task {a} is stopped", got[0][3])
         self.assertNotIn("WOULD", self.log())
-        b = self.add(only=["ben"]); self.gets("ben", b)
+        b = self.add(only=["ben"]); self.assertIn(f"YOUR TASK\nTask {b} ", eng.next_task("ben", b))
         with eng.data() as db: eng.store(db, b, "DONE", "ben", "all done", self.file)
         self.set("ben", ago=400); self.assertEqual(self.round(400), [])
         got = self.round(loop.LATER)

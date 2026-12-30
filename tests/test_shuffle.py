@@ -76,7 +76,7 @@ class Team(Case):
 
     def test_who_leaves_only_in_never_is_dropped_and_taken_out(self):
         a = self.add(never=["cleo"])
-        b = self.add(); self.eng("next", "--from", "cleo")
+        b = self.add(); self.eng("next", "--from", "cleo", "--task", b)
         eng.free_task("m3", b, "cannot do")
         new = self.cfg(); del new["members"]["m3"]
         plan_out = shuffle.plan("lead", json.dumps(new))
@@ -102,7 +102,7 @@ class Team(Case):
         self.assertNotIn("hands", self.cfg())
 
     def test_a_machine_is_not_taken_from_who_leaves(self):
-        a = self.add(machines=["bench"]); self.eng("next", "--from", "cleo"); cfg = self.cfg(); del cfg["members"]["m3"]
+        a = self.add(machines=["bench"]); self.eng("next", "--from", "cleo", "--task", a); cfg = self.cfg(); del cfg["members"]["m3"]
         self.no(f"task {a} of cleo holds bench", self.apply, cfg); self.assertEqual(self.used(), {"bench": a})
 
     def test_back(self):

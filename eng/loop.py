@@ -678,7 +678,11 @@ def prepare_timed(db, cfg, states, now, tell):
             if prefer in free_cands:
                 chosen = prefer
             elif free_cands:
-                chosen = min(free_cands, key=lambda w: (not cfg["members"][w].get("first"), w))
+                chosen = min(free_cands, key=lambda w: (
+                    t["level"] not in cfg["members"][w].get("takes_first", ()),
+                    not cfg["members"][w].get("first"),
+                    w,
+                ))
             else:
                 busy_cands = [
                     w for w in eligible
@@ -1580,6 +1584,10 @@ def free_members_info(db, cfg, states, now):
 def no_fit(why):
     """The short reason from the long ones that eng.pick gives, why no READY task fits a member."""
     joined = " ".join(why)
+    if "left for " in joined:
+        return next((w.strip().split(": ", 1)[1] for w in why if "left for " in w), "left for another")
+    if "reserved for " in joined:
+        return next((w.strip().split(": ", 1)[1] for w in why if "reserved for " in w), "reserved")
     if "its level is" in joined:
         return "level"
     if "somebody else" in joined or "belongs to" in joined:

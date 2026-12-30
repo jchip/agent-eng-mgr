@@ -22,7 +22,8 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `members.<id>.levels` | yes | The levels this member can do |
 | `members.<id>.pane` | no | A fallback: its tmux pane, like `%7`, while no pane carries its sign. See "Which pane is whose" |
 | `members.<id>.window` | no | The number its tmux window should have. `eng team apply` moves it there. It also gives each window the member's name |
-| `members.<id>.first` | no | true: when others could do a task too, they leave it to this member |
+| `members.<id>.first` | no | true: while this member is free (not running, not out, quota left, not held), others leave ordinary tasks it can do to it. When no `first` member is free, any fitting member takes the task at once |
+| `members.<id>.takes_first` | no | List of levels (from this member's `levels`) that go to this member while free, even when a `first` member is free. When it is busy or out, any fitting member takes them. A free member that can take such a level picks it before easier tasks |
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
 | `members.<id>.state` | no | For a tool other than Claude Code: a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT`, for example `idle 120000 45.5`. States: idle, busy, waiting, gone. `?` is unknown. `{pane}` in this and the next three commands is the member's pane, filled in by `eng` |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. `eng` passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |

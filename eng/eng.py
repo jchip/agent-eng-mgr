@@ -235,7 +235,7 @@ def faults(cfg):
             panes[pane] = name
         if name not in meta.get("lead", []):
             out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
+    may = {"pane": str, "first": bool, "takes_first": list, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
            "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
     for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
         for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
@@ -248,6 +248,11 @@ def faults(cfg):
         if m.get("pane") and not re.fullmatch(r"%\d+", m["pane"]):
             out.append(f"members.{name}.pane: must be the number of a tmux pane, like %7")
         words(f"members.{name}.levels", m.get("levels", []), levels)
+        words(f"members.{name}.takes_first", m.get("takes_first", []), levels)
+        if "levels" in m and "takes_first" in m:
+            for n, lv in enumerate(m["takes_first"]):
+                if lv in levels and lv not in m["levels"]:
+                    out.append(f"members.{name}.takes_first[{n}]: {lv} is not in its levels")
         words(f"members.{name}.state", m.get("state", []))
         words(f"members.{name}.send", m.get("send", []))
         if "send" in m and not m["send"]:
@@ -718,11 +723,65 @@ def misfit(db, cfg, t, who):
     return not_for(db, cfg, t, who)
 
 
+def member_free(db, cfg, who, t, states, reservations):
+    """True when member who can take READY task t right now (not running, not out, quota left, not held)."""
+    m = cfg["members"].get(who)
+    if not m or m.get("out"):
+        return False
+    if running(db, who) is not None:
+        return False
+    if t["side"] and side_running(db, who) is not None:
+        return False
+    if not t["side"]:
+        my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
+        if my_res is not None and my_res != t["id"]:
+            return False
+    typed_next = not m.get("send")
+    if db.execute(
+        "SELECT 1 FROM task WHERE member = ? AND state IN ('WAITS','RED') "
+        f"AND NOT (state = 'RED' AND {LOOK}) "
+        "AND NOT (? AND state = 'WAITS' AND hold = '') LIMIT 1",
+        (who, typed_next),
+    ).fetchone():
+        return False
+    if states is not None:
+        s = states.get(who)
+        if s is None:
+            return False
+        if s.get("state") != "idle" and not (s.get("state") == "shell" and not m.get("state")):
+            return False
+        if s.get("quota") is not None and s["quota"] < 1:
+            return False
+    return True
+
+
+def preferred_free(db, cfg, t, states, reservations, who):
+    """One-line reason why READY task t is left for a free preferred member instead of who, or None."""
+    if reservations.get(str(t["id"]), {}).get("member") == who:
+        return None
+    level = t["level"]
+    me = cfg["members"][who]
+    if level not in me.get("takes_first", ()):
+        tf = [n for n, m in cfg["members"].items()
+              if n != who and level in m.get("takes_first", ())
+              and misfit(db, cfg, t, n) is None and member_free(db, cfg, n, t, states, reservations)]
+        if tf:
+            return f"left for {', '.join(called(cfg, n) for n in tf)} (takes {level} first)"
+    if not me.get("first") and level not in me.get("takes_first", ()):
+        ff = [n for n, m in cfg["members"].items()
+              if n != who and m.get("first")
+              and misfit(db, cfg, t, n) is None and member_free(db, cfg, n, t, states, reservations)]
+        if ff:
+            return f"left for {', '.join(called(cfg, n) for n in ff)} (first)"
+    return None
+
+
 def pick(db, cfg, who, side_only=False):
     """(the best task that fits this member or None, the reasons against the others)"""
     fits, why, aside = [], [], side_running(db, who)
     reservations = loop.value(db, "reservations") or {}
     deferred = loop.value(db, "deferred") or {}
+    states = loop.value(db, "states")
     my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
     now = time.time()
     for t in db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall():
@@ -741,19 +800,24 @@ def pick(db, cfg, who, side_only=False):
                     if (r.get("not_before") or 0) > now:
                         reason = f"reserved for {called(cfg, holder)}"
                     elif running(db, holder) is None and not cfg["members"].get(holder, {}).get("out"):
-                        hs = (loop.value(db, "states") or {}).get(holder)
+                        hs = (states or {}).get(holder)
                         if hs is None or (hs.get("state") in ("idle", "shell") and (hs.get("quota") is None or hs["quota"] >= 1)):
                             reason = f"reserved for {called(cfg, holder)}"
+        if not reason:
+            reason = preferred_free(db, cfg, t, states, reservations, who)
         if reason:
             why.append(f"  {t['id']}: {reason}")
         else:
             fits.append(t)
     first = [n for n, m in cfg["members"].items() if m.get("first")]
+    my_takes = set(cfg["members"][who].get("takes_first", ()))
+    hard_levels = {lv for m in cfg["members"].values() for lv in m.get("takes_first", ())}
 
     def order(t):
         prefer = (deferred.get(str(t["id"])) or {}).get("prefer")
-        leave = who not in first and any(misfit(db, cfg, t, n) is None for n in first)
-        return t["member"] != who, prefer != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"]
+        leave = who not in first and t["level"] not in my_takes and any(misfit(db, cfg, t, n) is None for n in first)
+        return (t["member"] != who, t["level"] not in my_takes, t["level"] not in hard_levels,
+                prefer != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"])
     return min((t for t in fits if t["side"] or not side_only), key=order, default=None), why
 
 
@@ -1455,14 +1519,22 @@ def status():
     """All that the status shows, as data."""
     cfg = team()
     with data() as db:
+        of_loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
+        states = of_loop.get("states")
+        reservations = of_loop.get("reservations") or {}
         tasks = []
         for t in db.execute(f"SELECT * FROM task WHERE {OPEN} ORDER BY state, side, priority, id").fetchall():
             why = t["hold"] or t["note"]
             if t["state"] == "READY":
                 why = blocked(db, cfg, t) or (f"goes back to {called(cfg, t['member'])}" if t["member"] else "")
+                if not why:
+                    for w in cfg["members"]:
+                        if misfit(db, cfg, t, w) is None and member_free(db, cfg, w, t, states, reservations):
+                            why = preferred_free(db, cfg, t, states, reservations, w) or ""
+                            if why:
+                                break
             tasks.append({**dict(t), "why": why})
         use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
-        of_loop = {n: json.loads(v) for n, v in db.execute("SELECT name, value FROM loop")}
         dead = loop.dead(db)
         now = time.time()
         idle_ok_map, _ = loop.idle_ok_state(db, cfg, now)
