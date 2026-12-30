@@ -263,6 +263,7 @@ def last_step(file):
         short = (u.get("cache_creation") or {}).get("ephemeral_5m_input_tokens")
         kinds = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
         out["used"] = sum(u.get(k) or 0 for k in kinds)
+        out["model"] = said.get("model")
         out["cache_ends"] = at + (300 if short else 3600)
     if events:
         turns, last_ask, last_ans = [], None, None

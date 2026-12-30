@@ -5,7 +5,8 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 
 | Command | Who | What it does |
 |---|---|---|
-| `eng run` | once, own tmux window | The loop. One round every 60 seconds |
+| `eng run` | once, own tmux window | The loop. One round every 60 seconds. In a terminal it shows the dashboard, in a pipe nothing |
+| `eng dash` | everybody | The dashboard alone. A program of its own that copies the data into memory and only reads, so it can't slow or stop a loop. Its faults go to `loop.log` when it runs beside a loop |
 | `eng wait` | the lead, in the background | Ends when the lead is needed and prints why, in a few lines |
 | `eng report <task> <state> "<line>" --file F` | members | Sets the task, then answers with the member's next task |
 | `eng next` | members | Starts the next task, shows the running one again, or says why there is none |
