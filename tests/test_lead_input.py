@@ -3,12 +3,13 @@ from dataclasses import replace
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_eng import Case, eng
-from agents import lead_input
+from agents import adapters, lead_input
 from domain.assistants import PROFILES, Profile
 from domain.notice import notice
+from domain.values import ActionKind, FixedLine
 from engine.lead_delivery import LeadDelivery
 from store import loop_notices
 from store.state import read, value
@@ -16,24 +17,29 @@ import lead_wake
 
 FOURTH = Profile("fourth", "Fourth", external=True, numbered=True)
 DIRECT = Profile("fourth", "Fourth", external=False, numbered=True)
-SENDER = lead_input.LeadSender("agents/fourth_input.py", ("--extra",), lambda code, kind, left: f"{code} {kind} {left}")
+SENDER = adapters.LeadSender("agents/fourth_input.py", ("--extra",), lambda code, kind, left: "blocked")
+FOURTH_READER = adapters.Adapter(FOURTH, lambda tmux, cfg, pane: {"state": "idle"}, lambda screen, width: True)
+FOURTH_ADAPTER = replace(FOURTH_READER, lead_sender=SENDER)
+PROGRAM, FOLDER = "/srv/eng/eng.py", "/srv/team"
+NOTICE = FixedLine(ActionKind.WAKE_LEAD, "lead", program=PROGRAM, folder=FOLDER)
 
 
 class Senders(Case):
-    def send(self, agent, kind="notice", left=None, **result):
+    def send(self, agent, kind="notice", left=None, *, line=NOTICE, **result):
         with patch("subprocess.run", **(result or {"return_value": SimpleNamespace(returncode=0)})) as self.run_cmd:
-            return lead_input.send(agent, "fixed line", "lead", kind, left, "/srv/eng/eng.py", "/srv/team")
+            return lead_input.send(agent, line, "lead", kind, left, PROGRAM, FOLDER)
 
     def test_each_sender_has_its_exact_command(self):
-        head = ["--dir", "/srv/team", "--from", "lead"]
-        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(lead_input.SENDERS, fourth=SENDER):
+        head = ["--dir", FOLDER, "--from", "lead"]
+        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(adapters.ADAPTERS, fourth=FOURTH_ADAPTER):
             for agent, script, tail in (("codex", "agents/codex_input.py", ["--lead"]),
                                         ("agy", "type_line.py", ["--prompt", ">", "--lead"]),
                                         ("fourth", "agents/fourth_input.py", ["--extra", "--lead"])):
                 with self.subTest(agent=agent):
                     self.assertEqual(self.send(agent), "sent")
+                    self.assertTrue(lead_input.available(agent))
                     self.run_cmd.assert_called_once_with([sys.executable, "/srv/eng/" + script, *head, *tail],
-                                                         input="fixed line", text=True, capture_output=True, timeout=8)
+                                                         input=str(NOTICE), text=True, capture_output=True, timeout=8)
 
     def test_exit_codes_keep_their_retry_meaning(self):
         for agent, code, kind, left, expected in (
@@ -45,8 +51,11 @@ class Senders(Case):
                 ("agy", 5, "compact", None, "uncertain")):
             with self.subTest(agent=agent, code=code, kind=kind, left=left):
                 self.assertEqual(self.send(agent, kind, left, return_value=SimpleNamespace(returncode=code)), expected)
-        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(lead_input.SENDERS, fourth=SENDER):
-            self.assertEqual(self.send("fourth", "alert", 7, return_value=SimpleNamespace(returncode=3)), "3 alert 7")
+        failure = Mock(return_value="blocked")
+        fourth = replace(FOURTH_ADAPTER, lead_sender=replace(SENDER, failure=failure))
+        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(adapters.ADAPTERS, fourth=fourth):
+            self.assertEqual(self.send("fourth", "alert", 7, return_value=SimpleNamespace(returncode=3)), "blocked")
+        failure.assert_called_once_with(3, "alert", 7)
 
     def test_a_broken_run_is_uncertain(self):
         for error in (OSError("gone"), subprocess.TimeoutExpired("send", 8)):
@@ -55,13 +64,39 @@ class Senders(Case):
                     self.assertEqual(self.send(agent, side_effect=error), "uncertain")
 
     def test_nothing_runs_without_an_external_profile_and_its_own_sender(self):
-        for name, profiles, senders in (("no sender", {"fourth": FOURTH}, {}), ("no profile", {}, {"fourth": SENDER}),
-                                        ("direct", {"fourth": DIRECT}, {"fourth": SENDER})):
-            with self.subTest(name), patch.dict(PROFILES, profiles), patch.dict(lead_input.SENDERS, senders):
+        for name, profiles, registered in (
+                ("no sender", {"fourth": FOURTH}, {"fourth": FOURTH_READER}),
+                ("no profile", {}, {"fourth": FOURTH_ADAPTER}),
+                ("no adapter", {"fourth": FOURTH}, {}),
+                ("direct with sender", {"fourth": DIRECT}, {"fourth": adapters.Adapter(DIRECT, lead_sender=SENDER)}),
+                ("mismatched profile", {"fourth": DIRECT}, {"fourth": FOURTH_ADAPTER}),
+                ("no probe", {"fourth": FOURTH}, {"fourth": replace(FOURTH_ADAPTER, probe=None)}),
+                ("no nonempty check", {"fourth": FOURTH}, {"fourth": replace(FOURTH_ADAPTER, screen_nonempty=None)})):
+            with self.subTest(name), patch.dict(PROFILES, profiles), patch.dict(adapters.ADAPTERS, registered):
+                self.assertFalse(lead_input.available("fourth"))
                 self.assertEqual(self.send("fourth"), "unavailable")
                 self.run_cmd.assert_not_called()
-        self.assertEqual(self.send(None), "unavailable")
-        self.run_cmd.assert_not_called()
+        for agent in (None, [], "claude"):
+            self.assertEqual(self.send(agent), "unavailable")
+            self.run_cmd.assert_not_called()
+        self.assertTrue(lead_input.available("claude"))
+        self.assertFalse(lead_input.available(None))
+
+    def test_malformed_senders_cannot_run(self):
+        for sender in ("agents/fourth_input.py", replace(SENDER, script=""), replace(SENDER, script="/tmp/input.py"),
+                       replace(SENDER, script="../input.py"), replace(SENDER, options="--extra"),
+                       replace(SENDER, options=(None,)), replace(SENDER, failure=None)):
+            with self.subTest(sender=sender), patch.dict(PROFILES, fourth=FOURTH), \
+                    patch.dict(adapters.ADAPTERS, fourth=replace(FOURTH_ADAPTER, lead_sender=sender)):
+                self.assertFalse(lead_input.available("fourth"))
+                self.assertEqual(self.send("fourth"), "unavailable")
+                self.run_cmd.assert_not_called()
+
+    def test_only_an_actual_fixed_line_can_cross_the_sender_boundary(self):
+        for line in ("a draft", str(NOTICE), Mock(spec=FixedLine)):
+            with self.subTest(line=line), self.assertRaisesRegex(TypeError, "fixed line"):
+                self.send("codex", line=line)
+            self.run_cmd.assert_not_called()
 
 
 class Routing(Case):
@@ -112,7 +147,7 @@ class Routing(Case):
             return read(db, name) or {}
 
     def test_a_fourth_external_lead_uses_its_own_sender(self):
-        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(lead_input.SENDERS, fourth=SENDER):
+        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(adapters.ADAPTERS, fourth=FOURTH_ADAPTER):
             self.assertTrue(self.external_step())
         args = self.run_cmd.call_args[0][0]
         self.assertTrue(args[1].endswith("agents/fourth_input.py"), args)
@@ -120,7 +155,7 @@ class Routing(Case):
         self.type_line.assert_not_called()
 
     def test_a_missing_sender_is_reported_and_the_next_lead_still_gets_the_notice(self):
-        with patch.dict(PROFILES, fourth=FOURTH):
+        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(adapters.ADAPTERS, fourth=FOURTH_READER):
             self.assertFalse(self.external_step())
             self.run_cmd.assert_not_called()
             self.assertEqual(self.state("lead_wake")["blocked_why"], "no trusted lead sender for fourth")
@@ -134,10 +169,10 @@ class Routing(Case):
         self.type_line.assert_not_called()
 
     def test_compaction_is_refused_without_a_sender(self):
-        with patch.dict(PROFILES, fourth=FOURTH):
+        with patch.dict(PROFILES, fourth=FOURTH), patch.dict(adapters.ADAPTERS, fourth=FOURTH_READER):
             self.no("no trusted lead sender for fourth", lead_wake.request_compact, "lead")
             self.assertFalse(self.state("lead_compact_requests"))
-            with patch.dict(lead_input.SENDERS, fourth=SENDER):
+            with patch.dict(adapters.ADAPTERS, fourth=FOURTH_ADAPTER):
                 self.assertIn("compaction requested", lead_wake.request_compact("lead"))
 
     def test_an_unknown_assistant_is_never_typed_to(self):

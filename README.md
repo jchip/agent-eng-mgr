@@ -229,6 +229,7 @@ print(json.dumps({"busy": busy, "tell": tell}))
 
 ## More
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
+- [Adding an assistant adapter](notes/assistants.md).
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.
 
 The rewrite is in progress. See the [implementation review](notes/rewrite-review.md) for current coverage and remaining work.

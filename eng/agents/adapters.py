@@ -1,4 +1,4 @@
-"""Trusted observation adapters for team members and leads."""
+"""Trusted observation and lead delivery adapters."""
 
 import os
 from dataclasses import dataclass, field
@@ -23,14 +23,29 @@ class ProbeIO:
 
 
 @dataclass(frozen=True)
+class LeadSender:
+    script: str
+    options: tuple
+    failure: Callable
+
+    def valid(self):
+        return (isinstance(self.script, str) and bool(self.script) and "\0" not in self.script
+                and not os.path.isabs(self.script) and ".." not in self.script.split(os.sep)
+                and isinstance(self.options, tuple)
+                and all(isinstance(arg, str) and "\0" not in arg for arg in self.options)
+                and callable(self.failure))
+
+
+@dataclass(frozen=True)
 class Adapter:
     profile: Profile
     probe: Optional[Callable] = None
     screen_nonempty: Optional[Callable] = None
     merge_state: Optional[Callable] = None
+    lead_sender: Optional[LeadSender] = None
 
     def observe(self, io, cfg, pane, seat):
-        if self.probe is None:
+        if not self.profile.external:
             return io.session(pane, seat)
         if override := io.pane_probes.get(self.profile.name):
             return override(cfg, pane)
@@ -44,7 +59,7 @@ class Adapter:
                 return seen
         else:
             seen = None
-        if self.probe is None:
+        if not self.profile.external:
             return self.observe(io, None, pane, seat) if pane else None
         observed = self.observe(io, team(), pane, seat)
         if seen is not None:
@@ -53,7 +68,7 @@ class Adapter:
 
     def lead_context(self, io, cfg, pane, seat):
         seen = self.observe(io, cfg, pane, seat)
-        if self.probe is None and seen:
+        if not self.profile.external and seen:
             members = set(cfg["members"]) | {m["name"] for m in cfg["members"].values()}
             if not seen.get("session") or seen.get("name") in members:
                 return None
@@ -65,21 +80,47 @@ class Adapter:
         seen = self.lead_context(io, cfg, pane, seat)
         if not seen:
             return None
-        if self.probe is None:
+        if not self.profile.external:
             return seen, bool(seen.get("used") or seen.get("asked")), seen["session"]
         screen = io.tmux(cfg, "capture-pane", "-p", "-t", pane) or ""
         return seen, self.screen_nonempty(screen, width), command
 
 
+def _codex_failure(code, kind, context_left):
+    if kind == "alert" and context_left is None and code == 2:
+        return "unavailable"
+    return "uncertain" if code == 5 else "blocked"
+
+
+def _agy_failure(code, kind, context_left):
+    return "uncertain"
+
+
 ADAPTERS = {
     "claude": Adapter(PROFILES["claude"]),
-    "codex": Adapter(PROFILES["codex"], codex_state, lambda screen, width: not codex_empty(screen, width)),
-    "agy": Adapter(PROFILES["agy"], agy_state, _agy_nonempty, _agy_merge),
+    "codex": Adapter(PROFILES["codex"], codex_state, lambda screen, width: not codex_empty(screen, width),
+                     lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
+    "agy": Adapter(PROFILES["agy"], agy_state, _agy_nonempty, merge_state=_agy_merge,
+                   lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure)),
 }
 
 
 def adapter(name=None):
+    name = "claude" if name is None else name
     selected = profile(name)
-    if selected.name not in ADAPTERS:
-        raise ValidationError(f"no observation adapter for assistant: {selected.name}")
-    return ADAPTERS[selected.name]
+    registered = ADAPTERS.get(name)
+    if (not isinstance(selected, Profile) or selected.name != name
+            or not isinstance(registered, Adapter) or registered.profile != selected):
+        raise ValidationError(f"invalid adapter registration for assistant: {name}")
+    if selected.external:
+        if not callable(registered.probe) or not callable(registered.screen_nonempty):
+            raise ValidationError(f"external assistant needs pane probes: {name}")
+    elif any(callback is not None for callback in (registered.probe, registered.screen_nonempty,
+                                                    registered.merge_state, registered.lead_sender)):
+        raise ValidationError(f"session assistant cannot register pane callbacks: {name}")
+    if registered.merge_state is not None and not callable(registered.merge_state):
+        raise ValidationError(f"invalid state merger for assistant: {name}")
+    sender = registered.lead_sender
+    if sender is not None and (not isinstance(sender, LeadSender) or not sender.valid()):
+        raise ValidationError(f"invalid lead sender for assistant: {name}")
+    return registered

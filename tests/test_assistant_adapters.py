@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_eng
-from agents import adapters, agy, codex
+from agents import adapters, agy, codex, lead_input
 from domain.assistants import PROFILES, Profile
 from domain.errors import ValidationError
+from domain.values import ActionKind, FixedLine
 from engine import lead_delivery, team_observation
 import lead_wake
 import loop
@@ -86,7 +87,7 @@ class AssistantAdapters(unittest.TestCase):
                 self.assertEqual((seen["agent"], seen["state"]), (name, probe.return_value["state"]))
                 probe.assert_called_once_with(self.cfg, self.pane)
 
-    def test_additional_pane_adapter_serves_member_and_both_lead_paths(self):
+    def test_one_registration_serves_member_observation_and_lead_observation_and_delivery(self):
         profile = Profile("sample", "Sample", external=True, numbered=True, percent=True, foreground="sample")
 
         def probe(tmux, cfg, pane):
@@ -95,7 +96,8 @@ class AssistantAdapters(unittest.TestCase):
 
         observe = Mock(side_effect=probe)
         nonempty = Mock(side_effect=lambda screen, width: screen == self.screen and width == 80)
-        implementation = adapters.Adapter(profile, observe, nonempty)
+        sender = adapters.LeadSender("agents/sample_input.py", (), lambda code, kind, left: "uncertain")
+        implementation = adapters.Adapter(profile, observe, nonempty, lead_sender=sender)
         self.member["agent"] = self.routes["lead"] = profile.name
         with patch.dict(PROFILES, {profile.name: profile}), patch.dict(adapters.ADAPTERS, {profile.name: implementation}):
             self.assertEqual(loop.look(self.member, self.seat), dict(state="idle", since=12, used=0, context_left=0))
@@ -107,6 +109,14 @@ class AssistantAdapters(unittest.TestCase):
             self.assertEqual(observe.call_count, 3)
             nonempty.assert_called_once_with(self.screen, 80)
             self.session.assert_not_called()
+
+            program, folder = "/tmp/eng/eng.py", "/tmp/team"
+            line = FixedLine(ActionKind.WAKE_LEAD, "lead", program=program, folder=folder)
+            with patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertTrue(lead_input.available(seen["agent"]))
+                self.assertEqual(lead_input.send(seen["agent"], line, "lead", "notice", 0, program, folder), "sent")
+            self.assertEqual(run.call_args.args[0][1], "/tmp/eng/agents/sample_input.py")
+            self.assertEqual(run.call_args.kwargs["input"], str(line))
 
             for attr, changed in (("where", "30 0 other 80"), ("where", "30 1 sample 80"),
                                   ("server", ["11", "20"]), ("listed", "10 20 %1 1\n")):
@@ -121,10 +131,11 @@ class AssistantAdapters(unittest.TestCase):
         selected = adapters.adapter("agy")
         self.member["agent"] = self.routes["lead"] = "agy"
         self.where = "30 0 agy 80"
-        with patch.dict(adapters.ADAPTERS, {"agy": replace(selected, probe=Mock(return_value=reading))}):
+        with patch.dict(adapters.ADAPTERS, {"agy": replace(selected, probe=Mock(return_value=reading), lead_sender=None)}):
             self.assertEqual(loop.look(self.member, self.seat)["state"], "busy")
             self.assertEqual(self.context()["state"], "busy")
             self.assertEqual(self.lead()["state"], "busy")
+            self.assertFalse(lead_input.available("agy"))
 
     def test_unknown_assistants_do_not_fall_back_or_run_a_state_command(self):
         sample = Profile("missing", "Missing", external=True, numbered=True)
@@ -141,6 +152,36 @@ class AssistantAdapters(unittest.TestCase):
             self.session.assert_not_called()
             codex.assert_not_called()
             asked.assert_not_called()
+
+    def test_invalid_registrations_never_observe_or_fall_back_to_session(self):
+        profile = Profile("sample", "Sample", external=True, numbered=True)
+        probe = Mock(return_value={"state": "idle"})
+        nonempty = Mock(return_value=True)
+        valid = adapters.Adapter(profile, probe, nonempty)
+        self.member.update(agent=profile.name, state=["sample"])
+        self.routes["lead"] = profile.name
+        with patch("loop.asked") as asked:
+            for configured, registered in (
+                    (profile, object()),
+                    (profile, replace(valid, probe=None)),
+                    (profile, replace(valid, probe="probe")),
+                    (profile, replace(valid, screen_nonempty=None)),
+                    (profile, replace(valid, screen_nonempty=True)),
+                    (profile, replace(valid, merge_state="merge")),
+                    (profile, replace(valid, profile=replace(profile, external=False))),
+                    (profile, replace(valid, profile=replace(profile, numbered=False))),
+                    (replace(profile, name="other"), replace(valid, profile=replace(profile, name="other")))):
+                with self.subTest(configured=configured, registered=registered), \
+                        patch.dict(PROFILES, sample=configured), patch.dict(adapters.ADAPTERS, sample=registered):
+                    with self.assertRaises(ValidationError):
+                        adapters.adapter("sample")
+                    self.assertEqual(loop.look(self.member, self.seat)["state"], "unreadable")
+                    self.assertIsNone(self.context(self.seat))
+                    self.assertIsNone(self.lead())
+            asked.assert_not_called()
+        self.session.assert_not_called()
+        probe.assert_not_called()
+        nonempty.assert_not_called()
 
     def test_legacy_dashboard_fallback_and_implicit_lead_identity(self):
         with patch("loop.codex_state", return_value={"state": "gone"}) as codex:
