@@ -6,7 +6,9 @@ import re
 _PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
 _CHOICE = re.compile(r" *(› +)?[1-9][0-9]*\. (?:yes|no)[, .]", re.I)
 _CONFIRM = re.compile(r"press enter to confirm or esc to cancel(?: or \S+ to open thread)?", re.I)
-_RUNNING = re.compile(r".+ \([0-9]+[hms](?: [0-9]+[hms])* [•·] esc to interrupt\)(?: · .*)?", re.I)
+_INTERRUPT = r" \([0-9]+[hms](?: [0-9]+[hms])* [•·] esc to interrupt\)"
+_RUNNING = re.compile(r".+" + _INTERRUPT + r"(?: · .*)?", re.I)
+_COMPACTING = re.compile(r"• Compacting context" + _INTERRUPT)
 _TIP = re.compile(r" +└ Tip: .+")
 _TERMINAL_DETAIL = re.compile(r" {2}└ (?!Tip: ).+")
 _TERMINAL_STATUS = re.compile(r".+ · [0-9]+ background terminals? running(?: · /ps to view · /stop to close)?")
@@ -64,7 +66,7 @@ def _prompt(rows, cursor_y):
     return None
 
 
-def _running_above(rows, prompt_y):
+def _running_above(rows, prompt_y, empty):
     for y in range(prompt_y - 1, max(-1, prompt_y - 4), -1):
         row = rows[y]
         if row:
@@ -72,8 +74,10 @@ def _running_above(rows, prompt_y):
                 y -= 1
                 row = rows[y]
             if y > 0 and _TERMINAL_DETAIL.fullmatch(row):
-                row = rows[y - 1]
-                return bool(_TERMINAL_STATUS.fullmatch(row.strip()) and _RUNNING.fullmatch(row.strip()))
+                status = rows[y - 1].strip()
+                if empty and row == "  └ Making room to continue." and _COMPACTING.fullmatch(status):
+                    return True
+                return bool(_TERMINAL_STATUS.fullmatch(status) and _RUNNING.fullmatch(status))
             return _RUNNING.fullmatch(row.strip()) is not None
     return False
 
@@ -105,9 +109,10 @@ def observe(text, cursor_y, cursor_x, in_mode):
     if any(row and not row.startswith(" " * input_x) for row in draft):
         return {"state": "unreadable"}
     placeholder = input_text == _PLACEHOLDER and _SHORTCUTS in hints
-    if hints & _BUSY_HINTS or _running_above(rows, y):
+    has_draft = marker == "!" or draft or cursor_x > input_x or (input_text and not placeholder)
+    if hints & _BUSY_HINTS or _running_above(rows, y, not has_draft):
         result["state"] = "busy"
-    elif marker == "!" or draft or cursor_x > input_x or (input_text and not placeholder):
+    elif has_draft:
         result["state"] = "waiting"
     elif result or _SHORTCUTS in hints:
         result["state"] = "idle"

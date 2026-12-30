@@ -37,6 +37,32 @@ class CodexObservation(unittest.TestCase):
         self.assertEqual(observe(text, 4, 2, False),
                          {"state": "busy", "model": "gpt-0.1-sample", "context_left": 72})
 
+    def test_compacting_context_with_and_without_tip(self):
+        for elapsed, tip, prompt in (("30s", "", "›"), ("1m 2s", "\n  └ Tip: help", "› Ask Codex to do anything")):
+            with self.subTest(tip=tip):
+                above = f"• Compacting context ({elapsed} • esc to interrupt)\n  └ Making room to continue.{tip}\n\n\n"
+                text = above + prompt + "\n\n  Context 7% left · ? for shortcuts"
+                self.assertEqual(observe(text, above.count("\n"), 2, False),
+                                 {"state": "busy", "context_left": 7})
+
+    def test_compaction_needs_adjacent_status_and_exact_detail(self):
+        status = "• Compacting context (30s • esc to interrupt)"
+        detail = "  └ Making room to continue."
+        for above in (status + "\n  └ example", status + "\n\n" + detail,
+                      status + "\n" + detail + "\nExample response", status + "\n" + detail + "\n\n",
+                      status + "\n" + detail + "\n\n  └ Tip: help", "• Compacting context\n" + detail,
+                      "• Working (30s • esc to interrupt)\n" + detail, status + " · example\n" + detail):
+            with self.subTest(above=above):
+                text = above + "\n\n›\n\n  ? for shortcuts"
+                self.assertEqual(observe(text, above.count("\n") + 2, 2, False), {"state": "idle"})
+
+    def test_compaction_does_not_hide_drafts(self):
+        above = "• Compacting context (30s • esc to interrupt)\n  └ Making room to continue.\n\n"
+        for draft in ("› example", "›\n  example", "!"):
+            with self.subTest(draft=draft):
+                self.assertEqual(observe(above + draft + "\n\n  Context 7% left", 3, 2, False),
+                                 {"state": "waiting", "context_left": 7})
+
     def test_running_status_above_terminal_detail_and_optional_tip(self):
         status = "• Waiting for background terminal (10m 23s • esc to interrupt) · 1 background terminal running\n"
         footer = "\n\n› Ask Codex to do anything\n\n  GPT-0.1 Sample high · Context 42% left\n  ← for agents · ? for shortcuts"
