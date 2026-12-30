@@ -1357,7 +1357,15 @@ def screen(s):
         out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread")
     for who, has in s["members"].items():
         seen = s["states"].get(who)
-        look = f"{seen['state']:<8}{seen['used'] // 1000:>4}k  " if seen else ""
+        if seen:
+            if seen.get("agent") == "codex":
+                remaining = seen.get("context_left")
+                context = f"{remaining}% left" if remaining is not None else "-"
+            else:
+                context = f"{seen['used'] // 1000:>4}k"
+            look = f"{seen['state']:<8}{context}  "
+        else:
+            look = ""
         work = "; ".join(title[n] for n in has) or "-"
         tags = []
         if who in s["out"]:

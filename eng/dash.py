@@ -121,10 +121,12 @@ def members_part(s, now, width):
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
         if has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
             text = f"{clean(text)[:30].rstrip()} · {plain}"
+        remaining = seen.get("context_left")
+        brain = (f"🧠{remaining}% left " if remaining is not None else "🧠   - ") if codex else f"🧠{used // 1000:>4}k "
         row = [(sign + " ", ""), (cut(s["names"][who], names) + " ", "bold")]
         row += [(cut(models[who], wide) + " ", "blue")] if wide else []
         row += [(cut(word, 8), colour), (f"{since:>6} ", "dim"),
-                (f"🧠{used // 1000:>4}k " if not codex or used else "🧠   - ", "red" if limit and used >= limit else ""),
+                (brain, "red" if not codex and limit and used >= limit else ""),
                 (f"🔋{left:>3.0f}% " if left is not None and left >= loop.QUOTA else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
                  "red" if left is not None and left < loop.QUOTA else ""), (text, "" if has else "dim")]
         rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",
