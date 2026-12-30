@@ -203,7 +203,7 @@ class RunningLoop(Fixture):
         out = cli("reshuffle"); self.assertIn("PLAN", out.stdout, out.stderr); self.assertEqual(self.rows(), WAS)
         out = cli("reshuffle", "--apply"); self.assertIn("DONE", out.stdout, out.stderr); self.assertEqual((self.rows(), self.facts()), (WILL, facts))
         self.assertEqual(team_windows._running_loop(eng.team()), self.p["loop"]); self.assertIn("the windows are in order", cli("reshuffle", "--loop-pane", self.p["loop"]).stdout)
-        self.assertIn("takes no FILE", cli("reshuffle", "x").stderr); self.assertIn("only for eng team reshuffle", cli("back", "--apply").stderr)
+        self.assertIn("takes no FILE", cli("reshuffle", "x").stderr); self.assertIn("only for aem team reshuffle", cli("back", "--apply").stderr)
 
 
 if __name__ == "__main__":

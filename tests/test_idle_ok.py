@@ -58,7 +58,7 @@ class IdleOkCommand(Case):
         run("idle-ok", "cleo", "--off", "--from", "lead")
         st = json.loads(run("status", "--json"))
         self.assertEqual(st["idle_ok"], {})
-        self.assertIn("eng idle-ok", run("--help"))
+        self.assertIn("aem idle-ok", run("--help"))
 
         # Config limits validation for free_wait_minutes and free_again_minutes.
         cfg = eng.team()

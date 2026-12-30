@@ -95,7 +95,7 @@ class HoldMachineCommand(Case):
         self.assertIn(f"vm-1 is held until {shown}: driver test", out3)
         run("hold-machine", "vm-1", "--off", "--from", "lead")
 
-        self.assertIn("eng hold-machine", run("--help"))
+        self.assertIn("aem hold-machine", run("--help"))
 
 
 class BusyNoticeAndHoldLoop(Loop):

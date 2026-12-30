@@ -421,7 +421,7 @@ class Program(Case):
                 p = self.start("run", *args)
                 self.until(self.beat)
                 p.send_signal(signal.SIGINT)
-                self.assertEqual(p.communicate(timeout=10), ("", "eng run interrupted\n"))
+                self.assertEqual(p.communicate(timeout=10), ("", "aem run interrupted\n"))
                 self.assertEqual(p.returncode, status)
 
     def test_other_commands_propagate_interrupts(self):

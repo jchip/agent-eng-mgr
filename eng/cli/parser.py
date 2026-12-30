@@ -113,7 +113,7 @@ def task_commands(add):
 
 
 def parser(description=None):
-    p = argparse.ArgumentParser(prog="eng", description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="aem", description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name, *places):

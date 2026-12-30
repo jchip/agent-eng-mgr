@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Run the canonical AEM CLI."""
+from pathlib import Path
+import runpy
+import sys
+
+program = Path(__file__).resolve().parent / "eng" / "eng.py"
+sys.path.insert(0, str(program.parent))
+runpy.run_path(str(program), run_name="__main__")

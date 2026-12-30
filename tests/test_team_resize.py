@@ -328,7 +328,7 @@ class Three(Managed):
     def test_what_is_refused_at_once(self):
         self.no("--count must be 1", self.set, "--count", 0, "--model", OPUS)
         self.no("no member has gpt-6.1-sol yet.*--agent", self.set, "--count", 3, "--model", "gpt-6.1-sol")
-        self.no("needs --count", self.set, "--model", OPUS); self.no("only for eng team reshuffle", self.eng, "team", "back", "--apply", "--from", "lead")
+        self.no("needs --count", self.set, "--model", OPUS); self.no("only for aem team reshuffle", self.eng, "team", "back", "--apply", "--from", "lead")
         self.no("only lead can", self.eng, "team", "set", "--count", 2, "--model", OPUS, "--from", "m1")
         self.no("no launch adapter", self.set, "--count", 2, "--model", "claude-unsupported", "--apply")     # m3 would go first
         with open(os.path.join(self.team, "team-set.lock"), "w") as lock:

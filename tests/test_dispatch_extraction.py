@@ -39,7 +39,7 @@ class DispatchExtraction(unittest.TestCase):
              contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
             eng.do('run', None, {'rounds': 1, 'stop': False})
         self.assertEqual(raised.exception.code, 130)
-        self.assertEqual(err.getvalue(), 'eng run interrupted\n')
+        self.assertEqual(err.getvalue(), 'aem run interrupted\n')
 
     def test_internal_entrypoints_dispatch_with_explicit_arguments(self):
         import os

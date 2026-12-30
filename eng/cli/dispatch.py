@@ -53,9 +53,9 @@ def view(b, cmd, who, a):
             if a["stop"]:
                 return b.request_stop(b.folder())
             if b.supervisor_run(b.folder(), b.program(), b.beside) == signal.SIGINT:
-                print("eng run interrupted", file=sys.stderr)
+                print("aem run interrupted", file=sys.stderr)
         except KeyboardInterrupt:
-            print("eng run interrupted", file=sys.stderr)
+            print("aem run interrupted", file=sys.stderr)
             raise SystemExit(130) from None
         return
     if cmd == "dash":
@@ -85,20 +85,20 @@ def work(b, cmd, who, a):
     if cmd == "team":
         if a["what"] == "set":
             if a["file"] or a["count"] is None or not a["model"] or a["loop_pane"]:
-                raise No("eng team set needs --count N and --model MODEL, and no FILE")
+                raise No("aem team set needs --count N and --model MODEL, and no FILE")
             return b.team_set(who, a["count"], a["model"], a["agent"], a["apply"])
         if a.get("agent") or a.get("model") or a.get("count") is not None:
-            raise No("--count, --model and --agent are only for eng team set")
+            raise No("--count, --model and --agent are only for aem team set")
         if a["what"] == "reshuffle":
             if a["file"]:
-                raise No("eng team reshuffle takes no FILE")
+                raise No("aem team reshuffle takes no FILE")
             return b.team_reshuffle(who, a["apply"], a["loop_pane"])
         if a.get("apply") or a.get("loop_pane"):
-            raise No("--apply and --loop-pane are only for eng team reshuffle, --apply also for set")
+            raise No("--apply and --loop-pane are only for aem team reshuffle, --apply also for set")
         if a["what"] == "back":
             return b.team_back(who)
         if not a["file"]:
-            raise No(f"eng team {a['what']} needs a FILE, - is stdin")
+            raise No(f"aem team {a['what']} needs a FILE, - is stdin")
         with open(0 if a["file"] == "-" else a["file"], encoding="utf-8") as f:
             if a["what"] not in ("plan", "apply"):
                 raise AttributeError(f"module 'shuffle' has no attribute {a['what']!r}")
@@ -127,7 +127,7 @@ def resource(b, cmd, who, a):
                 t = b.task_owner(db, a["what"])
                 machines = b.held(db, t["id"]) if t and (who in cfg["meta"]["lead"] or t["member"] == who) else []
             hint = f". To free its machines: {b.free_hint(who, machines)}" if machines else ""
-            raise No('eng free TASK "WHY" needs a reason' + hint)
+            raise No('aem free TASK "WHY" needs a reason' + hint)
         return b.free(who, a["what"], a["force"])
 
 
