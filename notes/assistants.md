@@ -1,5 +1,17 @@
 # Adding an assistant adapter
 
+The profile declares capabilities, the adapter observes the assistant and delivers fixed commands, and the engine decides when to act. An adapter should never choose a task or approve a prompt.
+
+## Session evidence and delivery
+
+An observation can include a stable `session` ID, `session_started_at` and `user_prompt`. Report true for a non-housekeeping prompt, false for a verified empty or fixed-only history, and omit the flag when history is incomplete. The domain combines these facts with recorded work. Use `FixedLine.is_fixed` for exact matching after parsing assistant-specific framing. Unknown Claude peer envelopes count as work. The known envelope is identified by its structure and a fingerprint of the static text. Verify a changed envelope with an isolated CLI before updating that fingerprint.
+
+A session adapter can register a `message` sender. The [Claude sender](claude-socket.md) uses the local messaging socket for fixed commands when the session is idle. The delivery layer rechecks identity, the composer and the channel before the claim. Return `None` before claiming only when a guarded fallback is safe. Claim immediately before sending and return the empty string on confirmed delivery. Any other result after claiming is uncertain. The engine retains the claim to prevent duplicate sends.
+
+An external sender can select a native route after verifying its target. The [Codex sender](codex-context.md) checks the active thread and queue support. Keep slash commands on the guarded composer path. A Codex queue receipt or a new Claude transcript record confirms delivery to the assistant. Only task events establish that work started.
+
+## Registering an external assistant
+
 1. Add a `Profile` to `PROFILES` in `eng/domain/assistants.py`. Set `external=True` and declare whether the assistant supports a numbered pane and reports context as a percentage. Set a foreground command or cache estimate when the assistant has one. Team settings select the ID of a built-in profile. They cannot load adapter code.
 2. Add one `Adapter` to `ADAPTERS` in `eng/agents/adapters.py` under the same ID, using that profile. Implement `probe(tmux, cfg, pane)` to verify the foreground assistant on every read, including member and dashboard reads, and return a state and measured metrics. Treat missing panes as `gone` and ambiguous screens as `unreadable`. Keep tokens, context percentages and quota separate. Implement `screen_nonempty(screen, width)` to distinguish a fresh composer from a conversation. Both callbacks are required for external assistants.
 3. Give each new external assistant its own guarded sender for `send` and `answer_send`. The external pane guards in `type_line.py` apply only to agy. Put sender CLIs that read the saved pin through `store` in `eng/cli/`. Check the current server, pane, and `ENG_MEMBER` identity. Accept only the expected fixed member lines. Verify an idle, empty composer before typing with `InputLineGuard` in `eng/agents/guard.py`, and recheck the target and exact echo before Enter. See [member delivery settings](team-json.md).

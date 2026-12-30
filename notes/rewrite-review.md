@@ -28,6 +28,27 @@ This review covers behavior through database version 7. The [architecture plan](
 - The [dashboard](../README.md#dashboard) groups timers and shows plugin status. The Tasks summary shares space across open groups, filling spare rows with today's completions since local midnight, newest first. Focus Tasks with `b` to browse every row. Selection follows remaining open work on completion, preserves open details and respects a manually selected history row.
 - `tests/test_arch.py` checks imports, purity, SQL placement and size in migrated modules and the tmux send site across the program.
 
+## Round and assistant boundaries
+
+A team round needs a stable view of the team and current information at the point of delivery. Those are separate requirements. The round uses an observation for planning, then rechecks the live target before sending.
+
+| Change | Where it belongs | Test to run first |
+| --- | --- | --- |
+| Collect a new fact about a member | The assistant's probe and the shared observation contract | `test_assistant_adapters` |
+| Decide whether a session has done work | Domain session evidence, with the engine supplying recorded task events | `test_session_activity` |
+| Plan an action from the round | The planner and the relevant member or task rule | `test_round_boundary` |
+| Change route priority or eligibility | The dispatcher and its shared gate | `test_assistant_dispatch` |
+| Change how an assistant receives a command | The [assistant adapter](assistants.md) and its transport | `test_claude_delivery` or `test_codex_queue` |
+| Change a durable claim or database lookup | The relevant store module and its transaction owner | `test_loop_store` |
+
+The round is composed in `loop.py`. The observer performs slow reads outside the write transaction. The recorder applies observations and the planner returns the actions. The dispatcher shares a route traversal and uses separate strategies for configured commands and session delivery. Both recheck the target. For a session sender, the delivery claim marks the point after which an error may mean the command already arrived. A missing receipt requires inspection before another attempt.
+
+Task answers follow the same separation. `TaskAnswers` owns the transaction, `AnswerRouting` checks member eligibility, and the store binds a wake to an answer record and task run. Reading a reply cancels a pending wake. A later answer on the same task has its own identity even if the text and timestamp repeat.
+
+Two constraints still matter for future work. The CLI and loop entry points each assemble many services. Adding a decision there ties it to startup and makes isolated tests harder. Task editing and dashboard rendering still pass long argument lists across modules. When those features change, group related state and behavior with their owner. A generic options dictionary would hide the same dependencies.
+
+Run `test_arch` after moving responsibilities. It checks dependency direction, domain purity, database placement, the guarded tmux input path and size limits. Pair it with a behavior test showing which operation must still succeed or be refused.
+
 ## Remaining work
 
 1. Continue separating remaining CLI and loop responsibilities while preserving existing callers and the populated migration rehearsal.
