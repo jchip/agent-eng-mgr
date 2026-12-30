@@ -23,6 +23,7 @@ class Pane:
     type_line: Callable
     worth: int
     cache_ends: int
+    remind: int
 
 
 def act(db, cfg, s, key, flow, pane):
@@ -37,13 +38,18 @@ def act(db, cfg, s, key, flow, pane):
         return []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or m.get("send")):
         return []
-    if key.startswith("answer ") and not loop_activity.answer_unread(db, n):
+    answering = key.startswith("answer ")
+    if answering and not loop_activity.answer_unread(db, n):
         return []                                       # act() keeps the lock, so this holds until Enter
 
     def trouble(why, tkey=None):
         text = f"{why}. It should get \"{flow.describe(what, who)}\": {n['text']}"
         return [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
+        if answering:
+            if (now - n["typed"] >= pane.remind and loop_activity.answer_for(db, n["task"], who)["state"] == "ANSWER"):
+                return trouble(f"not typed again, it came at {flow.hm(n['typed'])}")
+            return []
         if what == Action.COMPACT or key.startswith(("remind ", side_wait.PREFIX, idle_rotation.RESUME)):
             return []
         if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.progressed(db, n)):

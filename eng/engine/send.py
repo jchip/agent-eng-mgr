@@ -140,8 +140,9 @@ def invoke_send(cmd, text, bound, retry_busy, run_cmd):
 
 def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
     who, key = job["who"], job["key"]
+    answering = key.startswith("answer ")
     waiting_side = key.startswith(side_wait.PREFIX)
-    if waiting_side or "external" in job or "managed" in job or "reset" in job:
+    if answering or waiting_side or "external" in job or "managed" in job or "reset" in job:
         configured = flow.team()
         cfg = placed(configured)
     if "reset" in job:
@@ -162,7 +163,12 @@ def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
                 return False
     timed = key.startswith(flow.timed_wake)
     if "managed" in job:
-        return _claim_managed(job, flow, data, cfg, configured, look, timed)
+        if not _claim_managed(job, flow, data, cfg, configured, look, timed):
+            return False
+        if not answering:
+            return True
+    if answering:
+        return _answer_waits(job, flow, data, cfg, configured)
     if waiting_side:
         member = cfg["members"].get(who, {})
         if (cfg["meta"].get("tmux"), member) != job["side_wait_target"]:
@@ -208,11 +214,15 @@ def _reset_ready(job, flow, data, cfg, configured, look):
         return bool(checked and all(checked[k] == job[k] for k in ("cmd", "notice", "clear_info", "defer_timer")))
 
 
-def _answer_waits(job, flow, data):
+def _answer_waits(job, flow, data, cfg, configured):
     """The member may have read the answer, or lost the task, after this job was prepared."""
+    who = job["who"]
+    member = cfg["members"].get(who, {})
     with data() as db:
-        member = flow.team()["members"].get(job["who"], {})
+        current = flow.team()
         return (value(db, "mode") == "live" and not member.get("out") and member.get("answer_send") == job["cmd"]
+                and current["members"].get(who) == configured["members"].get(who)
+                and current["meta"].get("tmux") == configured["meta"].get("tmux")
                 and not loop_notices.was_typed(db, job["key"]) and loop_activity.answer_unread(db, job["notice"]))
 
 
@@ -289,8 +299,6 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
     who, key = job["who"], job["key"]
-    if key.startswith("answer ") and not _answer_waits(job, flow, data):
-        return
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
     ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side)

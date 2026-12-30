@@ -310,14 +310,18 @@ class Member:
         handed = int(loop_activity.latest_start(db, mine["id"]))
         answer = loop_activity.answer_for(db, mine["id"], who)
         due = idle >= self.timing.remind and not loop_tasks.has_open_question(db, who) and not clearing
-        woken = answer and loop_notices.was_typed(db, answer["key"])
-        settled = answer and (woken or (m.get("send") and answer["state"] == "ANSWER"))     # no reminder after this answer
+        sent = loop_notices.typed_at(db, answer["key"]) if answer else None
+        settled = answer and (sent or (m.get("send") and answer["state"] == "ANSWER"))
         if answer and not answer["read"]:
             if m.get("send") and not m.get("answer_send"):
                 tell("NOW", f"answered {who} {mine['id']} {answer['id']}", who, mine["id"],
                      "its answer came and it is idle. It has no answer_send: tell it yourself")
-            elif not woken and (m.get("send") or due or (answer["state"] == "ANSWER_KEEP" and not clearing)):
+            elif not sent and (m.get("send") or due or (answer["state"] == "ANSWER_KEEP" and not clearing)):
                 types(Action.NEXT.value, answer["key"], mine["id"], "its answer came and it is idle")
+            elif (due and sent and not (never or m.get("send")) and answer["state"] == "ANSWER"
+                  and now - sent >= self.timing.remind and not loop_notices.exists(db, f"not typed {answer['key']}")):
+                if (end := request_deadline(self.cfg, who, self.s, Action.NEXT, "remind ")) is None or now < end:
+                    types(Action.NEXT.value, answer["key"], mine["id"], "its answer came and it is idle")
         elif due and not settled and (not m.get("send") or m.get("answer_send")):
             types(Action.NEXT.value, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
         if idle >= self.timing.tell and not never:

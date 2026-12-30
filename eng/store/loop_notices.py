@@ -15,7 +15,8 @@ def was_typed(db, key):
 
 
 def typed_at(db, key):
-    return col(db, "SELECT typed FROM notice WHERE key = ?", key)[0]
+    row = db.execute("SELECT typed FROM notice WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
 
 
 def by_key(db, key):

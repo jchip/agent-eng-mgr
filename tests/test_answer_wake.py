@@ -133,6 +133,34 @@ class AnswerWake(FakeLive):
             self.assertEqual(self.typed_to(), [loop.line("next", "ada")] * count)
             self.assertIn("continue", eng.next_task("ada"))
 
+    def answer_diagnostics(self):
+        return [n["key"] for n in self.lead_notices() if n["key"].startswith("not typed answer ")]
+
+    def test_unread_direct_question_wake_warns_once_after_reminder_delay(self):
+        reply = self.reply(keep=False)
+        self.round(130)
+        self.assertEqual(self.typed_to(), [loop.line("next", "ada")])
+        self.round(1)
+        self.assertEqual(self.answer_diagnostics(), [])
+        self.round(130)
+        self.round(400)
+        self.assertEqual(self.answer_diagnostics(), [f"not typed answer ada {self.task_id} {reply}"])
+        self.assertEqual(self.typed_to(), [loop.line("next", "ada")])
+
+    def test_consumed_or_replaced_direct_question_wake_does_not_warn(self):
+        self.reply(keep=False)
+        self.round(130)
+        self.read()
+        self.round(130)
+        self.assertEqual(self.answer_diagnostics(), [])
+
+        self.reply(keep=False)
+        self.round(130)
+        self.reply(keep=False)
+        self.round(130)
+        self.assertEqual(self.answer_diagnostics(), [])
+        self.assertEqual(self.typed_to(), [loop.line("next", "ada")] * 3)
+
     def test_busy_then_idle_without_answer_send_alerts_once_per_answer(self):
         self.external(answer=False)
         self.set("ada", "busy", wrote=self.now)
@@ -185,6 +213,20 @@ class AnswerWake(FakeLive):
                 self.deliver(job, 0)
                 self.read()
 
+    def test_prepared_wake_rechecks_config_after_placement(self):
+        self.external()
+        job = self.prepared(keep=False)
+        place = loop.placed
+
+        def move(*args, **kwargs):
+            placed = place(*args, **kwargs)
+            self.member_is(answer_send=["other"])
+            return placed
+
+        with patch("loop.placed", side_effect=move) as check:
+            self.deliver(job, 0)
+        check.assert_called_once()
+
     def change(self, name, keep):
         if name == "read":
             self.read()
@@ -218,8 +260,10 @@ class AnswerWake(FakeLive):
                 self.round()
             send.assert_called_once()
 
-    def dropped_before_typing(self, name, keep):
+    def dropped_before_typing(self, name, keep, *, after_wake=False):
         self.reply(keep)
+        if after_wake:
+            self.round(130)
         real, seen = loop.act, []
 
         def late(db, cfg, seat, s, key):
@@ -232,8 +276,11 @@ class AnswerWake(FakeLive):
         with patch("loop.act", late):
             self.round(130)
         self.assertEqual([key.split()[0] for key in seen], ["answer"])
-        self.assertEqual(self.typed_to(), [])
+        self.assertEqual(self.typed_to(), [loop.line("next", "ada")] if after_wake else [])
         self.assertEqual([n for n in self.lead_notices() if n["key"].startswith("not typed answer")], [])
+
+    def test_prepared_direct_reminder_stays_quiet_if_answer_is_read(self):
+        self.dropped_before_typing("read", False, after_wake=True)
 
     def reminded(self, external, keep):
         if external:
