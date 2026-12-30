@@ -64,15 +64,16 @@ def update_episode(old, seen, now):
 
 
 def observe_round(data, cfg, server, seats, observe, now):
+    """Update the cache episodes. Returns the verified readings of the leads, or None when nobody looked."""
     with data() as db:
         pin = read(db, "tmux")
         if read(db, "mode") != "live" or not pin or server(cfg) != pin:
-            return
+            return None
     readings = {name: observe(cfg, name, pane, seats(cfg), pin)
                 for name, pane in cfg["meta"].get("lead_panes", {}).items() if name in cfg["meta"]["lead"]}
     with data() as db:
         if read(db, "mode") != "live" or read(db, "tmux") != pin:
-            return
+            return None
         episodes = dict(read(db, "lead_cache_episodes") or {})
         unavailable = dict(read(db, "lead_cache_unavailable") or {})
         for name, seen in readings.items():
@@ -84,6 +85,7 @@ def observe_round(data, cfg, server, seats, observe, now):
                     unavailable.pop(name, None)
         value(db, "lead_cache_unavailable", unavailable)
         value(db, "lead_cache_episodes", episodes)
+    return readings
 
 
 def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):

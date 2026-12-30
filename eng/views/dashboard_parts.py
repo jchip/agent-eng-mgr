@@ -36,6 +36,8 @@ def lead_part(s, now):
     lw = s.get("lead_wake") or {}
     for who, reason in lw.get("cache_unavailable", {}).items():
         rows.append([("🚫 ", ""), (f"{who}: {reason}", "red")])
+    for who, left in lw.get("low_context", {}).items():
+        rows.append([("🧠 ", ""), (who, "bold"), (f" has only {left}% context left. Save its work, then compact or start fresh", "yellow")])
     if lw.get("lead_gone"):
         rows.append([("👻 ", ""), (f"Lead pane {lw.get('pane') or ''} is gone or its agent has ended", "red")])
     if lw.get("unanswered"):

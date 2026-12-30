@@ -8,7 +8,7 @@ from typing import Callable
 from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
-from engine import lead_items, lead_policy, lead_cache, team_observation
+from engine import lead_items, lead_low_context, lead_policy, lead_cache, team_observation
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
 from store import notices as notice_store
 from store.db import folder
@@ -148,6 +148,7 @@ class LeadWake:
             "blocked_since": blocked_since,
             "blocked_why": blocked_why,
             "cache_unavailable": read(db, "lead_cache_unavailable") or {},
+            "low_context": lead_low_context.visible(db, _configured().team()),
         }
 
     @classmethod
@@ -264,7 +265,10 @@ def _cache_step(cfg, now):
     lead_cache.recover(source.data, LeadWake.pid_alive)
     with source.data() as db:
         lead_cache.expire_notices(db, now)
-    lead_cache.observe_round(source.data, cfg, window.server, window.seats, _observe, now)
+    readings = lead_cache.observe_round(source.data, cfg, window.server, window.seats, _observe, now)
+    if readings is not None:
+        with source.data() as db:
+            lead_low_context.track(db, source.team(), readings, now)
     for who in cfg["meta"].get("lead_panes", {}):
         for kind in ("compact", "alert"):
             claim = lead_cache.claim(source.data, source.team, window.server, window.seats, _observe,

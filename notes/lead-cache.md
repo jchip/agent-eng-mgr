@@ -37,3 +37,25 @@ waits briefly for an active send before reading; mode and team configuration
 changes report that a delivery is in progress until the send finishes. If a
 sender exits unexpectedly, the next operation recovers its claim without
 repeating a possibly delivered command.
+
+## Low context
+
+When a verified lead has 20% of its context left or less, AEM writes one notice
+for the lead inbox in the same round, also while the lead is busy. The first
+observation counts too. The dashboard shows the lead and its current percentage
+under Needs the Lead until it recovers, even after the notice was read. The
+usual fixed `aem notices` command goes to the lead at the next safe idle moment.
+Nothing is typed into a busy or unverified pane, and nothing is compacted.
+
+The warning is stored in the team database. It is not repeated while the
+context stays low, through new turns, missing readings or a restart of AEM. A
+reading of 25% or more ends it and retracts an unread notice. After that, a new
+fall to 20% warns again. Another session or pane also ends it.
+
+Only a remaining percentage that the assistant shows is used. Codex shows one.
+AEM reads none from Claude Code or agy, so those leads get no such warning. An
+adapter that supplies `context_left` gets it without other changes.
+
+The inbox is shared. With several leads, an idle lead may receive the notice
+about another one. The notice names the lead with little context. This warning
+and the idle cache notice above are independent.
