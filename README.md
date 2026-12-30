@@ -12,6 +12,34 @@ Tell the lead what you want to accomplish and which decisions to bring back to y
 
 ## Quick start
 
+Open your coding assistant in your project. Edit the team size, assistants, models and levels in this prompt, then paste it into the conversation.
+
+```text
+Be my lead and set up AEM for this project. Clone https://github.com/jchip/agent-eng-mgr.git
+alongside the project or reuse an existing checkout. Follow notes/assistant-setup.md there.
+
+Add five members to work with you.
+- 2 on Claude Code with Opus for low, medium and high tasks
+- 2 on Codex with Sol for low and medium tasks
+- 1 on agy with Gemini Neon for low tasks
+
+Handle the setup, start the team and verify that each member can receive work.
+Tell me when the team is ready or if you need my help.
+```
+
+Use one assistant for everyone or mix them freely. The count excludes the lead. Levels tell AEM which tasks a member can take. Specify reasoning effort separately if you have a preference.
+
+Your assistant follows the [setup guide](notes/assistant-setup.md) and handles the configuration. You may need to sign in or grant permissions. Once the team is ready, tell the lead your goal.
+
+> The parser fails on empty files. Use AEM to split the fix and regression tests across the team. Review the changes and tell me when they're ready. Check with me before changing the file format.
+
+The lead creates tasks and AEM assigns them. Ask the lead for updates or change priorities as the team works.
+
+<details>
+<summary>Manual setup reference for assistants and advanced users</summary>
+
+### First team
+
 You can [mix Claude Code, Codex and agy](#mix-assistants) in any combination. Choose an assistant independently for each lead and member. New assistants become available to both roles when their [adapters](notes/assistants.md) are registered.
 
 Install Git and tmux, then install and sign in to the assistants you plan to use. This first example uses Claude Code, the default.
@@ -50,11 +78,7 @@ aem config my-team.json
 aem start                                     # opens the lead, the loop and the members in tmux
 ```
 
-If you started outside tmux, run `tmux attach -t aem-example` first. Open the lead's window and describe your goal in plain language.
-
-> You're the lead. The parser fails on empty files. Use AEM to split the fix and regression tests across the team. Review the changes and tell me when they're ready. Check with me before changing the file format.
-
-The lead creates tasks and AEM assigns them. Ask the lead for updates or change priorities as the team works. You can also run `aem status` or `aem dash` from the project directory.
+If you started outside tmux, run `tmux attach -t aem-example`. Then open the lead's window and describe your goal. Run `aem status` or `aem dash` from the project directory to see the team.
 
 ### Mix assistants
 
@@ -104,7 +128,9 @@ All three built-in adapters can wake a lead. AEM delivers work to Claude Code me
 
 Add these fields to the members in `my-team.json` and run `aem config my-team.json` before the first start. Later, change the output of `aem config`, because it holds the panes that `aem start` wrote. A sender refuses a wrong pane, a draft or a busy screen. See the setup for [Codex](notes/codex-context.md) and [agy](notes/agy-context.md), the [member settings](notes/team-json.md#which-pane-is-whose), and [models for leads and members](notes/start-team.md).
 
-### Change the team
+</details>
+
+## Change the team
 
 To add one member without changing the other assistants, run `aem team add m4 --agent agy --model MODEL --from lead` from the pinned lead pane. Replace `MODEL` with an ID from `agy models`. Review the preview, then repeat the command with `--apply`. See [adding a member](notes/start-team.md) for other adapters and detached leads.
 
