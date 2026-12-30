@@ -2,6 +2,7 @@
 import os, re, subprocess, time
 
 from agents.guard import InputLineGuard
+from domain.values import PANE
 
 RULE, PROMPT = "─" * 10, "❯"        # Claude Code draws its input line between two rules, behind this prompt
 
@@ -45,7 +46,14 @@ def seats(cfg):
     """Finds the window of a program: seat(pid) is (pane, steps up to the pane's first program) or (None, 0).
     Pane numbers of two servers can be the same, a program's parents can't."""
     listed = tmux(cfg, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}") or ""
-    panes = dict(line.split()[::-1] for line in listed.splitlines())
+    panes = {}
+    for row in listed.splitlines():
+        fields = row.split()
+        if len(fields) != 2:
+            continue
+        pane, pid = fields
+        if PANE.fullmatch(pane) and re.fullmatch(r"[1-9][0-9]*", pid):
+            panes[pid] = pane
     ps = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10, check=True).stdout
     parent = dict(line.split() for line in ps.splitlines())
 
