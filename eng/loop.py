@@ -1,4 +1,4 @@
-"""The loop of eng: looks at every member once a minute, reminds it, has it cleared, tells the lead what it must know.
+"""The loop of eng: looks at every member every 15 seconds, reminds it, has it cleared, tells the lead what it must know.
 Dry, as it starts: it types into no window and only says what it would type. Live: it types only what line() makes."""
 import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
 from datetime import datetime
@@ -14,7 +14,7 @@ from views.timers import timer_deadline
 
 import eng, lead_wake, window
 
-EVERY = 60                      # seconds between two rounds
+EVERY = 15                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
 SETTLE = 300                    # after eng save, the turn must end within so long to clear
 STUCK = 1500                    # busy, but nothing written for so long
@@ -43,7 +43,7 @@ TIMER_MIN = 300                 # waits of 5 minutes or shorter stay untouched
 PREPARE_DEFAULT = 5             # default minutes before a timed task to prepare a member
 CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
 QUEUE_WAIT = 300                # a lockf process without a child waits for so long
-WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 rounds with a task
+WAIT_ROUNDS, WAIT_MOSTLY = 20, 16       # not busy in 16 of the last 20 minute-spaced observations with a task
 SPIN_WINDOW, SPIN_TURN, SPIN_TURNS = 900, 30, 10        # >10 turns under 30s in 15 min with large context
 BOTTLE = 900                    # a READY task of priority 1 or 2 that only busy members may take, for so long
 SAME_REPORT = 300               # the same report again within so long is told once
@@ -1181,8 +1181,14 @@ def of_jams(db, cfg, states, seat, now):
                 at, _ = seat(pid)
                 if at:
                     pane_lock[at] = q["lock"]
-    # b. Member that mostly waits (16 of last 20 rounds not busy while having a running task)
+    # b. Member that mostly waits (16 of 20 minute-spaced observations while having a task)
     hist, untils = dict(value(db, "wait_hist") or {}), value(db, "untils") or {}
+    last_sample = value(db, "wait_sample_at")
+    sample = last_sample is None or not 0 <= now - last_sample < 60
+    if sample:
+        if last_sample is not None and now < last_sample:
+            hist = {}
+        value(db, "wait_sample_at", now)
     combined_locks = set()
     for who, s in states.items():
         m = cfg["members"][who]
@@ -1196,7 +1202,7 @@ def of_jams(db, cfg, states, seat, now):
                 or (s.get("timer_end") and s["timer_end"] > now)
             )
         )
-        h = (hist.get(who) or []) + [1 if (mine and not waiting_known and s["state"] != "busy") else 0]
+        h = (hist.get(who) or []) + ([1 if (mine and not waiting_known and s["state"] != "busy") else 0] if sample else [])
         h = h[-WAIT_ROUNDS:]
         hist[who] = h
         if mine and len(h) == WAIT_ROUNDS and sum(h) >= WAIT_MOSTLY:
@@ -2991,7 +2997,7 @@ def wait(who, hours=10, every=5):
                     return new
             tick = time.monotonic()
             if first and now - beat > DEAD:                 # a loop that starts now gets a moment
-                moved = tick - DEAD + EVERY + 10
+                moved = tick - DEAD + 70              # preserve the startup grace period
             elif beat != seen:
                 moved = tick
             seen = beat

@@ -44,7 +44,7 @@ The lead:
   eng team back                   the team before the last apply
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
-  eng run                         the loop, once per team, in a window of its own. One round a minute.
+  eng run                         the loop, once per team, in a window of its own. One round every 15 seconds.
                                   In a terminal it shows the dashboard
   eng dash                        the dashboard alone, in any window. It only reads. q ends it
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most

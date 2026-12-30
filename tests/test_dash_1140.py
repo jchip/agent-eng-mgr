@@ -56,7 +56,7 @@ class Picture(Loop):
         for w, h in SIZES:
             got = text(self.draw(w, h)); all_ = "\n".join(got)
             with self.subTest(size=(w, h), picture=all_):
-                self.assertIn("🚀 live", got[0]); self.assertIn("next in 40s", got[0]); self.assertIn("📁", got[0])
+                self.assertIn("🚀 live", got[0]); self.assertIn("next: now", got[0]); self.assertIn("📁", got[0])
                 self.assertIn("🔥 NEEDS THE LEAD  1", got[1])
                 self.assertRegex(got[2], rf"❓ #{self.ask} ben 0s Keep the old format\? ")
                 self.assertRegex(all_, rf"🟢 ada +(opus-9 )?working +2m 🧠 136k 🔋 97% #{self.run_} Repair")

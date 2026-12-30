@@ -5,7 +5,7 @@ A lead (a person or an agent) decides. `eng` never approves, judges, pushes or d
 
 - Python 3.9 or newer, standard library only. Apple's `/usr/bin/python3` is enough.
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
-- One loop per team. It checks the team once a minute and polls for timed requests between rounds.
+- One loop per team. It checks the team every 15 seconds and polls for timed requests between rounds.
 
 ## Use
 ```
