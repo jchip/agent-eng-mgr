@@ -14,7 +14,9 @@ from test_eng import ROOT, eng
 from test_window import Windows
 from agents import codex, codex_input, codex_layout
 from domain.notice import notice
+from engine import idle_rotation
 from store import loop_notices
+from store.state import value
 import loop
 
 A = "01901234-5678-7abc-8def-0123456789ab"
@@ -124,15 +126,21 @@ FIXTURE = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
+#include <unistd.h>
 static FILE *at(const char *name, const char *mode) {
     char path[2048];
     snprintf(path, sizeof path, "%s/%s", getenv("HOME"), name);
     return fopen(path, mode);
 }
 static void draw(const char *name) {
-    FILE *f = at(name, "r");
-    for (int c; f && (c = getc(f)) != EOF;) putchar(c);
-    if (f) fclose(f);
+    /* One write for each new view, so that no capture sees half a frame. */
+    static const char *shown;
+    static char frame[8192];
+    FILE *f = shown == name ? NULL : at(name, "r");
+    if (!f) return;
+    write(1, frame, fread(frame, 1, sizeof frame, f));
+    fclose(f);
+    shown = name;
 }
 int main(int argc, char **v) {
     if (argc == 3 && !strcmp(v[1], "queue")) {
@@ -151,9 +159,21 @@ int main(int argc, char **v) {
     tty.c_lflag &= ~(ECHO | ICANON);
     tty.c_iflag &= ~ICRNL;
     tcsetattr(0, TCSANOW, &tty);
-    setvbuf(stdout, NULL, _IONBF, 0);
-    draw("now");
-    for (int c; (c = getchar()) != EOF;) draw(c == '\r' ? "next" : "echo");
+    static const char *const views[] = {"now", "echo", "next"};
+    draw(views[0]);
+    char line[1024] = "";
+    for (int c; (c = getchar()) != EOF;) {
+        size_t n = strlen(line);
+        if (c != '\r') {
+            if (n + 1 < sizeof line) line[n] = c;
+        } else {
+            FILE *f = at("typed", "a");
+            fprintf(f, "%s\n", line);
+            fclose(f);
+            memset(line, 0, sizeof line);
+        }
+        draw(views[c == '\r' ? 2 : 1]);
+    }
 }
 '''
 
@@ -205,8 +225,8 @@ class PlainCodex(Windows):
         self.settings(setup)
         self.live()
 
-    def queued(self):
-        file = Path(self.dir, "queued")
+    def queued(self, name="queued"):
+        file = Path(self.dir, name)
         return file.read_text().splitlines() if file.exists() else []
 
     def seen(self):
@@ -262,6 +282,52 @@ class PlainCodex(Windows):
                 self.start(footer, prompt=prompt)
                 self.assertEqual((self.seen()["state"], self.seen()["session"]), (state, A))
                 self.tmux("kill-pane", "-t", self.target)
+
+    def rotate(self, old, new, *, handoff=None):
+        """Save, offer a valid clear and a new chat, and run the rounds after it. handoff replaces the saved session."""
+        save, resume = loop.line("save", "ben"), loop.line("next", "ben")
+        self.start(old)
+        self.settings(lambda c: c["members"]["ben"].update(manage_context=True))
+        task = self.add(only=["ben"])
+        self.gets("ben", task)
+        self.write("echo", old, prompt=save)
+        self.write("next", old)
+        self.round()
+        self.round(310)
+        os.utime(self.file, (time.time(), time.time()))
+        loop.save("ben", self.file)
+        with eng.data() as db:
+            saved = value(db, "saved")["ben"]
+            if handoff:
+                value(db, "saved", {"ben": {**saved, "session": handoff}})
+        menu = ("• Earlier reply", "", "› /clear  clear the terminal and start a new chat")
+        self.write("echo", old, history=menu, prompt="/clear")
+        self.write("next", new, history=BLANK)
+        self.round(1)
+        with eng.data() as db:
+            phase = idle_rotation.entry(db, "ben").get("phase")
+        self.write("echo", new, history=BLANK, prompt=resume)
+        self.write("next", new, history=(*BLANK, "", "• Continued"))
+        for _ in range(4):
+            self.round(5)
+        self.assertEqual(self.task(task)["state"], "RUNNING")
+        return saved.get("session"), phase, self.queued(), self.queued("typed")
+
+    def test_managed_member_continues_once_in_the_new_thread(self):
+        save, resume = loop.line("save", "ben"), loop.line("next", "ben")
+        self.assertEqual(self.rotate(ready(A), ready(B)), (A, "cleared", [f"{A} {save}", f"{B} {resume}"], ["/clear"]))
+        self.assertEqual(self.seen()["session"], B)
+
+    def test_managed_member_without_a_thread_id_continues_once(self):
+        self.declare(None)
+        footer = f"{MODEL} · ~/sample · main · Context 37% left · ? for shortcuts"
+        self.assertEqual(self.rotate(footer, footer),
+                         (None, "cleared", [], [loop.line("save", "ben"), "/clear", loop.line("next", "ben")]))
+        self.assertNotIn("session", self.seen())
+
+    def test_a_handoff_from_another_thread_does_not_clear(self):
+        self.assertEqual(self.rotate(ready(A), ready(B), handoff=B),
+                         (A, "saving", [f"{A} {loop.line('save', 'ben')}"], []))
 
     def test_clear_needs_a_blank_chat_in_another_thread(self):
         menu = ("• Earlier reply", "", "› /clear  clear the terminal and start a new chat")
