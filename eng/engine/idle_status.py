@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import os
 import time
 
+from domain.pane_wait import unsent
 from domain.team import called
 from engine.free_members import waits_for_task
 from engine.idle_holds import idle_ok_state
@@ -75,7 +76,8 @@ class IdleStatus:
         if state == "busy":
             return "works" + task, at
         if state == "waiting":
-            return f"waits for an open dialog, since {since}", at
+            text = unsent(s)
+            return f"waits with {text}, since {since}" if text else f"waits for an open dialog, since {since}", at
         if state not in (None, "idle", "shell"):
             return f"waits, its window shows {state}, since {since}", at
         asks = loop_tasks.member_question(db, who)

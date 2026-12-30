@@ -24,7 +24,7 @@ class CodexObservation(unittest.TestCase):
                        " low\n  gpt-0.1-sample high", " · high", " high · gpt-0.1-sample"):
             with self.subTest(suffix=suffix):
                 text = f"› draft\n\n  gpt-0.1-sample{suffix} · ? for shortcuts"
-                self.assertEqual(observe(text, 0, 2, False), dict(state="waiting", model="gpt-0.1-sample"))
+                self.assertEqual(observe(text, 0, 2, False), dict(state="waiting", draft="text", model="gpt-0.1-sample"))
         conflict = "›\n\n  gpt-0.1 high · gpt-0.2 high"
         self.assertEqual(observe(conflict, 0, 2, False), {"state": "unreadable"})
         self.assertEqual(observe("›\n  gpt-0.1 high", 0, 2, False), {"state": "waiting"})
@@ -78,7 +78,7 @@ class CodexObservation(unittest.TestCase):
         for draft in ("› example", "›\n  example", "!"):
             with self.subTest(draft=draft):
                 self.assertEqual(observe(above + draft + "\n\n  Context 7% left", 3, 2, False),
-                                 {"state": "waiting", "context_left": 7})
+                                 {"state": "waiting", "draft": "text", "context_left": 7})
 
     def test_running_status_above_terminal_detail_and_optional_tip(self):
         status = "• Waiting for background terminal (10m 23s • esc to interrupt) · 1 background terminal running\n"
@@ -127,13 +127,13 @@ class CodexObservation(unittest.TestCase):
         text = "› Example draft\n  Continued draft\n\n  Context 37% left"
         for y in (0, 1):
             with self.subTest(y=y):
-                self.assertEqual(observe(text, y, 2, False), {"state": "waiting", "context_left": 37})
+                self.assertEqual(observe(text, y, 2, False), {"state": "waiting", "draft": "text", "context_left": 37})
         self.assertEqual(observe("› Example draft", 0, 5, False), {"state": "waiting"})
-        self.assertEqual(observe("›\n\n  ? for shortcuts", 0, 3, False), {"state": "waiting"})
+        self.assertEqual(observe("›\n\n  ? for shortcuts", 0, 3, False), {"state": "waiting", "draft": "text"})
 
     def test_home_position_and_shortcuts_do_not_hide_a_draft(self):
         text = "› Example draft\n\n  Context 37% left\n  ? for shortcuts"
-        self.assertEqual(observe(text, 0, 2, False), {"state": "waiting", "context_left": 37})
+        self.assertEqual(observe(text, 0, 2, False), {"state": "waiting", "draft": "text", "context_left": 37})
 
     def test_draft_continuation_cannot_supply_footer_fields(self):
         text = "› Example draft\n  gpt-0.1-sample · Context 20% left"

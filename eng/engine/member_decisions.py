@@ -5,6 +5,7 @@ from typing import Callable
 
 from domain.clock import mins
 from domain.idle_cache import request_deadline
+from domain.pane_wait import unsent
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
@@ -175,8 +176,9 @@ class Member:
             return
         if state not in ("idle", "shell", "busy"):
             if idle >= self.timing.remind:
+                why = s.get("why") or ((text := unsent(s)) and f"It has {text}")
                 self.tell("NOW", f"{state} {self.episode}", who, None,
-                          f"{state} for {mins(idle)}. " + (f"{s['why']}. AEM types nothing to it" if s.get("why") else
+                          f"{state} for {mins(idle)}. " + (f"{why}. AEM types nothing to it" if why else
                                                            "Look at its window, a question may be open"))
             return
         if state == "busy":

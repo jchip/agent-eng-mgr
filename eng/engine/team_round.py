@@ -152,6 +152,7 @@ class Recorder:
             managed = members.get(who, {}).get("manage_context")
             if s["since"] is None:
                 same = (old.get("state") == s["state"] and old.get("dialog") == s.get("dialog")
+                        and old.get("draft") == s.get("draft")
                         and (not managed or old.get("session") == s.get("session")))
                 s["since"] = old["since"] if same else now
                 if managed and s["state"] == "idle":

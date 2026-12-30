@@ -1,15 +1,18 @@
 """Read the live Codex composer and status from a plain tmux capture."""
 
+from itertools import product
 import re
 import subprocess
 
 from agents.codex_startup import without_art
 from domain.model_roles import BLOCKED
+from domain.pane_wait import COMMAND, TEXT
 from domain.values import FixedLine
 
 
 _PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
 _CHOICE = re.compile(r" *(› +)?[1-9][0-9]*\. (?:yes|no)[, .]", re.I)
+_NUMBERED = re.compile(r"[1-9][0-9]*\. ")
 _CONFIRM = re.compile(r"press enter to confirm or esc to cancel(?: or \S+ to open thread)?", re.I)
 _INTERRUPT = r" \([0-9]+[hms](?: [0-9]+[hms])* [•·] esc to interrupt\)"
 _RUNNING = re.compile(r".+" + _INTERRUPT + r"(?: · .*)?", re.I)
@@ -92,6 +95,19 @@ def _running_above(rows, prompt_y, empty):
     return False
 
 
+def _draft_kind(marker, rows):
+    """Tell a complete fixed Run line, maybe wrapped, from other text. A numbered row can be a menu."""
+    rows = [row.strip() for row in rows]
+    if any(_NUMBERED.match(row) for row in rows) or rows == [_PLACEHOLDER]:
+        return {}
+    if marker != "!" and len(rows) <= 4:
+        for gaps in product((" ", ""), repeat=len(rows) - 1):      # a wrap can fall on a space or inside a path
+            line = FixedLine.unlabelled("".join(part for pair in zip(rows, (*gaps, "")) for part in pair))
+            if line.startswith("Run: ") and FixedLine.is_fixed(line):
+                return {"draft": COMMAND}
+    return {"draft": TEXT}
+
+
 def observe(text, cursor_y, cursor_x, in_mode):
     """Classify one capture using zero-based cursor coordinates. None means no pane."""
     if text is None:
@@ -123,6 +139,8 @@ def observe(text, cursor_y, cursor_x, in_mode):
     if hints & _BUSY_HINTS or _running_above(rows, y, not has_draft):
         result["state"] = "busy"
     elif has_draft:
+        if result or hints:                 # without a known footer this may be a menu
+            result.update(_draft_kind(marker, [input_text or "", *draft]))
         result["state"] = "waiting"
     elif result or _SHORTCUTS in hints:
         result["state"] = "idle"
@@ -180,6 +198,8 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None):
         if seen["state"] in ("idle", "busy", "waiting"):
             frame = observe_frame(tmux, cfg, pane, text, y, x)
             seen.update(_identity(frame, seen["state"]))
+            if seen["state"] != "waiting":
+                seen.pop("draft", None)
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
             if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):

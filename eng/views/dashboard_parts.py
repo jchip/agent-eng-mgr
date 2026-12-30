@@ -4,6 +4,7 @@ import time
 
 from domain import assistants
 from domain.machine import holder_label
+from domain.pane_wait import unsent
 from domain.task import is_dependency_reason
 from .cells import ago, cells, clean, cut
 from .dashboard_layout import share
@@ -49,7 +50,7 @@ def lead_part(s, now):
         rows.append([("🚫 ", ""), (f"Can't wake lead for {age} ({n} notice{'s' if n != 1 else ''} waiting): {why}", "red")])
     for who, seen in s["states"].items():
         if seen.get("state") == "waiting" and who in s["members"] and who not in s["out"]:
-            rows.append([("💬 ", ""), (s["called"][who], "bold"), (" has an open dialog in its window", "yellow")])
+            rows.append([("💬 ", ""), (s["called"][who], "bold"), (f" has {unsent(seen) or 'an open dialog in its window'}", "yellow")])
     for t in s["lead"]:
         read = (time.strftime("read %H:%M", time.localtime(t["read_at"])) + f" {t['read_count']}x"
                 if t.get("read_at") is not None else "unread")
