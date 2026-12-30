@@ -7,3 +7,11 @@
 - Each rule has a test. Plant a fault and see the test go red.
 - Tests use their own tmux server and a temporary folder, never a live team.
 - Commit messages: one line, no body, no trailer. Never push without the owner's word.
+
+## Working as an AEM member
+
+These instructions apply to a configured member receiving a fixed command from this repository's team. The lead assigns work through `eng`.
+
+- On `Run: ... eng.py next ...`, run the command, read any handoff it names, and carry out the assigned work in this turn. Verify the result and report it with the command shown by `eng`. Follow any next assignment it returns. If nothing is ready, end the turn.
+- On `Run: ... eng.py save ...`, follow the command's instructions. Record the task, progress, decisions, remaining steps, running work and waits in the handoff. Register the file with `eng save` and end the turn.
+- Keep the same permissions and project rules after a reset. Report a QUESTION to the lead if an assignment needs a decision or more access.
