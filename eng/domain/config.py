@@ -1,4 +1,5 @@
 """Validate settings before installing them or using them in a round."""
+from .assistants import PROFILES
 from .errors import No
 from .member import SENIORITY
 from .clock import quiet_window
@@ -134,17 +135,19 @@ class ConfigValidator:
         for name, agent in meta.get("lead_agents", {}).items():
             if name not in meta.get("lead", []):
                 self.errors.append(f"meta.lead_agents.{name}: is not in meta.lead")
-            if agent not in ("codex", "claude", "agy"):
-                self.errors.append(f"meta.lead_agents.{name}: expected codex, claude or agy")
+            if not isinstance(agent, str) or agent not in PROFILES:
+                *others, last = PROFILES
+                self.errors.append(f"meta.lead_agents.{name}: expected {', '.join(others)} or {last}")
         self._member_options(c, panes, called, levels, meta)
 
     def _member_options(self, c, panes, called, levels, meta):
         may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
                "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str,
                "manage_context": bool}
+        agents = [name for name, p in PROFILES.items() if p.external]
         for name, m in self.each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
             if "agent" in m:
-                self.check(f"members.{name}.agent", m["agent"], str, ("codex", "agy"))
+                self.check(f"members.{name}.agent", m["agent"], str, agents)
             if "seniority" in m:
                 self.check(f"members.{name}.seniority", m["seniority"], str, SENIORITY)
             for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):

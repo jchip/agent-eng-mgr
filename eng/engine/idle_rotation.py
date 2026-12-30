@@ -3,6 +3,7 @@
 import os
 import stat
 
+from domain import assistants
 from domain.idle_cache import deadline
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
@@ -43,7 +44,7 @@ def measurement(m, s):
         return True
     if type(left) is int and 0 <= left <= 100:
         return left < 100
-    if tokens == 0 and (m.get("agent") not in ("agy", "codex") or m.get("state")):
+    if tokens == 0 and (not assistants.member(m).external or m.get("state")):
         return False
 
 

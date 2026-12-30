@@ -1,5 +1,6 @@
 """Assess an observed idle episode without reading clocks, tasks or storage."""
 
+from .assistants import profile
 from .values import ActionKind as Action
 
 DEFAULT_TOKENS = 50_000
@@ -22,8 +23,8 @@ def deadline(cfg, who, state):
     """Prefer the earlier deadline, retaining the evidence behind it."""
     since, observed = state.get("since"), state.get("cache_ends")
     ttl = group_cache_ttl(cfg, who)
-    if ttl is None and (state.get("agent") or cfg["members"][who].get("agent")) == "codex":
-        ttl = 30 * 60
+    if ttl is None:
+        ttl = profile(state.get("agent") or cfg["members"][who].get("agent")).cache_seconds
     if ttl is not None and since is not None:
         estimate = since + ttl
         if observed is None or estimate < observed:

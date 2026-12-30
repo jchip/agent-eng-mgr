@@ -1,4 +1,5 @@
 """Render a text status from a supplied snapshot."""
+from domain import assistants
 from domain.machine import holder_label
 from .timed import terminal_text
 
@@ -16,18 +17,19 @@ def members(s, title, hm):
         seen = s["states"].get(who)
         if seen:
             used = None if seen.get("context_unknown") else seen.get("used")
-            if seen.get("agent") == "codex":
+            agent = assistants.member(seen)
+            if agent.percent:
                 remaining = seen.get("context_left")
                 context = f"{remaining}% left" if remaining is not None else "-"
-            elif seen.get("agent") == "agy":
-                items = [f"{used // 1000:>4}k" if used else "-", "agy"]
+            elif agent.token_adapter:
+                items = [f"{used // 1000:>4}k" if used else "-", agent.label]
                 items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
                 if (quota := seen.get("quota")) is not None:
                     items.append(f"quota {quota:g}%")
                 context = "  ".join(items)
             else:
                 context = f"{used // 1000:>4}k" if used is not None else "-"
-            if seen.get("model_source") == "state" and seen.get("agent") != "agy":
+            if seen.get("model_source") == "state" and not agent.token_adapter:
                 context += "  " + terminal_text(seen["model"])
             elif not seen.get("agent") and seen.get("model"):
                 context += "  " + terminal_text(seen["model"]).replace("\n", " ").replace("\t", " ")
