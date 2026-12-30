@@ -35,15 +35,20 @@ int main(int argc, char **argv) {
         int shown = length >= strlen(argv[3]);
         int wrap = shown && !strcmp(mode, "wrapped");
         int padded = shown && !strncmp(mode, "extra-space", 11);
+        int auto_mode = !strcmp(mode, "auto");
         int split = 40;
         while (draft[split - 1] == ' ') split--;
         int footer = wrap ? 5 : 4;
         const char *model = !strcmp(mode, "no-effort") ? "Élan  / MODEL (v8)" : "Example  / MODEL (v7) · medium";
+        if (auto_mode) model = "auto · Example MODEL · high";
         printf("\033[2J\033[1;1H");
         if (shown && !strcmp(mode, "busy")) printf("Working (5s · esc to interrupt)");
         printf("\033[2;1H");
         for (int i = 0; i < width; i++) printf("─");
-        printf("\033[3;1H> ");
+        printf("\033[3;1H");
+        if (auto_mode && length == 0)
+            printf("\033[94m>\033[0m \033[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\033[0m");
+        else printf("> ");
         if (wrap) printf("%.*s\033[4;3H%s", split, draft, draft + split);
         else if (padded) printf(" %s", draft);
         else printf("%s", draft);
@@ -54,7 +59,7 @@ int main(int argc, char **argv) {
         }
         if (shown && !strncmp(mode, "changed-model", 13)) model = "Another  / MODEL (v7) · medium";
         if (shown && !strcmp(mode, "changed-effort")) model = "Example  / MODEL (v7) · xhigh";
-        int column = width - (int)strlen(model) + 2; /* One two-byte character occupies one column. */
+        int column = width - (int)strlen(model) + (auto_mode ? 3 : 2);
         if (!strcmp(mode, "misaligned") || (shown && !strcmp(mode, "shifted"))) column--;
         printf("\033[%d;%dH%s", footer + 1, column, model);
         if (shown && !strcmp(mode, "menu")) {
@@ -127,7 +132,7 @@ class AgyEcho(Windows):
         return result, received, line, pane
 
     def test_disappearing_hint_allows_the_exact_fixed_echo(self):
-        for mode, fixed in (("hidden", loop.NEXT), ("normal", loop.NEXT), ("no-effort", loop.NEXT),
+        for mode, fixed in (("hidden", loop.NEXT), ("normal", loop.NEXT), ("no-effort", loop.NEXT), ("auto", loop.NEXT),
                             ("wrapped", loop.STOP)):
             with self.subTest(mode=mode):
                 result, received, line, _ = self.dispatch(mode, fixed)

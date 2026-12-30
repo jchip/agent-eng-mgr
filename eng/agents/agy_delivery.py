@@ -23,25 +23,39 @@ class Capture:
     x: int
     width: int
     screen: str
+    styled: str = ""
 
     @classmethod
     def read(cls, tmux, cfg, pane, pin):
-        data = tmux(cfg, "display-message", "-p", "-t", pane, POSITION, ";", "capture-pane", "-p", "-t", pane)
+        data = tmux(cfg, "display-message", "-p", "-t", pane, POSITION, ";", "capture-pane", "-p", "-e", "-t", pane)
         where, _, screen = (data or "").partition("\n")
         fields = where.split()
         if (len(fields) != 12 or fields[:2] != pin or fields[2] != pane or not fields[3].isdigit()
                 or not re.fullmatch(r"\$[0-9]+", fields[4]) or not re.fullmatch(r"@[0-9]+", fields[5])
                 or fields[9:] != ["0", "0", "agy"]):
             raise ValueError("pinned agy foreground unavailable")
-        return cls(tuple(fields[:6]), *map(int, fields[6:9]), screen.rstrip("\n"))
+        return cls(tuple(fields[:6]), *map(int, fields[6:9]), agy.plain_capture(screen).rstrip("\n"), screen)
 
     def idle(self):
-        status = agy.observe(self.screen, self.y, self.x, 0)
+        status = agy.observe(self.screen, self.y, self.x, 0, styled=self.styled)
         rows = self.screen.split("\n")
         if (status.get("state") != "idle" or not status.get("model")
                 or not _HINT.match(rows[self.y + 2])):
             raise ValueError("no default idle agy prompt")
         return status
+
+    def input_text(self, original):
+        if (self.identity, self.width) != (original.identity, original.width):
+            raise ValueError("agy target changed")
+        try:
+            self.idle()
+        except ValueError:
+            frame = agy._frame(self.screen.split("\n"), self.y, self.x, pane_width=self.width)
+            if frame is None:
+                return None
+            draft = "".join(frame[2])[1:]
+            return "".join(draft.split()) or None
+        return ""
 
     def check_echo(self, original, line):
         if (self.identity, self.width) != (original.identity, original.width):

@@ -4,10 +4,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
-from agents.agy import observe
+from agents.agy import agy_state, observe
 
 
 RULE = "─" * 100
+AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+AUTO_FOOTER = "? for shortcuts    auto · Example Model · high"
 
 
 def screen(prompt="> ", footer="? for shortcuts                  Example Model · medium", before=(), after=(),
@@ -23,6 +25,40 @@ def permission(selected=1, footer="esc to cancel                              Ex
 
 
 class AgyObservation(unittest.TestCase):
+    def test_auto_placeholder_needs_exact_colors_and_same_plain_capture(self):
+        text, y = screen(prompt=f"> {AUTO_TEXT}", footer=AUTO_FOOTER, before=("Earlier turn",))
+        good = f"\033[94m>\033[39m \033[90m{AUTO_TEXT}\033[39m"
+        styled = text.replace(f"> {AUTO_TEXT}", good)
+        expected = {"state": "idle", "model": "Example Model", "effort": "high"}
+        self.assertEqual(observe(text, y, 2, 0, styled=styled), expected)
+        self.assertEqual(observe(text, y, 2, 0, styled=styled.replace("[39m", "[0m")), expected)
+        for bad in (None, text, styled.replace("[94m", "[34m"), styled.replace("[90m", "[2m"),
+                    styled.replace("[39m", "[22m"), styled.replace("Earlier turn", "Changed turn")):
+            with self.subTest(styled=bad):
+                self.assertEqual(observe(text, y, 2, 0, styled=bad), {**expected, "state": "waiting"})
+        self.assertEqual(observe(text, y, 3, 0, styled=styled)["state"], "waiting")
+
+    def test_auto_placeholder_checks_style_on_the_cursor_row(self):
+        prompt = f"> {AUTO_TEXT}"
+        text, y = screen(prompt=prompt, footer=AUTO_FOOTER, before=("Earlier\u2028turn\u2028text", prompt))
+        good = f"\033[94m>\033[39m \033[90m{AUTO_TEXT}\033[39m"
+        self.assertEqual(observe(text, y, 2, 0, styled=text.replace(prompt, good, 1))["state"], "waiting")
+        self.assertEqual(observe(text, y, 2, 0, styled=text.replace(prompt, good))["state"], "idle")
+
+    def test_auto_placeholder_requires_unchanged_live_cursor_for_styled_capture(self):
+        text, y = screen(prompt=f"> {AUTO_TEXT}", footer=AUTO_FOOTER)
+        styled = text.replace(f"> {AUTO_TEXT}", f"\033[94m>\033[39m \033[90m{AUTO_TEXT}\033[39m")
+        where = f"{y} 2 0 0 agy\t0"
+
+        def tmux(cfg, verb, *args):
+            if verb == "capture-pane":
+                return text
+            if ";" in args:
+                return f"{y} 3 0 0 agy\t0\n{styled}"
+            return where + "\n"
+
+        self.assertEqual(agy_state(tmux, {}, "%9"), {"state": "waiting", "model": "Example Model", "effort": "high"})
+
     def test_model_and_effort_come_from_the_live_footer(self):
         before = ("Active model: Earlier Model · low", "> /model", "Choose a model", "Try Another Model · high",
                   RULE, ">", RULE, "? for shortcuts                  Historical Model · high")

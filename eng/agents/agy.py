@@ -36,12 +36,22 @@ _PROMPT = re.compile(r">(?: .*)?")
 _CUSTOM_LABEL = re.compile(r"(?:model|effort|ctx|context|quota|reset|status|state|workspace)\s*:\s*\S", re.I)
 _FIELD = re.compile(r"(model|effort)\s*:\s*(.*)", re.I)
 _AD = re.compile(r"(?:advertisement|promoted|sponsored)\s*:", re.I)
+_AUTO_PREFIX = "auto · "
+_AUTO_PROMPT = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+_COLOR_RESET = r"\x1b\[(?:0|39)?m"
+_AUTO_STYLE = re.compile(rf"\x1b\[94m>{_COLOR_RESET} \x1b\[90m{re.escape(_AUTO_PROMPT[2:])}{_COLOR_RESET}")
+_SGR = re.compile(r"\x1b\[[0-9;]*m")
+_POSITION = ("#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
 
 
 def _model_status(label):
     label = _USAGE.sub("", label)
     if not label or _USAGE_FRAGMENT.search(label) or _AD.match(label):
         return None
+    if label.startswith(_AUTO_PREFIX):
+        label = label[len(_AUTO_PREFIX):]
+        if " · " not in label or _AD.match(label):
+            return None
     model, sep, effort = label.rpartition(" · ")
     if not sep:
         return None if label.endswith(" ·") else {"model": label}
@@ -164,7 +174,21 @@ def _frame(rows, cursor_y, cursor_x, *, pane_width=None):
     return top, width, draft, rows[bottom + 1:]
 
 
-def _framed_status(rows, frame, cursor_x):
+def plain_capture(styled):
+    return _SGR.sub("", styled)
+
+
+def _auto_empty(rows, frame, styled):
+    top, _, draft, footer = frame
+    match = _FOOTER.fullmatch(footer[0].rstrip())
+    if draft != [_AUTO_PROMPT] or not styled or not match or not match[2].startswith(_AUTO_PREFIX):
+        return False
+    if plain_capture(styled).rstrip().replace("\r\n", "\n").split("\n") != rows:
+        return False
+    return bool(_AUTO_STYLE.fullmatch(styled.split("\n")[top + 1].rstrip("\r")))
+
+
+def _framed_status(rows, frame, cursor_x, styled):
     top, width, draft, footer = frame
     if not footer or any(sum(c.isascii() for c in row) > width for row in footer):
         return {"state": "unreadable"}
@@ -191,14 +215,14 @@ def _framed_status(rows, frame, cursor_x):
         result["state"] = "waiting"
     elif hint == _INTERRUPT or _ACTIVE.fullmatch(above):
         result["state"] = "busy"
-    elif draft not in ([">"], ["> "]) or cursor_x != 2:
+    elif cursor_x != 2 or (draft not in ([">"], ["> "]) and not _auto_empty(rows, frame, styled)):
         result["state"] = "waiting"
     else:
         result["state"] = "idle"
     return result
 
 
-def observe(text, cursor_y, cursor_x, in_mode):
+def observe(text, cursor_y, cursor_x, in_mode, *, styled=None):
     """Classify a single capture using the active frame and zero-based cursor coordinates."""
     if text is None:
         return {"state": "gone"}
@@ -215,7 +239,7 @@ def observe(text, cursor_y, cursor_x, in_mode):
         result = _permission_status(rows, cursor_y, match[1])
         return {"state": "waiting", **result} if result else {"state": "unreadable"}
     frame = _frame(rows, cursor_y, cursor_x)
-    return _framed_status(rows, frame, cursor_x) if frame else {"state": "unreadable"}
+    return _framed_status(rows, frame, cursor_x, styled) if frame else {"state": "unreadable"}
 
 
 def _history_message(rows, i):
@@ -236,8 +260,8 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
     if not pane:
         return dict(state="gone")
     try:
-        where = tmux(cfg, "display-message", "-p", "-t", pane,
-                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
+        position_args = ("display-message", "-p", "-t", pane, _POSITION)
+        where = tmux(cfg, *position_args)
         if not where:
             return dict(state="gone")
         position, separator, scrolled = where.rstrip("\r\n").rpartition("\t")
@@ -248,7 +272,13 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
             return dict(state="unreadable")
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
         y, x = int(y), int(x)
-        seen = observe(text, y, x, int(mode))
+        styled = None
+        if text and x == 2 and 0 <= y < len(rows := text.split("\n")) and rows[y].rstrip("\r") == _AUTO_PROMPT:
+            proof = tmux(cfg, *position_args, ";", "capture-pane", "-p", "-e", "-t", pane)
+            same, _, painted = (proof or "").partition("\n")
+            if same == where.rstrip("\r\n"):
+                styled = painted
+        seen = observe(text, y, x, int(mode), styled=styled)
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
             if (rows[-1].strip().casefold() != _CONFIRM and not _CANCEL_FOOTER.fullmatch(rows[-1])
@@ -264,7 +294,7 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
 def _agy_nonempty(screen, _width):
     rows = screen.splitlines()
     prompt = next((i for i in range(len(rows) - 1, -1, -1)
-                   if rows[i].strip() in (">", "> ")), None)
+                   if rows[i].strip() in (">", _AUTO_PROMPT)), None)
     top = next((i for i in range((prompt or 0) - 1, -1, -1)
                 if rows[i].strip() and set(rows[i].strip()) == {"─"}), None)
     return bool(top is not None and any(row.strip() for row in rows[:top]))

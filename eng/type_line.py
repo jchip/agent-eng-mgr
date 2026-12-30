@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eng, loop, window
 from agents.agy_delivery import Capture, cleared
+from agents.guard import InputLineGuard
 from domain.errors import No
 from domain.values import ActionKind, FixedLine
 from store.db import DatabaseError
@@ -91,7 +92,8 @@ def deliver_agy(args, cfg, member, pane, text):
         verify()
         read().check_echo(original, text)
 
-    why = window.type_line(cfg, pane, text, before_enter=before_enter, prompt=">")
+    why = InputLineGuard.type_safely(
+        pane, text, lambda: read().input_text(original), lambda *words: window.tmux(cfg, *words), before_enter)
     if why:
         stop(2, why)
     if text == "/clear":

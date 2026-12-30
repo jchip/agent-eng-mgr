@@ -25,6 +25,8 @@ FOOTER = "? for shortcuts    Example Model · medium"
 MENU = "> /clear  Clear conversation"
 COMPACT = "> /compact  Summarize conversation"
 CONFIRM = "Press Enter to confirm or Esc to cancel"
+AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+AUTO_FOOTER = "? for shortcuts    auto · Example Model · high"
 
 # A real foreground process named agy that draws only the frames supplied by the test.
 FIXTURE = r'''
@@ -58,6 +60,11 @@ int main(int argc, char **v) {
 
 def screen(history="old conversation", prompt="", footer=FOOTER, divider=RULE):
     return f"\033[2J\033[H{history}\r\n{RULE}\r\n> {prompt}\r\n{divider}\r\n{footer}\033[3;{3 + len(prompt)}H"
+
+
+def auto_screen(prompt=AUTO_TEXT, color=90, footer=AUTO_FOOTER, column=3):
+    row = f"\033[94m>\033[0m \033[{color}m{prompt}\033[0m"
+    return f"\033[2J\033[Hold conversation\r\n{RULE}\r\n{row}\r\n{RULE}\r\n{footer}\033[3;{column}H"
 
 
 class Proof(unittest.TestCase):
@@ -201,6 +208,31 @@ class Adapter(test_window.Windows):
         self.blocked(good, lead=True, prompt="x")
         self.assertNotIn("Run:", self.capture())
         self.delivered(good, lead=True)
+
+    def test_auto_mode_sends_a_fixed_member_line_with_exact_echo(self):
+        self.launch(first=auto_screen(), echo=AUTO_FOOTER)
+        self.assertEqual(loop.agy_state(eng.team(), self.target),
+                         {"state": "idle", "model": "Example Model", "effort": "high"})
+        self.delivered(loop.line(loop.NEXT, "ben"))
+
+    def test_auto_mode_sends_the_fixed_lead_notices_line(self):
+        self.launch(lead=True, first=auto_screen(), echo=AUTO_FOOTER)
+        self.delivered(self.notices(), lead=True)
+
+    def test_auto_mode_rechecks_the_footer_before_enter(self):
+        self.launch(first=auto_screen(), echo=AUTO_FOOTER.replace("auto ·", "other ·"))
+        self.blocked(loop.line(loop.NEXT, "ben"))
+        self.assertIn("Run: python3", self.capture())
+
+    def test_auto_mode_near_matches_and_dialogs_never_receive_literal_input(self):
+        for first in (auto_screen(color=0), auto_screen(color=2), auto_screen(prompt=AUTO_TEXT + " draft"),
+                      auto_screen(column=4), auto_screen(footer=AUTO_FOOTER + "\r\n" + CONFIRM),
+                      auto_screen().replace("old conversation", CONFIRM),
+                      auto_screen(footer=AUTO_FOOTER.replace("auto ·", "other ·"))):
+            with self.subTest(first=first):
+                self.launch(first=first, echo=AUTO_FOOTER)
+                self.blocked(loop.line(loop.NEXT, "ben"))
+                self.assertNotIn("Run: python3", self.capture())
 
     def test_selected_compact_goes_to_the_lead_once(self):
         self.launch(lead=True, echo=COMPACT)
