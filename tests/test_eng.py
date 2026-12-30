@@ -129,8 +129,8 @@ class Choice(Case):
 
     def test_after(self):
         a = self.add(only=["ada"]); b = self.add(after=[a])
-        self.refused("ben", b, f"waits for task {a}")
-        self.gets("ada", a); self.refused("ben", b, "waits"); self.done("ada", a)
+        self.refused("ben", b, f"depends on task {a}")
+        self.gets("ada", a); self.refused("ben", b, f"depends on task {a}"); self.done("ada", a)
         self.gets("ada", b) if self.task(b)["state"] == "READY" else self.assertEqual(self.task(b)["member"], "ada")
 
     def test_an_edit_replaces_the_list(self):

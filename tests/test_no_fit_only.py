@@ -21,6 +21,25 @@ class NoFitOnly(Case):
     def plain(self):
         return eng.status()["plain"]["m4"]
 
+    def test_dependency_diagnostic_and_member_wait_remain_distinct(self):
+        first = self.add("First prerequisite", only=["ada"])
+        second = self.add("Second prerequisite", only=["ben"])
+        self.gets("m1", first)
+        self.gets("m2", second)
+        task = self.add("Following work", after=[first, second], only=["dora"])
+        self.assertIn(f"no task fits: depends on tasks {first}, {second}", self.plain())
+
+        self.done("m1", first)
+        self.done("m2", second)
+        self.gets("m4", task)
+        eng.report("m4", task, "QUESTION", "Proceed?")
+        self.assertIn(f"waits for the lead's answer on task {task}", self.plain())
+        now = time.time()
+        states = {"m4": {"state": "idle", "since": now - 1000, "used": 0}}
+        with eng.data() as db:
+            free, _ = loop.free_members_info(db, eng.team(), states, now)
+        self.assertEqual([entry["why"] for entry in free], [f"waits for task {task}"])
+
     def test_first_only_task_names_the_matching_members(self):
         self.add("Only an exclusion", never=["dora"])
         no = self.add("Sample\ncheck", only=["red"], never=["ada"], level="medium")

@@ -12,7 +12,7 @@ class TaskSummary(Case):
         template = dict(self.task(self.add("Sample task")), why="")
         s = dash.snapshot()
         groups = {"running": {"state": "RUNNING", "member": "ada"}, "ready": {"state": "READY"},
-                  "after": {"why": "waits for task 1"}, "red": {"state": "RED", "member": "ben"},
+                  "after": {"why": "depends on task 1"}, "red": {"state": "RED", "member": "ben"},
                   "held": {"hold": "sample hold"}}
         tasks, done = [], []
         for group, extra in groups.items():
@@ -26,7 +26,7 @@ class TaskSummary(Case):
         nav = dash.Navigation()
         nav.layout = layout
         view = dash.plain(dash.picture(s, width, height, now, nav))
-        return view, re.findall(r"#[0-9]+ +P[0-9] (?:waits for task 1 · )?((?:open-[a-z]+|finished)-[0-9]+)", view)
+        return view, re.findall(r"#[0-9]+ +P[0-9] (?:depends on task 1 · )?((?:open-[a-z]+|finished)-[0-9]+)", view)
 
     def test_one_hundred_tasks_keep_all_open_groups_visible(self):
         s, now = self.fixture(12, 40)

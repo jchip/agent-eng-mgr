@@ -3,6 +3,7 @@ import re
 import time
 
 from domain.machine import holder_label
+from domain.task import is_dependency_reason
 from .cells import ago, cells, clean, cut
 from .dashboard_layout import share
 from .navigation import Row, Rows
@@ -23,7 +24,7 @@ def group(t):
     if t["hold"]:
         return "held"
     if t["state"] == "READY":
-        return "after" if t["why"].startswith("waits for task") else "ready"
+        return "after" if is_dependency_reason(t["why"]) else "ready"
     return "red" if t["state"] == "RED" else None
 
 

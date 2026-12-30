@@ -25,7 +25,7 @@ class LookGoNoGo(Case):
         # Nothing changed: look still RUNNING, work still DONE, waiting task still blocked, no report stored.
         self.assertEqual(self.task(look)["state"], "RUNNING")
         self.assertEqual(self.task(a)["state"], "DONE")
-        self.refused("dora", join, f"waits for task {look}")
+        self.refused("dora", join, f"depends on task {look}")
         with eng.data() as db:
             self.assertEqual(eng.col(db, "SELECT count(*) FROM report WHERE task = ?", look)[0], 0)
 
@@ -64,8 +64,8 @@ class LookGoNoGo(Case):
         join_look = self.add(after=[look], only=["cleo"])
 
         self.gets("ben", look)
-        self.refused("dora", join_work, f"waits for task {look}")
-        self.refused("cleo", join_look, f"waits for task {look}")
+        self.refused("dora", join_work, f"depends on task {look}")
+        self.refused("cleo", join_look, f"depends on task {look}")
 
         out = eng.report("ben", look, "GO", "looks clean", self.file)
         self.assertIn(f"stored: task {look} GO", out)
@@ -95,8 +95,8 @@ class LookGoNoGo(Case):
         self.assertIn("NO GO", self.task(a)["note"])
         self.assertIn("blocker in parser", self.task(a)["note"])
         self.assertIn(self.file, self.task(a)["note"])
-        self.refused("dora", join_work, f"waits for task {a}")
-        self.refused("cleo", join_look, f"waits for task {look}")
+        self.refused("dora", join_work, f"depends on task {a}")
+        self.refused("cleo", join_look, f"depends on task {look}")
 
         # Builder gets work back with the file, fixes it, and reports DONE -> look reopens for ben.
         back = eng.next_task("ada")
@@ -105,8 +105,8 @@ class LookGoNoGo(Case):
         self.assertIn(self.file, back)
         self.done("ada", a)
         self.assertEqual((self.task(look)["state"], self.task(look)["member"]), ("READY", "ben"))
-        self.refused("dora", join_work, f"waits for task {look}")
-        self.refused("cleo", join_look, f"waits for task {look}")
+        self.refused("dora", join_work, f"depends on task {look}")
+        self.refused("cleo", join_look, f"depends on task {look}")
 
         # Reviewer finishes next_ben, takes look again, and reports GO -> waiters open.
         self.assertIn(f"YOUR TASK\nTask {look} ", self.done("ben", next_ben))

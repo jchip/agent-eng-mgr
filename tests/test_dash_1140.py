@@ -82,11 +82,37 @@ class Picture(Loop):
                 self.assertRegex(all_, r"⏳ ben +waiting +2h00 🧠   1k 🆘  3% ")
                 self.assertRegex(all_, rf"🏃 #{self.run_} +P\d ")
                 self.assertRegex(all_, rf"📥 #{self.ready} +P\d Write the guide")
-                self.assertRegex(all_, rf"🔗 #{self.after} +P\d waits for task {self.ready} · Publish it")
+                self.assertRegex(all_, rf"🔗 #{self.after} +P\d depends on task {self.ready} · Publish it")
                 self.assertRegex(all_, rf"🧊 #{self.held} +P\d Later work \(not this week\)")
                 self.assertRegex(all_, rf"🔒 bench 👤 ada task {self.run_}")
                 self.assertLess(all_.index("clear ben"), all_.index("next ada"))        # newest first
         self.assertIn("ada opus-9 working", re.sub(" +", " ", all_))      # the last picture is the wide one
+
+    def test_dependency_labels_in_tasks_status_and_blockers(self):
+        first = self.add("Sample prerequisite", only=["ada"])
+        second = self.add("Other prerequisite", only=["ben"])
+        single = self.add("Single dependency", after=[first])
+        multiple = self.add("Multiple dependencies", after=[first, second])
+        self.gets("ada", first)
+        self.gets("ben", second)
+
+        singular = f"depends on task {first}"
+        plural = f"depends on tasks {first}, {second}"
+        status = eng.status()
+        reasons = {task["id"]: task["why"] for task in status["tasks"]}
+        self.assertEqual((reasons[single], reasons[multiple]), (singular, plural))
+        plain = eng.screen(status)
+        self.assertIn(f"Single dependency ({singular})", plain)
+        self.assertIn(f"Multiple dependencies ({plural})", plain)
+        picture = "\n".join(text(self.draw(200, 50)))
+        self.assertRegex(picture, rf"🔗 #{single} +P[0-9] {singular} · Single dependency")
+        self.assertRegex(picture, rf"🔗 #{multiple} +P[0-9] {plural} · Multiple dependencies")
+        self.refused("dora", multiple, plural)
+
+        self.done("ada", first)
+        reasons = {task["id"]: task["why"] for task in eng.status()["tasks"]}
+        self.assertEqual(reasons[single], "")
+        self.assertEqual(reasons[multiple], f"depends on task {second}")
 
     def test_every_line_has_the_width_at_any_size(self):
         self.fill(); s = dash.snapshot()

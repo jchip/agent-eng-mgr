@@ -7,6 +7,16 @@ from .errors import No
 from .values import ReportKind, TaskState
 
 REPORTS = ("GREEN", "DONE", "RED", "QUESTION", "GO", "NOGO")
+_DEPENDENCY_LABELS = ("depends on task ", "depends on tasks ")
+
+
+def dependency_reason(tasks):
+    label = _DEPENDENCY_LABELS[0] if len(tasks) == 1 else _DEPENDENCY_LABELS[1]
+    return label + ", ".join(map(str, tasks))
+
+
+def is_dependency_reason(reason):
+    return reason.startswith(_DEPENDENCY_LABELS)
 
 
 def report_text(text, *, attachment=True):

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import time
 
 from domain.clock import mins, wait_time
+from domain.task import is_dependency_reason
 from domain.team import called
 from engine.idle_holds import idle_ok_state
 from store import loop_activity, loop_tasks
@@ -264,8 +265,10 @@ class FreeMembers:
             return level_fallback
         if "its level is" in joined:
             return "level"
-        if "waits for task" in joined:
-            return next((w.strip().split(": ", 1)[1] for w in why if "waits for task" in w), "waits")
+        for line in why:
+            reason = line.strip().partition(": ")[2]
+            if is_dependency_reason(reason):
+                return reason
         return f"{len(why)} READY don't fit"
 
     def assignable_ready_count(self, db, cfg):

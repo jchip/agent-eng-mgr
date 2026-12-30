@@ -3,6 +3,7 @@ import time
 
 from domain.errors import No
 from domain.machine import Machine
+from domain.task import dependency_reason
 from store import queue, tasks as task_store
 from store.db import get
 from store.machines import MachineRepo
@@ -51,7 +52,7 @@ def blocked(db, cfg, t, no_machine, hm):
         elif n not in looks_at:             # done is not enough: every look at it must be over too
             waits += task_store.open_look_ids(db, n)
     if waits:
-        return f"waits for task {', '.join(map(str, waits))}"
+        return dependency_reason(waits)
     if t["not_before"] and time.time() < t["not_before"]:
         return f"not before {hm(t['not_before'])}"
     why = no_machine(db, cfg, t["id"], task_store.linked(db, t["id"], "machines"))

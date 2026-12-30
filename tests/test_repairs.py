@@ -18,9 +18,9 @@ class Repairs(Case):
     def test_after_means_accepted(self):
         a = self.add(needs_look=True, look_by=["ben"]); join = self.add(after=[a], only=["dora"])
         self.gets("ada", a); self.done("ada", a); look = join + 1
-        self.refused("dora", join, f"waits for task {look}")
-        self.gets("ben", look); self.refused("dora", join, "waits for task")
-        self.red("ben", look); self.refused("dora", join, "waits for task")
+        self.refused("dora", join, f"depends on task {look}")
+        self.gets("ben", look); self.refused("dora", join, "depends on task")
+        self.red("ben", look); self.refused("dora", join, "depends on task")
         self.assertIn("it is wrong", eng.next_task("ada")); self.assertEqual(self.task(a)["member"], "ada")
         self.done("ada", a)
         self.gets("ben", look)                                      # the same reviewer looks again, no second look task
@@ -194,7 +194,7 @@ class Repairs(Case):
             out = self.done("ada", a, state, f"it is {state}")
             self.assertIn(f"stored: task {a} {state}", out); self.assertEqual(out.count("STOPPED: task"), 1)
             self.assertEqual((self.task(a)["state"], self.task(a)["hold"]), ("WAITS", "the lead says stop"))
-        self.refused("ben", b, f"waits for task {a}"); self.assertEqual(self.used(), {"bench": a})
+        self.refused("ben", b, f"depends on task {a}"); self.assertEqual(self.used(), {"bench": a})
         self.assertNotIn("Second look", eng.screen(eng.status()))
         self.edit(a, state="READY"); self.assertIn("it is DONE", eng.next_task("ada"))
         self.done("ada", a); self.assertEqual(self.task(a)["state"], "DONE")
@@ -331,7 +331,7 @@ class Repairs(Case):
     # 7
     def test_a_look_comes_after_the_work_and_never_becomes_it(self):
         a = self.add(); b = self.add(kind="look", look_at=[a], priority=1)
-        self.edit(a, hold="x"); self.refused("ben", b, f"waits for task {a}")
+        self.edit(a, hold="x"); self.refused("ben", b, f"depends on task {a}")
         self.no("wait for itself", self.edit, a, after=[b])
         self.edit(a, state="READY"); self.gets("ada", a); self.done("ada", a); self.gets("ben", b); self.red("ben", b)
         self.edit(a, state="READY", only=["red"]); self.assertIn("you looked at it", eng.next_task("ben"))
