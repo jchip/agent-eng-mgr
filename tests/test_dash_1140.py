@@ -34,6 +34,23 @@ class Picture(Loop):
 
     def draw(self, w, h, at=0): return dash.picture(dash.snapshot(), w, h, self.now + at)
 
+    def test_keyboard_footer_follows_panes_with_rows(self):
+        s, nav = dash.snapshot(), dash.Navigation()
+        def footer(): return text(dash.picture(s, 80, 24, self.now, nav))[-1].strip()
+
+        self.assertTrue(footer().startswith("Tab pane"))
+        s["machines"] = {}
+        with self.subTest(panes=1):
+            hint = footer()
+            self.assertIn("Tab off (only one pane has rows)", hint)
+            self.assertIn("Arrows move", hint)
+            self.assertIn("Enter details", hint)
+        nav.keys(b"\r")
+        self.assertEqual(footer(), "Esc close   Arrows scroll")
+        nav.keys(b"\x1b")
+        s.update(members={}, leads={})
+        self.assertEqual(footer(), "No rows")
+
     def test_all_parts_at_both_sizes(self):
         self.fill()
         for w, h in SIZES:

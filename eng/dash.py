@@ -259,7 +259,14 @@ def picture(s, width, height, now, nav=None):
     if nav:
         nav.bind(parts)
         if height >= 5:
-            help_text = "Esc close   Arrows scroll" if nav.popup else "Tab pane  Arrows move  PgUp/Dn  Home/End  Enter details  Esc cancel"
+            if nav.popup:
+                help_text = "Esc close   Arrows scroll"
+            elif not nav.panes:
+                help_text = "No rows"
+            elif len(nav.panes) == 1:
+                help_text = "Tab off (only one pane has rows)  Arrows move  PgUp/Dn  Home/End  Enter details"
+            else:
+                help_text = "Tab pane  Arrows move  PgUp/Dn  Home/End  Enter details  Esc cancel"
             footer = [line([(" " + help_text, "dim")], width)]
         if height < 17 and nav.panes:
             part = next(p for p in parts if p[1] == nav.pane)
