@@ -44,6 +44,8 @@ eng stats --hours 12                          # per member: time worked, waited,
 
 Both `eng dash` and the terminal view of `eng run` support keyboard navigation. Viewing details leaves the team unchanged.
 
+Tab skips empty panes. If only Members has rows, focus stays there. Add a task and Tasks becomes selectable on the next refresh. The dashboard highlights the focused pane title and marks the selected row with `>`.
+
 | Key | Action |
 |---|---|
 | Tab / Shift-Tab | Move forward or back through nonempty panes |
