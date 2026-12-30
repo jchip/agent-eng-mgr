@@ -612,8 +612,16 @@ def start(db, cfg, t, who):
 def messages(db, who):
     """What this member has to hear, once."""
     new = col(db, "SELECT text FROM message WHERE member = ? ORDER BY id", who)
-    db.execute("DELETE FROM message WHERE member = ?", (who,))
+    clear_messages(db, who)
     return shuffle.news(db, who) + new
+
+
+def clear_messages(db, who):
+    db.execute("DELETE FROM message WHERE member = ?", (who,))
+    wakes = loop.value(db, "timed_wakes") or {}
+    if who in wakes:
+        del wakes[who]
+        loop.value(db, "timed_wakes", wakes)
 
 
 def message(db, who, text):

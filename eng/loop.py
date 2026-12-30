@@ -55,6 +55,7 @@ NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact
 STOP, LATER_CMD, END_WAIT, RESTART = "stop", "later", "end-wait", "restart"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT, STOP, LATER_CMD, END_WAIT)
 COMMANDS = ("state", "send", "answer_send", "restart")      # of a member. {pane} in them is its pane
+TIMED_WAKE = "timed wake "
 
 
 def line(what, who):
@@ -412,9 +413,15 @@ def judge(db, cfg, states, now):
     of_timed_machine(db, cfg, now, tell)
     of_bottleneck(db, cfg, states, now, tell)
     prepare_timed(db, cfg, states, now, tell)
+    wakes = (value(db, "timed_wakes") or {}) if value(db, "mode") == "live" else {}
     for who, s in states.items():
-        if cfg["members"][who].get("out"):
+        m, key = cfg["members"][who], wakes.get(who)
+        if m.get("out"):
             of_out_member(db, cfg, who, s, now, tell)
+        elif (key and s["state"] == "idle" and (m.get("answer_send") or not (external(m) or m.get("send")))
+              and not never_type(db, who, s["state"], what=NEXT, answer=True)
+              and not eng.col(db, "SELECT 1 FROM notice WHERE key = ? AND typed IS NOT NULL", key)):
+            tell("ACT", key, who, None, "a timed result is ready", NEXT)
         else:
             of_member(db, cfg, who, s, now, tell)
     return out
@@ -2254,6 +2261,11 @@ def timed_notice(db, item, now, why, uncertain):
     text = terminal_text(f"{item['kind']} {item['id']} {item['name']}: {why}")
     if who in eng.team()["members"] and not uncertain:
         eng.message(db, who, text)
+        if item["kind"] in ("job", "monitor"):
+            # One fixed next reads all results waiting for this owner.
+            wakes = value(db, "timed_wakes") or {}
+            if who not in wakes:
+                value(db, "timed_wakes", {**wakes, who: TIMED_WAKE + item["last"]["token"]})
     else:
         keep(db, [notice("NOW", f"timed {item['last']['token']}", None, None, text, "lead")], now)
 
@@ -2475,6 +2487,9 @@ def prepare_send(db, cfg, s, key):
     """Checks all guards for a send command under the DB lock. Returns (job_dict or None, notices)."""
     n, now = dict(db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()), time.time()
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
+    timed = key.startswith(TIMED_WAKE)
+    if timed and ((value(db, "timed_wakes") or {}).get(who) != key or not m.get("answer_send")):
+        return None, []
 
     def trouble(why, tkey=None):
         cmd_desc = " ".join(m["restart"]) if what == RESTART else describe_line(what, who)
@@ -2504,13 +2519,13 @@ def prepare_send(db, cfg, s, key):
     before = eng.col(db, f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ?",
                      who, what, n["task"], max(cleared, answered, returned, until_at))[0]
     stop_key = key if what == STOP and key.startswith("hold-stop ") else None
-    if before and not stop_key:
+    if before and not timed and not stop_key:
         tkey = f"not typed save {who} {int(before)}" if what == SAVE else None
         return trouble(f"not sent again, it came at {eng.hm(before)}", tkey=tkey)
     if what != RESTART and not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (LATER_CMD, END_WAIT, RESTART))
-    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer "), stop_key=stop_key):
+    if never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=timed or key.startswith("answer "), stop_key=stop_key):
         return None, []
     defer_timer = s.get("timer_end") if (s.get("timer_end") and s["timer_end"] - now > TIMER_MIN) else None
     if what == RESTART:
@@ -2528,7 +2543,7 @@ def prepare_send(db, cfg, s, key):
             clear_info = ("handoff", saved["file"])
         return dict(cmd=list(m["restart"]), text="", notice=n, who=who, key=key,
                     clear_info=clear_info, defer_timer=defer_timer), []
-    no_clear = n["key"].startswith(("answer ", "until ", "remind ")) or what in (SAVE, CLEAR, STOP, LATER_CMD, END_WAIT)
+    no_clear = key.startswith(("answer ", "until ", "remind ", TIMED_WAKE)) or what in (SAVE, CLEAR, STOP, LATER_CMD, END_WAIT)
     if no_clear and (not m.get("answer_send") or (s["state"] != "idle" and not allow_shell)):
         return None, []
     if not no_clear and not n["key"].startswith("side ") and external_clear_blocked(m, s):
@@ -2841,8 +2856,8 @@ def apply_checks(db, cfg, results, now):
     return notices
 
 
-def invoke_send(cmd, text, timeout=None):
-    """Runs cmd with text on stdin, bounded by timeout. Kills the process group on timeout. Returns (ok, detail)."""
+def invoke_send(cmd, text, timeout=None, retry_busy=False):
+    """Run the send command. With retry_busy, a guarded exit 2 returns (None, detail)."""
     bound = SEND_TIMEOUT if timeout is None else timeout
     rc, out, err, fail = _run_cmd(cmd, text + "\n", bound)
     if fail:
@@ -2850,6 +2865,8 @@ def invoke_send(cmd, text, timeout=None):
     msg = next((x.strip() for x in (out + "\n" + err).splitlines() if x.strip()), "")
     if rc == 0:
         return True, msg or "started"
+    if retry_busy and rc == 2:
+        return None, msg
     return False, msg or f"send exited {rc}"
 
 
@@ -2867,10 +2884,24 @@ def run_send(job, now, typed_acts=None):
             live = value(db, "mode") == "live"
         if not live or not agy_ready(job["who"], *job["agy"]):
             return
-    ok, detail = invoke_send(job["cmd"], job["text"])
+    who, key = job["who"], job["key"]
+    timed = key.startswith(TIMED_WAKE)
+    if timed:
+        # Claim before invoking the external command. An interrupted send may already have typed.
+        with eng.data() as db:
+            wakes = value(db, "timed_wakes") or {}
+            member = eng.team()["members"].get(who, {})
+            if value(db, "mode") != "live" or wakes.get(who) != key or not member.get("answer_send") or member.get("out"):
+                return
+            value(db, "timed_wakes", {**wakes, who: None})
+    ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed)
     n = dict(job["notice"])
     with eng.data() as db:
-        if ok:
+        if ok is None:
+            wakes = value(db, "timed_wakes") or {}
+            if who in wakes and wakes[who] is None:
+                value(db, "timed_wakes", {**wakes, who: key})
+        elif ok:
             n["typed"] = time.time()
             db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (n["typed"], n["typed"], n["id"]))
             if n["types"] in (CLEAR, RESTART):
@@ -2914,6 +2945,9 @@ def act(db, cfg, seat, s, key):
     """Types what this notice says, once. Returns what the lead must know about it: a list of notices."""
     n, now = dict(db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()), time.time()
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
+    timed = key.startswith(TIMED_WAKE)
+    if timed and ((value(db, "timed_wakes") or {}).get(who) != key or m.get("send")):
+        return []
 
     def trouble(why, tkey=None):
         text = f"{why}. It should get \"{describe_line(what, who)}\": {n['text']}"
@@ -2936,7 +2970,7 @@ def act(db, cfg, seat, s, key):
     before = eng.col(db, f"SELECT max(typed) FROM notice WHERE member = ? AND types = ? AND task IS ? {key_filter} AND typed > ?",
                      who, what, n["task"], max(cleared, answered, returned, until_at))[0]
     stop_key = key if what == STOP and key.startswith("hold-stop ") else None
-    if before and not stop_key and what not in (RENAME, COMPACT):
+    if before and not timed and not stop_key and what not in (RENAME, COMPACT):
         tkey = f"not typed save {who} {int(before)}" if what == SAVE else None
         return trouble(f"not typed again, it came at {eng.hm(before)}", tkey=tkey)
     if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
@@ -2959,7 +2993,7 @@ def act(db, cfg, seat, s, key):
     mine_old = set(eng.col(db, "SELECT name FROM old_name WHERE member = ?", who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=n["key"].startswith("answer "), stop_key=stop_key):
+    if never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=timed or key.startswith("answer "), stop_key=stop_key):
         return []
     direct_file = None
     if what == CLEAR:

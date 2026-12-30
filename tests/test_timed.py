@@ -44,11 +44,11 @@ class Timed(Case):
         with eng.data() as db:
             return TimedRepo(db).get(1, "monitor")
 
-    def finish(self, expected, kind="job"):
+    def finish(self, expected, kind="job", item="1"):
         end = time.monotonic() + 10
         while True:
             self.tick()
-            text = self.cli(kind, "show", "1")
+            text = self.cli(kind, "show", item)
             if expected in text:
                 return text
             self.assertLess(time.monotonic(), end, text)
@@ -57,6 +57,132 @@ class Timed(Case):
     def live(self):
         with eng.data() as db:
             loop.value(db, "mode", "live")
+
+    def wake_round(self, state="idle"):
+        view = dict(state=state, since=time.time(), used=0, session="one", name="ada")
+        with patch("loop.signs", return_value=({"%1": view}, {"%1": {"ada"}})), \
+                patch("window.seats", return_value=lambda pid: (None, 0)), \
+                patch("loop.look", side_effect=lambda m, seat: view if m.get("pane") == "%1" else None), \
+                patch("window.server", return_value=None):
+            loop.one_round()
+
+    def external(self, can_answer=True):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(state=["state"], send=["send"])
+        if can_answer:
+            cfg["members"]["ada"]["answer_send"] = ["answer"]
+        eng.config("lead", json.dumps(cfg))
+
+    def test_job_wake_retries_busy_with_only_the_fixed_answer_line(self):
+        self.gate()
+        self.external()
+        self.live()
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.cli("job", "run", "--name", "job label", "--", sys.executable, "-c", "print('job output')")
+        self.finish("Exit   0")
+        with patch("loop._run_cmd", side_effect=[(2, "busy", "", None), (0, "typed", "", None)]) as run:
+            self.wake_round("busy")
+            run.assert_not_called()
+            self.wake_round()
+            self.wake_round()
+            self.wake_round()
+        self.assertEqual([c.args[:2] for c in run.call_args_list],
+                         [(["answer"], loop.line(loop.NEXT, "ada") + "\n")] * 2)
+        self.assertNotIn("job label", eng.next_task("ben"))
+        out = eng.next_task("ada")
+        self.assertIn("job label", out)
+        self.assertIn(f"YOUR TASK\nTask {task} ", out)
+        self.assertIn("job output", self.cli("job", "log", "1"))
+
+    def test_log_monitor_wakes_once_in_live_and_skips_consumed_messages(self):
+        path = Path(self.dir, "sample.log")
+        self.cli("monitor", "add", "--every", "10s", "--log", str(path), "--match", "ready")
+        self.live()
+        path.write_text("ready sample\n")
+        self.tick(11)
+        with path.open("a") as log:
+            log.write("ready again\n")
+        self.tick(22)
+        with patch("window.type_line", side_effect=lambda cfg, pane, text, before_enter: before_enter()) as typed:
+            for mode in ("dry", "off"):
+                loop.mode("lead", mode)
+                self.wake_round()
+            typed.assert_not_called()
+            self.live()
+            self.wake_round()
+            self.wake_round()
+            self.assertEqual([c.args[1:] for c in typed.call_args_list], [("%1", loop.line(loop.NEXT, "ada"))])
+            out = eng.next_task("ada")
+            self.assertIn("ready sample", out)
+            self.assertIn("ready again", out)
+            with path.open("a") as log:
+                log.write("ready once more\n")
+            self.tick(33)
+            self.assertIn("ready once more", eng.next_task("ada"))
+            self.wake_round()
+            typed.assert_called_once()
+        with path.open("a") as log:
+            log.write("ready for a new wake\n")
+        self.tick(44)
+        with patch("window.type_line", side_effect=["draft in the pane", None]) as typed:
+            self.wake_round()
+            self.wake_round()
+            self.wake_round()
+        self.assertEqual([c.args[1:] for c in typed.call_args_list], [("%1", loop.line(loop.NEXT, "ada"))] * 2)
+        self.assertIn("ready for a new wake", eng.next_task("ada"))
+
+    def test_command_monitor_and_failure_wake_but_disabled_wakes_do_not(self):
+        self.gate()
+        self.external()
+        self.live()
+        fixed = loop.line(loop.NEXT, "ada") + "\n"
+        with patch("loop.invoke_send", return_value=(True, "typed")) as send:
+            self.cli("monitor", "add", "--every", "10s", "--max-runs", "1", "--wake-match", "signal", "--",
+                     sys.executable, "-c", "print('signal')")
+            self.tick(11)
+            self.finish("Exit   0", "monitor")
+            self.wake_round()
+            self.assertIn("monitor 1", eng.next_task("ada"))
+            self.cli("job", "run", "--wake", "fail", "--", sys.executable, "-c", "raise SystemExit(5)")
+            self.finish("Exit   5", item="2")
+            self.wake_round()
+            self.assertIn("exit 5", eng.next_task("ada"))
+            for item, wake, rc in (("3", "never", 5), ("4", "fail", 0)):
+                self.cli("job", "run", "--wake", wake, "--", sys.executable, "-c", f"raise SystemExit({rc})")
+                self.finish(f"Exit   {rc}", item=item)
+                self.wake_round()
+                self.assertNotIn(f"job {item}", eng.next_task("ada"))
+        self.assertEqual([c.args[:2] for c in send.call_args_list], [(["answer"], fixed.strip())] * 2)
+
+    def test_missing_answer_send_leaves_the_result_for_manual_next(self):
+        self.gate()
+        self.external(can_answer=False)
+        self.live()
+        self.cli("job", "run", "--", sys.executable, "-c", "pass")
+        self.finish("Exit   0")
+        with patch("loop.invoke_send") as send, patch("window.type_line") as typed:
+            self.wake_round()
+        send.assert_not_called()
+        typed.assert_not_called()
+        self.assertIn("job 1", eng.next_task("ada"))
+
+    def test_interrupted_answer_send_leaves_the_result_without_replaying_the_wake(self):
+        self.gate()
+        self.external()
+        self.live()
+        self.cli("job", "run", "--", sys.executable, "-c", "pass")
+        self.finish("Exit   0")
+        with patch("loop.run_send") as send:
+            self.wake_round()
+        send.assert_called_once()
+        with patch("loop.invoke_send", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                loop.run_send(*send.call_args.args)
+        with patch("loop.invoke_send") as invoke:
+            self.wake_round()
+        invoke.assert_not_called()
+        self.assertIn("job 1", eng.next_task("ada"))
 
     def test_schedule_pause_resume_and_single_catchup(self):
         self.cli("schedule", "add", "--every", "2m", "--name", "progress", "--max-runs", "2")

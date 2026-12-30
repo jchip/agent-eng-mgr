@@ -128,7 +128,7 @@ def leaves(db, cfg, i, name, to, wrong):
         out.append(f"task {t['id']} of {name} goes to {eng.called(cfg, to) if to else 'anybody'}"
                    + (", still stopped" if t["hold"] else ""))
         eng.note(db, "eng", t["id"], out[-1])
-    db.execute("DELETE FROM message WHERE member = ?", (i,))
+    eng.clear_messages(db, i)
     return out
 
 

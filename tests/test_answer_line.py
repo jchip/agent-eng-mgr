@@ -1,6 +1,7 @@
 """937: an answer reaches a member with a send command too, through answer_send, without a clear.
 A fake member (fake_member.py --external) sits in a real tmux window."""
-import json, os, sys, time, unittest
+import io, json, os, sys, time, unittest
+from contextlib import redirect_stdout
 
 from test_eng import ROOT, eng
 import test_send
@@ -69,6 +70,26 @@ class AnswerLine(test_send.SendStandIn):
     def test_red_answer_is_typed_once_without_a_clear(self): self.check_once("RED")
 
     def test_question_answer_is_typed_once_without_a_clear(self): self.check_once("QUESTION")
+
+    def test_monitor_wake_types_only_next_in_the_members_pane(self):
+        self.member()
+        loop.mode("lead", "live")
+        log = os.path.join(self.dir, "sample.log")
+        with redirect_stdout(io.StringIO()):
+            eng.main(["monitor", "add", "--from", "ada", "--every", "10s", "--log", log, "--match", "ready"])
+        with open(log, "w") as f:
+            f.write("ready with private output\n")
+        loop.run_timed(time.time() + 11)
+
+        def pending():
+            with eng.data() as db:
+                return eng.col(db, "SELECT text FROM message WHERE member = ?", "ada")
+
+        self.assertIn("private output", pending()[0])
+        self.round()
+        self.until(lambda: not pending(), "the fixed next did not read the result")
+        self.round(30)
+        self.assertEqual(self.got(), [loop.line(loop.NEXT, "ada")])
 
     def test_a_long_busy_spell_after_the_answer_raises_no_alert(self):
         self.member()
