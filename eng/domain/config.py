@@ -178,14 +178,16 @@ class ConfigValidator:
                         {"running_at_most": dict, "machine_groups": dict,
                          "free_wait_minutes": int, "free_again_minutes": int,
                          "prepare_minutes": int, "quiet": str, "nogo_now": list,
-                         "cache_minutes": dict, "idle_context": dict})
-        for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context"):
+                         "cache_minutes": dict, "idle_context": dict, "idle_context_percent": dict})
+        for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context", "idle_context_percent"):
             for k, v in limits.get(part, {}).items():
                 if self.check(f"limits.{part}.{k}", v, int):
                     if part == "running_at_most" and k not in ("1", "2", "3"):
                         self.errors.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
                     if part in ("cache_minutes", "idle_context") and v < 1:
                         self.errors.append(f"limits.{part}.{k}: must be 1 or more")
+                    if part == "idle_context_percent" and not 1 <= v <= 100:
+                        self.errors.append(f"limits.{part}.{k}: must be 1 to 100")
         for part in ("free_wait_minutes", "free_again_minutes"):
             if part in limits and limits[part] < 1:
                 self.errors.append(f"limits.{part}: must be 1 or more")

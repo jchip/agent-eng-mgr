@@ -12,18 +12,18 @@ def members(s, title, hm):
     for who, has in s["members"].items():
         seen = s["states"].get(who)
         if seen:
+            used = None if seen.get("context_unknown") else seen.get("used")
             if seen.get("agent") == "codex":
                 remaining = seen.get("context_left")
                 context = f"{remaining}% left" if remaining is not None else "-"
             elif seen.get("agent") == "agy":
-                used = seen.get("used")
                 items = [f"{used // 1000:>4}k" if used else "-", "agy"]
                 items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
                 if (quota := seen.get("quota")) is not None:
                     items.append(f"quota {quota:g}%")
                 context = "  ".join(items)
             else:
-                context = f"{seen['used'] // 1000:>4}k"
+                context = f"{used // 1000:>4}k" if used is not None else "-"
             if seen.get("model_source") == "state" and seen.get("agent") != "agy":
                 context += "  " + terminal_text(seen["model"])
             elif not seen.get("agent") and seen.get("model"):
@@ -43,6 +43,8 @@ def members(s, title, hm):
         tag = f" ({'; '.join(tags)})" if tags else ""
         out.append(f"  {s['names'][who]:<18}{look}{work}{tag}")
         out.append(f"      {s['plain'][who]}")
+        if risk := s.get("idle_cache", {}).get(who):
+            out.append(f"      {risk['message']}")
     return out
 
 

@@ -2,6 +2,7 @@
 import time
 
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
+from domain.idle_cache import assess
 from domain.machine import holder_label
 from domain.notice import notice
 from domain.team import called
@@ -35,6 +36,10 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
     wakes = (value(db, "timed_wakes") or {}) if value(db, "mode") == "live" else {}
     for who, s in states.items():
         m, key = cfg["members"][who], wakes.get(who)
+        risk = assess(cfg, who, s, now)
+        if risk and risk["warn"]:
+            episode = f"{who} {float(s['since'])} {s.get('session', '')}"
+            tell("NOW", f"idle-cache {episode}", who, None, risk["message"])
         if m.get("out"):
             of_out_member(db, cfg, who, s, now, tell)
         elif (key and s["state"] == "idle" and (m.get("answer_send") or not (external(m) or m.get("send")))

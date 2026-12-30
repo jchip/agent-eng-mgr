@@ -40,8 +40,9 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `limits.prepare_minutes` | no | Minutes before a timed task (`--not-before`) to reserve a fitting member (2 to 5, default 5) |
 | `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). Switches off immediate "half team free" alerts |
 | `limits.nogo_now` | no | List of case-insensitive phrases whose match in a `NO GO` line or task title wakes the lead at once |
-| `limits.cache_minutes.<group>` | no | Minutes until the prompt cache of this group ends. Groups under 10 minutes clear in the first free round |
-| `limits.idle_context.<group>` | no | Context token limit for clearing an idle member of this group (default 50000) |
+| `limits.cache_minutes.<group>` | no | Estimated cache lifetime in minutes from idle start. Only Codex defaults to 30 minutes. Groups under 10 minutes start clearing in the first free round |
+| `limits.idle_context.<group>` | no | Measured token threshold for idle warnings and context maintenance (default 50000) |
+| `limits.idle_context_percent.<group>` | no | Percentage used that qualifies for [idle warnings](../README.md#large-idle-contexts), independent of measured tokens (integer 1–100, default 30) |
 | `machines.<name>.group` | no | Machines that share a limit |
 | `limits.running_at_most.<priority>` | no | Tasks of this priority at once |
 | `limits.machine_groups.<group>` | no | Machines of this group in use at once |

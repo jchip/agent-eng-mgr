@@ -1,6 +1,7 @@
 """Prepare guarded command jobs, invoke unlocked, then persist the outcome."""
 import time
 
+from domain.idle_cache import request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action
 from store import loop_notices, loop_tasks
@@ -93,6 +94,8 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, exte
             return None, []
     job = dict(cmd=list(m["answer_send" if no_clear else "send"]), text=flow.line(what, who), notice=n,
                who=who, key=key, clear_info=clear_info, defer_timer=defer_timer)
+    if (end := request_deadline(cfg, who, s, what, key)) is not None:
+        job["cache_deadline"] = end
     if what == Action.CLEAR:
         job["clear_used"] = flow.clear.measured(s)
     if is_codex(m):
@@ -183,6 +186,8 @@ def _claim_side_wait(db, job, flow, configured):
 def run_send(job, now, typed_acts, flow, data, placed, codex_state, agy_ready, look, invoke_send, keep):
     """Claim wakes before sending. Only a guarded busy result releases a claim."""
     if not _ready(job, flow, data, placed, codex_state, agy_ready, look):
+        return
+    if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
     who, key = job["who"], job["key"]
     timed = key.startswith(flow.timed_wake)

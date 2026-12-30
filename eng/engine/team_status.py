@@ -2,6 +2,7 @@
 
 import time
 
+from domain.idle_cache import assess
 from domain.team import called
 from plugins import machine as machine_plugins
 from store import assignment, tasks as task_store
@@ -33,6 +34,8 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
             "loop": {"mode": mode, "beat": of_loop.get("beat")},
             "states": seen, "plain": {w: text for w, (text, _) in activity.items()},
+            "idle_cache": {w: risk for w, s in seen.items() if mode != "off" and not warnings
+                           and (risk := assess(cfg, w, s, now))},
             "activity_since": {w: at for w, (_, at) in activity.items()},
             "names": {i: shown(m, seen.get(i), of_loop.get("shuffled")) for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},

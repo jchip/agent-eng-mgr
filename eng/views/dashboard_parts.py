@@ -85,6 +85,16 @@ def _model_segment(row, metrics, width, model, abbreviated, wide):
             return cut(model, min(cells(model), room)) + " ", "blue"
 
 
+def _context(seen):
+    used, left = seen.get("used"), seen.get("context_left")
+    codex = seen.get("agent") == "codex"
+    if seen.get("context_unknown") or (not used and (codex or seen.get("agent") == "agy")):
+        used = None
+    if codex and left is not None:
+        return used, f"🧠{left}% left "
+    return used, f"🧠{used // 1000:>4}k " if used is not None and not codex else "🧠   - "
+
+
 def members_part(s, now, width, *, quota, lead_rows=lead_rows):
     names = min(max([cells(clean(n)) for n in s["names"].values()] or [4]), 22 if width >= 100 else 12)
     # Only native rows share the abbreviated model column.
@@ -99,7 +109,8 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows):
         sign, word, colour = STATES.get(re.split(r"[ :,]", plain)[0], ("❔", "unknown", "dim"))
         if seen.get("state") == "gone" and who not in s["out"]:
             sign, word, colour = "👻", "gone", "red"
-        used, limit, left = seen.get("used") or 0, s["context"].get(who), seen.get("quota")
+        used, brain = _context(seen)
+        limit, left = s["context"].get(who), seen.get("quota")
         at = s.get("activity_since", {}).get(who, seen.get("since"))
         since = ago(now - at) if at and word != "out" else "-"
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
@@ -107,17 +118,14 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows):
             text = plain.removeprefix("waits, ")
         elif has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
             text = f"{clean(text)[:30].rstrip()} · {plain}"
-        remaining = seen.get("context_left")
-        brain = f"🧠{used // 1000:>4}k "
-        if codex and remaining is not None:
-            brain = f"🧠{remaining}% left "
-        elif codex or (agy and not used):
-            brain = "🧠   - "
         row = [(sign + " ", ""), (cut(s["names"][who], names) + " ", "bold")]
+        risk = s.get("idle_cache", {}).get(who)
+        if risk and risk["warn"]:
+            row.append(("CACHE! ", "red" if risk["risk"] == "expired" else "yellow"))
         if seen.get("model_source") != "state":
             since = since.rjust(6)
         metrics = [(cut(word, 8), colour), (since + " ", "dim"),
-                   (brain, "red" if not codex and limit and used >= limit else ""),
+                   (brain, "red" if not codex and limit and used is not None and used >= limit else ""),
                    (f"🔋{left:>3.0f}% " if left is not None and left >= quota else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
                     "red" if left is not None and left < quota else "")]
         model, effort = seen.get("model"), seen.get("effort")
@@ -126,8 +134,9 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows):
             row.append(segment)
         row += metrics + [(text, "" if has else "dim")]
         rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",
+                        risk["message"] if risk else "",
                         "Agent   Codex" if codex else "Agent   agy" if agy else "",
-                        f"Context   {used:,} tokens" if used or not (codex or agy) else "",
+                        f"Context   {used:,} tokens" if used is not None else "",
                         f"Context remaining   {seen['context_left']}%" if codex and seen.get("context_left") is not None else "",
                         f"Quota   {left}%" if left is not None else "",
                         model, f"Effort   {clean(effort)}" if agy and effort else "", seen.get("why"), s["out"].get(who)))

@@ -4,6 +4,7 @@ import os
 from typing import Callable
 
 from domain.clock import mins
+from domain.idle_cache import request_deadline
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
@@ -61,6 +62,10 @@ class Member:
 
     def types(self, what, key, task, text, allow_shell=False):
         who, tell, m = self.who, self.tell, self.cfg["members"][self.who]
+        end = request_deadline(self.cfg, who, self.s, what, key)
+        if end is not None and self.now >= end:
+            # Keep unrelated work behind the required save even when it is too late to request one.
+            return what == Action.SAVE
         why_no = self.never_type(self.db, who, self.s["state"], allow_shell=allow_shell, what=what,
                             answer=key.startswith(("answer ", side_wait.PREFIX)),
                             stop_key=key if what == Action.STOP.value else None)
@@ -200,11 +205,11 @@ class Member:
         idle_ok, _ = self.context.idle_ok(db, cfg, now)
         ckey = f"compact {who} {int(s.get('cache_ends', 0))} {s.get('session', '')}"
 
-        def clear_or_save(reason, force_save=False, allow_save=True):
+        def clear_or_save(reason, force_save=False):
             rep_file = None if force_save else self.context.report(db, who, s, now)
             if rep_file:
                 return self.context.emit(db, cfg, who, s, episode, f"no save, report is there ({reason})", True, tell, types)
-            return allow_save and types(Action.SAVE.value, f"save {episode}", None, f"{reason} (save first)")
+            return types(Action.SAVE.value, f"save {episode}", None, f"{reason} (save first)")
 
         bad_save = self.context.problem(db, who, saved, s, now)
         if bad_save:
@@ -242,7 +247,7 @@ class Member:
             why = f"idle {mins(idle)} with {used // 1000}k context"
         else:
             return False
-        return clear_or_save(why, allow_save=ends is None or ends > 0)
+        return clear_or_save(why)
 
     def rename(self):
         db, who, s, m = self.db, self.who, self.s, self.cfg["members"][self.who]

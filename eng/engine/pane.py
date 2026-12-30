@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import time
 from typing import Callable
 
+from domain.idle_cache import request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
@@ -100,6 +101,9 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
 
 def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
     who, what = n["member"], n["types"]
+    end = request_deadline(cfg, who, again, what, n["key"])
+    if end is not None and time.time() >= end:
+        return []
     recorded = False
 
     def record():

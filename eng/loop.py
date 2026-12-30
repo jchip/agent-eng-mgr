@@ -9,6 +9,7 @@ from agents.claude_probe import ProcessInfo, pin, process_started, sessions
 from agents.claude_transcript import _is_compact_user
 from agents.member_probe import asked, external, is_agy, is_codex
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
+from domain.idle_cache import DEFAULT_TOKENS
 from domain.member import rank_order
 from domain.notice import notice
 from engine import member_placement, model_cache, team_observation
@@ -65,7 +66,7 @@ SOON = 180                      # another running task is due within so long: wa
 LEAD_QUIET = 180                # the lead added or edited tasks within so long: wait one round
 DEAD = 180                      # no good round for so long: the loop doesn't run
 CACHE_ENDS, WORTH = 600, 100_000        # an idle member's cache ends within so long, and its context is worth it
-IDLE_CLEAR, IDLE_CONTEXT = 600, 50_000  # idle member clears after 10 min without idle-ok; default group context limit 50k
+IDLE_CLEAR, IDLE_CONTEXT = 600, DEFAULT_TOKENS
 QUOTA = 5                       # percent
 SEND_TIMEOUT = 30               # seconds to wait for a member's send command
 CHECK_EVERY = 60                # default seconds between runs of a project check

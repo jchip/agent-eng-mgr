@@ -146,7 +146,21 @@ A second look has the level of the work it looks at. `eng add ... --needs-look -
 
 The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
 
-`eng` keeps contexts fresh while caches are still warm. When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once. When a free member has no fitting READY task and its context is over its group's limit (`limits.idle_context`, default 50k), `eng` clears it in the next round if `idle-ok` is set or its group's `limits.cache_minutes` is under 10, and after 10 minutes free otherwise (always before its cache ends). If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears. When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` runs at once and the next task names that report; otherwise `eng` asks for `eng save` first. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
+## Large idle contexts
+
+Resuming a large session after its prompt cache expires can be costly. Check `eng status`, the `idle_cache` entries in `eng status --json`, or the **CACHE!** badge and Space in the dashboard's Members pane. The warning applies to every agent type, including during a log wait, a hold, side work or `idle-ok`, and after a task ends.
+
+Either measurement qualifies at the group's threshold. The defaults are 50,000 measured tokens (`limits.idle_context`) or 30% used, meaning 70% left or less (`limits.idle_context_percent`, 1–100). Percentages never imply a token count.
+
+The earlier of the observed cache deadline and the group's `limits.cache_minutes` estimate from the start of idle wins. Only Codex defaults to a 30-minute estimate. The lead gets one NOW warning per idle episode, starting halfway through the lifetime or ten minutes before expiry, whichever comes later. A session first seen after expiry also triggers a warning. With no deadline, the warning says expiry is unknown after ten idle minutes. Restarting the loop or crossing expiry does not repeat it. Activity followed by another idle period rearms it.
+
+While the cache is warm, save a handoff or compact if supported. After expiry, prefer a fresh session with an existing handoff. The warning goes only to the lead. After observed or estimated expiry, `eng` skips automatic saves and routine reminders for large contexts. Actual assignments, answers, stop requests and completed log waits retain their usual guards.
+
+### Automatic context maintenance
+
+When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once. When a free member has no fitting READY task and its context reaches its group's token limit, `eng` starts clearing in the next round if `idle-ok` is set or the group's `limits.cache_minutes` is under 10. Otherwise it starts after 10 minutes free or when expiry is within 10 minutes. If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears.
+
+When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` can run directly and the next task names that report. Otherwise `eng` asks for `eng save` first while the cache is still usable. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
 
 ## Project checks
 

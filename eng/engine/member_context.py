@@ -1,6 +1,7 @@
 """Member context, saved handoffs and evidence that a clear completed."""
 import os
 
+from domain.idle_cache import cache_left, group_cache_ttl, group_idle_limit
 from domain.team import called
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
@@ -14,30 +15,6 @@ def answer_started(db, task, who):
     """True when the last start of this task was made by an answer (eng.answer marks it), and for this member."""
     last = loop_activity.latest_start_entry(db, task)
     return bool(last and last["act"] == "answer started" and last["who"] == who)
-
-
-def group_cache_ttl(cfg, who):
-    """Cache time in seconds for who's group from config, or None."""
-    g = cfg["members"][who]["group"]
-    mins_val = cfg.get("limits", {}).get("cache_minutes", {}).get(g)
-    return mins_val * 60 if mins_val is not None else None
-
-
-def group_idle_limit(cfg, who, default):
-    """Idle context token limit for who's group from config, or default 50k."""
-    g = cfg["members"][who]["group"]
-    return cfg.get("limits", {}).get("idle_context", {}).get(g, default)
-
-
-def cache_left(cfg, who, s, now):
-    """Seconds until this member's cache ends, or None when unknown."""
-    ttl = group_cache_ttl(cfg, who)
-    pts = []
-    if s.get("cache_ends") is not None:
-        pts.append(s["cache_ends"])
-    if ttl is not None and s.get("since") is not None:
-        pts.append(s["since"] + ttl)
-    return min(pts) - now if pts else None
 
 
 def external_clear_blocked(m, s):

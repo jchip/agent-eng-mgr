@@ -185,9 +185,12 @@ class Rules(Loop):
         hold(used=100_000, cache_ends=self.now + 610); self.assertEqual(self.round(), [])
         self.one(self.round(20), "ACT", "ada", None, "Run: eng save: its cache ends in 10 min with 100k"); self.assertEqual(self.round(5), [])
         hold(used=49_000, cache_ends=self.now + 100); self.assertEqual(self.round(), [])            # under default 50k limit
-        hold(used=200_000, cache_ends=self.now - 1); self.assertEqual(self.round(), [])             # too late
+        hold(used=200_000, cache_ends=self.now - 1)
+        self.one(self.round(), "NOW", None, None, "Cache expired (observed)")
         cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); self.add()
-        self.assertIn("its limit is 150k", self.round(70)[0][3])                                    # the settings count at the next round
+        self.assertEqual(self.round(70), [])  # A new task cannot trigger a save after expiry.
+        hold(used=200_000, cache_ends=self.now + 3600)
+        self.one(self.round(70), "ACT", "ada", None, "its limit is 150k")
 
     def test_a_machine_of_another_team(self):
         self.new_team("a", machines_db="../s.db"); a = self.add(machines=["bench"], minutes=10); self.gets("ada", a)
