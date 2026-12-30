@@ -6,8 +6,9 @@ from domain import assistants
 from domain.machine import holder_label
 from domain.pane_wait import unsent
 from domain.task import is_dependency_reason
-from .cells import ago, cells, clean, cut
+from .cells import ago, cells, clean
 from .dashboard_layout import share
+from .member_columns import RowSpec, cap_label, columns, context_value, name_cap, render_row
 from .navigation import Row, Rows
 from .timers import stamp
 
@@ -65,20 +66,30 @@ def lead_part(s, now):
     return "🎉", "Nothing needs the lead", "green", "", []
 
 
-def _inline_effort(seen):
-    if seen.get("model") and seen.get("effort"):
-        return " " + clean(seen["effort"])
-    return ""
+def _row_spec(key, title, label, seen, status, tail, details, *, at, now, quota, limit=None, risk=None):
+    agent = assistants.member(seen)
+    sign, word, colour = ("👻", "gone", "red") if status == "gone" else STATES.get(status, ("❔", "unknown", "dim"))
+    lead = isinstance(key, tuple)
+    badge = ("CACHE! ", "red" if risk["risk"] == "expired" else "yellow") if risk and risk["warn"] else None
+    used, brain_val = context_value(seen, agent)
+    brain_colour = "red" if not agent.percent and limit and used is not None and used >= limit else ""
+    left = seen.get("quota")
+    low = left is not None and quota is not None and left < quota
+    battery_sign = "🆘" if low else "🔋"
+    quota_val = f"{left:>3.0f}%" if left is not None else "   -"
+    since = ago(now - at) if at and now is not None and word != "out" else "-"
+    raw_model = clean(seen.get("model") or "")
+    exact = agent.token_adapter or seen.get("model_source") == "state"
+    model = raw_model if exact else raw_model.removeprefix(assistants.profile().name + "-")
+    effort = clean(seen["effort"]) if raw_model and seen.get("effort") else ""
+    tail_cells = sum(cells(clean(t)) for t, _ in tail) if lead else 0
+    return RowSpec(key, title, lead, "🧭" if lead else sign, label, badge, model, effort, exact,
+                   word, colour, since, used, "🧠", brain_val, brain_colour, left, low, battery_sign,
+                   quota_val, tail, tail_cells, details, agent, seen)
 
 
-def _abbreviated(seen, agent):
-    if not agent.token_adapter and seen.get("model_source") != "state":
-        model = (seen.get("model") or "").removeprefix(assistants.profile().name + "-")
-        return model + _inline_effort(seen)
-
-
-def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
-    wake, rows = s["lead_wake"], []
+def _lead_specs(s, width, now, quota):
+    wake, specs = s["lead_wake"], []
     for name, pane in s.get("leads", {}).items():
         alarm = "gone" if pane and wake["lead_gone"] else "blocked" if wake["blocked"] else "unanswered" if wake["unanswered"] else ""
         count = wake["count"]
@@ -87,104 +98,35 @@ def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
             seen = dict(seen, agent=assistants.LEGACY_PERCENT)
         background = seen.get("state") == "shell"
         status = {"busy": "works", "idle": "free", "shell": "free", "waiting": "waits"}.get(seen.get("state"))
-        role = "" if name.lower() == "lead" else " (lead)"
-        if background:
-            role += " [bg]"
-        inbox = [(f"{count} unread ", "yellow" if count else "dim"), (alarm, "red")]
-        # Leave room for the selection marker, sign, inbox and context in compact rows.
-        room = width - 6 - cells(role + inbox[0][0] + "🧠100% left")
-        label = cut(name, min(cells(name), max(4, room), 22 if width >= 100 else 12)) + role
-        if width >= 60:
-            label = cut(label, max(names, cells(label)))
+        role = ("" if name.lower() == "lead" else " (lead)") + (" [bg]" if background else "")
+        unread = f"{count} unread"
+        inbox = [(unread + (" " if alarm else ""), "yellow" if count else "dim"), (alarm, "red")]
+        if width < 60:
+            compact_role = "" if name.lower() == "lead" else " (lead)"
+            room = width - 6 - cells(unread + " 🧠100% left")
+            if background and room - cells(role) >= 4:
+                compact_role = role
+            limit = min(cells(clean(name)), max(4, room - cells(compact_role)), 12) + cells(compact_role)
+            label = cap_label(name, compact_role, limit)
+        else:
+            cap = name_cap(width)
+            base_cap = min(22 if width >= 100 else 12, max(4, cap - cells(role)))
+            label = cap_label(name, role, base_cap + cells(role))
         details = [f"Pane   {pane or 'not configured'}", "Shared lead inbox", f"Unread   {count}",
                    f"Attempts   {wake['tries']}", f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
-                   alarm, wake.get("blocked_why")]
-        if background:
-            details.append("Background command running")
-        rows.append(_member_row(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
-                                at=seen.get("since"), now=now, width=width, quota=quota, wide=wide))
-    return rows
+                   alarm, wake.get("blocked_why"), "Background command running" if background else ""]
+        specs.append(_row_spec(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
+                               at=seen.get("since"), now=now, quota=quota))
+    return specs
 
 
-def _model_segment(row, metrics, width, seen, wide, agent):
-    abbreviated = _abbreviated(seen, agent)
-    effort = _inline_effort(seen)
-    # Leave space for the frame, selection marker, and model separator.
-    room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
-    if agent.token_adapter and effort:
-        full = cells(clean(seen["model"]) + effort)
-        if full > room and (width < 80 or room < cells(effort) + 4):
-            effort = ""  # A tight row keeps as much of the model as it can.
-    model = clean(seen.get("model") or "") + effort if abbreviated is None else abbreviated
-    size = cells(model) if abbreviated is None else wide
-    if not size and width >= 60 and effort:
-        size = cells(model)
-    if size:
-        if effort and cells(model) > room:
-            if room < cells(effort) + 4:
-                return None
-            model = cut(model, room - cells(effort)) + effort
-        if room > 0:
-            return cut(model, min(size, room)) + " ", "blue"
-
-
-def _context(seen, agent):
-    used, left = seen.get("used"), seen.get("context_left")
-    if seen.get("context_unknown") or (not used and agent.external):
-        used = None
-    if agent.percent and left is not None:
-        return used, f"🧠{left}% left "
-    return used, f"🧠{used // 1000:>4}k " if used is not None and not agent.percent else "🧠   - "
-
-
-def _member_row(key, title, label, seen, status, tail, details, *, at, now, width, quota, wide, limit=None, risk=None):
-    agent = assistants.member(seen)
-    sign, word, colour = STATES.get(status, ("❔", "unknown", "dim"))
-    if status == "gone":
-        sign, word, colour = "👻", "gone", "red"
-    lead = isinstance(key, tuple)
-    row = [(("🧭" if lead else sign) + " ", ""), (label + " ", "bold")]
-    if risk and risk["warn"]:
-        row.append(("CACHE! ", "red" if risk["risk"] == "expired" else "yellow"))
-    used, brain = _context(seen, agent)
-    left = seen.get("quota")
-    low = left is not None and quota is not None and left < quota
-    battery = ("🆘" if low else "🔋") + (f"{left:>3.0f}% " if left is not None else "   - ")
-    since = ago(now - at) if at and now is not None and word != "out" else "-"
-    if seen.get("model_source") != "state":
-        since = since.rjust(6)
-    activity = [(cut(word, 8), colour), (since + " ", "dim")]
-    metrics = [(brain, "red" if not agent.percent and limit and used is not None and used >= limit else ""),
-               (battery, "red" if low else "")]
-    if width < 60 and lead:
-        # Keep unread count and context visible on the selected lead.
-        row.append(tail[0])
-        tail = tail[1:] + [(" ", "")] + activity
-    else:
-        metrics = activity + metrics
-    model, effort = seen.get("model"), seen.get("effort")
-    segment = _model_segment(row, metrics + tail if lead else metrics, width, seen, wide, agent)
-    if segment:
-        row.append(segment)
-    return Row(row + metrics + tail, key, title, *details,
-               f"Agent   {agent.label}" if agent.label else "",
-               f"Context   {used:,} tokens" if used is not None else "",
-               f"Context remaining   {seen['context_left']}%" if agent.percent and seen.get("context_left") is not None else "",
-               f"Quota   {left}%" if left is not None else "", model,
-               f"Effort   {clean(effort)}" if effort and (agent.token_adapter or model) else "", seen.get("why"))
-
-
-def members_part(s, now, width, *, quota, lead_rows=lead_rows):
-    names = min(max([cells(clean(n)) for n in s["names"].values()] or [4]), 22 if width >= 100 else 12)
-    states = [s["states"].get(w) or {} for w in s["members"]] + list(s.get("lead_context", {}).values())
-    wide = max((cells(_abbreviated(s, assistants.member(s)) or "") for s in states), default=0) if width >= 100 else 0
-    rows = lead_rows(s, names, now=now, width=width, quota=quota, wide=wide)
+def _member_specs(s, width, now, quota):
     title = {t["id"]: t["title"] for t in s["tasks"]}
+    base_cap = 22 if width >= 100 else 12
+    specs = []
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
-        status = re.split(r"[ :,]", plain)[0]
-        if seen.get("state") == "gone" and who not in s["out"]:
-            status = "gone"
+        status = "gone" if seen.get("state") == "gone" and who not in s["out"] else re.split(r"[ :,]", plain)[0]
         at = s.get("activity_since", {}).get(who, seen.get("since"))
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
         if has and status == "waits" and plain.startswith("waits, could take side task "):
@@ -199,9 +141,25 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows):
             details.append(f"Seniority   {role['seniority']}")
             if role["family_rank"] == "unknown" and role["seniority"] != "unknown":
                 details.append("Unknown model family")
-        rows.append(_member_row(who, f"Member · {s['names'][who]}", cut(s["names"][who], names), seen, status,
-                                [(text, "" if has else "dim")], details, at=at, now=now, width=width, quota=quota, wide=wide,
-                                limit=s["context"].get(who), risk=risk))
+        label = cap_label(s["names"][who], "", base_cap)
+        specs.append(_row_spec(who, f"Member · {s['names'][who]}", label, seen, status,
+                               [(text, "" if has else "dim")], details, at=at, now=now, quota=quota,
+                               limit=s["context"].get(who), risk=risk))
+    return specs
+
+
+def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0, layout=None):
+    specs = _lead_specs(s, width, now, quota)
+    cols = layout or columns(specs, width, min_name=names)
+    return [render_row(spec, cols) for spec in specs]
+
+
+def members_part(s, now, width, *, quota, lead_rows=lead_rows, frame=False):
+    leads = _lead_specs(s, width, now, quota)
+    members = _member_specs(s, width, now, quota)
+    cols = columns([*leads, *members], width, frame=frame)
+    rows = lead_rows(s, cols.name, now=now, width=width, quota=quota, wide=cols.base, layout=cols)
+    rows.extend(render_row(spec, cols) for spec in members)
     return "👥", "Members", "blue", "", rows
 
 

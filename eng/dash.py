@@ -78,8 +78,8 @@ def snapshot():
     return s
 
 
-def members_part(s, now, width):
-    return dashboard_parts.members_part(s, now, width, quota=_configured().quota(), lead_rows=lead_rows)
+def members_part(s, now, width, *, frame=False):
+    return dashboard_parts.members_part(s, now, width, quota=_configured().quota(), lead_rows=lead_rows, frame=frame)
 
 
 def tasks_part(s, now, width):
@@ -113,10 +113,11 @@ def picture(s, width, height, now, nav=None):
             return header(s, now, width - cells(badge)) + [(badge, lead[2])]
         return header(s, now, width)
 
-    primary = [members_part(s, now, left), tasks_part(s, now, left)]
+    frame = wide and height >= TALL
+    primary = [members_part(s, now, left, frame=frame), tasks_part(s, now, left)]
     side = [timers_part(s, now), machines_part(s), typed_part(s), plugins_part(s, now)]
     return dashboard_layout.picture(
-        lead, primary, side, width, height, nav, wide=wide, full=full, frame=wide and height >= TALL,
+        lead, primary, side, width, height, nav, wide=wide, full=full, frame=frame,
         header=heading, footer=lambda: navigation_footer(nav, width, height, now),
         draw_panel=panel, draw_column=column, allocate=share, locate_focus=focused_index,
     )

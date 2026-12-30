@@ -1,0 +1,230 @@
+"""Display-cell column alignment across leads and members in every dashboard layout."""
+import unittest
+from unittest.mock import patch
+
+from test_eng import Case
+import dash
+from views.cells import cells
+
+
+def _col(line, token, *, start=0):
+    idx = line.index(token, start)
+    return cells(line[:idx])
+
+
+def _strip_frame(line):
+    if line.startswith("│ ") and line.endswith(" │"):
+        line = line[2:-2]
+    return line[2:] if line.startswith("> ") else line
+
+
+def _mixed_snapshot():
+    now = 10_000
+    tasks = [
+        dict(id=1, title="Verify alignment", state="RUNNING", priority=1, kind="code", level="medium",
+             member="m1", changed=now - 300, done_when="aligned", why="", note="", job="", hold="", due=None),
+        dict(id=2, title="Check narrow layout", state="RUNNING", priority=2, kind="code", level="low",
+             member="m3", changed=now - 60, done_when="fits", why="", note="", job="", hold="", due=None),
+    ]
+    return now, dict(
+        project="sample",
+        folder="/srv/sample",
+        dead=[],
+        loop=dict(mode="live", beat=now - 5),
+        lead=[],
+        lead_wake=dict(tries=0, last_at=None, gone=False, pane="%1", count=2, oldest=now - 10,
+                       unanswered=False, lead_gone=False, blocked=False, blocked_since=0, blocked_why="",
+                       cache_unavailable={}, low_context={}),
+        leads={"manager": "%1", "lead": "%2"},
+        lead_context={
+            "manager": dict(agent="codex", state="shell", model="gpt-0.1", effort="xhigh",
+                            context_left=68, quota=92, since=now - 75),
+            "lead": dict(agent="agy", state="idle", model="Sample Nova", effort="high"),
+        },
+        members={"m1": [1], "m2": [], "m3": [2], "m4": []},
+        names={"m1": "staff-1", "m2": "senior-1", "m3": "junior-1", "m4": "out-1"},
+        called={"m1": "staff-1", "m2": "senior-1", "m3": "junior-1", "m4": "out-1"},
+        plain={"m1": "works", "m2": "free", "m3": "waits", "m4": "out: break"},
+        out={"m4": "break"},
+        idle_ok={},
+        rest={},
+        idle_cache={},
+        activity_since={"m1": now - 7500, "m2": now - 9, "m3": now - 45},
+        context={"m1": 100_000},
+        states={
+            "m1": dict(state="busy", model="claude-test-4-6", effort="medium", used=136_000, quota=3, since=now - 7500),
+            "m2": dict(agent="codex", state="idle", model="gpt-0.1-mini", effort="low", context_left=100, since=now - 9),
+            "m3": dict(agent="agy", state="waiting", model="Sample Helios", used=4200, quota=50, since=now - 45),
+            "m4": dict(state="idle", used=0),
+        },
+        tasks=tasks,
+        done=[],
+        machines={},
+        typed=[],
+        untils={},
+        deferred={},
+        reservations={},
+        timed=[],
+        checks=[],
+        check_state={},
+        machine_plugins=[],
+        machine_plugin_state={},
+    )
+
+
+class MembersAlignment(Case):
+    def _member_lines(self, data, now, width, height=40, layout="C", select=False):
+        nav = dash.Navigation() if select else None
+        if nav:
+            nav.layout = layout
+        if layout == "A" and not nav:
+            panel = dash.members_part(data, now, width, frame=width >= dash.WIDE and height >= dash.TALL)
+            lines = dash.plain(dash.panel(panel, len(panel[4]), width, len(panel[4]) + (2 if width >= dash.WIDE and height >= dash.TALL else 1),
+                                          width >= dash.WIDE and height >= dash.TALL)).splitlines()
+            return [_strip_frame(ln) for ln in lines if any(icon in ln for icon in ("🧭", "🟢", "💤", "⏳", "🌙"))]
+        frame = dash.picture(data, width, height, now, nav)
+        rendered = ["".join(t for t, _ in row) for row in frame]
+        left = width * 3 // 5 if (not nav or nav.layout == "C") and width >= dash.WIDE else width
+        out = []
+        for ln in rendered:
+            # Trim right-column text by cell width rather than character count.
+            pos, kept = 0, []
+            for ch in ln:
+                w = cells(ch)
+                if pos + w > left:
+                    break
+                kept.append(ch)
+                pos += w
+            part = "".join(kept).rstrip()
+            if any(icon in part for icon in ("🧭", "🟢", "💤", "⏳", "🌙")):
+                out.append(_strip_frame(part))
+        return out
+
+    def _assert_aligned(self, lines, *, full_models=True):
+        self.assertEqual(len(lines), 6, lines)
+        # Icon, name, model, effort, state, brain icon, battery icon, and tail start must all align.
+        names = ("manag", "lead", "staff-1", "senior-1", "junior-1", "out-1")
+        models = ("gpt-0.1", "Sample", "test-4-6", "gpt-0.1", "Sample", None) if not full_models else (
+            "gpt-0.1", "Sample Nova", "test-4-6", "gpt-0.1-mini", "Sample Helios", None)
+        efforts = ("xhigh", "high", "medium", "low", None, None)
+        states = ("idle ", "idle ", "working ", "idle ", "waiting ", "out ")
+        tails = ("2 unread", "2 unread", "#1 Verify", "free", "#2 Check", "out: break")
+
+        name_cols = {_col(ln, tok) for ln, tok in zip(lines, names)}
+        model_cols = {_col(ln, tok, start=6) for ln, tok in zip(lines, models) if tok}
+        effort_cols = {_col(ln, tok, start=12) for ln, tok in zip(lines, efforts) if tok}
+        state_cols = {_col(ln, tok, start=12) for ln, tok in zip(lines, states)}
+        brain_cols = {_col(ln, "🧠") for ln in lines}
+        battery_cols = {_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}
+        tail_cols = {_col(ln, tok, start=20) for ln, tok in zip(lines, tails)}
+
+        self.assertEqual(len(name_cols), 1, (name_cols, lines))
+        self.assertEqual(len(model_cols), 1, (model_cols, lines))
+        self.assertEqual(len(effort_cols), 1, (effort_cols, lines))
+        self.assertEqual(len(state_cols), 1, (state_cols, lines))
+        self.assertEqual(len(brain_cols), 1, (brain_cols, lines))
+        self.assertEqual(len(battery_cols), 1, (battery_cols, lines))
+        self.assertEqual(len(tail_cols), 1, (tail_cols, lines))
+        # Ensure strict left-to-right order without excessive gaps.
+        cols = [next(iter(s)) for s in (name_cols, model_cols, effort_cols, state_cols, brain_cols, battery_cols, tail_cols)]
+        self.assertEqual(cols, sorted(cols))
+        self.assertLess(cols[3] - cols[1], 32)  # model + effort gap stays bounded
+
+    def test_columns_align_across_leads_and_members_at_regular_wide_and_190(self):
+        now, data = _mixed_snapshot()
+        for width, height, layout, select, full_models in (
+            (100, 30, "C", False, True),
+            (140, 40, "C", False, False),
+            (190, 42, "C", False, True),
+            (190, 42, "C", True, True),
+            (190, 42, "A", True, True),
+        ):
+            with self.subTest(width=width, layout=layout, select=select):
+                lines = self._member_lines(data, now, width, height, layout, select)
+                self._assert_aligned(lines, full_models=full_models)
+                self.assertIn("🆘  3%", lines[2])
+                self.assertIn("🧠 136k", lines[2])
+                self.assertIn("🧠68% left", lines[0])
+                self.assertIn("🧠   -", lines[1])
+
+    def test_regular_80_columns_aligns_all_visible_columns(self):
+        now, data = _mixed_snapshot()
+        data["leads"] = {"backup": "%1", "lead": "%2"}
+        data["lead_context"] = {
+            "backup": dict(agent="codex", state="idle", model="gpt-0.1", effort="high", context_left=68, quota=92, since=now - 75),
+            "lead": dict(agent="agy", state="idle", model="Sample Nova", effort="high"),
+        }
+        lines = self._member_lines(data, now, 80, 24, "C", False)
+        self.assertEqual(len(lines), 6)
+        self.assertEqual(len({_col(ln, "🧠") for ln in lines}), 1, lines)
+        self.assertEqual(len({_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}), 1, lines)
+        state_cols = {_col(ln, st, start=12) for ln, st in zip(lines, ("idle ", "idle ", "working ", "idle ", "waiting ", "out "))}
+        self.assertEqual(len(state_cols), 1, lines)
+        tail_cols = {_col(ln, tok, start=20) for ln, tok in zip(lines, ("2 unread", "2 unread", "#1", "free", "#2", "out:"))}
+        self.assertEqual(len(tail_cols), 1, lines)
+
+    def test_unicode_wide_names_align_in_display_cells(self):
+        now, data = _mixed_snapshot()
+        data["leads"] = {"管理者": "%1"}
+        data["lead_context"] = {
+            "管理者": dict(agent="codex", state="busy", model="gpt-0.1", effort="xhigh", context_left=55, quota=80, since=now - 12),
+        }
+        data["names"] = {"m1": "開発者", "m2": "スタッフ", "m3": "ada", "m4": "out-1"}
+        lines = self._member_lines(data, now, 190, 42, "A", True)
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(len({_col(ln, "🧠") for ln in lines}), 1, lines)
+        self.assertEqual(len({_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}), 1, lines)
+        model_cols = {_col(ln, tok) for ln, tok in zip(lines, ("gpt-0.1", "test-4-6", "gpt-0.1-mini", "Sample Helios"))}
+        self.assertEqual(len(model_cols), 1, lines)
+        tail_cols = {_col(ln, tok) for ln, tok in zip(lines, ("2 unread", "#1 Verify", "free", "#2 Check", "out: break"))}
+        self.assertEqual(len(tail_cols), 1, lines)
+
+    def test_cache_warning_badge_preserves_alignment_without_gap_when_absent(self):
+        now, data = _mixed_snapshot()
+        clean_lines = self._member_lines(data, now, 190, 42, "A", False)
+        data["idle_cache"] = {"m1": dict(warn=True, risk="expired", message="cache expired")}
+        warn_lines = self._member_lines(data, now, 190, 42, "A", False)
+        self.assertIn("CACHE!", warn_lines[2])
+        self.assertEqual(len({_col(ln, "🧠") for ln in warn_lines}), 1, warn_lines)
+        self.assertEqual(len({_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in warn_lines}), 1, warn_lines)
+        self.assertEqual(_col(warn_lines[0], "🧠") - _col(clean_lines[0], "🧠"), 7)
+
+    def test_narrow_panes_degrade_gracefully_and_keep_selection_and_keys(self):
+        now, data = _mixed_snapshot()
+        with patch("dash.snapshot", return_value=data), patch("dash.member_window", return_value=None), \
+                patch("time.time", return_value=now):
+            for width in (40, 50, 60, 72):
+                with self.subTest(width=width):
+                    screen = dash.Screen(False)
+                    screen.keys(b"L")
+                    frame = screen.lines(width, 24)
+                    rendered = ["".join(t for t, _ in row) for row in frame]
+                    self.assertEqual({cells(ln) for ln in rendered}, {width})
+                    selected = next(ln for ln in rendered if ln.startswith("> "))
+                    self.assertIn("2 unread", selected)
+                    self.assertIn("🧠68% left", selected)
+                    screen.keys(b" ")
+                    self.assertEqual(screen.nav.popup.key, ("lead", "manager"))
+                    self.assertIn("Effort   xhigh", dash.plain(screen.lines(width, 24)))
+                    screen.keys(b"\x1b\x1b[B\x1b[B ")
+                    self.assertEqual(screen.nav.popup.key, "m1")
+                    self.assertIn("Effort   medium", dash.plain(screen.lines(width, 24)))
+                    screen.keys(b"\x1b")
+
+    def test_selected_unread_count_fits_with_cache_badge_and_alarm(self):
+        now, data = _mixed_snapshot()
+        data["lead_wake"].update(count=1234, unanswered=True)
+        data["idle_cache"] = {"m1": dict(warn=True, risk="expired", message="cache expired")}
+        with patch("dash.snapshot", return_value=data), patch("time.time", return_value=now):
+            for width, height in ((40, 24), (50, 24), (60, 24), (72, 24), (130, 42), (190, 42)):
+                with self.subTest(width=width):
+                    line = next(row for row in dash.plain(dash.Screen(False).lines(width, height)).splitlines()
+                                if "> 🧭 " in row)
+                    self.assertIn("1234 unread", line)
+                    self.assertIn("🧠68% left", line)
+                    if width >= 60:
+                        self.assertIn("🔋 92%", line)
+
+
+if __name__ == "__main__":
+    unittest.main()
