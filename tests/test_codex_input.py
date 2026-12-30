@@ -1,0 +1,549 @@
+"""Drive the adapter through a synthetic terminal on a disposable tmux server."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+ENG = ROOT / "eng"
+SCRIPT = ENG / "agents" / "codex_input.py"
+sys.path.insert(0, str(ENG))
+
+from agents.codex_input import Frame, _NATIVE
+from cli import codex_input as adapter
+from domain.values import FixedLine
+from store import state
+
+
+BANNER = ">_ OpenAI Codex (v0.1.0)"
+PLACEHOLDER = "› Ask Codex to do anything"
+FOOTER = "  gpt-0.1-sample high · Context 37% left"
+SHORTCUTS = "  ? for shortcuts"
+INSTALLED_FOOTER = "  GPT-0.1 Sample high · ~/example · main · Context 37% left"
+INSTALLED_SHORTCUTS = "  ← for agents · ? for shortcuts"
+INSTALLED_HEADER = f"  {BANNER}\n  ~/example\n\n  Local  ⌃x b cycle"
+HISTORICAL_WORK = "• Earlier discussion of background terminals running, timers, and side chat"
+CLEAR_DESCRIPTION = "clear the terminal and start a new chat"
+OLD = "• Previous answer"
+FIXTURE = '''
+import os
+from pathlib import Path
+import sys
+import time
+import tty
+
+old, banner, placeholder, footer, shortcuts = sys.argv[2:7]
+mode = sys.argv[7]
+log = Path(sys.argv[1])
+tty.setraw(0)
+draft = ""
+history = old
+
+def draw():
+    menu = ""
+    if draft.startswith("/") and mode != "no-menu":
+        marker = "  " if mode == "unselected" else "› "
+        command = "/clear-extra" if mode == "wrong-menu" else draft
+        description = "clear the terminal and start a new chat" if draft == "/clear" else "example description"
+        menu = marker + command + "  " + description + "\\r\\n\\r\\n"
+    shown = (draft + "x" if mode == "bad-echo" and draft else draft)
+    row = "› " + shown if draft else placeholder
+    x = 2 + len(draft)
+    if mode == "cursor-changed" and draft:
+        x -= 1
+    above = history + "\\r\\n\\r\\n" + menu
+    text = above + row + "\\r\\n\\r\\n" + footer
+    if not draft:
+        text += "\\r\\n" + shortcuts
+    y = 1 + above.count("\\n")
+    os.write(1, ("\\x1b[2J\\x1b[H" + text + f"\\x1b[{y};{x + 1}H").encode())
+
+draw()
+while data := os.read(0, 4096):
+    command, enter, rest = data.partition(b"\\r")
+    if command:
+        draft += command.decode()
+        if rest:
+            raise RuntimeError("multiple writes")
+        draw()
+    if enter:
+        with log.open("a") as f:
+            f.write(draft + "\\n")
+        if draft == "/clear" and mode != "stale-clear":
+            if mode == "slow-clear":
+                release = log.with_name("allow-clear")
+                while not release.exists():
+                    time.sleep(0.02)
+            history = banner
+            if mode != "low-clear":
+                footer = footer.replace("37%", "100%")
+            if mode == "stale-transcript":
+                history += "\\r\\n" + old
+        draft = ""
+        draw()
+'''
+
+
+class FrameChecks(unittest.TestCase):
+    def frame(self, above=OLD, prompt=PLACEHOLDER, below=FOOTER + "\n" + SHORTCUTS, x=2, width=240):
+        rows = tuple((above + "\n\n" + prompt + "\n\n" + below).split("\n"))
+        return Frame(rows, above.count("\n") + 2, x, width, 24)
+
+    def test_only_default_idle_composer(self):
+        self.assertTrue(self.frame().idle())
+        for kwargs in ({"prompt": "› a draft"}, {"x": 3}, {"below": "  gpt-0.1-sample"},
+                       {"above": "• 1 background terminal running"}, {"above": "• timer running"},
+                       {"above": "• Side chat"}, {"below": FOOTER + "\nPress Enter to confirm"},
+                       {"below": FOOTER + "\n" + SHORTCUTS + "\n  Unknown panel"},
+                       {"below": FOOTER + " · Context 100% left\n" + SHORTCUTS}):
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(self.frame(**kwargs).idle())
+
+    def test_installed_footer_ignores_work_text_and_rejects_live_status(self):
+        status = "• 1 background terminal running · /ps to view · /stop to close"
+        history = status + "\n\n" + HISTORICAL_WORK
+        below = INSTALLED_FOOTER + "\n" + INSTALLED_SHORTCUTS
+        self.assertTrue(self.frame(above=history, below=below).idle())
+        for active in (status, "Side chat", "• timer running",
+                       "• Working (3s • esc to interrupt)"):
+            with self.subTest(active=active):
+                self.assertFalse(self.frame(above=history + "\n\n" + active, below=below).idle())
+        self.assertFalse(self.frame(below=below.replace("~/example", "unsupported")).idle())
+        self.assertFalse(self.frame(below=below.replace("← for agents", "Side chat")).idle())
+
+    def test_installed_echo_preserves_location_and_accepts_removed_shortcuts(self):
+        line = "Run: example"
+        idle = self.frame(below=INSTALLED_FOOTER + "\n" + INSTALLED_SHORTCUTS)
+        echo = self.frame(prompt="› " + line, x=2 + len(line), below=INSTALLED_FOOTER)
+        self.assertTrue(echo.echo(idle, line, 2 + len(line)))
+        for fragment, replacement in (("~/example", "~/other"), ("main", "topic"), ("37%", "38%")):
+            with self.subTest(fragment=fragment):
+                changed = echo._replace(rows=tuple(row.replace(fragment, replacement) for row in echo.rows))
+                self.assertFalse(changed.echo(idle, line, 2 + len(line)))
+
+    def test_installed_fresh_header_requires_location_and_local_mode(self):
+        below = INSTALLED_FOOTER.replace("37%", "100%") + "\n" + INSTALLED_SHORTCUTS
+        self.assertTrue(self.frame(above=INSTALLED_HEADER, below=below).fresh())
+        for bad in (BANNER, INSTALLED_HEADER.replace("~/example", "~/other"),
+                    INSTALLED_HEADER.replace("Local", "Side chat"),
+                    INSTALLED_HEADER + "\n• Earlier thread ID: example"):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.frame(above=bad, below=below).fresh())
+        self.assertFalse(self.frame(above=INSTALLED_HEADER, below=below.replace("100%", "37%")).fresh())
+
+    def test_selected_slash_token_and_exact_echo(self):
+        for line in ("/clear", "/compact"):
+            with self.subTest(line=line):
+                description = CLEAR_DESCRIPTION if line == "/clear" else "example description"
+                above = OLD + "\n\n› " + line + "  " + description
+                echo = self.frame(above=above, prompt="› " + line, x=2 + len(line), below=FOOTER)
+                self.assertTrue(echo.echo(self.frame(), line, 2 + len(line)))
+                for bad in (echo._replace(x=echo.x - 1), echo._replace(width=120),
+                            self.frame(above=above.replace("› ", "  "), prompt="› " + line, x=echo.x),
+                            self.frame(above=above.replace(line, line + "-extra"), prompt="› " + line, x=echo.x),
+                            self.frame(above=above, prompt="› " + line + " ", x=echo.x),
+                            self.frame(above=above, prompt="› " + line + "\n  more", x=echo.x)):
+                    self.assertFalse(bad.echo(self.frame(), line, 2 + len(line)))
+
+    def test_blank_chat_rejects_old_transcript_and_low_context(self):
+        full = FOOTER.replace("37%", "100%") + "\n" + SHORTCUTS
+        boxed = "╭──╮\n│ " + BANNER + " │\n│ model: sample │\n│ directory: ~ │\n╰──╯"
+        self.assertTrue(self.frame(above=boxed, below=full).fresh())
+        self.assertFalse(self.frame(above=BANNER).fresh())
+        self.assertFalse(self.frame(above=BANNER + "\n" + OLD, below=full).fresh())
+        self.assertFalse(self.frame(above=BANNER + "\n• Thread ID: sample", below=full).fresh())
+        self.assertFalse(self.frame(above=BANNER, below=full, prompt="›").fresh())
+
+    def test_native_executable_names(self):
+        for name in ("codex", "codex-aarch64-apple-darwin", "codex-x86_64-unknown-linux-musl"):
+            self.assertIsNotNone(_NATIVE.fullmatch(name))
+        for name in ("safesh", "node", "codex.js", "not-codex", "codex-other"):
+            self.assertIsNone(_NATIVE.fullmatch(name))
+
+
+@unittest.skipUnless(shutil.which("tmux"), "tmux is required for terminal fixtures")
+class TmuxDelivery(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name).resolve()
+        self.socket = self.path / "socket"
+        self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "ENG_MEMBER")}
+        self.env["PYTHONDONTWRITEBYTECODE"] = "1"
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "example", "-x", "240", "-y", "24", "cat")
+        self.addCleanup(self.tmux, "kill-server", check=False)
+        self.cfg = {"meta": {"project": "example", "lead": ["owner"], "tmux": str(self.socket)},
+                    "levels": ["low"], "kinds": {"look": {"level": "low", "helper": "owner"}},
+                    "members": {k: {"name": k, "group": "example", "levels": ["low"]}
+                                for k in ("worker", "other")}}
+        self.configure()
+        self.script = self.path / "fixture.py"
+        self.script.write_text(FIXTURE)
+        self.log = self.path / "received"
+        self.wrapper = self.path / "safesh"
+        self.wrapper.write_text('#!/bin/sh\n"$@"\n')
+        self.wrapper.chmod(0o700)
+        with sqlite3.connect(self.path / "eng.db") as db:
+            state.create(db)
+        self.pin(self.tmux("display-message", "-p", "#{pid} #{start_time}").split())
+
+    def tmux(self, *args, check=True):
+        return subprocess.run(["tmux", "-S", str(self.socket), *args], env=self.env, check=check,
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+
+    def pin(self, pin):
+        with sqlite3.connect(self.path / "eng.db") as db:
+            state.value(db, "tmux", pin)
+
+    def configure(self):
+        (self.path / "team.json").write_text(json.dumps(self.cfg))
+
+    def pane(self, marker="worker", mode="normal", above=OLD, width=240, wrapper=False, footer=None, installed=False):
+        header = INSTALLED_HEADER if installed else BANNER
+        if footer is None:
+            footer = INSTALLED_FOOTER if installed else FOOTER
+        shortcuts = INSTALLED_SHORTCUTS if installed else SHORTCUTS
+        command = [sys.executable, str(self.script), str(self.log), above.replace("\n", "\r\n"),
+                   header.replace("\n", "\r\n"), PLACEHOLDER, footer, shortcuts, mode]
+        if wrapper:
+            command.insert(0, str(self.wrapper))
+        env = ("-e", "ENG_MEMBER=" + marker) if marker else ("-e", "SAMPLE=ENG_MEMBER=worker")
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, *command)
+        self.tmux("resize-window", "-t", pane, "-x", str(width), "-y", "24")
+        until = time.monotonic() + 3
+        while PLACEHOLDER not in self.tmux("capture-pane", "-p", "-t", pane):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.03)
+        return pane
+
+    def line(self, action, who="worker"):
+        return FixedLine(action, who, program=str(ENG / "eng.py"), folder=str(self.path))
+
+    def send(self, text, *args, who="worker", fixture=True, seam=""):
+        if fixture:
+            # Substitute only the executable classifier for the Python fixture.
+            # The kernel still supplies pane ancestry, environment, job and birth tokens.
+            driver = """import os, sqlite3, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv.pop(1))
+from agents import codex_input as probe
+from cli import codex_input as a
+a._LOCK_DIR = Path(sys.argv.pop(1))
+actual = probe._executable
+probe._executable = lambda pid: '/fixture/codex' if 'python' in Path(actual(pid)).name.lower() else actual(pid)
+a._LIMIT = 2.5
+""" + seam + "\nraise SystemExit(a.main())"
+            command = [sys.executable, "-c", driver, str(ENG), str(self.path / "locks")]
+        else:
+            command = [sys.executable, str(SCRIPT)]
+        return subprocess.run([*command, "--dir", str(self.path), "--from", who, *args],
+                              env=self.env, input=text, capture_output=True, text=True, timeout=11)
+
+    def received(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_next_save_and_stop_once_each_through_a_wrapper(self):
+        pane = self.pane(wrapper=True)
+        root = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+        wrong = self.send(self.line("next"), "--pid", root)
+        self.assertEqual(wrong.returncode, 4, wrong)
+        for action in ("next", "save", "stop"):
+            line = self.line(action)
+            result = self.send(line + "\n")
+            self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+        self.assertEqual(self.received(), [self.line(a) for a in ("next", "save", "stop")])
+
+    def test_rejects_foreign_raw_approval_and_multiline_input(self):
+        self.pane()
+        for line in (self.line("next", "other"), "yes", "Enter", "/approve", " /clear", "/clear ",
+                     "/compact", "/clear\n\n", "/clear\r\n", "/clear\x00", self.line("later")):
+            with self.subTest(line=line):
+                result = self.send(line, fixture=False)
+                self.assertEqual(result.returncode, 6, result)
+        self.assertEqual(self.received(), [])
+
+    def test_pid_pin_and_actual_foreground_executable(self):
+        pane = self.pane()
+        pid = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+        result = self.send(self.line("next"), "--pid", pid, fixture=False)
+        self.assertEqual(result.returncode, 4, result)
+        self.assertIn("foreground Codex", result.stdout)
+        result = self.send(self.line("next"), "--pid", pid)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.received(), [self.line("next")])
+
+    def test_duplicate_marker_and_numeric_fallback_refuse(self):
+        pane = self.pane(marker="")
+        self.cfg["members"]["worker"]["pane"] = pane
+        self.configure()
+        self.assertEqual(self.send("/clear").returncode, 4)
+        self.pane()
+        self.pane()
+        self.assertEqual(self.send("/clear").returncode, 4)
+        self.assertEqual(self.received(), [])
+
+    def test_member_skips_unrelated_shell_environment_and_inaccessible_codex(self):
+        shell = self.tmux("display-message", "-p", "-t", "example:0", "#{pane_pid}")
+        unrelated = self.pane(marker="other")
+        other_pid = self.tmux("display-message", "-p", "-t", unrelated, "#{pane_pid}")
+        self.pane()
+        seam = f"""markers = probe.member_markers
+def inspect(pid):
+    if pid == {shell}:
+        raise AssertionError('unrelated shell environment was read')
+    if pid == {other_pid}:
+        raise PermissionError('unrelated Codex environment is inaccessible')
+    return markers(pid)
+probe.member_markers = inspect
+"""
+        line = self.line("next")
+        result = self.send(line, seam=seam)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.received(), [line])
+
+    def test_inaccessible_target_and_conflicting_wrapper_refuse(self):
+        pane = self.pane()
+        native = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+        seam = f"""markers = probe.member_markers
+def inspect(pid):
+    if pid == {native}:
+        raise PermissionError('target environment is inaccessible')
+    return markers(pid)
+probe.member_markers = inspect
+"""
+        result = self.send(self.line("next"), seam=seam)
+        self.assertEqual(result.returncode, 4, result)
+        self.assertIn("no unique foreground", result.stdout)
+        self.tmux("kill-pane", "-t", pane)
+
+        pane = self.pane(wrapper=True)
+        root = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+        seam = ("markers = probe.member_markers; "
+                f"probe.member_markers = lambda pid: {{'other'}} if pid == {root} else markers(pid); ")
+        result = self.send(self.line("next"), seam=seam)
+        self.assertEqual(result.returncode, 4, result)
+        self.assertIn("conflicting environment", result.stdout)
+        self.assertEqual(self.received(), [])
+
+    def test_pinned_lead_checks_only_its_own_pane(self):
+        other = self.pane(marker="other", installed=True)
+        other_pid = self.tmux("display-message", "-p", "-t", other, "#{pane_pid}")
+        pane = self.pane(marker="", installed=True)
+        self.cfg["meta"]["lead_panes"] = {"owner": pane}
+        self.configure()
+        seam = f"""inspect = probe.foreground
+def foreground(pid, tty, table):
+    if pid == {other_pid}:
+        raise AssertionError('unrelated pane was probed')
+    return inspect(pid, tty, table)
+probe.foreground = foreground
+"""
+        line = self.line("notices", "owner")
+        result = self.send(line, "--lead", who="owner", seam=seam)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.received(), [line])
+
+    def test_missing_server_pin_copy_mode_and_wrap_refuse_before_typing(self):
+        pane = self.pane(width=80)
+        result = self.send(self.line("next"))
+        self.assertIn("wrap", result.stdout)
+        self.tmux("copy-mode", "-t", pane)
+        self.assertNotEqual(self.send("/clear").returncode, 0)
+        self.tmux("send-keys", "-X", "-t", pane, "cancel")
+        self.pin(["1", "2"])
+        result = self.send("/clear")
+        self.assertIn("does not match", result.stdout)
+        self.assertIn(PLACEHOLDER, self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertEqual(self.received(), [])
+
+    def test_clear_needs_menu_selection_and_new_full_chat(self):
+        for mode in ("no-menu", "unselected", "wrong-menu", "cursor-changed", "bad-echo",
+                     "stale-clear", "low-clear", "stale-transcript", "normal"):
+            with self.subTest(mode=mode):
+                pane = self.pane(mode=mode)
+                self.addCleanup(self.tmux, "kill-pane", "-t", pane, check=False)
+                result = self.send("/clear")
+                if mode == "normal":
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertNotIn(OLD, self.tmux("capture-pane", "-p", "-t", pane))
+                else:
+                    self.assertEqual(result.returncode, 5, result)
+                    self.assertIn("Do not retry automatically", result.stdout)
+                expected = ["/clear"] if mode in ("stale-clear", "low-clear", "stale-transcript", "normal") else []
+                self.assertEqual(self.received(), expected)
+                if self.log.exists():
+                    self.log.unlink()
+                self.tmux("kill-pane", "-t", pane)
+
+    def test_compact_only_to_pinned_lead_with_selected_menu(self):
+        pane = self.pane(marker="", mode="unselected")
+        self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)
+        self.cfg["meta"]["lead_panes"] = {"owner": pane}
+        self.configure()
+        self.assertEqual(self.send("/clear", "--lead", who="owner").returncode, 6)
+        result = self.send("/compact", "--lead", who="owner")
+        self.assertEqual(result.returncode, 5, result)
+        self.assertEqual(self.received(), [])
+        pane = self.pane(marker="other")
+        self.cfg["meta"]["lead_panes"]["owner"] = pane
+        self.configure()
+        self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)
+        pane = self.pane(marker="")
+        self.cfg["meta"]["lead_panes"]["owner"] = pane
+        self.configure()
+        result = self.send("/compact", "--lead", who="owner")
+        self.assertEqual(result.returncode, 0, result)
+        until = time.monotonic() + 3
+        while not self.received():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.02)
+        self.assertEqual(self.received(), ["/compact"])
+
+    def test_installed_footer_delivers_next_and_verifies_clear_through_wrapper(self):
+        pane = self.pane(above=HISTORICAL_WORK, installed=True, wrapper=True)
+        for line in (self.line("next"), "/clear"):
+            result = self.send(line)
+            self.assertEqual(result.returncode, 0, result)
+        screen = self.tmux("capture-pane", "-p", "-t", pane)
+        self.assertNotIn(HISTORICAL_WORK, screen)
+        self.assertIn(INSTALLED_HEADER.strip(), screen)
+        self.assertIn("Context 100% left", screen)
+        self.assertEqual(self.received(), [self.line("next"), "/clear"])
+
+    def test_only_the_pinned_lead_receives_exact_fixed_notices(self):
+        pane = self.pane(marker="", installed=True)
+        line = self.line("notices", "owner")
+        self.assertEqual(self.send(line, "--lead", who="owner").returncode, 4)
+        self.cfg["meta"]["lead_panes"] = {"owner": pane}
+        self.configure()
+        for bad in (self.line("notices"), self.line("next", "owner"), line + " --json", "notices"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.send(bad, "--lead", who="owner").returncode, 6)
+        self.assertEqual(self.send(self.line("notices")).returncode, 6)
+        result = self.send(line + "\n", "--lead", who="owner")
+        self.assertEqual(result.returncode, 0, result)
+        until = time.monotonic() + 3
+        while not self.received():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.02)
+        self.assertEqual(self.received(), [line])
+
+    def test_rechecks_server_pin_after_echo(self):
+        self.pane()
+        seam = (
+            "saved = a.Delivery.send; "
+            "exec('def change(self, target, frame, line=None):\\n"
+            "    saved(self, target, frame, line)\\n"
+            "    if line is not None:\\n"
+            "        with sqlite3.connect(os.path.join(self.folder, \\'eng.db\\')) as db:\\n"
+            "            from store.state import value\\n"
+            "            value(db, \\'tmux\\', [\\'1\\', \\'2\\'])'); "
+            "a.Delivery.send = change; "
+        )
+        result = self.send("/clear", seam=seam)
+        self.assertEqual(result.returncode, 5, result)
+        self.assertIn("does not match", result.stdout)
+        self.assertEqual(self.received(), [])
+
+    def test_tmux_gate_refuses_a_mode_change_at_enter(self):
+        pane = self.pane()
+        seam = (
+            "saved = a.Delivery.send; "
+            "exec('def change(self, target, frame, line=None):\\n"
+            "    if line is None:\\n"
+            "        self.run(*target.tmux, \\'copy-mode\\', \\'-t\\', target.pane[2])\\n"
+            "    saved(self, target, frame, line)'); "
+            "a.Delivery.send = change; "
+        )
+        result = self.send("/clear", seam=seam)
+        self.assertEqual(result.returncode, 5, result)
+        self.assertIn("changed before delivery", result.stdout)
+        self.assertEqual(self.received(), [])
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}"), "1")
+
+    def test_already_blank_clear_has_no_observable_new_chat(self):
+        pane = self.pane(above=BANNER, footer=FOOTER.replace("37%", "100%"))
+        result = self.send("/clear")
+        self.assertEqual(result.returncode, 4, result)
+        self.assertIn("already blank", result.stdout)
+        self.assertIn(PLACEHOLDER, self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertEqual(self.received(), [])
+
+    def test_busy_adapter_lock_prevents_typing(self):
+        pane = self.pane()
+        server = self.tmux("display-message", "-p", "#{pid} #{start_time}").split()
+        with patch.object(adapter, "_LOCK_DIR", self.path / "locks"):
+            with adapter._pane_lock(*server, pane):
+                result = self.send("/clear")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("delivery is already using this pane", result.stdout)
+        self.assertIn(PLACEHOLDER, self.tmux("capture-pane", "-p", "-t", pane))
+        self.assertEqual(self.received(), [])
+
+    def test_concurrent_delivery_to_other_pane_while_clear_holds_its_lock(self):
+        self.pane(mode="slow-clear")
+        self.pane(marker="other")
+        line = self.line("next", "other")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.send, "/clear", seam="a._LIMIT = 8")
+            try:
+                until = time.monotonic() + 4
+                while not self.received():
+                    self.assertFalse(pending.done(), pending)
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(0.02)
+                self.assertEqual(self.received(), ["/clear"])
+
+                other = self.send(line, who="other")
+                self.assertEqual(other.returncode, 0, other)
+                self.assertFalse(pending.done())
+                same = self.send(self.line("next"))
+                self.assertEqual(same.returncode, 2, same)
+                self.assertIn("delivery is already using this pane", same.stdout)
+                self.assertEqual(self.received(), ["/clear", line])
+                self.assertFalse(pending.done())
+            finally:
+                (self.path / "allow-clear").touch()
+            result = pending.result(timeout=9)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.received(), ["/clear", line])
+
+    def test_same_pane_number_on_distinct_server_pins_does_not_contend(self):
+        with patch.object(adapter, "_LOCK_DIR", self.path / "locks"):
+            with adapter._pane_lock("101", "201", "%1"):
+                with adapter._pane_lock("102", "201", "%1"):
+                    with adapter._pane_lock("101", "202", "%1"):
+                        pass
+
+    def test_per_pane_lock_refuses_symbolic_links(self):
+        pane = self.pane()
+        locks = self.path / "locks"
+        unrelated = self.path / "unrelated"
+        unrelated.mkdir(mode=0o700)
+        locks.symlink_to(unrelated, target_is_directory=True)
+        self.assertEqual(self.send("/clear").returncode, 4)
+        self.assertFalse(list(unrelated.iterdir()))
+
+        locks.unlink()
+        locks.mkdir(mode=0o700)
+        server = self.tmux("display-message", "-p", "#{pid} #{start_time}").split()
+        target = unrelated / "file"
+        target.write_bytes(b"fixture purpose")
+        target.chmod(0o600)
+        (locks / "-".join((*server, pane))).symlink_to(target)
+        self.assertEqual(self.send("/clear").returncode, 4)
+        self.assertEqual(target.read_bytes(), b"fixture purpose")
+        self.assertEqual(self.received(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

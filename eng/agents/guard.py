@@ -1,4 +1,5 @@
 """Keep literal input and Enter behind the same screen checks."""
+import re
 import time
 
 from domain.values import FixedLine, PANE
@@ -27,3 +28,24 @@ class InputLineGuard:
                     return "could not send Enter"
                 return None
         return "the typed line doesn't stand there as it should"
+
+
+    @staticmethod
+    def send_if(pane, line, fields, send):
+        """Send literal input or Enter if tmux still sees the expected pane state."""
+        if line is not None and not isinstance(line, FixedLine):
+            raise TypeError("expected a fixed line")
+        if not PANE.fullmatch(pane):
+            return False
+        gate = "1"
+        for key, value in fields:
+            if not re.fullmatch(r"[a-z_]+", key) or not re.fullmatch(r"[\w%./-]+", value):
+                return False
+            gate = f"#{{&&:{gate},#{{==:#{{{key}}},{value}}}}}"
+        # FixedLine operands exclude quotes and tmux command separators.
+        keys = "Enter" if line is None else f"-l -- '{line}'"
+        command = "send-keys"
+        result = send("if-shell", "-F", "-t", pane, gate,
+                      f"{command} -t {pane} {keys}; display-message -p sent",
+                      "display-message -p refused")
+        return result is not None and result.strip() == "sent"

@@ -1,0 +1,198 @@
+"""Read Codex frames and verify the native foreground process in a tmux pane."""
+
+import ctypes
+import os
+from pathlib import Path
+import re
+import sys
+from typing import NamedTuple
+
+
+if __name__ == "__main__":
+    # Preserve the adapter command used by team settings.
+    script = Path(__file__).resolve().parents[1] / "cli" / "codex_input.py"
+    os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
+
+from agents import codex
+
+
+_PROMPT = "› "
+_PLACEHOLDER = _PROMPT + "Ask Codex to do anything"
+_CLEAR_DESCRIPTION = "clear the terminal and start a new chat"
+_ACTIVE_STATUS = re.compile(
+    r"(?:[•←] )?(?:[1-9][0-9]* background terminals? running(?: · /ps to view · /stop to close)?|"
+    r"(?:\[[0-9:]+\] )?(?:[0-9]+[hms] )*timer running|side[- ]chat(?: · .+)?|"
+    r"press enter to confirm(?: or esc to cancel)?)", re.I
+)
+_LOCATION = re.compile(r"(?:~|~?/[^\n]+)")
+_BRANCH = re.compile(r"[\w./@-]+")
+_AGENTS_HINT = "← for agents"
+_LOCAL_MODE = re.compile(r"Local {2,}⌃x b cycle")
+_NATIVE = re.compile(r"codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl)))?")
+_BANNER = re.compile(r">_ OpenAI Codex \(v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?\)")
+class Footer(NamedTuple):
+    model: str
+    context_left: int
+    location: tuple
+    shortcuts: bool
+
+
+class Frame(NamedTuple):
+    rows: tuple
+    y: int
+    x: int
+    width: int
+    height: int
+
+    def footer(self):
+        """Read known status fields immediately below the composer."""
+        if not 0 <= self.y < len(self.rows):
+            return None
+        tail = list(self.rows[self.y + 1:])
+        while tail and not tail[-1]:
+            tail.pop()
+        if tail and not tail[0]:
+            tail.pop(0)
+        if not 1 <= len(tail) <= 3 or any(not row for row in tail):
+            return None
+        fields = [field for row in tail for field in codex._FIELDS.split(row.strip())]
+        hints = [field.lower() for field in fields]
+        shortcuts = hints.count(codex._SHORTCUTS)
+        if shortcuts > 1:
+            return None
+        if _AGENTS_HINT in hints:
+            if hints[-2:] != [_AGENTS_HINT, codex._SHORTCUTS]:
+                return None
+            fields = fields[:-2]
+        else:
+            fields = [field for field in fields if field.lower() != codex._SHORTCUTS]
+        location = ()
+        if len(fields) == 4 and _LOCATION.fullmatch(fields[1]) and _BRANCH.fullmatch(fields[2]):
+            location = tuple(fields[1:3])
+            fields = [fields[0], fields[3]]
+        models = [field.lower() for field in fields if codex._MODEL.fullmatch(codex._EFFORT.sub("", field.lower()))]
+        contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
+        if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
+            return Footer(models[0], contexts[0], location, bool(shortcuts))
+        return None
+
+    def idle(self):
+        footer = self.footer()
+        if not footer or not footer.shortcuts or self.x != 2 or self.rows[self.y] not in ("›", _PLACEHOLDER):
+            return None
+        # Only the UI directly above the composer can describe an active job.
+        above = [row.strip() for row in self.rows[max(0, self.y - 3):self.y] if row.strip()]
+        if above and above[-1].startswith("└ Tip: "):
+            above.pop()
+        if above and _ACTIVE_STATUS.fullmatch(above[-1]):
+            return None
+        return footer if codex.observe("\n".join(self.rows), self.y, self.x, False)["state"] == "idle" else None
+
+    def fresh(self):
+        footer = self.idle()
+        if not footer or footer.context_left != 100 or self.rows[self.y] != _PLACEHOLDER:
+            return False
+        header = [r.strip() for r in self.rows[:self.y] if r.strip()]
+        if footer.location:
+            return (len(header) == 3 and bool(_BANNER.fullmatch(header[0]))
+                    and header[1] == footer.location[0] and bool(_LOCAL_MODE.fullmatch(header[2])))
+        if header and re.fullmatch(r"╭─+╮", header[0]):
+            if not re.fullmatch(r"╰─+╯", header[-1]) or not all(r.startswith("│") and r.endswith("│") for r in header[1:-1]):
+                return False
+            header = [r[1:-1].strip() for r in header[1:-1] if r[1:-1].strip()]
+        if not header or not _BANNER.fullmatch(header[0]):
+            return False
+        labels = [r.partition(":")[0] for r in header[1:]]
+        return labels in ([], ["model"], ["directory"], ["model", "directory"])
+
+    def echo(self, previous, line, end_x):
+        footer = self.footer()
+        if (not footer or footer[:-1] != previous.idle()[:-1] or self.width != previous.width
+                or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line):
+            return False
+        top = self.y
+        if line.startswith("/"):
+            description = re.escape(_CLEAR_DESCRIPTION) if line == "/clear" else r"\S.*"
+            selected = _PROMPT + re.escape(line) + r" {2,}" + description
+            if top < 2 or self.rows[top - 1] or not re.fullmatch(selected, self.rows[top - 2]):
+                return False
+            top -= 2
+        # A menu may displace rows at the top; its remaining transcript must agree.
+        old = tuple(r for r in previous.rows[:previous.y] if r)
+        new = tuple(r for r in self.rows[:top] if r)
+        return new == old or bool(new and len(new) < len(old) and new == old[-len(new):]
+                                 and len(old) - len(new) <= abs(self.y - previous.y) + self.y - top)
+
+
+def _ancestors(pid, parents):
+    seen = set()
+    while pid in parents and pid not in seen:
+        yield pid
+        seen.add(pid)
+        pid = parents[pid][0]
+
+
+def _mac_args(pid):
+    # KERN_PROCARGS2 returns argc, the executable path, padding, argv and env.
+    sysctl = ctypes.CDLL(None, use_errno=True).sysctl
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    size = ctypes.c_size_t()
+    if sysctl(mib, 3, None, ctypes.byref(size), None, 0) or not 4 <= size.value <= 2 ** 20:
+        raise OSError("process arguments unavailable")
+    data = ctypes.create_string_buffer(size.value)
+    if sysctl(mib, 3, data, ctypes.byref(size), None, 0):
+        raise OSError("process arguments changed")
+    raw = data.raw[:size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder, signed=True)
+    args = raw[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+    if not 1 <= argc < len(args):
+        raise OSError("unreadable process arguments")
+    return args[argc:]
+
+
+def member_markers(pid):
+    if sys.platform == "darwin":
+        env = _mac_args(pid)
+    elif sys.platform.startswith("linux"):
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    else:
+        raise OSError("process environment unavailable on this platform")
+    return {value.decode("utf-8", "replace") for entry in env for key, _, value in [entry.partition(b"=")]
+            if key == b"ENG_MEMBER"}
+
+
+def _executable(pid):
+    if sys.platform == "darwin":
+        path = ctypes.create_string_buffer(4096)
+        if not ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, len(path)):
+            raise OSError("foreground executable unavailable")
+        return os.fsdecode(path.value)
+    return os.readlink(f"/proc/{pid}/exe")
+
+
+def process_table(run):
+    table = {}
+    for row in run("ps", "-axww", "-o", "pid=,ppid=,pgid=,tpgid=,tty=").splitlines():
+        pid, parent, group, foreground, tty = row.split()
+        table[int(pid)] = int(parent), int(group), int(foreground), tty
+    return table
+
+
+def foreground(root, tty, table):
+    """Return the native PID and its pane ancestry without reading any environment."""
+    if root not in table:
+        return None
+    _, _, group, root_tty = table[root]
+    if group <= 0 or root_tty != tty:
+        return None
+    job = {pid for pid, (_, pgid, fg, at) in table.items() if pgid == fg == group and at == tty}
+    candidates = []
+    for pid in job:
+        chain = tuple(_ancestors(pid, table))
+        if root not in chain:
+            return None
+        if _NATIVE.fullmatch(os.path.basename(_executable(pid))):
+            candidates.append((pid, chain[:chain.index(root) + 1]))
+    if len(candidates) == 1 and job.issubset(candidates[0][1]):
+        return candidates[0]
+    return None

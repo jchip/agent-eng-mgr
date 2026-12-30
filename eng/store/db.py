@@ -85,6 +85,13 @@ def insert(db, **f):
     return db.execute(sql, tuple(f.values())).lastrowid
 
 
+def read_tmux_pin(d, *, timeout):
+    """Read the saved server identity without opening a team write transaction."""
+    uri = Path(d, "eng.db").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as db:
+        return state.read(db, "tmux")
+
+
 @contextmanager
 def snapshot_db(d, shared):
     """Only the private in-memory copy can be modified by a viewer."""
