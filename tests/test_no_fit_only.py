@@ -76,8 +76,9 @@ class NoFitOnly(Case):
         self.assertIn(f"--only task {good} (eligible) waits for ada", free[0]["why"])
 
     def test_only_excluded_reserved_task_is_not_named(self):
-        no = self.add("excluded", only=["ada"], never=["dora"], level="low")
-        self.assertNotIn(f"task {no}", self.plain())
+        for excluded in ("dora", "blue"):
+            no = self.add("excluded", only=["ada"], never=[excluded], level="low")
+            self.assertNotIn(f"task {no}", self.plain())
 
     def test_reserved_diagnostic_excludes_review_conflicts(self):
         work = self.add("own work", level="low", only=["dora"], needs_look=True, look_by=["ada"])
