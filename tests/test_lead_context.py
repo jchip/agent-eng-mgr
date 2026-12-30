@@ -34,7 +34,7 @@ class LeadContext(Case):
         if pane:
             self.tmux("respawn-pane", "-k", "-t", pane, *command)
         else:
-            pane = self.tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "test:", *command)
+            pane = self.tmux("new-window", "-dP", "-n", "composer", "-F", "#{pane_id}", "-t", "test:", *command)
         end = time.monotonic() + 5
         while footer not in self.tmux("capture-pane", "-p", "-t", pane):
             self.assertLess(time.monotonic(), end, pane)
