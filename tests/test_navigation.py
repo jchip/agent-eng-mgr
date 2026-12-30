@@ -71,6 +71,47 @@ class Navigation(Case):
         for size in ((1, 1), (16, 4), (38, 8), (130, 36)):
             self.draw(b"", *size)
 
+    def test_tab_cycles_nonempty_panes_across_refreshes(self):
+        import json
+
+        self.new_team("cycling", machines={})
+        tab, back_tab = b"\t", b"\x1b[Z"
+
+        def focus(pane, keys=b""):
+            title = self.draw(keys, height=10).splitlines()[0]
+            self.assertIn(pane, title)
+
+        cfg = eng.team()
+
+        def refresh(machines):
+            cfg["machines"] = machines
+            eng.config("lead", json.dumps(cfg))
+            self.screen.read = 0
+
+        focus("Members")
+        focus("Members", tab)
+        focus("Members", back_tab)
+
+        refresh({"bench": {}})
+        focus("Members")
+        focus("Machines", tab)
+        focus("Members", back_tab)
+
+        self.add("example task")
+        self.screen.read = 0
+        focus("Members")
+        focus("Tasks", tab)
+        focus("Machines", tab)
+        focus("Members", tab)
+        focus("Machines", back_tab)
+        focus("Tasks", back_tab)
+        focus("Machines", tab)
+
+        refresh({})
+        focus("Members")
+        focus("Tasks", back_tab)
+        focus("Members", tab)
+
     def test_scroll_typed_beyond_sixty_and_restore_selection(self):
         with eng.data() as db:
             db.executemany("""INSERT INTO notice (at, mark, key, text, helper, types, typed)
