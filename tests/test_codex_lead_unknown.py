@@ -31,7 +31,9 @@ class CodexLeadUnknown(unittest.TestCase):
 
     def test_lead_flag_not_process_arguments_controls_missing_context(self):
         with patch.object(sys, "argv", ["other.py", "--lead"]):
-            self.assertIsNone(frame(lead=False).idle())
+            for lead in (False, 1, "yes"):
+                with self.subTest(lead=lead):
+                    self.assertIsNone(frame(lead=lead).idle())
         with patch.object(sys, "argv", ["other.py"]):
             self.assertIsNotNone(frame(lead=True).idle())
 

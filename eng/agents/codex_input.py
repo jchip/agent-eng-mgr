@@ -75,7 +75,7 @@ class Frame(NamedTuple):
         contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
         if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
             return Footer(models[0], contexts[0], location, bool(shortcuts))
-        if (self.lead and len(fields) == len(models) == 1 and not contexts
+        if (self.lead is True and len(fields) == len(models) == 1 and not contexts
                 and _AGENTS_HINT not in hints):
             return Footer(models[0], None, (), bool(shortcuts))
         return None
