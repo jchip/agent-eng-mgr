@@ -424,8 +424,8 @@ def watch():
     inputs = [sys.stdin.fileno()] if keys < 0 or own else [sys.stdin.fileno(), keys]
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
-    with keys_quiet(sys.stdin if own else sys.stdout):
-        try:
+    try:
+        with keys_quiet(sys.stdin if own else sys.stdout):
             sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
             before = None
             while True:
@@ -451,14 +451,15 @@ def watch():
                     if screen.keys(data) and own:
                         return None
                     before = None
-        except (KeyboardInterrupt, OSError):            # OSError: the window is closed
-            return None
-        finally:
-            try:
-                sys.stdout.write("\x1b[?7h\x1b[?25h\x1b[?1049l")
-                sys.stdout.flush()
-            except OSError:
-                pass
+    except (KeyboardInterrupt, OSError):            # OSError: the window is closed
+        return None
+    finally:
+        # Restore keyboard input before handing the screen back.
+        try:
+            sys.stdout.write("\x1b[?7h\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
+        except OSError:
+            pass
 
 
 @contextmanager
