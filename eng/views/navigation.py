@@ -9,8 +9,9 @@ _SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f"), _LAYOUT_PANES["A"] +
 
 class Rows:
     """Format only the visible slice of a long list."""
-    def __init__(self, items, render):
+    def __init__(self, items, render, *, preview=None):
         self.items, self.render = items, render
+        self._preview = preview
         self.positions = {r["id"]: i for i, r in enumerate(items)}
 
     def __len__(self):
@@ -20,6 +21,9 @@ class Rows:
         if isinstance(key, slice):
             return [self.render(r) for r in self.items[key]]
         return self.render(self.items[key])
+
+    def preview(self, count):
+        return [self.render(item) for item in self._preview(count)] if self._preview else self[:count]
 
 
 class Row(list):
@@ -75,8 +79,23 @@ class Navigation:
 
     def bind(self, parts):
         # A layout key and its next navigation key can arrive in the same read.
+        previous_tasks = self._all_panes.get("Tasks")
         self._all_panes = {p[1]: p[4] for p in parts}
+        if self.pane == "Tasks":
+            self._keep_open_task(previous_tasks, self._all_panes.get("Tasks"))
         self._focus_layout()
+
+    def _keep_open_task(self, previous, current):
+        if not isinstance(previous, Rows) or not isinstance(current, Rows):
+            return
+        key = self.selected.get("Tasks")
+        before, after = previous.positions.get(key), current.positions.get(key)
+        if (before is None or after is None or previous.items[before]["state"] == "DONE"
+                or current.items[after]["state"] != "DONE"):
+            return
+        open_items = [task for task in current.items if task["state"] != "DONE"]
+        if open_items:
+            self.selected["Tasks"] = open_items[min(before, len(open_items) - 1)]["id"]
 
     def includes(self, title):
         return self.layout == "C" or title in _LAYOUT_PANES[self.layout]

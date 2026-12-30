@@ -164,15 +164,20 @@ def members_part(s, now, width):
     return "👥", "Members", "blue", "", rows
 
 
-def tasks_part(s, now, width, room):
-    """Every group gets a row before one gets its second."""
+def tasks_part(s, now, width):
+    """Keep a fair open-work summary and an unabridged list for navigation."""
     groups = {g: [] for g in GROUPS}
     for t in s["tasks"]:
-        if group(t):
-            groups[group(t)].append(t)
+        if g := group(t):
+            groups[g].append(t)
     groups["done"] = s["done"]
-    got = share([len(ts) for ts in groups.values()], room)
-    items = [t for ts, n in zip(groups.values(), got) for t in ts[:n]]
+    open_groups = [ts for g, ts in groups.items() if g != "done"]
+    items = [t for ts in groups.values() for t in ts]
+
+    def preview(count):
+        got = share([len(ts) for ts in open_groups], count)
+        visible = [t for ts, n in zip(open_groups, got) for t in ts[:n]]
+        return visible + groups["done"][:count - len(visible)]
 
     def render(t):
         g = "done" if t["state"] == "DONE" else group(t)
@@ -186,7 +191,7 @@ def tasks_part(s, now, width, room):
                    f"Priority {t['priority']}   {t['kind']}   {t['level']}", who,
                    t["done_when"], t.get("why") or t["note"], t["job"],
                    f"Due   {stamp(t['due'])}" if t["due"] else "")
-    rows = Rows(items, render)
+    rows = Rows(items, render, preview=preview)
     counts = "  ".join(f"{sign} {len(groups[g])}" + (f" {word}" if width >= 100 else "") for g, (sign, word, _) in GROUPS.items())
     return "📋", "Tasks", "cyan", counts, rows
 
@@ -274,7 +279,8 @@ def panel(part, rows, width, height, frame, nav=None):
     used = sum(cells(clean(t)) for t, _ in head)
     head.append(("─" * max(0, width - used - (1 if frame else 0)) + ("╮" if frame else ""), edge))
     inner = width - 4 if frame else width
-    body = [line(r, inner) for r in all_rows[:rows]]
+    visible = all_rows.preview(rows) if isinstance(all_rows, Rows) else all_rows[:rows]
+    body = [line(r, inner) for r in visible]
     body += [line([], inner)] * (height - len(body) - (2 if frame else 1))
     if frame:
         body = [[("│ ", edge), *r, (" │", edge)] for r in body] + [[("╰" + "─" * (width - 2) + "╯", edge)]]
@@ -342,7 +348,7 @@ def picture(s, width, height, now, nav=None):
     left = width * 3 // 5 if full and width >= WIDE else width
     lead = lead_part(s, now)
     members = members_part(s, now, left)
-    tasks = tasks_part(s, now, left, len(s["tasks"]) + len(s["done"]))
+    tasks = tasks_part(s, now, left)
     right = [timers_part(s, now), machines_part(s), typed_part(s), plugins_part(s, now)]
     parts = [members, tasks, *right]
     footer = []
@@ -371,11 +377,9 @@ def picture(s, width, height, now, nav=None):
     n = min(len(lead[4]), max(1, height // 4))
     top += panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0, nav)
     room = max(0, height - len(top) - len(footer))
-    def visible(n):
-        return tasks if nav and nav.pane == "Tasks" else tasks_part(s, now, left, n)
     if width >= WIDE:
         a, b = share([len(members[4]), len(tasks[4])], room - (4 if frame else 2), focused_index(parts[:2], nav))
-        one = column([members, visible(b)], left, room, frame, [a, b], nav)
+        one = column([members, tasks], left, room, frame, [a, b], nav)
         two = column(right, width - left - 1, room, frame, nav=nav)
         rest = [[*x, (" ", ""), *y] for x, y in zip(one, two)]
     else:
@@ -384,7 +388,7 @@ def picture(s, width, height, now, nav=None):
         got = share([*wants[:2], *(min(2, n) for n in wants[2:])], free, focused_index(parts, nav))
         extra = share([w - g for w, g in zip(wants, got)], free - sum(got))
         got = [a + b for a, b in zip(got, extra)]
-        rest = column([members, visible(got[1]), *right], width, room, False, got, nav)
+        rest = column(parts, width, room, False, got, nav)
     lines = (top + rest + footer)[:height]
     lines += [line([], width)] * (height - len(lines))
     return nav.overlay(lines, width) if nav else lines
