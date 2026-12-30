@@ -26,6 +26,9 @@ GRANT = "\n".join(("Tool", RULE, "tool:manage_task", "Grant requested permission
                    "  5. No, always deny for this conversation", "  6. No, always deny (save to settings)",
                    "  ↑/↓ Navigate · tab Amend", cancel(" · ⚑ 1 needs you · alt+[ agents")))
 
+_ROWS = GRANT.split("\n")
+SPACED = "\n".join((*_ROWS[:2], "", _ROWS[2], "", *_ROWS[3:10], "", *_ROWS[10:]))
+
 
 def screen(prompt="> ", footer="? for shortcuts                  Example Model · medium", before=(), after=(),
            divider=RULE):
@@ -283,6 +286,28 @@ class AgyObservation(unittest.TestCase):
         self.assertEqual(observe("earlier\n" + GRANT, 0, 0, 0), {"state": "unreadable"})
         self.assertEqual(observe(GRANT + "\nmore", 4, 0, 0), {"state": "unreadable"})
         self.assertEqual(observe(GRANT, 4, 0, 1), {"state": "unreadable"})
+
+    def test_tool_permission_with_its_exact_blank_rows(self):
+        wide = SPACED.replace(RULE, "─" * 160).replace("esc to cancel", "esc to cancel" + " " * 60)
+        rows = wide.split("\n")
+        self.assertEqual((len(rows), [i for i, row in enumerate(rows) if not row], len(rows[-1])), (15, [2, 4, 12], 160))
+        seen = {"state": "waiting", "dialog": "tool:manage_task Grant requested permission?", "model": "Example Model", "effort": "high"}
+        self.assertEqual(observe(wide, 14, 159, 0), seen)
+        self.assertEqual(observe("earlier\n\n" + wide.replace("\n\n", "\n   \n"), 16, 159, 0), seen)
+        self.assertEqual(observe("a\n\nb\n" + GRANT, 14, 99, 0), seen)      # compact, below other blank rows
+        with self.assertRaises(ValueError):
+            Capture((), 14, 159, 160, wide).idle()
+        cases = [rows[:i] + rows[i + 1:] for i in (2, 4, 12)]                   # one blank row is missing
+        cases += [rows[:i] + [""] + rows[i:] for i in range(1, 15)]             # or there is one more
+        cases += [rows[:i] + ["text"] + rows[i + 1:] for i in (2, 4, 12)]
+        cases += [rows[:2] + rows[3:4] + ["", ""] + rows[5:], rows[1:]]         # it is elsewhere, or the title is gone
+        cases += [wide.replace(old, new).split("\n") for old, new in (
+            ("Tool", "Other"), ("tool:", "sample:"), ("Grant", "Old"), ("> 1.", "  1."), ("4. No", "4. Yes"), ("tab Amend", "tab Next"),
+            ("⚑", "●"), ("high", "oops"), ("auto · ", ""))]
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertEqual(observe("\n".join(case), len(case) - 1, 159, 0), {"state": "unreadable"})
+        self.assertEqual(observe("earlier\n" + wide, 0, 0, 0), {"state": "unreadable"})
 
     def test_auto_cancel_permission_still_needs_a_decision(self):
         menu = permission(footer=ACTIVE)

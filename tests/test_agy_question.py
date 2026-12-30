@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from test_agy import GRANT, screen
+from test_agy import GRANT, SPACED, screen
 import test_ctx
 from test_eng import eng
 from test_loop import REAL_LOOK
@@ -95,8 +95,14 @@ class ToolQuestion(test_ctx.FakeLive):
         self.assertEqual(self.typed, [])
 
     def test_grant_menu_overrides_busy_and_notifies_once_without_input(self):
+        self.grant_is_told_once(GRANT)
+
+    def test_spaced_grant_menu_is_told_the_same_way(self):
+        self.grant_is_told_once(SPACED)
+
+    def grant_is_told_once(self, menu):
         self.gets("ada", self.add(only=["ada"]))
-        self.states[self.pane] = self.reading(GRANT, "busy")
+        self.states[self.pane] = self.reading(menu, "busy")
         self.round()
         self.assertEqual(len(self.lead_notices()), 1)
         notice, = self.lead_notices()

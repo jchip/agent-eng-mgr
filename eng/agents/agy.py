@@ -81,9 +81,11 @@ def _permission_status(rows, cursor_y, label):
 
 def _grant_status(rows, cursor_y, label):
     match = re.fullmatch(r"(auto · .+) · ⚑ [1-9]\d* needs you · alt\+\[ agents", label)
-    if not match or len(rows) < 12 or cursor_y < len(rows) - 12 or not (result := _model_status(match[1])):
+    panel = [line.strip() for line in rows[-15:]]
+    size = 15 if [i for i, line in enumerate(panel) if not line] == [2, 4, 12] else 12  # spaced or compact
+    if not match or len(rows) < size or cursor_y < len(rows) - size or not (result := _model_status(match[1])):
         return None
-    title, rule, tool, question, *choices, hint = (line.strip() for line in rows[-12:-1])
+    title, rule, tool, question, *choices, hint = [line for line in panel if line][:-1] if size == 15 else panel[-12:-1]
     if (title != "Tool" or not _RULE.fullmatch(rule) or not re.fullmatch(r"tool:[\w.-]+", tool)
             or question != "Grant requested permission?" or hint != "↑/↓ Navigate · tab Amend"
             or sum(line.startswith("> ") for line in choices) != 1):
