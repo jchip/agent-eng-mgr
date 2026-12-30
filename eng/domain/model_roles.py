@@ -15,8 +15,10 @@ _FAMILIES = {
 }
 VENDORS = tuple(_FAMILIES)
 _VERSION = r"[0-9]+(?:[.-][0-9]+)*"
+_EFFORT = r"(?:low|medium|high|xhigh)"                     # agy: gemini-4-neon-high, Gemini Neon (High)
 _FAMILY = re.compile(rf"(?:({'|'.join(VENDORS)})-(?:{_VERSION}-)?)?({FAMILY_NAME.pattern})"
-                     rf"(?:-{_VERSION})?(?:-(?:latest|preview|thinking))?")
+                     rf"(?:-{_VERSION})?(?:-(?:latest|preview|thinking))?"
+                     rf"(?:-(?:{_EFFORT}|\({_EFFORT}\)))?")
 
 
 def blocked(model):

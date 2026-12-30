@@ -9,7 +9,7 @@ Set `members.<id>.model` to manage a member's display name and seniority by mode
 | Senior | Sonnet | Helium | Terra |
 | Junior | Haiku | Hydrogen | Luna, Reserve |
 
-Versions within a family share its seniority. For example, `claude-opus-5-6`, `gemini-neon`, and `gpt-6.1-sol` all have staff seniority. A model outside these families gets an unknown rank and a lead notice. Unknown rank cannot meet a task's minimum seniority. The checker model `codex-auto-review` is reserved for automatic reviews. It cannot be configured on the team or take new work if observed.
+Versions within a family share its seniority. For example, `claude-opus-5-6`, `gemini-neon`, and `gpt-6.1-sol` all have staff seniority. An effort suffix (`low`, `medium`, `high` or `xhigh`) does not change the rank: `gemini-4-neon-high` and its label `Gemini Neon (High)` are staff too. A model outside these families gets an unknown rank and a lead notice. Unknown rank cannot meet a task's minimum seniority. The checker model `codex-auto-review` is reserved for automatic reviews. It cannot be configured on the team or take new work if observed.
 
 The top-level `model_roles` setting can override ranks or declare new families under `claude`, `gemini`, and `gpt`. Each family name uses lowercase letters, and each rank is one of `junior`, `senior`, `staff`, `srstaff`, or `principal`. For example, this setting changes Sol to senior and keeps the other built-in family ranks.
 

@@ -29,6 +29,30 @@ class Policy(unittest.TestCase):
             with self.subTest(model=model):
                 self.assertEqual(model_rank(model), rank)
 
+    def test_effort_suffix_and_label_keep_the_family_rank(self):
+        for level, shown in (("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "XHigh")):
+            for model, rank in {
+                f"gemini-4-neon-{level}": "staff", f"Gemini Neon ({shown})": "staff", f"Gemini 4 Neon ({shown})": "staff",
+                f"gemini-helium-{level}": "senior", f"Gemini Neon 4 ({shown})": "staff",
+                f"claude-opus-5-6-{level}": "staff", f"Claude Opus 5.6 ({shown})": "staff",
+                f"gemini-4-sample-{level}": "unknown", f"Gemini Sample ({shown})": "unknown",
+                f"gemini-4-{level}": "unknown", f"Orchestrator ({shown})": "unknown", f"reserve-{level}": "unknown",
+                f"gemini-neon-{level}-{level}": "unknown", f"gemini-neon{level}": "unknown",
+                f"Gemini Neon ({shown}": "unknown", f"Gemini Neon {shown})": "unknown",
+            }.items():
+                with self.subTest(model=model):
+                    self.assertEqual(model_rank(model), rank)
+        for model in ("gemini-4-neon-huge", "Gemini Neon (Huge)", "gemini-pro-orchestrator-neon", "Orchestrator (Neon)"):
+            with self.subTest(model=model):
+                self.assertEqual(model_rank(model), "unknown")
+
+    def test_effort_suffix_respects_the_team_table_and_ambiguous_families(self):
+        table = {"gemini": {"neon": "senior", "sol": "junior", "high": "principal"}}
+        for model, rank in {"gemini-4-neon-high": "senior", "Gemini Neon (High)": "senior", "gemini-sol-high": "junior",
+                            "sol-high": "unknown", "Sol (High)": "unknown", "gemini-4-high": "principal"}.items():
+            with self.subTest(model=model):
+                self.assertEqual(model_rank(model, table), rank)
+
     def test_codex_observes_reserve_and_review_footers(self):
         for model in ("gpt-reserve", "codex-auto-review"):
             with self.subTest(model=model):
@@ -179,6 +203,31 @@ class Settings(Case):
         self.assertEqual(eng.status()["model_roles"]["ada"]["seniority"], "staff")
         shuffle.apply("lead", json.dumps(revised))
         self.assertEqual(eng.status()["model_roles"]["ada"]["seniority"], "principal")
+        self.assertEqual((self.task(job)["state"], self.task(job)["member"]), ("RUNNING", "ada"))
+
+    def test_effort_suffix_ranks_planned_and_observed_models_and_keeps_names(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="gemini-4-neon-high", state=["status"])
+        cfg["members"]["ben"].update(model="gemini-4-neon-low", state=["status"], seniority="junior")
+        self.assertIn("staff-1 (ada)", shuffle.plan("lead", json.dumps(cfg)))
+        shuffle.apply("lead", json.dumps(cfg))
+        job = self.add(only=["ada"], seniority="staff")
+        self.gets("ada", job)
+
+        def names():
+            return [eng.team()["members"][who]["name"] for who in ("ada", "ben")]
+
+        self.assertEqual(names(), ["staff-1", "junior-1"])
+        for seen, name, rank in (("Gemini Neon (High)", "staff-1", "staff"), ("gemini-4-neon-xhigh", "staff-1", "staff"),
+                                 ("Gemini Helium (Medium)", "senior-1", "senior"), ("Gemini Sample (High)", "unknown-1", "unknown")):
+            with self.subTest(seen=seen), patch("loop.look", side_effect=lambda m, _: dict(
+                    state="idle", since=None, used=0, model=seen) if m.get("model") else None):
+                loop.one_round()
+                role = eng.status()["model_roles"]["ada"]
+                self.assertEqual((role["model"], role["seniority"], names()), (seen, rank, [name, "junior-1"]))
+        with eng.data() as db:
+            keys = [k for k in loop.value(db, "seen") if k.startswith("model role ada ")]
+        self.assertEqual(keys, ["model role ada Gemini Sample (High)"])
         self.assertEqual((self.task(job)["state"], self.task(job)["member"]), ("RUNNING", "ada"))
 
     def test_initial_config_accepts_missing_name_and_legacy_conversion_clears_derived_rank(self):
