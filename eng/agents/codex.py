@@ -5,6 +5,7 @@ import subprocess
 
 from agents.codex_startup import without_art
 from domain.model_roles import BLOCKED
+from domain.values import FixedLine
 
 
 _PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
@@ -133,7 +134,7 @@ def observe(text, cursor_y, cursor_x, in_mode):
 def _history_message(rows, i):
     row = rows[i]
     if row.startswith("› ") and not _CHOICE.match(row):
-        return row[2:]
+        return FixedLine.unlabelled(row[2:])
     return None
 
 

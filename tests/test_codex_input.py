@@ -435,7 +435,8 @@ class TmuxDelivery(unittest.TestCase):
         return pane
 
     def line(self, action, who="worker"):
-        return FixedLine(action, who, program=str(ENG / "eng.py"), folder=str(self.path))
+        """The line as Codex shows it. send() gives the adapter the plain one."""
+        return FixedLine(action, who, program=str(ENG / "eng.py"), folder=str(self.path)).labelled("example")
 
     def send(self, text, *args, who="worker", fixture=True, seam=""):
         if fixture:
@@ -455,7 +456,7 @@ a._LIMIT = 2.5
         else:
             command = [sys.executable, str(SCRIPT)]
         return subprocess.run([*command, "--dir", str(self.path), "--from", who, *args],
-                              env=self.env, input=text, capture_output=True, text=True, timeout=11)
+                              env=self.env, input=FixedLine.unlabelled(text), capture_output=True, text=True, timeout=11)
 
     def received(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -691,6 +692,29 @@ a.process_started = identity
             result = self.send(line + "\n")
             self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
         self.assertEqual(self.received(), [self.line(a) for a in ("next", "save", "stop")])
+
+    def test_the_project_stands_before_run_only_when_it_is_safe_and_fits(self):
+        plain = f"Run: python3 {ENG}/eng.py next --dir {self.path} --from worker"
+        fits = 2 + len("(example) " + plain) + 2
+        for project, width, shown in (("example", 240, "(example) " + plain), ("a" * 40, 240, f"({'a' * 40}) {plain}"),
+                                      ("a" * 41, 240, plain), ("two words", 240, plain), ("x) rm; '#{pid}' (y", 240, plain),
+                                      ("example", fits, "(example) " + plain), ("example", fits - 1, plain)):
+            with self.subTest(project=project, width=width):
+                self.cfg["meta"]["project"] = project
+                self.configure()
+                self.log.unlink(missing_ok=True)
+                pane = self.pane(width=width)
+                result = self.send(plain)
+                self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+                self.assertEqual(self.received(), [shown])
+                self.tmux("kill-pane", "-t", pane)
+
+    def test_a_label_on_stdin_is_refused(self):
+        self.pane()
+        for text in (f"({name}) {FixedLine.unlabelled(self.line('next'))}" for name in ("example", "other")):
+            seam = f"import io; os.read = lambda fd, size, rows=[{text!r}.encode(), b'']: rows.pop(0)"
+            self.assertEqual(self.send("", seam=seam).returncode, 6)
+        self.assertEqual(self.received(), [])
 
     def test_rejects_foreign_raw_approval_and_multiline_input(self):
         self.pane()

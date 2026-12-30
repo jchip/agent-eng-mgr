@@ -209,7 +209,7 @@ class RealDelivery(codex.PlainCodex):
         self.until(lambda: self.seen()["state"] == "idle")
         loop.one_round()
         loop.one_round()
-        line = f"{codex.A} Run: {eng.command('notices', 'lead')}"
+        line = f"{codex.A} (one) Run: {eng.command('notices', 'lead')}"
         self.assertEqual((self.queued(), self.queued("typed")), ([line], []))
         out = io.StringIO()
         with redirect_stdout(out):

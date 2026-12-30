@@ -8,6 +8,17 @@ python3 eng/agents/codex_input.py --dir TEAM_DIR --from MEMBER [--pid PID]
 
 The adapter reads one exact fixed line from stdin. Members can receive the existing `aem next`, `aem save`, and `aem stop` lines, plus `/clear`. For a lead, pass `--lead` and use the configured lead ID in `--from`. Lead mode accepts the fixed `aem notices` line and `/compact`. The optional `--pid` pins the foreground Codex process.
 
+For both the native queue and tmux, Codex shows the project before the fixed command. A member or lead sees a line like this one.
+
+```text
+(example) Run: python3 /path/to/eng/eng.py next --dir /path/to/team --from m1
+```
+
+- The name is `meta.project`. It is used only as one word of letters, digits, `.`, `_` and `-`, at most 40 characters, that starts with a letter or digit. Any other name gives the plain line.
+- The adapter adds it after it has checked stdin. Stdin takes the plain line only. A line that has a label already is refused.
+- A pane that is too narrow for the longer line gets the plain one. Slash commands never change.
+- The echo check and the history reader know the label. AEM excludes a labelled fixed line from user prompt history. A changed command, a second label or extra text still counts as a user prompt.
+
 Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when a chat with visible history gives way to the blank startup view, seen twice in the same foreground process. The context percentage proves nothing and is ignored. If the footer names the thread, the new chat must also show a different thread ID. The adapter refuses a clear on an already blank chat because there is no visible change to verify. It also refuses one while the footer shows a UUID whose meaning it cannot verify.
 
 ## Thread identity

@@ -7,6 +7,7 @@ from .errors import ValidationError
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 PANE = re.compile(r"%[0-9]+")
 PATH = re.compile(r"/[\w./-]+")
+_LABEL = re.compile(rf"\({PLAIN.pattern}\) (?=Run: )")
 _RUN = re.compile(r"Run: python3 (/\S+/eng\.py) ([a-z-]+) --dir (\S+) --from (\S+)")
 
 
@@ -59,6 +60,17 @@ class FixedLine(str):
         except ValueError:
             return False
         return text in ("/clear", "/compact")
+
+    def labelled(self, project):
+        """The Run: line behind its project, as in (example) Run: ... Unchanged for a slash command or an unsafe name."""
+        if not self.startswith("Run: ") or not PLAIN.fullmatch(project):
+            return self
+        return super().__new__(type(self), f"({project}) {self}")
+
+    @staticmethod
+    def unlabelled(text):
+        match = _LABEL.match(text)
+        return text[match.end():] if match else text
 
 
 class TaskState(str, Enum):

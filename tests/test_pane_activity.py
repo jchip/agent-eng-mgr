@@ -108,6 +108,20 @@ class PaneActivity(unittest.TestCase):
                     plain, styled = turn(agent, prompt)
                     self.assertIs(pane(agent, (*header, *plain), styled=(*header, *styled))["user_prompt"], True)
 
+    def test_a_labelled_line_is_fixed_only_in_codex(self):
+        for text, codex in ((f"(example) {NEXT}", False), (f"({'a' * 41}) {NEXT}", True), (f"(two words) {NEXT}", True),
+                            (f"(example) (example) {NEXT}", True), (f"(example) {NEXT} please", True), ("(example)", True),
+                            ("(example) /clear", True), ("(example) Run: rm", True)):
+            for agent, header in HEADER.items():
+                with self.subTest(text=text, agent=agent):
+                    plain, styled = turn(agent, text)
+                    seen = pane(agent, (*header, *plain), styled=(*header, *styled))["user_prompt"]
+                    self.assertIs(seen, codex if agent == "codex" else True)
+        header = HEADER["codex"]                # a pane that got narrower later wraps the line
+        cut, styled = turn("codex", "(example) Run: python3 /sample/eng.py")
+        rest = "  next --dir /sample/team --from member"
+        self.assertNotIn("user_prompt", pane("codex", (*header, *cut[:-1], rest), styled=(*header, *styled[:-1], rest)))
+
     def test_quoted_prose_and_changed_style_capture_are_not_user_prompts(self):
         for agent, header in HEADER.items():
             with self.subTest(agent=agent):

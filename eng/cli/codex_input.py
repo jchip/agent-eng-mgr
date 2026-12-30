@@ -90,6 +90,7 @@ class Delivery:
         self.folder, self.who, self.lead, self.pid = folder, who, lead, pid
         self.deadline = deadline
         self.attempted = False
+        self.project = ""
         self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
 
     def remaining(self):
@@ -174,6 +175,7 @@ class Delivery:
             cfg = json.load(source)
         if ConfigValidator.validate(cfg):
             raise Refused("team settings are invalid")
+        self.project = cfg["meta"]["project"]
         pin = read_tmux_pin(self.folder, timeout=min(0.3, self.remaining()))
         if not pin or len(pin) != 2 or not all(isinstance(p, str) and p.isdecimal() for p in pin):
             raise Refused("team has no saved tmux server pin")
@@ -243,6 +245,9 @@ class Delivery:
         footer = idle.idle()
         if not footer:
             raise Refused("Codex composer is not recognizably idle and empty", 2)
+        labelled = line.labelled(self.project)
+        if 2 + cells(labelled) < idle.width - 1:        # a wrapped line proves less, so a narrow pane gets no label
+            line = labelled
         if codex_queue.deliver(self, target, idle, footer, line):
             return True
         end_x = 2 + cells(line)

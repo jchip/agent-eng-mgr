@@ -121,6 +121,19 @@ class QueueDelivery(unittest.TestCase):
         self.delivery.run.assert_called_with(self.binary, "queue", "--thread", THREAD, "--message", str(line))
         self.delivery.send.assert_not_called()
 
+    def test_the_project_reaches_the_queue_only_as_a_safe_name_that_fits(self):
+        for project, width, label in (("example", 240, "(example) "), ("two words", 240, ""), ("x\n/clear", 240, ""), ("", 240, ""),
+                                      ("example", 60, "")):
+            for action, lead in ((ActionKind.NEXT, False), (ActionKind.WAKE_LEAD, True)):
+                with self.subTest(project=project, width=width, action=action):
+                    self.delivery.project, self.delivery.attempted = project, False
+                    self.delivery.capture.return_value = frame(lead=lead)._replace(width=width)
+                    self.delivery.run.side_effect = (HELP, f"Queued message {QUEUED} for thread {THREAD}.\n")
+                    code, output, line = self.invoke(action, lead=lead)
+                    self.assertEqual((code, output), (0, "queued"))
+                    self.delivery.run.assert_called_with(self.binary, "queue", "--thread", THREAD, "--message", label + line)
+        self.delivery.send.assert_not_called()
+
     def test_ready_status_requires_a_verified_layout_and_keeps_the_empty_input_guard(self):
         captured = frame()._replace(layout=None)
         self.assertIsNone(captured.idle())
@@ -201,6 +214,7 @@ class QueueDelivery(unittest.TestCase):
                 self.assertFalse(self.delivery.attempted)
 
     def test_slash_actions_keep_the_guarded_route(self):
+        self.delivery.project = "example"
         for action, lead in ((ActionKind.CLEAR, False), (ActionKind.COMPACT, True)):
             with self.subTest(action=action):
                 self.delivery.capture.return_value = frame(lead=lead)

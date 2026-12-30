@@ -247,7 +247,7 @@ class PlainCodex(Windows):
                 Path(self.dir, "queued").unlink(missing_ok=True)
                 self.round()
                 self.round(200)
-                self.assertEqual(self.queued(), [f"{A} {loop.line('next', 'ben')}"])
+                self.assertEqual(self.queued(), [f"{A} (one) {loop.line('next', 'ben')}"])
                 self.assertEqual(eng.status()["states"]["ben"]["session"], A)
                 self.tmux("kill-pane", "-t", self.target)
                 with eng.data() as db:
@@ -259,7 +259,7 @@ class PlainCodex(Windows):
         with eng.data() as db:
             loop_notices.insert(db, time.time(), notice("NOW", "for the lead", None, None, "look", "lead"))
         loop.one_round()
-        self.assertEqual(self.queued(), [f"{A} Run: {eng.command('notices', 'lead')}"])
+        self.assertEqual(self.queued(), [f"{A} (one) Run: {eng.command('notices', 'lead')}"])
 
     def test_undeclared_or_malformed_footers_give_no_identity_and_no_queue(self):
         for items, footer in ((None, ready()), (("model", "context-remaining", "git-branch"), ready()),
@@ -285,7 +285,7 @@ class PlainCodex(Windows):
 
     def rotate(self, old, new, *, handoff=None):
         """Save, offer a valid clear and a new chat, and run the rounds after it. handoff replaces the saved session."""
-        save, resume = loop.line("save", "ben"), loop.line("next", "ben")
+        save, resume = "(one) " + loop.line("save", "ben"), "(one) " + loop.line("next", "ben")
         self.start(old)
         self.settings(lambda c: c["members"]["ben"].update(manage_context=True))
         task = self.add(only=["ben"])
@@ -314,7 +314,7 @@ class PlainCodex(Windows):
         return saved.get("session"), phase, self.queued(), self.queued("typed")
 
     def test_managed_member_continues_once_in_the_new_thread(self):
-        save, resume = loop.line("save", "ben"), loop.line("next", "ben")
+        save, resume = "(one) " + loop.line("save", "ben"), "(one) " + loop.line("next", "ben")
         self.assertEqual(self.rotate(ready(A), ready(B)), (A, "cleared", [f"{A} {save}", f"{B} {resume}"], ["/clear"]))
         self.assertEqual(self.seen()["session"], B)
 
@@ -322,12 +322,12 @@ class PlainCodex(Windows):
         self.declare(None)
         footer = f"{MODEL} · ~/sample · main · Context 37% left · ? for shortcuts"
         self.assertEqual(self.rotate(footer, footer),
-                         (None, "cleared", [], [loop.line("save", "ben"), "/clear", loop.line("next", "ben")]))
+                         (None, "cleared", [], ["(one) " + loop.line("save", "ben"), "/clear", "(one) " + loop.line("next", "ben")]))
         self.assertNotIn("session", self.seen())
 
     def test_a_handoff_from_another_thread_does_not_clear(self):
         self.assertEqual(self.rotate(ready(A), ready(B), handoff=B),
-                         (A, "saving", [f"{A} {loop.line('save', 'ben')}"], []))
+                         (A, "saving", [f"{A} (one) {loop.line('save', 'ben')}"], []))
 
     def test_clear_needs_a_blank_chat_in_another_thread(self):
         menu = ("• Earlier reply", "", "› /clear  clear the terminal and start a new chat")

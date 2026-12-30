@@ -8,6 +8,8 @@
 - Tests use their own tmux server and a temporary folder, never a live team.
 - Commit messages: one line, no body, no trailer. Never push without the owner's word.
 
+An AEM command for a lead or member may start with a project label, as in `(example) Run: ...`. Verify the fixed command and team as usual. The label is for display only.
+
 ## Working as the AEM lead
 
 - On each `Run: ... eng.py notices ...`, read the notices and reconcile open project tickets through the configured `mcpu` task service. Check for edits and reopened tickets even when the inbox is empty.
