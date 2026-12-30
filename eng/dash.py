@@ -39,6 +39,8 @@ def snapshot():
         s["timed"] = [dashboard_item(r) for r in TimedRepo(db).items(active=True)]
         s["checks"] = cfg.get("checks", [])
         s["check_state"] = loop.value(db, "checks") or {}
+        s["machine_plugins"] = cfg.get("machine_plugins", [])
+        s["machine_plugin_state"] = loop.value(db, "machine_plugins") or {}
         s["done"] = [dict(t) for t in db.execute("SELECT * FROM task WHERE state = 'DONE' AND changed >= ? ORDER BY changed DESC", (day,))]
         s["typed"] = [dict(n) for n in db.execute("SELECT * FROM notice WHERE typed IS NOT NULL ORDER BY typed DESC, id DESC")]
         going = {t["id"] for t in s["tasks"] if eng.pending_red_keep(db, t)}
@@ -190,8 +192,17 @@ def tasks_part(s, now, width, room):
 
 def machines_part(s):
     member, rows, free = {t["id"]: s["called"].get(t["member"]) for t in s["tasks"]}, [], []
+    used, reported_free = 0, 0
     for name, m in s["machines"].items():
         until = f" until {eng.hm(m['until'])}" if m["until"] else ""
+        observed = m.get("observation")
+        if observed:
+            reach = observed["reachability"]
+            external = ("in use by " + observed["in_use_by"] if observed["in_use"] else
+                        "free" if reach == "reachable" else "use unknown")
+            report = f"{reach}, {external}" + (" (conflicting reports)" if observed.get("conflict") else "")
+        else:
+            report = ""
         if m["task"]:
             who = member.get(m["task"])
             rows.append([("🔒 ", ""), (name, "bold"), (f" 👤 {who}" if who else "", "blue"), (f" {eng.holder_label(m['task'])}{until}", "")])
@@ -199,14 +210,22 @@ def machines_part(s):
             rows.append([("✋ ", ""), (name, "bold"), (f" held{until}: {m['hold']}", "yellow")])
         elif m["busy"]:
             rows.append([("🚧 ", ""), (name, "bold"), (f" busy: {m['busy']}", "yellow")])
+        elif observed:
+            rows.append([("💻 ", ""), (name, "bold"), (" " + report, "")])
+            used += int(observed["in_use"])
+            reported_free += int(not observed["in_use"] and observed["reachability"] == "reachable")
+            rows[-1] = Row(rows[-1], name, "Machine · " + name, report)
+            continue
         else:
             free.append(name)
             continue
+        used += 1
+        if report:
+            rows[-1].append((" · reported " + report, "dim"))
         rows[-1] = Row(rows[-1], name, "Machine · " + name, "".join(t for t, _ in rows[-1]), m.get("busy"))
-    used = len(rows)
     if free:
         rows.append(Row([("🆓 ", ""), (", ".join(free), "green")], "free", "Free machines", *free))
-    return "💻", "Machines", "yellow", f"{used} in use, {len(free)} free", rows
+    return "💻", "Machines", "yellow", f"{used} in use, {len(free) + reported_free} free", rows
 
 
 def typed_part(s):

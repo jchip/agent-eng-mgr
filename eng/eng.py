@@ -23,6 +23,7 @@ Members:
   eng job run [--at HH:MM] [--timeout 30m] [--machine M] -- COMMAND [ARG ...]
                                   jobs and monitors require meta.shell_gate. Also accept --file F or --stdin
   eng schedule|monitor|job list [--all] | show N | pause N | resume N | cancel N
+  eng plugin try NAME             validate one configured machine snapshot without changing team state
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng free TASK "WHY"             hands a running task back: READY again, never for you
   eng status [--json] [--last N]    eng show TASK
@@ -76,6 +77,7 @@ from domain.values import LoopMode
 from domain.team import names_in, called, lead_only, union, cut
 
 from cli import timed
+from plugins import machine as machine_plugins
 from views.timed import terminal_text
 from store.db import DatabaseError, col, folder, get, insert, note, put, transaction
 from store.migrations import VERSION
@@ -1345,6 +1347,9 @@ def status(source=None):
         seen = of_loop.get("states", {})
         plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         busy = loop.busy_resources(db, cfg, now)
+        plugin_state = of_loop.get("machine_plugins") or {}
+        observations = machine_plugins.visible(cfg, plugin_state, now)
+        plugins_enabled = any(p.get("enabled", False) for p in cfg.get("machine_plugins", []))
         held_m, _ = loop.machine_holds_state(db, cfg, now)
         lw_status = lead_wake.LeadWake.status(db, now)
         ended = dict(db.execute(f"SELECT state, count(*) FROM task WHERE NOT ({OPEN}) GROUP BY state").fetchall())
@@ -1366,7 +1371,9 @@ def status(source=None):
             "machines": {m: {"task": use.get(m),
                              "until": leases[m].until if m in use else (held_m[m]["until"] if m in held_m else None),
                              "hold": held_m[m]["why"] if m in held_m else None,
-                             "busy": busy[m]["why"] if m in busy else None}
+                             "busy": busy[m]["why"] if m in busy else None,
+                             **({"observation": observations.get(m, {"reachability": "unknown", "in_use": False})}
+                                if plugins_enabled else {})}
                          for m in cfg.get("machines", {})}}
 
 
@@ -1484,6 +1491,13 @@ def screen(s):
             tail = f"busy: {u['busy']}"
         else:
             tail = "free"
+        observed = u.get("observation")
+        if observed:
+            reach = observed["reachability"]
+            usage = "in use by " + observed["in_use_by"] if observed["in_use"] else "free" if reach == "reachable" else "use unknown"
+            tail = (tail + "; reported " if u["task"] or u.get("hold") or u.get("busy") else "") + f"{reach}, {usage}"
+            if observed.get("conflict"):
+                tail += " (conflicting reports)"
         out.append(f"  {m:<18}{tail}")
     return "\n".join(out)
 
@@ -1530,6 +1544,9 @@ def parser():
         c.add_argument("--dir")
         return c
     timed.register(add)
+    c = add("plugin")
+    c.add_argument("operation", choices=("try",))
+    c.add_argument("name")
     add("next").add_argument("--task", type=whole, default=None)
     add("stats").add_argument("--hours", type=float, default=24)
     add("show", "task")
@@ -1604,6 +1621,15 @@ def do(cmd, who, a):
     """Does one command. What it returns is printed."""
     if cmd == "init":
         return init()
+    if cmd == "plugin":
+        cfg = team()
+        item = next((p for p in cfg.get("machine_plugins", []) if p["name"] == a["name"]), None)
+        if item is None:
+            raise No("no such configured machine plugin")
+        result = machine_plugins.run(folder(), item["name"], list(cfg.get("machines", {})), time.time(), item.get("timeout", 2))
+        if not result["ok"]:
+            raise No(result["error"])
+        return as_json(result)
     if cmd == "show":
         return show(a["task"])
     if cmd == "stats":

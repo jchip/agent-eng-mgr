@@ -49,13 +49,33 @@ class ConfigValidator:
 
     def _validate(self, cfg):
         c = self.fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
-                   {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list})
+                   {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list, "machine_plugins": list})
         self.words("queues", c.get("queues", []))
         self._checks(c)
+        self._machine_plugins(c)
         meta = self._meta(c)
         self._members(c, meta)
         self._limits(c)
         return self.errors
+
+    def _machine_plugins(self, c):
+        items = c.get("machine_plugins", [])
+        if len(items) > 8:
+            self.errors.append("machine_plugins: at most 8")
+        names = set()
+        for i, item in enumerate(items):
+            place = f"machine_plugins[{i}]"
+            plugin = self.fields(place, item, {"name": str}, {"enabled": bool, "every": int, "timeout": int})
+            name = plugin.get("name")
+            if name:
+                if not PLAIN.fullmatch(name):
+                    self.errors.append(f"{place}.name: invalid plugin name")
+                if name in names:
+                    self.errors.append(f"{place}.name: already used")
+                names.add(name)
+            for key, low, high in (("every", 15, 300), ("timeout", 1, 5)):
+                if key in plugin and not low <= plugin[key] <= high:
+                    self.errors.append(f"{place}.{key}: must be between {low} and {high}")
 
     def _checks(self, c):
         check_names = set()

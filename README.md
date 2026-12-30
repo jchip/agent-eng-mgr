@@ -126,7 +126,21 @@ The same report twice within 5 minutes is stored and told to the lead once. A pr
 
 ## Project checks
 
-Plugin support is limited to configured project check scripts under `checks` in `team.json`.
+The Plugins pane shows project checks and opt-in, data-only machine snapshots. Project check scripts under `checks` in `team.json` are a separate trusted-command feature.
+
+To show machine observations, add `"machine_plugins": [{"name": "sample", "enabled": true, "every": 60, "timeout": 2}]` to `team.json`, then put JSON in the team folder at `plugins/sample.json`:
+
+```json
+{"version": 1, "observed_at": 0, "machines": [
+  {"name": "bench", "reachability": "reachable", "in_use": true, "in_use_by": "worker"},
+  {"name": "vm-1", "reachability": "asleep", "in_use": false},
+  {"name": "vm-2", "reachability": "reachable", "in_use": false}
+]}
+```
+
+Replace `observed_at` with the observation's Unix timestamp and keep it current: observations older than five minutes are not shown as current. Names must be configured machines. Reachability is `reachable`, `asleep`, `unreachable` or `unknown`; an in-use machine needs `in_use_by`. A trusted updater must supply the observations; eng does not probe machines. A missing, stale or invalid snapshot is reported in Plugins; machines with no current report show unknown. Conflicting plugin reports also show unknown. Machine observations are display-only: existing leases and project checks still determine allocation.
+
+The loop reads JSON files of at most 64 KiB directly under the team's `plugins` directory; names cannot be paths and symbolic or hard links are refused. A snapshot can describe up to 128 configured machines, and a team can configure up to eight machine plugins. A fixed worker validates the data from eng's own directory with a minimal environment and a time limit; it receives machine names and the snapshot, not the database or tmux settings. No plugin code runs. This is a constrained data format, not an OS sandbox for executable plugins. Use `eng plugin try sample --dir TEAM_DIR` to validate a configured snapshot without the loop or database changes, including one that is disabled. `enabled` defaults to false; `every` is 15–300 seconds (default 60), and `timeout` is 1–5 seconds (default 2).
 
 ```json
 "checks": [

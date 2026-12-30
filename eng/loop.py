@@ -9,6 +9,7 @@ from domain.errors import ValidationError
 from domain.notice import notice
 from domain.values import FixedLine
 from engine import supervisor
+from plugins import machine as machine_plugins
 from engine.job_runner import JobRunner
 from engine.logs import log_anchor, scan_log, scan_tracked
 from store.machines import MachineRepo
@@ -2354,6 +2355,11 @@ def one_round():
     scanned = {k: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor"))) for k, u in active_untils.items()}
     checks = cfg.get("checks", [])
     check_results = []
+    plugin_saved, plugin_results = {}, []
+    if cfg.get("machine_plugins"):
+        with eng.data() as db:
+            plugin_saved = value(db, "machine_plugins") or {}
+        plugin_results = machine_plugins.collect(eng.folder(), cfg, plugin_saved, now)
     if checks:
         with eng.data() as db:
             due = due_checks(checks, value(db, "checks") or {}, now)
@@ -2387,6 +2393,23 @@ def one_round():
         value(db, "lead_context", lead_context)
         apply_untils(db, scanned, now)
         check_notices = apply_checks(db, cfg, check_results, now)
+        if cfg.get("machine_plugins") or plugin_saved:
+            current = {p["name"]: p for p in eng.team().get("machine_plugins", [])}
+            configured = {name for name, p in current.items() if p.get("enabled", False)}
+            before_plugins = value(db, "machine_plugins") or {}
+            saved = {name: item for name, item in before_plugins.items() if name in current}
+            original = {p["name"]: p for p in cfg.get("machine_plugins", [])}
+            for name, result in plugin_results:
+                if name not in configured or current[name] != original[name]:
+                    continue
+                old = saved.get(name, {})
+                summary = f"{len(result['machines'])} machines" if result["ok"] else result["error"]
+                history = old.get("history", [])[-4:] + [dict(at=now, ok=result["ok"], summary=summary)]
+                saved[name] = dict(last_run=now, ok=result["ok"], ok_at=now if result["ok"] else old.get("ok_at"),
+                                   err_seq=None if result["ok"] else 1, history=history,
+                                   machines=result.get("machines", []), observed_at=result.get("observed_at"), config=current[name])
+            if saved != before_plugins:
+                value(db, "machine_plugins", saved)
         fok = sorted(i for i, m in cfg["members"].items() if "free_ok" in m)
         if fok != (value(db, "warned_free_ok") or []):
             value(db, "warned_free_ok", fok)
