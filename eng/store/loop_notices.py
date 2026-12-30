@@ -1,5 +1,6 @@
 """Notice storage for the loop. The caller owns the transaction."""
 from .db import col
+from .state import value
 
 
 def keys(db):
@@ -63,6 +64,17 @@ def insert(db, at, notice):
 
 def mark_typed(db, notice_id, at):
     db.execute("UPDATE notice SET typed = ?, told = ? WHERE id = ?", (at, at, notice_id))
+
+
+def claim_transcript_toggle(db, notice_id):
+    key = "claude_transcript_toggles"
+    attempted = set(value(db, key) or ())
+    if notice_id in attempted:
+        return False
+    attempted.add(notice_id)
+    pending = col(db, "SELECT id FROM notice WHERE types IS NOT NULL AND typed IS NULL")
+    value(db, key, sorted(attempted.intersection(pending)))
+    return True
 
 
 def commit_delivery(db):

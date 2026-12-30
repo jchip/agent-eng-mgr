@@ -47,6 +47,11 @@ class InputLineGuard:
         return InputLineGuard._send_if(pane, "0", fields, send)
 
     @staticmethod
+    def restore_claude_composer(pane, fields, send):
+        """Toggle the verified detailed transcript with the fixed key."""
+        return InputLineGuard._send_if(pane, "C-o", fields, send)
+
+    @staticmethod
     def _send_if(pane, keys, fields, send):
         if not PANE.fullmatch(pane):
             return False

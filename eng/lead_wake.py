@@ -16,7 +16,7 @@ from store.state import read, value
 
 import window
 from agents.claude_probe import process_started, registration, sessions
-from agents import lead_input, member_probe, session_delivery
+from agents import claude_input, lead_input, member_probe, session_delivery
 
 RETRY_FIRST = 300               # 5 min after first try if still unread
 RETRY_AGAIN = 600               # 10 min between later tries
@@ -54,11 +54,13 @@ def _configured():
 
 
 # For members and leads. Slash commands and sessions without a message channel are typed under guard.
-deliver_line = partial(session_delivery.deliver, session_delivery.SessionIO(
+_session_io = session_delivery.SessionIO(
     team=lambda: _configured().team(), server=lambda cfg: window.server(cfg), seats=lambda cfg: window.seats(cfg),
     registration=partial(registration, lambda seat: sessions(seat), started=lambda pid: process_started(pid)),
     started=lambda pid: process_started(pid),
-    composer=lambda cfg, pane: window.input_line(cfg, pane), type_line=lambda *args, **kw: window.type_line(*args, **kw)))
+    composer=lambda cfg, pane: window.input_line(cfg, pane), type_line=lambda *args, **kw: window.type_line(*args, **kw))
+deliver_line = partial(session_delivery.deliver, _session_io)
+restore_member_input = partial(claude_input.restore, _session_io, lambda cfg, *args: window.tmux(cfg, *args))
 
 
 def _delivery_io():

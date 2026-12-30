@@ -27,6 +27,7 @@ if os.environ.get("SOCKET"):
     s.update(messagingSocketPath=os.environ["SOCKET"], peerProtocol=1)
 ext = dict(state="idle", tokens=int(os.environ.get("TOKENS", "0")), quota=os.environ.get("QUOTA", "90.0"))
 text = os.environ.get("DRAFT", "")
+detail = os.environ.get("DETAIL", "")
 
 
 def keep(**new):
@@ -61,7 +62,18 @@ def messages():
 
 def draw():
     rule = "─" * os.get_terminal_size().columns
-    if "dialog" in how(): sys.stdout.write(f"\x1b[2J\x1b[H{rule}\r\n Do you want this?\r\n ❯ 1. Yes\r\n   2. No\r\n")
+    if detail:
+        footer = "Showing detailed transcript · ctrl+o to toggle"
+        rows = ["Earlier status", "Conversation"]
+        if detail == "near": footer += " this"
+        if detail == "approval": rows += ["Do you want to proceed?", " ❯ 1. Yes", "   2. No"]
+        if detail == "interrupt": rows.append("Running (esc to interrupt)")
+        if detail == "draft": rows += [rule, "❯ visible draft", rule]
+        rows.append(footer)
+        if detail == "history": rows.append("Ordinary status")
+        cursor = 2 if detail == "cursor" else len(rows)
+        sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows) + f"\x1b[{cursor};1H")
+    elif "dialog" in how(): sys.stdout.write(f"\x1b[2J\x1b[H{rule}\r\n Do you want this?\r\n ❯ 1. Yes\r\n   2. No\r\n")
     else: sys.stdout.write(f"\x1b[2J\x1b[Hhello\r\n{rule}\r\n❯\xa0\x1b7{text or chr(27) + '[2mTry this' + chr(27) + '[0m'}{chr(27) + '7' if text else ''}\r\n{rule}\r\n  status\x1b8")
     sys.stdout.flush()
 
@@ -90,6 +102,13 @@ if s.get("messagingSocketPath"): threading.Thread(target=messages, daemon=True).
 tty.setraw(0); termios.tcflush(0, termios.TCIFLUSH); keep(); draw()
 while True:
     for c in os.read(0, 1000).decode():
+        if c == "\x0f" and os.environ.get("DETAIL"):
+            with open(os.path.join(home, name + ".toggles"), "a") as f: f.write("toggle\n")
+            if detail == "session-after": keep(sessionId=str(uuid.uuid4()))
+            if detail == "draft-after": text = "existing draft"
+            if detail != "persistent": detail = ""
+            draw()
+            continue
         if c != "\r": text += c + ("x" if "slip" in how() else ""); continue
         if "deaf" in how(): continue
         with open(os.path.join(home, name + ".got"), "a") as f: f.write(text + "\n")

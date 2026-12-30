@@ -3,10 +3,10 @@ from dataclasses import dataclass
 import time
 from typing import Callable
 
-from agents.session_delivery import UNCERTAIN
+from agents.session_delivery import CHANGED, UNCERTAIN, Changed
 from domain.idle_cache import request_deadline
 from domain.notice import notice
-from domain.values import ActionKind as Action
+from domain.values import ActionKind as Action, FixedLine
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
@@ -22,6 +22,7 @@ class Pane:
     look: Callable
     external: Callable
     type_line: Callable
+    restore: Callable
     worth: int
     cache_ends: int
     remind: int
@@ -141,8 +142,7 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
         recorded = True
 
     try:
-        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=record,
-                             seen=again)
+        why = _deliver(db, cfg, pane, n, flow.line(what, who), again, record)
     except RotationCancelled:
         return []
     if why == UNCERTAIN:
@@ -157,6 +157,26 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
 
 class RotationCancelled(Exception):
     pass
+
+
+def _deliver(db, cfg, pane, n, line, seen, record):
+    target = cfg["members"][n["member"]]["pane"]
+    recheck = None
+    if isinstance(line, FixedLine):
+        recheck = pane.restore(cfg, target, seen, lambda: value(db, "tmux"),
+                               lambda: loop_notices.claim_transcript_toggle(db, n["id"]))
+    if recheck is False:
+        return "no input line is to be seen"
+
+    def claim():
+        if not recheck():
+            raise Changed
+        record()
+
+    try:
+        return pane.type_line(cfg, target, line, before_enter=claim if recheck else record, seen=seen)
+    except Changed:
+        return CHANGED
 
 
 def _type_rotation(db, cfg, s, n, flow, pane, info, trouble):
@@ -177,8 +197,7 @@ def _type_rotation(db, cfg, s, n, flow, pane, info, trouble):
         loop_notices.commit_delivery(db)
 
     try:
-        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=claim,
-                             seen=s)
+        why = _deliver(db, cfg, pane, n, flow.line(what, who), s, claim)
     except RotationCancelled:
         return []
     if why == UNCERTAIN:
