@@ -9,6 +9,17 @@ def stamp(at):
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) if at else "now"
 
 
+def timer_deadline(agent, now):
+    """Only accept unexpired timestamps that the dashboard can display."""
+    end = agent.get("timer_end", agent.get("last_timer_end"))
+    if type(end) in (int, float) and end > now:
+        try:
+            time.localtime(end)
+            return end
+        except (OverflowError, ValueError, OSError):
+            pass
+
+
 def timers_part(s, now):
     items = []
     def add(key, kind, owner, due, label, *details, status=""):
@@ -21,10 +32,12 @@ def timers_part(s, now):
         items.append((due or 0, row))
 
     for owner, agent in s["states"].items():
-        end = agent.get("timer_end")
-        if end and end > now:
+        end = timer_deadline(agent, now)
+        if end and owner in s["called"]:
+            stale = "timer_end" not in agent
             add(("timer", owner), "Timer", owner, end, "Member timer", f"Ends   {stamp(end)}",
-                "Observed on the member screen. No command was recorded.")
+                "Last known deadline. No command was recorded." if stale else
+                "Observed on the member screen. No command was recorded.", status="unconfirmed" if stale else "")
     for u in s.get("untils", {}).values():
         add(("until", u["id"], u["task"]), "Monitor", u["member"], u["by"], f"Task #{u['task']}",
             f"Requested   {stamp(u['at'])}", f"Deadline   {stamp(u['by'])}",

@@ -184,8 +184,8 @@ _TIMER_RE = re.compile(
 )
 
 
-def parse_timer_line(text, now=None):
-    """If the footer below the last input prompt shows a running timer line, returns its estimated end unix timestamp, else None."""
+def timer_reading(text, now):
+    """None for an unreadable footer, otherwise (deadline, duration if no start time was shown)."""
     if not text:
         return None
     now = time.time() if now is None else now
@@ -210,14 +210,20 @@ def parse_timer_line(text, now=None):
             if start > now + 60:
                 start -= 86400
             end = start + dur
-            return end if end > now else None
-        return now + dur
-    return None
+            return (end if end > now else None), None
+        return now + dur, dur
+    return None, None
 
 
-def screen_timer(cfg, pane, now=None):
-    """Reads the pane and returns parse_timer_line(), or None."""
+def parse_timer_line(text, now=None):
+    """The estimated deadline of a running timer below the last prompt, if present."""
+    reading = timer_reading(text, now)
+    return reading and reading[0]
+
+
+def screen_timer(cfg, pane, now=None, *, details=False):
+    """The current deadline, or the full reading to distinguish absence from failed capture."""
     if not pane:
         return None
     text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-    return parse_timer_line(text, now)
+    return timer_reading(text, now) if details else parse_timer_line(text, now)

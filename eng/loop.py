@@ -10,6 +10,7 @@ from domain.values import FixedLine
 from engine.job_runner import JobRunner
 from store.machines import MachineRepo
 from views.timed import terminal_text
+from views.timers import timer_deadline
 
 import eng, lead_wake, window
 
@@ -2167,6 +2168,52 @@ def run_timed(now, runner=None):
         runner.tick(db, eng.team(), now, live)
 
 
+def read_timer(cfg, m, s, now):
+    """A readable footer without a timer cancels it. A missing observation cannot."""
+    if "timer_end" in s:
+        return timer_deadline(s, now), None
+    state = s.get("state")
+    if state == "shell" or (state == "idle" and m.get("state")):
+        try:
+            return window.screen_timer(cfg, m.get("pane"), now, details=True)
+        except (OSError, subprocess.TimeoutExpired, ValueError, OverflowError):
+            return None
+    if state in ("idle", "busy"):
+        return None, None
+    return None
+
+
+def record_timers(states, before, readings, now):
+    """Only observed timers enter the rules. Save unconfirmed deadlines separately for the dashboard."""
+    saved = states.copy()
+    for who, reading in readings.items():
+        s = states.get(who, dict(state="unreadable", since=now, used=0))
+        old = before.get(who, {})
+        session = old.get("timer_session") or old.get("session")
+        if session and s.get("session") and session != s["session"]:
+            old = {}
+        last = timer_deadline(old, now)
+        previous = old.get("timer_duration")
+        s.pop("timer_end", None)
+        if reading is None:
+            if last or previous:
+                saved[who] = dict(s, timer_session=session or s.get("session"))
+                if last:
+                    saved[who]["last_timer_end"] = last
+                if previous:
+                    saved[who]["timer_duration"] = previous
+            continue
+        end, duration = reading
+        if duration and duration == previous:
+            # Remember the duration even after expiry so a frozen footer cannot restart it.
+            end = min(last, end) if last else None
+        if end:
+            s["timer_end"] = end
+        if duration:
+            saved[who] = dict(s, timer_duration=duration)
+    return saved
+
+
 def one_round():
     cfg = eng.team()
     with eng.data() as db:
@@ -2177,14 +2224,9 @@ def one_round():
     cfg = placed(cfg)
     seat = window.seats(cfg)
     lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
-    states = {who: s for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
+    states = {who: dict(s) for who, m in cfg["members"].items() if (s := lost.get(who) or look(m, seat))}     # slow, so outside of the lock
     now = time.time()
-    for who, s in states.items():
-        m = cfg["members"][who]
-        if "timer_end" not in s and m.get("pane") and (s.get("state") == "shell" or (m.get("state") and s.get("state") == "idle")):
-            timer_end = window.screen_timer(cfg, m["pane"], now)
-            if timer_end is not None:
-                s["timer_end"] = timer_end
+    readings = {who: read_timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
     scanned = {k: (u["id"], *scan_log(u["file"], u["pos"], u["matches"])) for k, u in active_untils.items()}
     checks = cfg.get("checks", [])
     check_results = []
@@ -2217,7 +2259,7 @@ def one_round():
             value(db, "busy_after_idle", busy_after)
         if ew_changed:
             value(db, "end_wait_busy", ew_seen)
-        value(db, "states", states)
+        value(db, "states", record_timers(states, before, readings, now))
         apply_untils(db, scanned, now)
         check_notices = apply_checks(db, cfg, check_results, now)
         fok = sorted(i for i, m in cfg["members"].items() if "free_ok" in m)
