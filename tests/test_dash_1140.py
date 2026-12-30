@@ -92,6 +92,13 @@ class Picture(Loop):
         got = "\n".join(text(self.draw(200, 50))); self.assertRegex(got, rf"🚨 #{b} ben 0s no way"); self.assertIn("🚨 1 red", got)
         eng.answer("lead", b, "try again"); self.assertIn("Nothing needs", text(self.draw(80, 24))[1])
 
+    def test_a_long_group_leaves_a_row_for_the_others(self):
+        self.assertEqual(dash.share([9, 0, 1, 5], 5), [2, 0, 1, 2]); self.assertEqual(dash.share([1, 1], 9), [1, 1])
+        self.fill()
+        for i in range(30): self.add(f"more {i}")
+        got = "\n".join(text(self.draw(80, 24)))
+        for sign, no in (("🏃", self.run_), ("📥", self.ready), ("🔗", self.after), ("🧊", self.held)): self.assertIn(f"{sign} #{no} ", got)
+
     def test_done_today_only(self):
         a, b = self.add("old one"), self.add("new one"); self.gets("ada", a); self.done("ada", a); self.done("ada", b)
         with eng.data() as db: db.execute("UPDATE task SET changed = ? WHERE id = ?", (self.now - 2 * 86400, a))
