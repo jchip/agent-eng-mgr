@@ -14,6 +14,7 @@ if __name__ == "__main__":
     os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
 
 from agents import codex
+from agents.codex_startup import without_art
 
 
 _PROMPT = "› "
@@ -104,7 +105,12 @@ class Frame(NamedTuple):
         footer = self.idle()
         if not footer or footer.context_left != 100 or self.rows[self.y] != _PLACEHOLDER:
             return False
-        header = [r.strip() for r in self.rows[:self.y] if r.strip()]
+        rows = without_art(self.rows[:self.y], self.width)
+        if rows is None:
+            return False
+        if len(rows) != self.y and not any(_AGENTS_HINT in row for row in self.rows[self.y + 1:]):
+            return False
+        header = [r.strip() for r in rows if r.strip()]
         if footer.location:
             return (len(header) == 3 and bool(_BANNER.fullmatch(header[0]))
                     and header[1] == footer.location[0] and bool(_LOCAL_MODE.fullmatch(header[2])))

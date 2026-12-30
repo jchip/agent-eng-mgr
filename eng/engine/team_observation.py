@@ -3,6 +3,7 @@
 import os
 import subprocess
 
+from agents.codex_startup import without_art
 from domain.errors import ValidationError
 from domain.values import FixedLine
 
@@ -99,8 +100,12 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
         return None
     try:
         row = tmux(cfg, "display-message", "-p", "-t", pane,
-                   "#{pane_pid} #{pane_dead} #{pane_current_command}")
-        pid, dead, command = (row or "").split()
+                   "#{pane_pid} #{pane_dead} #{pane_current_command} #{pane_width}")
+        parts = (row or "").split()
+        if len(parts) not in (3, 4):
+            return None
+        pid, dead, command = parts[:3]
+        width = int(parts[3]) if len(parts) == 4 else None
         birth = started(int(pid))
         if dead != "0" or not birth:
             return None
@@ -123,24 +128,27 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
                             if rows[i].strip() and set(rows[i].strip()) == {"─"}), None)
                 nonempty = bool(top is not None and any(row.strip() for row in rows[:top]))
             else:
-                nonempty = not codex_empty(screen)
+                nonempty = not codex_empty(screen, width)
             identity = command
         return {"agent": agent, "pane": pane, "pin": [server, pane, pid, str(birth), identity],
                 "state": seen.get("state"), "nonempty": nonempty, "asked": seen.get("asked"),
                 "context_left": seen.get("context_left"), "used": seen.get("used"),
                 "cache_ends": seen.get("cache_ends")}
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, TypeError, IndexError, subprocess.TimeoutExpired):
         return None
 
 
-def codex_empty(screen):
+def codex_empty(screen, width=None):
     """Recognize the blank composer and its standard startup box, not a token estimate."""
     rows = screen.splitlines()
     prompt = next((i for i in range(len(rows) - 1, -1, -1)
                    if rows[i].strip() in ("›", "› Ask Codex to do anything")), None)
     if prompt is None:
         return False
-    header = [item for row in rows[:prompt] if (item := row.strip(" ╭╮╰╯│─"))]
+    prefix = without_art(rows[:prompt], width)
+    if prefix is None:
+        return False
+    header = [item for row in prefix if (item := row.strip(" ╭╮╰╯│─"))]
     if not header:
         return True
     if not header[0].startswith(">_ "):
