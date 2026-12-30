@@ -79,6 +79,8 @@ Configure `send` for new work and `answer_send` for answers and reminders. The l
 
 Set `"agent": "agy"` and configure the member's `pane` or launch it with `ENG_MEMBER` set to its fixed member ID. The loop reads the foreground agy pane. The dashboard and `eng status` show the displayed model when available. Member details and text status also show the reasoning effort when the footer includes it.
 
+AEM reads the model and, when available, reasoning effort from agy's default footer without a plugin. A custom [`statusLine` command](https://antigravity.google/docs/cli/statusline/) can replace that footer. To keep the built-in footer above the custom line, set `stack_with_default` to `true` in the existing `statusLine` object. AEM needs a recognized idle prompt to send work and never infers the model or readiness from earlier `/model` commands or prose.
+
 An optional external `state` command uses the same `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT` format as other external members. It can supply token usage and quota separately. The model and effort still come from the pane, and the pane must also be idle before delivery.
 
 For guarded delivery, `send` and `answer_send` can both use `python3 eng/type_line.py --dir TEAM_DIR --from m1 --prompt '>'` as an argument list. Use the actual team directory and member ID. The commands accept fixed lines and check the pinned pane identity and empty prompt. Use `send` for new work and `answer_send` for follow-ups. Without the matching sender, delivery stays manual. The member manages its own session and context.
