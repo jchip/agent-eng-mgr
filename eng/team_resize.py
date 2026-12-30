@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
+from domain.assistants import member as assistant
 from domain.errors import No
 from domain.model_roles import assign_roles
 from domain.team import called, lead_only
@@ -178,7 +179,7 @@ def _problems(change):
         state = seen.get("state")
         if state != "idle":
             wrong.append(f"{name}: it is not idle, but {state or 'unknown'}")
-        elif seen.get("draft") or not m.get("agent") and window.input_line(cfg, pane) != "":
+        elif seen.get("draft") or not assistant(m).external and window.input_line(cfg, pane) != "":
             wrong.append(f"{name}: a text stands in its input line")
     for who in change.start:
         try:

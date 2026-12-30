@@ -45,7 +45,7 @@ The lead:
   aem team plan FILE              what a new team would change: names, windows, who comes and leaves, whose tasks move.
   aem team apply FILE             does it. FILE is a whole team.json, the ids stay. "hands": {"ID": "ID"} in it
                                   gives the open tasks of a member that leaves to another one
-  aem team set --count N --model MODEL [--agent claude|codex|agy] [--apply]
+  aem team set --count N --model MODEL [--agent ASSISTANT] [--apply]
                                   a team that aem start made: N members, all on this model. Without --apply: only the plan
   aem team back                   the team before the last apply or set
   aem team reshuffle [--apply] [--loop-pane %N]

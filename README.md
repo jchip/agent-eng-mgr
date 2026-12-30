@@ -9,7 +9,9 @@ The lead, either a person or an assistant, makes the decisions. AEM never approv
 
 ## Quick start
 
-Install Git and tmux, then sign in to Claude Code, Codex or agy. This example uses the default, Claude Code.
+You can [mix Claude Code, Codex and agy](#mix-assistants) in any combination. Choose an assistant independently for each lead and member. New assistants become available to both roles when their [adapters](notes/assistants.md) are registered.
+
+Install Git and tmux, then install and sign in to the assistants you plan to use. This first example uses Claude Code, the default.
 
 Run `./aem --help` from this checkout. To use `aem` from any project, add the checkout to your `PATH` or call the executable by its absolute path.
 
@@ -36,8 +38,6 @@ Save the following configuration as `my-team.json` in your project.
 }
 ```
 
-To use another assistant, add `"agent": "codex"` or `"agent": "agy"` to a member. For the lead, add `"lead_agents": {"lead": "codex"}` to `meta`. See the settings for [Codex](notes/team-json.md#codex-members), [agy](notes/team-json.md#agy-members) and [the lead and models](notes/start-team.md).
-
 **`aem start` goes live if no mode was set.** AEM will begin assigning ready tasks. To start paused, run `aem mode off --from lead` after configuring the team and before starting it.
 
 ```sh
@@ -47,7 +47,57 @@ aem start                                     # opens the lead, the loop and the
 aem status
 ```
 
-`aem team set` works only when every member has its own `model`, such as `"model": "claude-opus-5-6"`. The example has none, so add them before you resize. A default in `meta.model_defaults` doesn't count.
+### Mix assistants
+
+Set `agent` on each member and use `meta.lead_agents` for leads. Omitting the setting has the same effect as selecting `claude`.
+
+This team has a Claude Code lead, a Codex lead, and one member on each of three assistants. Save it as `my-team.json` instead of the first example.
+
+```json
+{
+ "meta": {
+  "project": "mixed",
+  "lead": ["lead", "deputy"],
+  "lead_agents": {"lead": "claude", "deputy": "codex"}
+ },
+ "levels": ["low", "medium", "high"],
+ "kinds": {
+  "code": {"level": "medium", "helper": "lead"},
+  "look": {"level": "medium", "helper": "lead"}
+ },
+ "members": {
+  "m1": {"name": "ada", "group": "red", "levels": ["low", "medium", "high"], "agent": "claude"},
+  "m2": {"name": "ben", "group": "red", "levels": ["low", "medium", "high"], "agent": "codex"},
+  "m3": {"name": "cleo", "group": "red", "levels": ["low", "medium"], "agent": "agy"}
+ }
+}
+```
+
+`aem config my-team.json` and `aem start` work as before. If `aem config` refuses an assistant, it lists the IDs it knows. A new [adapter](notes/assistants.md) in AEM adds its ID for both roles.
+
+All three built-in adapters can wake a lead. AEM delivers work to Claude Code members automatically. Codex and agy members need a sender for automatic delivery.
+
+- In the example above, the lead receives a NOW notice with the exact line to enter in the Codex or agy member's window.
+- To automate delivery, add `send` for new work and `answer_send` for answers and reminders. Use absolute paths, your own team folder and the member's own ID.
+
+```json
+{
+ "m2": {
+  "send": ["python3", "/path/to/agent-eng-mgr/eng/agents/codex_input.py", "--dir", "/path/to/my-project/.temp/eng-mgr", "--from", "m2"],
+  "answer_send": ["python3", "/path/to/agent-eng-mgr/eng/agents/codex_input.py", "--dir", "/path/to/my-project/.temp/eng-mgr", "--from", "m2"]
+ },
+ "m3": {
+  "send": ["python3", "/path/to/agent-eng-mgr/eng/type_line.py", "--dir", "/path/to/my-project/.temp/eng-mgr", "--from", "m3", "--prompt", ">"],
+  "answer_send": ["python3", "/path/to/agent-eng-mgr/eng/type_line.py", "--dir", "/path/to/my-project/.temp/eng-mgr", "--from", "m3", "--prompt", ">"]
+ }
+}
+```
+
+Add these fields to the members in `my-team.json` and run `aem config my-team.json` before the first start. Later, change the output of `aem config`, because it holds the panes that `aem start` wrote. A sender refuses a wrong pane, a draft or a busy screen. See the setup for [Codex](notes/codex-context.md) and [agy](notes/agy-context.md), the [member settings](notes/team-json.md#which-pane-is-whose), and [models for leads and members](notes/start-team.md).
+
+### Change the team
+
+`aem team set` works only when every member has its own `model`, such as `"model": "claude-opus-5-6"`. The examples have none, so add them before you resize. A default in `meta.model_defaults` doesn't count.
 
 | Command | Guide |
 |---|---|

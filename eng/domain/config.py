@@ -1,5 +1,5 @@
 """Validate settings before installing them or using them in a round."""
-from .assistants import PROFILES
+from .assistants import PROFILES, profile
 from .errors import No
 from .member import SENIORITY
 from .model_roles import FAMILY_NAME, MODEL_ID, UNKNOWN, VENDORS, blocked
@@ -201,7 +201,6 @@ class ConfigValidator:
         may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
                "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str,
                "manage_context": bool, "name": str, "model": str, "model_seniority": str, "model_observation": dict}
-        agents = [name for name, p in PROFILES.items() if p.external]
         members = c.get("members", {})
         names = set(members) | {m["name"] for m in members.values() if isinstance(m, dict) and isinstance(m.get("name"), str)}
         for name, raw in members.items():
@@ -210,7 +209,7 @@ class ConfigValidator:
                 must["name"] = str
             m = self.fields(f"members.{name}", raw, must, may)
             if "agent" in m:
-                self.check(f"members.{name}.agent", m["agent"], str, agents)
+                self.check(f"members.{name}.agent", m["agent"], str, PROFILES)
             self._member_model(f"members.{name}", m)
             for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
                 if not PLAIN.fullmatch(text):
@@ -236,7 +235,8 @@ class ConfigValidator:
             self.words(f"members.{name}.answer_send", m.get("answer_send", []))
             if "answer_send" in m and not (m["answer_send"] and m.get("send")):
                 self.errors.append(f"members.{name}.answer_send: must not be empty, and needs send")
-            if m.get("manage_context") and (m.get("agent") or m.get("state") or m.get("send")) and not (m.get("send") and m.get("answer_send")):
+            external = PROFILES.get(m.get("agent"), profile()).external
+            if m.get("manage_context") and (external or m.get("state") or m.get("send")) and not (m.get("send") and m.get("answer_send")):
                 self.errors.append(f"members.{name}.manage_context: external members need send and answer_send")
             self.words(f"members.{name}.restart", m.get("restart", []))
             if "restart" in m and not m["restart"]:

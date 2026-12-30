@@ -2,7 +2,7 @@
 from copy import deepcopy
 import re
 
-from .assistants import PROFILES
+from .assistants import PROFILES, profile
 from .errors import No
 from .model_roles import effective_model
 
@@ -60,7 +60,7 @@ def resized(cfg, count, model, agent=None):
             for key in OF_AGENT:
                 m.pop(key, None)
             m.update({k: deepcopy(donor[k]) for k in OF_AGENT if k in donor})
-            if PROFILES[agent].external:
+            if agent != profile().name:
                 m["agent"] = agent
         m["model"] = model
         if strays(m):

@@ -11,6 +11,7 @@ import time
 from agents.adapters import ProbeIO, adapter
 from agents.claude_probe import process_started
 from agents.codex_input import _executable
+from domain.assistants import member as assistant
 from domain.errors import No
 from domain.team import called
 from domain.values import ActionKind, FixedLine, PLAIN
@@ -31,7 +32,7 @@ def command(cfg, who):
     if not PLAIN.fullmatch(who) or not PLAIN.fullmatch(called(cfg, who)):
         raise No("invalid assistant id")
     if member:
-        if not member.get("agent") and any(member.get(k) for k in ("state", "send", "restart")):
+        if not assistant(member).external and any(member.get(k) for k in ("state", "send", "restart")):
             raise No(f"{who}: custom assistants have no launch adapter")
         agent, prompt = member.get("agent"), None
     elif who in meta["lead"]:

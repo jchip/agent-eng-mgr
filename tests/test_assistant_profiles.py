@@ -28,7 +28,7 @@ class AssistantProfiles(unittest.TestCase):
         self.cfg["meta"]["lead_agents"] = {"lead": "claude"}
         self.assertEqual(ConfigValidator.validate(self.cfg), [])
         self.m["agent"] = "claude"
-        self.assertIn("members.m.agent", str(ConfigValidator.validate(self.cfg)))
+        self.assertEqual(ConfigValidator.validate(self.cfg), [])
 
     def test_unknown_and_malformed_ids(self):
         for name in ("missing.module", "", " ", [], {}, True, 1, None):
