@@ -1782,51 +1782,62 @@ def no_fit(db, cfg, why):
 
 
 def plain(db, cfg, who, s, now=None):
-    """What a member does, in plain words: works / waits (for what, since when) / free (since when, why no task)."""
+    return member_status(db, cfg, who, s, now)[0]
+
+
+def member_status(db, cfg, who, s, now=None):
+    """A member's status in plain words and the timestamp to display beside it."""
     m = cfg["members"][who]
     if m.get("out"):
-        return f"out: {m['out']}"
+        return f"out: {m['out']}", None
     mine = eng.running(db, who) or eng.side_running(db, who)
     task = f" on task {mine['id']}" if mine else ""
     state = s["state"] if s else None
-    since = eng.hm(s["since"]) if s and s.get("since") else "?"
+    at = s.get("since") if s else None
+    since = eng.hm(at) or "?"
     if state == "busy":
-        return "works" + task
+        return "works" + task, at
     if state == "waiting":
-        return f"waits for an open dialog, since {since}"
+        return f"waits for an open dialog, since {since}", at
     if state not in (None, "idle", "shell"):
-        return f"waits, its window shows {state}, since {since}"
+        return f"waits, its window shows {state}, since {since}", at
     asks = db.execute("SELECT * FROM task WHERE member = ? AND state IN ('WAITS','RED') AND hold = '' "
                       f"AND NOT (state = 'RED' AND {eng.LOOK}) ORDER BY id", (who,)).fetchone()
     if asks and not (mine and mine["state"] == "RUNNING"):
-        return f"waits for the lead's answer on task {asks['id']}, since {eng.hm(asks['changed'])}"
+        return f"waits for the lead's answer on task {asks['id']}, since {eng.hm(asks['changed'])}", at
     stopped = db.execute("SELECT * FROM task WHERE member = ? AND hold <> '' ORDER BY id", (who,)).fetchone()
     if stopped:
-        return f"waits, task {stopped['id']} is stopped: {stopped['hold']}, since {eng.hm(stopped['changed'])}"
+        return f"waits, task {stopped['id']} is stopped: {stopped['hold']}, since {eng.hm(stopped['changed'])}", at
     if mine and state in ("idle", "shell"):
         u = (value(db, "untils") or {}).get(str(mine["id"]))
         if u and not u.get("ended"):
-            return f"waits for {os.path.basename(u['file'])} until {eng.hm(u['by'])}, task {mine['id']}"
+            return f"waits for {os.path.basename(u['file'])} until {eng.hm(u['by'])}, task {mine['id']}", at
     if mine and state == "shell":
-        return f"waits for a command of its own, task {mine['id']}, since {since}"
-    if mine and state:
-        return f"waits, idle with task {mine['id']}, since {since}"
-    if mine:
-        return "works" + task
+        return f"waits for a command of its own, task {mine['id']}, since {since}", at
     now_ts = time.time() if now is None else now
+    if mine and state == "idle":
+        starts = eng.col(db, "SELECT at FROM log WHERE task = ? AND who = ? AND act = 'started' ORDER BY id DESC LIMIT 1",
+                         mine["id"], who)
+        start = starts[0] if starts else mine["changed"]
+        at = max(at, start) if at is not None else start
+        if now_ts - at < REMIND:
+            return f"works{task}, since {eng.hm(at)}", at
+        return f"waits, idle with task {mine['id']}, since {eng.hm(at)}", at
+    if mine:
+        return "works" + task, at
     t, why = eng.pick(db, cfg, who)
     until = eng.rest_until(db, cfg, who, now_ts)
     if until:
         if t:
-            return f"rests until {eng.hm(until)}, task {t['id']} fits and is not handed out yet"
-        return f"rests until {eng.hm(until)}"
+            return f"rests until {eng.hm(until)}, task {t['id']} fits and is not handed out yet", at
+        return f"rests until {eng.hm(until)}", at
     head = f"free since {since}, "
     active, _ = idle_ok_state(db, cfg, now_ts)
     q = active.get(who)
     q_note = f" (idle-ok since {eng.hm(q['since'])} until {eng.hm(q['until'])}: {q['why']})" if q else ""
     if t:
-        return head + f"task {t['id']} fits and is not handed out yet" + q_note
-    return head + (f"no task fits: {no_fit(db, cfg, why)}" if why else "no task is READY") + q_note
+        return head + f"task {t['id']} fits and is not handed out yet" + q_note, at
+    return head + (f"no task fits: {no_fit(db, cfg, why)}" if why else "no task is READY") + q_note, at
 
 
 def unblock_hint(db, cfg, free_list):

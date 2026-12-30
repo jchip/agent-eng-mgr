@@ -278,6 +278,30 @@ class PlainStatus(Loop):
     def plain(self):
         return eng.status()["plain"]
 
+    def test_idle_with_a_task_counts_from_the_handoff_or_later_idle_time(self):
+        a = self.add(only=["ada"])
+        first = self.now
+        old_observation = {"state": "idle", "since": first - 20 * MIN, "used": 0}
+        with eng.data() as db:
+            loop.value(db, "states", {"ada": old_observation})
+        self.gets("ada", a)
+        self.now = first + loop.REMIND - 1
+        self.assertIn(f"works on task {a}, since {eng.hm(first)}", eng.screen(eng.status()))
+        self.now = first + loop.REMIND
+        self.edit(a, title="updated title")
+        self.assertEqual(self.plain()["ada"], f"waits, idle with task {a}, since {eng.hm(first)}")
+
+        eng.report("ada", a, "QUESTION", "which one?")
+        self.now += 5 * MIN
+        resumed = self.now
+        eng.answer("lead", a, "the first one")
+        self.assertEqual(self.plain()["ada"], f"works on task {a}, since {eng.hm(resumed)}")
+        later_idle = self.now + MIN
+        with eng.data() as db:
+            loop.value(db, "states", {"ada": {**old_observation, "since": later_idle}})
+        self.now = later_idle + loop.REMIND
+        self.assertEqual(self.plain()["ada"], f"waits, idle with task {a}, since {eng.hm(later_idle)}")
+
     def test_works_waits_free(self):
         a = self.add(only=["ada"]); self.gets("ada", a)
         q = self.add(only=["ben"]); self.gets("ben", q); eng.report("ben", q, "QUESTION", "which one?")

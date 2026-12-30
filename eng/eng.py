@@ -1373,7 +1373,7 @@ def status(source=None):
         rest = {w: u for w, m in cfg["members"].items()
                 if not m.get("out") and not running(db, w) and (u := rest_until(db, cfg, w, now))}
         seen = of_loop.get("states", {})
-        plain = {w: loop.plain(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
+        activity = {w: loop.member_status(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
         busy = loop.busy_resources(db, cfg, now)
         plugin_state = of_loop.get("machine_plugins") or {}
         observations = machine_plugins.visible(cfg, plugin_state, now)
@@ -1387,7 +1387,8 @@ def status(source=None):
                     if mode != "off" and not dead else {})
     return {"project": cfg["meta"]["project"], "dead": dead, "lead_wake": lw_status,
             "loop": {"mode": mode, "beat": of_loop.get("beat")},
-            "states": of_loop.get("states", {}), "plain": plain,
+            "states": seen, "plain": {w: text for w, (text, _) in activity.items()},
+            "activity_since": {w: at for w, (_, at) in activity.items()},
             "names": {i: loop.shown(m, of_loop.get("states", {}).get(i), of_loop.get("shuffled"))
                       for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},

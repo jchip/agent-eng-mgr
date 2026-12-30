@@ -127,7 +127,8 @@ def members_part(s, now, width):
         if seen.get("state") == "gone" and who not in s["out"]:
             sign, word, colour = "👻", "gone", "red"
         used, limit, left = seen.get("used") or 0, s["context"].get(who), seen.get("quota")
-        since = ago(now - seen["since"]) if seen.get("since") and word != "out" else "-"
+        at = s.get("activity_since", {}).get(who, seen.get("since"))
+        since = ago(now - at) if at and word != "out" else "-"
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
         if has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
             text = f"{clean(text)[:30].rstrip()} · {plain}"

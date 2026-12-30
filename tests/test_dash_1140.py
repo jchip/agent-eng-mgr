@@ -34,6 +34,21 @@ class Picture(Loop):
 
     def draw(self, w, h, at=0): return dash.picture(dash.snapshot(), w, h, self.now + at)
 
+    def test_running_member_age_does_not_start_before_the_task(self):
+        a = self.add("new work", only=["ada"])
+        old_idle = self.now - 20 * 60
+        with eng.data() as db:
+            loop.value(db, "states", {"ada": {"state": "idle", "since": old_idle, "used": 0}})
+        self.gets("ada", a)
+        self.now += 9
+        snap = dash.snapshot()
+        self.assertEqual(snap["states"]["ada"]["since"], old_idle)
+        picture = "\n".join(text(self.draw(200, 40)))
+        self.assertRegex(picture, rf"🟢 ada +working +9s .*#{a} new work")
+        self.now += loop.REMIND - 9
+        picture = "\n".join(text(self.draw(200, 40)))
+        self.assertRegex(picture, rf"⏳ ada +waiting +2m .*idle with task {a}")
+
     def test_keyboard_footer_follows_panes_with_rows(self):
         s, nav = dash.snapshot(), dash.Navigation()
         def footer(width=80): return text(dash.picture(s, width, 24, self.now, nav))[-1].strip()
