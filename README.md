@@ -66,7 +66,7 @@ Press Ctrl-C in the original `eng run` terminal or use `eng run --stop` for that
 
 Both `eng dash` and the terminal view of `eng run` support keyboard navigation. Viewing details leaves the team unchanged.
 
-The dashboard starts in **C**, the full view. **A** shows only Members and Tasks. **B** shows only Timers, Machines, Typed, and Plugins. If **B** is empty, press `L` or `l` to return to **C**.
+The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows only Timers, Machines, Typed, and Plugins. If **B** is empty, press `L` or `l` to return to **C**.
 
 Use `a` through `f` to focus a pane directly, even if it has no rows. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
 

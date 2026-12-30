@@ -1,8 +1,10 @@
 import re
+import time
 from unittest.mock import patch
 
 from test_eng import Case, eng
 import dash
+import loop
 
 
 class Layouts(Case):
@@ -42,6 +44,60 @@ class Layouts(Case):
                     self.assertEqual(self.screen.nav.pane, "Typed")
                     self.draw(b"\x1b[Z")
                     self.assertEqual(self.screen.nav.pane, "Machines")
+
+    def test_pending_lead_items_match_full_view_and_survive_layout_switches(self):
+        question = self.add("input needed")
+        self.gets("ada", question)
+        eng.report("ada", question, "QUESTION", "Which format?")
+        self.add("available work")
+        with eng.data() as db:
+            loop.keep(db, [loop.notice("NOW", "sample", None, None, "pending", "lead")], time.time())
+            loop.value(db, "lead_wake", {"tries": 3})
+        with patch("time.time", return_value=time.time()):
+            for width, height in ((80, 24), (180, 42)):
+                with self.subTest(size=(width, height)):
+                    self.screen = dash.Screen(False)
+                    full = self.draw(b"a", width, height)
+                    primary = self.draw(b"L", width, height)
+                    end = next(i for i, row in enumerate(primary) if "[a]" in row)
+                    self.assertEqual(primary[1:end], full[1:end])
+                    for text in ("NEEDS THE LEAD", "1 notice waiting", "Which format?", "Members", "Tasks"):
+                        self.assertIn(text, "\n".join(primary))
+                    self.assertNotIn("Machines", "\n".join(primary))
+                    focused = self.draw(b"\x1b[Z\x1b[F", width, height)
+                    self.assertEqual(self.screen.nav.pane, "NEEDS THE LEAD")
+                    self.assertIn("> ❓", "\n".join(focused))
+                    self.assertIn("Which format?", "\n".join(self.draw(b" ", width, height)))
+                    self.assertNotIn("NEEDS THE LEAD", "\n".join(self.draw(b"\x1bl", width, height)))
+                    self.assertIn("Which format?", "\n".join(self.draw(b"L", width, height)))
+
+    def test_alerts_in_tiny_layout_and_no_lost_rows_after_resolution(self):
+        task = self.add("waiting")
+        self.gets("ada", task)
+        eng.report("ada", task, "QUESTION", "Pick one")
+        for i in range(8):
+            self.add(f"item {i}")
+        self.draw()
+        for keys, title in ((b"L", "Members"), (b"\t", "Tasks"), (b"\t", "NEEDS THE LEAD")):
+            rows = self.draw(keys, 44, 4)
+            self.assertIn(title, rows[1])
+            self.assertTrue(rows[2].startswith("> "))
+        for width, height in ((1, 1), (30, 2), (48, 8), (140, 40)):
+            self.draw(width=width, height=height)
+            frame = self.screen.lines(width, height)
+            focus = [s for row in frame for s, colour in row if colour == "focus"]
+            if width >= 30:
+                self.assertIn("NEEDS THE LEAD", focus[0])
+                self.assertIn("Pick one", focus[1])
+        eng.answer("lead", task, "first")
+        self.screen.read = 0
+        rows = self.draw(width=80, height=12)
+        self.assertIn("🎉 Nothing needs the lead", "\n".join(rows))
+        self.assertEqual(list(self.screen.nav.panes), ["Members", "Tasks"])
+        self.assertEqual(self.screen.nav.pane, "Members")
+        self.assertEqual(sum(" P" in row and "#" in row for row in rows), 4)
+        self.assertIn("Tasks", "\n".join(self.draw(b"b", 80, 12)))
+        self.assertEqual(self.screen.nav.layout, "A")
 
     def test_batched_keys_skip_hidden_and_empty_panes_and_keep_task_selection(self):
         question = self.add("example question")

@@ -110,11 +110,17 @@ def picture(s, width, height, now, nav=None):
     full = not nav or nav.layout == "C"
     left = width * 3 // 5 if full and wide else width
     lead = lead_part(s, now)
+    def heading():
+        if nav and nav.layout == "A" and not lead[4] and width >= 80:
+            badge = f" {lead[0]} {lead[1]} "
+            return header(s, now, width - cells(badge)) + [(badge, lead[2])]
+        return header(s, now, width)
+
     primary = [members_part(s, now, left), tasks_part(s, now, left)]
     side = [timers_part(s, now), machines_part(s), typed_part(s), plugins_part(s, now)]
     return dashboard_layout.picture(
         lead, primary, side, width, height, nav, wide=wide, full=full, frame=wide and height >= TALL,
-        header=lambda: header(s, now, width), footer=lambda: navigation_footer(nav, width, height, now),
+        header=heading, footer=lambda: navigation_footer(nav, width, height, now),
         draw_panel=panel, draw_column=column, allocate=share, locate_focus=focused_index,
     )
 

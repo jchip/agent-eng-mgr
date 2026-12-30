@@ -111,7 +111,8 @@ class Navigation:
             self.selected["Tasks"] = open_items[min(before, len(open_items) - 1)]["id"]
 
     def includes(self, title):
-        return self.layout == "C" or title in _LAYOUT_PANES[self.layout]
+        return (self.layout == "C" or title in _LAYOUT_PANES[self.layout]
+                or (self.layout == "A" and title == "NEEDS THE LEAD"))
 
     def _focus_layout(self):
         self.panes = {title: rows for title, rows in self._all_panes.items() if rows and self.includes(title)}

@@ -106,6 +106,11 @@ def navigation_footer(nav, width, height, now):
     return [line([(hint + badge, "dim")], width)]
 
 
+def _lead_panel(lead, width, height, frame, nav, draw_panel, room):
+    n = min(len(lead[4]), max(1, height // 4), room - (2 if frame else 1))
+    return draw_panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0, nav)
+
+
 def _interactive(parts, lead, width, height, nav, *, frame, full, header, footer, draw_panel, draw_column):
     if not nav:
         return None, []
@@ -122,12 +127,15 @@ def _interactive(parts, lead, width, height, nav, *, frame, full, header, footer
         return nav.overlay((body + bottom)[:height], width), bottom
     if not full:
         shown = [part for part in parts if nav.includes(part[1])]
+        alerts = nav.includes(lead[1])
         room = max(0, height - len(bottom) - 1)
-        if nav.pane and room < len(shown) + len(nav.panes):
-            part = next(p for p in shown if p[1] == nav.pane)
+        minimum = len(shown) + len(nav.panes) + int(alerts)
+        if nav.pane and room < minimum:
+            part = next(p for p in all_parts if p[1] == nav.pane)
             body = draw_panel(part, max(0, room - 1), width, room, False, nav)
         else:
-            body = draw_column(shown, width, room, frame, nav=nav)
+            body = _lead_panel(lead, width, height, frame, nav, draw_panel, room - minimum + 2) if alerts else []
+            body += draw_column(shown, width, room - len(body), frame, nav=nav)
         return nav.overlay(([header()] + body + bottom)[:height], width), bottom
     return None, bottom
 
@@ -141,8 +149,7 @@ def picture(lead, primary, side, width, height, nav, *, wide, full, frame, heade
     if short is not None:
         return short
     top = [header()]
-    n = min(len(lead[4]), max(1, height // 4))
-    top += draw_panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0, nav)
+    top += _lead_panel(lead, width, height, frame, nav, draw_panel, height)
     room = max(0, height - len(top) - len(bottom))
     if wide:
         left = width * 3 // 5
