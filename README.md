@@ -55,14 +55,14 @@ Tab skips empty panes and panes outside the current layout. If just one pane has
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
 | Page Up / Page Down | Scroll one page |
 | Home / End | Jump to the first or last row |
-| Enter | Open or close details for the selected row. The same movement keys scroll long details |
-| Space / w | With Members focused and details closed, switch to the selected member's or lead's tmux window in this session. Enter shows the session, window and pane ID even for another session. Missing or stale locations show as unavailable |
+| Space | Open or close details for the selected row. The same movement keys scroll long details |
+| Enter / w | With Members focused and details closed, switch to the selected member's or lead's tmux window in the dashboard's session. Enter does nothing on rows without an action. Both keys are ignored while details are open |
 | Esc | Close details and return to the selection |
 | q | Quit standalone `eng dash` |
 
-Members starts with the leads, their configured panes and unread count. Enter shows delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Tasks includes open work and today's completions. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
+Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Tasks includes open work and today's completions. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
 
-Timers brings together member timers, deferred tasks, log watches, project checks, schedules and hosted commands. Select a row and press Enter for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
+Timers brings together member timers, deferred tasks, log watches, project checks, schedules and hosted commands. Select a row and press Space for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
 
 ## Timed requests
 
