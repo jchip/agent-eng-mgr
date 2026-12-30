@@ -13,7 +13,7 @@ cd ~/my-project
 alias eng="python3 ~/agent-eng-mgr/eng/eng.py"
 eng init                                      # makes .temp/eng-mgr in the main checkout
 eng config my-team.json                       # start from team.example.json
-eng run                                       # the loop, in a window of its own. Dry: it only writes what it would do
+eng run                                       # the loop, in a window of its own, with the dashboard. Dry: it only writes what it would do
 eng mode live --from lead                     # now it types into the members' windows. The way back: eng mode dry
 
 eng add "Repair the parser" --kind code --needs-look --from lead
@@ -32,6 +32,7 @@ eng report 1 QUESTION "WAIT 09:00 paused" --file state.md --from ada       # set
 eng idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
 eng hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
+eng dash                                      # the dashboard in any window: members, tasks, machines, what needs the lead. It only reads, q ends it
 eng status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
 eng status --last 5                           # prints the last 5 minutes from rounds.log
 eng stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only

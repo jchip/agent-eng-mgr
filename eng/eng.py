@@ -38,7 +38,9 @@ The lead:
   eng team back                   the team before the last apply
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
-  eng run                         the loop, once per team, in a window of its own. One round a minute
+  eng run                         the loop, once per team, in a window of its own. One round a minute.
+                                  In a terminal it shows the dashboard
+  eng dash                        the dashboard alone, in any window. It only reads. q ends it
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
   eng mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
                                   dry: it only says what it would type
@@ -54,7 +56,7 @@ To give it to another: --only.
 import argparse, json, os, re, shlex, sqlite3, subprocess, sys, time
 from contextlib import contextmanager
 
-import loop, shuffle
+import loop, shuffle, dash
 
 VERSION = 6             # of the tables. Change it with them, and add a step to UPGRADE
 PATIENCE = 30           # seconds to wait for a locked database
@@ -1451,10 +1453,10 @@ def show(no):
         return "\n".join(lines)
 
 
-def status():
-    """All that the status shows, as data."""
+def status(source=None):
+    """All that the status shows, as data. The dashboard gives a source that only reads."""
     cfg = team()
-    with data() as db:
+    with (source or data)() as db:
         tasks = []
         for t in db.execute(f"SELECT * FROM task WHERE {OPEN} ORDER BY state, side, priority, id").fetchall():
             why = t["hold"] or t["note"]
@@ -1652,6 +1654,7 @@ def parser():
     add("stats").add_argument("--hours", type=float, default=24)
     add("show", "task")
     add("init")
+    add("dash")
     add("take", "machine", "task", "until")
     c = add("until", "task")
     c.add_argument("--file", required=True)
@@ -1724,7 +1727,10 @@ def do(cmd, who, a):
     if cmd == "stats":
         return stats(a["hours"])
     if cmd == "run":
-        return loop.run(a["rounds"])
+        with dash.beside():
+            return loop.run(a["rounds"])
+    if cmd == "dash":
+        return dash.watch()
     if cmd == "status":
         if a["last"] is not None:
             return loop.last_rounds(a["last"])
