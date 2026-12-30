@@ -129,19 +129,47 @@ def observe(text, cursor_y, cursor_x, in_mode):
     return result
 
 
-def codex_state(tmux, /, cfg, pane):
+def _history_message(rows, i):
+    row = rows[i]
+    if row.startswith("› ") and not _CHOICE.match(row):
+        return row[2:]
+    return None
+
+
+def _history_start(rows, width):
+    first = next((row.strip() for row in rows if row.strip()), "")
+    if not first.startswith((">_ ", "╭")):
+        return None
+    for end, row in enumerate(rows, 1):
+        modern = row.strip().lower() == "local  ⌃x b cycle"
+        boxed = first.startswith("╭") and row.strip().startswith("╰")
+        header = rows[:end]
+        if (modern or boxed) and any(line.strip(" │").startswith(">_ ") for line in header):
+            return end if _startup_header(header, width) else None
+    return None
+
+
+def codex_state(tmux, /, cfg, pane, *, activity=None):
     """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
     if not pane:
         return dict(state="gone")
     try:
-        where = tmux(cfg, "display-message", "-p", "-t", pane, "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead}")
+        where = tmux(cfg, "display-message", "-p", "-t", pane,
+                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_width} #{history_size}")
         if not where:
             return dict(state="gone")
-        y, x, mode, dead = map(int, where.split())
+        y, x, mode, dead, *size = map(int, where.split())
         if dead:
             return dict(state="gone")
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        return observe(text, y, x, mode)
+        seen = observe(text, y, x, mode)
+        if activity and seen["state"] in ("idle", "busy", "waiting"):
+            rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
+            if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):
+                history = rows[:prompt[0]]
+                start = _history_start(history, size[0]) if seen["state"] == "idle" and size[1:] == [0] else None
+                seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
+        return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")
 
@@ -153,7 +181,11 @@ def codex_empty(screen, width=None):
                    if rows[i].strip() in ("›", "› Ask Codex to do anything")), None)
     if prompt is None:
         return False
-    prefix = without_art(rows[:prompt], width)
+    return _startup_header(rows[:prompt], width)
+
+
+def _startup_header(rows, width):
+    prefix = without_art(rows, width)
     if prefix is None:
         return False
     header = [item for row in prefix if (item := row.strip(" ╭╮╰╯│─"))]

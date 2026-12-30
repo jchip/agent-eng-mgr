@@ -185,22 +185,45 @@ def observe(text, cursor_y, cursor_x, in_mode):
     return _framed_status(rows, frame, cursor_x) if frame else {"state": "unreadable"}
 
 
-def agy_state(tmux, /, cfg, pane):
+def _history_message(rows, i):
+    if i and rows[i - 1] == "─" * 60 and rows[i].startswith("> "):
+        return rows[i][2:]
+    return None
+
+
+def _history_start(rows):
+    for i, row in enumerate(rows):
+        if row.strip():
+            return i + 1 if row in ("New chat", "New conversation") else None
+    return None
+
+
+def agy_state(tmux, /, cfg, pane, *, activity=None):
     """Observe only a live foreground agy in the selected pane."""
     if not pane:
         return dict(state="gone")
     try:
         where = tmux(cfg, "display-message", "-p", "-t", pane,
-                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}")
+                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
         if not where:
             return dict(state="gone")
-        y, x, mode, dead, command = where.split()
+        position, separator, scrolled = where.rstrip("\r\n").rpartition("\t")
+        y, x, mode, dead, command = (position if separator else where).split()
         if int(dead):
             return dict(state="gone")
         if int(mode) or os.path.basename(command) != PROFILES["agy"].foreground:
             return dict(state="unreadable")
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        return observe(text, int(y), int(x), int(mode))
+        y, x = int(y), int(x)
+        seen = observe(text, y, x, int(mode))
+        if activity and seen["state"] in ("idle", "busy", "waiting"):
+            rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
+            if (rows[-1].strip().casefold() != _CONFIRM and not _CANCEL_FOOTER.fullmatch(rows[-1])
+                    and (frame := _frame(rows, y, x))):
+                history = rows[:frame[0]]
+                start = _history_start(history) if seen["state"] == "idle" and scrolled == "0" else None
+                seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1"}))
+        return seen
     except (ImportError, ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")
 
@@ -217,6 +240,8 @@ def _agy_nonempty(screen, _width):
 def _agy_merge(seen, observed):
     if seen["state"] == "idle" and observed["state"] != "idle":
         seen["state"] = observed["state"]
+    if "user_prompt" in observed:
+        seen["user_prompt"] = observed["user_prompt"]
     if seen.get("model") and seen["model"] != observed.get("model"):
         return seen  # The footer's effort belongs to a different model.
     return {**seen, **{k: observed[k] for k in ("model", "effort") if k in observed}}

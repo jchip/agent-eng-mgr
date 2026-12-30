@@ -1,13 +1,60 @@
 """Trusted observation and lead delivery adapters."""
 
 import os
+import re
+import subprocess
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Callable, Mapping, Optional
 
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
+from agents.claude_transcript import is_fixed
 from agents.codex import codex_empty, codex_state
 from domain.assistants import PROFILES, Profile, profile
 from domain.errors import ValidationError
+
+
+_SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_LEADING_SGR = re.compile(r"(?:\x1b\[[0-9;]*m)*")
+_STYLE_FIELD = re.compile(r"(?:38|48|58);(?:2;[0-9]+;[0-9]+;[0-9]+|5;[0-9]+)|[0-9]+")
+
+
+def _has_style(row, required):
+    flags = set()
+    for change in _SGR.findall(_LEADING_SGR.match(row)[0]):
+        for field in _STYLE_FIELD.findall(change or "0"):
+            if field in ("0", "22"):
+                flags.clear()
+            elif field in ("1", "2"):
+                flags.add(field)
+    return required <= flags
+
+
+def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes):
+    """Keep positive evidence from visible turns. Absence needs a visible start and a known layout."""
+    prompts = {i: body for i in range(len(history)) if (body := message(history, i)) is not None}
+    if prompts:
+        try:
+            styled = tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if styled is None or _SGR.sub("", styled).rstrip() != text.rstrip():
+            return {}  # The two captures must be the same frame.
+        rows = styled.splitlines()
+        for i, body in prompts.items():
+            if not _has_style(rows[i], attributes):
+                start = None
+                continue
+            following = history[i + 1] if i + 1 < len(history) else ""
+            if following.startswith("  ") and body.startswith(("Run:", "/")):
+                start = None  # A wrapped command cannot be classified as an exact fixed line.
+            elif body not in ("", "/resume") and not is_fixed(body):
+                return {"user_prompt": True}
+    if start is not None and all(not row.strip() or i in prompts
+                                 or (i + 1 in prompts and set(row) == {"─"})
+                                 for i, row in enumerate(history) if i >= start):
+        return {"user_prompt": False}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -98,9 +145,10 @@ def _agy_failure(code, kind, context_left):
 
 ADAPTERS = {
     "claude": Adapter(PROFILES["claude"]),
-    "codex": Adapter(PROFILES["codex"], codex_state, lambda screen, width: not codex_empty(screen, width),
+    "codex": Adapter(PROFILES["codex"], partial(codex_state, activity=_pane_activity),
+                     lambda screen, width: not codex_empty(screen, width),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
-    "agy": Adapter(PROFILES["agy"], agy_state, _agy_nonempty, merge_state=_agy_merge,
+    "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
                    lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure)),
 }
 
