@@ -194,12 +194,31 @@ class Live(Windows):
         self.assertEqual(self.round(290), []); self.assertRegex(self.round(20)[0], f"^typed at .*, and nothing came of it. It should get \"Run: ")
         self.assertEqual(self.round(300), []); self.assertEqual(self.task(a)["state"], "READY")
 
+    def first_reminder(self):
+        a = self.add()
+        self.gets("ada", a)
+        self.live()
+        time.sleep(1.1)  # The stand-in's next idle episode needs a distinct whole-second timestamp.
+        self.round(loop.TELL + 1)
+        self.assertEqual(self.got(), [self.line("next")])
+        return a
+
     def test_one_line_for_a_task_and_no_second(self):
-        a = self.add(); self.gets("ada", a); self.live(); self.later = 5000
-        time.sleep(1.1); self.round(); self.assertEqual(len(self.got()), 1)                # idle again a second later: another episode
-        self.assertIn("not typed again, it came at", str(self.round(1000)))
-        self.assertEqual(self.round(1000), []); self.assertEqual(len(self.got()), 1)
+        a = self.first_reminder()
+        self.assertIn("not typed again, it came at", str(self.round(loop.TELL + 1)))
+        self.assertEqual(self.round(loop.TELL + 1), [])
+        self.assertEqual(eng.status()["idle_cache"]["ada"]["risk"], "warm")
+        self.assertEqual(self.got(), [self.line("next")])
         self.done("ada", a); self.add(); self.round(200); self.assertEqual(len(self.got()), 2)       # another task
+
+    def test_expired_idle_context_suppresses_second_reminder(self):
+        a = self.first_reminder()
+        notices = self.round(3600)  # The stand-in timestamps its transcript using the real clock.
+        self.assertIn("Cache expired (observed)", str(notices))
+        self.assertNotIn("not typed again", str(notices))
+        self.assertEqual(self.round(loop.TELL + 1), [])
+        self.assertEqual(self.got(), [self.line("next")])
+        self.assertEqual(self.task(a)["state"], "RUNNING")
 
     def test_an_answered_question_wakes_the_member_once(self):
         a = self.add(); self.live(); self.round(200); self.assertEqual(len(self.got()), 1)
