@@ -201,6 +201,7 @@ _checkins = Checkins(
     FREE_WAIT, FREE_AGAIN, P1_WAIT, LATER, LEAD_QUIET, SOON, SETTLE, CHECKIN_LINES, SAVE, CLEAR)
 free_timings, collect_batch, decide_notify = _checkins.free_timings, _checkins.collect_batch, _checkins.decide_notify
 format_checkin, checkin = _checkins.format_checkin, _checkins.checkin
+refresh_checkin = _checkins.refresh
 
 
 _data, _team, _folder = lambda: _source.data(), lambda: _source.team(), lambda: _source.folder()
@@ -289,7 +290,7 @@ engine_child = partial(loop_runtime.engine_child, _data, lambda db, ns, now: kee
 mode = partial(loop_session.mode, _data, _team, _folder, lambda: _source.program(), lambda cfg: placed(cfg),
                lambda cfg: window.seats(cfg), lambda m, seat: look(m, seat), external, lambda cfg: window.server(cfg), numbered)
 wait = partial(loop_session.wait, _data, _team, ME, DEAD, LATER, lambda db, ns, now: keep(db, ns, now),
-               lambda db, cfg, now: of_reports(db, cfg, now))
+               lambda db, cfg, now: of_reports(db, cfg, now), refresh_checkin)
 told = partial(loop_session.told, _data, ME)
 short = partial(loop_session.short, _data, _team, _folder, lambda n: line_of(n), idle_ok_state, away_line)
 dead = partial(loop_session.dead, DEAD)

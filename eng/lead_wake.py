@@ -35,6 +35,7 @@ class LeadSource:
     notice_age: Callable
     beat_age: Callable
     report_notices: Callable
+    refresh_checkin: Callable
 
 
 _source = None
@@ -107,7 +108,9 @@ class LeadWake:
     def waiting_notices(db, now=None):
         """(count, oldest_at) of unread notices waiting for the lead right now."""
         now = time.time() if now is None else now
-        return notice_store.waiting(db, read(db, "mode") != "live", now - _configured().notice_age())
+        source = _configured()
+        source.refresh_checkin(db, source.team(), now)
+        return notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age())
 
     @staticmethod
     def due(state, now):
@@ -154,6 +157,7 @@ class LeadWake:
             mode = read(db, "mode")
             if not (beat and abs(now - beat) <= source.beat_age() and mode != "off"):
                 source.report_notices(db, cfg, now)
+            source.refresh_checkin(db, cfg, now, delivering=True)
             return notice_store.unread(db, mode != "live")
 
     @classmethod

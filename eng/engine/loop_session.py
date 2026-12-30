@@ -71,7 +71,7 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
 
 
 # --- the lead waits
-def wait(data, team, me, dead_after, later, keep, of_reports, /, who, hours=10, every=5):
+def wait(data, team, me, dead_after, later, keep, of_reports, refresh, /, who, hours=10, every=5):
     """What the lead must know: [notices]. They come again until they are told(). What came before comes at once,
     then all but LATER, which is collected for half an hour. Reports come also when no loop runs.
     A dry loop types nothing, so the lead gets that too."""
@@ -96,8 +96,10 @@ def wait(data, team, me, dead_after, later, keep, of_reports, /, who, hours=10, 
                     keep(db, of_reports(db, cfg, now), now)
                 lead_cache.expire_notices(db, now)
                 lead_cache.recover_in_db(db, lead_cache.pid_alive)
-                new = ([] if value(db, "lead_send_active") else
-                       [dict(r) for r in loop_notices.unread(db, live=value(db, "mode") == "live")])
+                new = []
+                if not value(db, "lead_send_active"):
+                    refresh(db, team(), now, delivering=True)
+                    new = [dict(r) for r in loop_notices.unread(db, live=value(db, "mode") == "live")]
                 if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - later):
                     return new
             tick = time.monotonic()

@@ -207,13 +207,8 @@ class Checkins:
         for hint_line in d.get("idle_ok_tasks", [])[:3]:
             give.append(hint_line)
         know = [item_line(b) for b in d["collected"] if not b["text"].startswith(("RED:", "RED ("))]
-        since = (value(db, "checkin_last") or {}).get("at", 0)
-        done_self = loop_notices.delivery_counts(db, since)
-        total_self = sum(r[1] for r in done_self)
-        parts = ", ".join(f"{r[1]} {r[0]}" for r in done_self)
-        self_line = f"self: eng did {total_self} acts" + (f" ({parts})" if parts else "")
-        away = self.away_line(cfg, d.get("idle_ok", {}))
-        tail = ([away] if away else []) + [self_line]
+        away = None if d.get("superseded") else self.away_line(cfg, d.get("idle_ok", {}))
+        tail = ([away] if away else []) + [d.get("activity") or self._activity(db)]
         lines = []
         for head, group in (("decide", decide), ("give work", give), ("know", know)):
             for i, text in enumerate(group):
@@ -224,6 +219,52 @@ class Checkins:
             lines = lines[:keep_n] + [f"... and {more} more in loop.log"]
         lines.extend(tail)
         return "\n".join(lines)
+
+    @staticmethod
+    def _activity(db):
+        since = (value(db, "checkin_last") or {}).get("at", 0)
+        done_self = loop_notices.delivery_counts(db, since)
+        total_self = sum(r[1] for r in done_self)
+        parts = ", ".join(f"{r[1]} {r[0]}" for r in done_self)
+        return f"self: eng did {total_self} acts" + (f" ({parts})" if parts else "")
+
+    def refresh(self, db, cfg, now, *, superseded=False, delivering=False):
+        """Only the latest unread check-in carries availability. Keep independent events and act counts."""
+        last = value(db, "checkin_last") or {}
+        pending = last.get("pending")
+        if not pending:
+            return
+        row = loop_notices.by_key(db, pending["key"])
+        if not row or row["told"] is not None:
+            return
+        events = pending["urgent"] or pending["collected"]
+        if events and not (superseded or delivering):
+            return  # These events still warrant a wake. Rebuild the text only at delivery.
+        d = dict(pending, free=[], superseded=superseded)
+        if not superseded:
+            states = {w: s for w, s in (value(db, "states") or {}).items() if w in cfg["members"]}
+            d["idle_ok"], expired = idle_ok_state(db, cfg, now)
+            free, _ = self.free_members_info(db, cfg, states, now)
+            wait, _ = self.free_timings(cfg)
+            d["free"] = sorted((f for f in free if d["free_urgent"] or f["idle"] >= wait or f["who"] in expired),
+                               key=lambda f: (-f["idle"], f["who"]))
+        if not d["free"] and not events:
+            loop_notices.mark_told(db, row["id"], now)
+            return
+        if not superseded:
+            if not delivering:
+                return
+            d["thin"] = self.thin_list_info(db, cfg, states, now)
+            d["idle_ok_tasks"] = self.of_idle_ok_tasks(db, cfg, states, now)
+        text = self.format(db, cfg, d, now)
+        if text != row["text"]:
+            loop_notices.revise(db, row["id"], text)
+        if d["free"]:
+            current = {f["who"]: f["idle"] for f in d["free"]}
+            value(db, "free_told", {**(value(db, "free_told") or {}), **dict.fromkeys(current, now)})
+            value(db, "checkin_last", {**last, "free": current})
+            if expired.intersection(current):
+                value(db, "idle_ok_expired", sorted(expired.difference(current)))
 
     def checkin(self, db, cfg, states, now):
         """Applies decide_notify: logs skips once, or emits one consolidated check-in notice and logs the batch."""
@@ -237,6 +278,8 @@ class Checkins:
                 value(db, "checkin_skip", d["skip_reason"])
                 self.log(now, f"SKIP checkin: {d['skip_reason']}")
             return None, d
+        self.refresh(db, cfg, now, superseded=True)
+        d["activity"] = self._activity(db)
         text = self.format(db, cfg, d, now)
         seq = (value(db, "checkin_seq") or 0) + 1
         value(db, "checkin_seq", seq)
@@ -246,6 +289,9 @@ class Checkins:
             rem = [w for w in (value(db, "idle_ok_expired") or []) if w not in d["expired_told"]]
             value(db, "idle_ok_expired", rem)
         value(db, "checkin_skip", "")
+        if d["free"] or d["idle_ok"] or any(m.get("out") for m in cfg["members"].values()):
+            d["snapshot"]["pending"] = dict(key=f"checkin {seq}", urgent=d["urgent"], collected=d["collected"],
+                                             free_urgent=d["free_urgent"], activity=d["activity"])
         value(db, "checkin_last", d["snapshot"])
         self.log(now, f"BATCH {d['count']} items, oldest {mins(d['oldest'])}, reason: {d['reason']}")
         return notice("NOW", f"checkin {seq}", None, None, text, "lead"), d
