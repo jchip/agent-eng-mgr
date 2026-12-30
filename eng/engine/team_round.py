@@ -24,11 +24,12 @@ class Baseline:
     untils: dict
     server: object
     model_epochs: dict
+    replaced: dict
 
     @classmethod
     def read(cls, db):
         return cls({k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")},
-                   value(db, "tmux"), value(db, "claude_model_epochs") or {})
+                   value(db, "tmux"), value(db, "claude_model_epochs") or {}, value(db, "replaced") or {})
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,9 @@ class Recorder:
 
     def record(self, db, seen):
         states, now = seen.states, seen.now
+        replaced = value(db, "replaced") or {}
+        for who in [w for w in states if seen.baseline.replaced.get(w) != replaced.get(w)]:
+            del states[who]     # it was the session before
         if not 0 <= now - (value(db, "beat") or now) <= self.dead_after:
             value(db, "awake", now)
         before = value(db, "states") or {}

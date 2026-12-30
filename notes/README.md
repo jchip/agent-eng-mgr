@@ -3,6 +3,7 @@
 - `design.md`: what `eng` does and how it talks to the lead and the members.
 - `team-json.md`: every field of the settings.
 - `reshuffle.md`: the order of the team's tmux windows.
+- `resize.md`: another size or model for a team that `eng start` made, and the way back.
 - `architecture.md`: the new structure in classes, the decisions behind it, and the steps to get there.
 
 The rewrite is in progress. See the [implementation review](rewrite-review.md) for working features, compatibility decisions and outstanding risks.

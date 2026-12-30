@@ -15,7 +15,7 @@ LAYERS = {
     "engine": {"plugins", "agents", "rules", "views", "domain", "store"},
     "cli": {"domain", "store", "agents", "engine", "views", "plugins", "rules"},
 }
-LEGACY = {"eng", "loop", "lead_wake", "dash", "shuffle", "team_start", "team_launch", "team_windows", "window", "type_line"}
+LEGACY = {"eng", "loop", "lead_wake", "dash", "shuffle", "team_launch", "team_resize", "team_start", "team_windows", "window", "type_line"}
 SQL = re.compile(r"\b(SELECT\b.+\bFROM|INSERT\b.+\bINTO|UPDATE\b.+\bSET|DELETE FROM|CREATE TABLE|ALTER TABLE|PRAGMA)\b", re.I | re.S)
 SQL_START = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE\s+INTO|DROP\s+(?:TABLE|INDEX)|CREATE\s+(?:TABLE|INDEX)|ALTER\s+TABLE|PRAGMA)(?=\s|$)", re.I)
 

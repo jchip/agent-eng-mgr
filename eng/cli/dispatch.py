@@ -83,12 +83,18 @@ def work(b, cmd, who, a):
     if cmd == "answer":
         return b.answer(who, a["task"], a["line"], a["file"], to=a["to"])
     if cmd == "team":
+        if a["what"] == "set":
+            if a["file"] or a["count"] is None or not a["model"] or a["loop_pane"]:
+                raise No("eng team set needs --count N and --model MODEL, and no FILE")
+            return b.team_set(who, a["count"], a["model"], a["agent"], a["apply"])
+        if a.get("agent") or a.get("model") or a.get("count") is not None:
+            raise No("--count, --model and --agent are only for eng team set")
         if a["what"] == "reshuffle":
             if a["file"]:
                 raise No("eng team reshuffle takes no FILE")
             return b.team_reshuffle(who, a["apply"], a["loop_pane"])
         if a.get("apply") or a.get("loop_pane"):
-            raise No("--apply and --loop-pane are only for eng team reshuffle")
+            raise No("--apply and --loop-pane are only for eng team reshuffle, --apply also for set")
         if a["what"] == "back":
             return b.team_back(who)
         if not a["file"]:

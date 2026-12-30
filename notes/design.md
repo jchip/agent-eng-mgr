@@ -20,6 +20,7 @@ One Python program, standard library only, name `eng`. Generic: nothing about on
 | `eng save --file F` | members | The handoff, before a clear |
 | `eng team plan`, `apply`, `back` | the lead | New names, windows and members |
 | `eng team reshuffle` | the lead | The team's windows first, in one [order](reshuffle.md) |
+| `eng team set --count N --model M` | the lead | Another size or model for a managed team. See [resize](resize.md) |
 | `eng take <machine>`, `eng free <machine>` | members | Machines, with an end time |
 | `eng status` | everybody, the owner too | One screen: members, tasks, machines. `--json` for programs |
 | `eng init`, `eng config` | the lead | The team's folder, and its settings as JSON |

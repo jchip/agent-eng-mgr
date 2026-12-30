@@ -1,6 +1,7 @@
 """Command-line argument definitions and basic value parsing."""
 import argparse
 
+from domain.assistants import PROFILES
 from domain.member import SENIORITY
 from domain.values import LoopMode
 from . import timed
@@ -74,8 +75,11 @@ def management_commands(add):
     run_mode.add_argument("--rounds", type=int)
     run_mode.add_argument("--stop", action="store_true")
     c = add("team")
-    c.add_argument("what", choices=("plan", "apply", "back", "reshuffle"))
+    c.add_argument("what", choices=("plan", "apply", "back", "set", "reshuffle"))
     c.add_argument("file", nargs="?")
+    c.add_argument("--count", type=whole)
+    c.add_argument("--model")
+    c.add_argument("--agent", choices=PROFILES)
     c.add_argument("--apply", action="store_true")
     c.add_argument("--loop-pane")
     add("mode").add_argument("mode", choices=[mode.value for mode in LoopMode])
