@@ -140,7 +140,29 @@ To show machine observations, add `"machine_plugins": [{"name": "sample", "enabl
 
 Replace `observed_at` with the observation's Unix timestamp and keep it current: observations older than five minutes are not shown as current. Names must be configured machines. Reachability is `reachable`, `asleep`, `unreachable` or `unknown`; an in-use machine needs `in_use_by`. A trusted updater must supply the observations; eng does not probe machines. A missing, stale or invalid snapshot is reported in Plugins; machines with no current report show unknown. Conflicting plugin reports also show unknown. Machine observations are display-only: existing leases and project checks still determine allocation.
 
-The loop reads JSON files of at most 64 KiB directly under the team's `plugins` directory; names cannot be paths and symbolic or hard links are refused. A snapshot can describe up to 128 configured machines, and a team can configure up to eight machine plugins. A fixed worker validates the data from eng's own directory with a minimal environment and a time limit; it receives machine names and the snapshot, not the database or tmux settings. No plugin code runs. This is a constrained data format, not an OS sandbox for executable plugins. Use `eng plugin try sample --dir TEAM_DIR` to validate a configured snapshot without the loop or database changes, including one that is disabled. `enabled` defaults to false; `every` is 15–300 seconds (default 60), and `timeout` is 1–5 seconds (default 2).
+Alternatively, `plugins/sample.json` can define a version 2 mapping for a separate observation file:
+
+```json
+{"version": 2, "observation": "sample-data", "mapping": {
+  "up": {"reachability": "reachable", "in_use": false},
+  "sleeping": {"reachability": "asleep", "in_use": false},
+  "occupied": {"reachability": "reachable", "in_use": true}
+}}
+```
+
+The updater writes `plugins/observations/sample-data.json` with this shape, replacing the timestamp with the current observation time:
+
+```json
+{"observed_at": 0, "machines": [
+  {"name": "bench", "status": "occupied", "in_use_by": "worker"},
+  {"name": "vm-1", "status": "sleeping"},
+  {"name": "vm-2", "status": "up"}
+]}
+```
+
+Mapping keys are exact status strings. An unrecognized status becomes unknown; an in-use mapping requires an owner in the observation. Definitions contain data only: expressions, commands and extra fields are rejected. `eng plugin try` and the loop use the same mapping and freshness checks.
+
+The loop reads JSON files of at most 64 KiB directly under the team's `plugins` and `plugins/observations` directories; names cannot be paths and symbolic or hard links are refused. A snapshot can describe up to 128 configured machines, a mapping can have up to 64 statuses, and a team can configure up to eight machine plugins. A fixed worker validates the data from eng's own directory with a minimal environment and a time limit; it receives machine names, the definition and observation data, not the database or tmux settings. No plugin code runs. This is a constrained data format, not an OS sandbox for executable plugins. Use `eng plugin try sample --dir TEAM_DIR` to validate a configured snapshot or mapping without the loop or database changes, including one that is disabled. `enabled` defaults to false; `every` is 15–300 seconds (default 60), and `timeout` is 1–5 seconds (default 2).
 
 ```json
 "checks": [

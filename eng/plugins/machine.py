@@ -6,20 +6,24 @@ import stat
 import subprocess
 import sys
 
-from .worker import validate
+from .worker import unique, validate
 
 MAX_BYTES = 65536
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
-def read(folder, name):
-    if not NAME.fullmatch(name) or name in (".", ".."):
+def read(folder, name, observation=False):
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name in (".", ".."):
         raise ValueError("invalid plugin name")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     root = os.open(folder, flags | os.O_DIRECTORY)
     try:
         directory = os.open("plugins", flags | os.O_DIRECTORY, dir_fd=root)
         try:
+            if observation:
+                child = os.open("observations", flags | os.O_DIRECTORY, dir_fd=directory)
+                os.close(directory)
+                directory = child
             fd = os.open(name + ".json", flags, dir_fd=directory)
             try:
                 info = os.fstat(fd)
@@ -42,7 +46,14 @@ def run(folder, name, machines, now, timeout=2):
         if type(timeout) is not int or not 1 <= timeout <= 5:
             raise ValueError("invalid timeout")
         doc = read(folder, name)
-        data = json.dumps({"doc": doc, "machines": machines, "now": now}, ensure_ascii=True)
+        definition = json.loads(doc, object_pairs_hook=unique)
+        obs_name, observation = None, None
+        request = {"doc": doc, "machines": machines, "now": now}
+        if isinstance(definition, dict) and type(definition.get("version")) is int and definition["version"] == 2:
+            obs_name = definition.get("observation")
+            observation = read(folder, obs_name, True)
+            request["observation"] = observation
+        data = json.dumps(request, ensure_ascii=True)
         worker = os.path.join(os.path.dirname(__file__), "worker.py")
         result = subprocess.run([sys.executable, "-I", "-S", worker], input=data, text=True,
                                 capture_output=True, timeout=timeout, cwd=os.path.dirname(worker), env={}, close_fds=True)
@@ -57,7 +68,7 @@ def run(folder, name, machines, now, timeout=2):
             return {"ok": False, "error": "invalid worker output"}
         checked = validate({"doc": json.dumps({"version": 1, "observed_at": output["observed_at"],
                                                "machines": output["machines"]}), "machines": machines, "now": now})
-        if read(folder, name) != doc:
+        if read(folder, name) != doc or (obs_name is not None and read(folder, obs_name, True) != observation):
             return {"ok": False, "error": "plugin changed during validation"}
         return {"ok": True, **checked}
     except subprocess.TimeoutExpired:
