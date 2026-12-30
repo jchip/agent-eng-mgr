@@ -8,6 +8,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
+from . import side_wait
 from .member_context import answer_started, cache_left, group_cache_ttl
 
 
@@ -60,7 +61,8 @@ class Member:
 
     def types(self, what, key, task, text, allow_shell=False):
         who, tell, m = self.who, self.tell, self.cfg["members"][self.who]
-        why_no = self.never_type(self.db, who, self.s["state"], allow_shell=allow_shell, what=what, answer=key.startswith("answer "),
+        why_no = self.never_type(self.db, who, self.s["state"], allow_shell=allow_shell, what=what,
+                            answer=key.startswith(("answer ", side_wait.PREFIX)),
                             stop_key=key if what == Action.STOP.value else None)
         if not why_no:
             if self.external(m) and not self.uses_send(m, what):
@@ -148,8 +150,18 @@ class Member:
         elif mine:
             if not mine_u:
                 self.remind(mine, clearing, never)
+            elif not clearing and not ended:
+                self.waiting_side()
         elif not clearing:
             self.free(side, untils)
+
+    def waiting_side(self):
+        m = self.cfg["members"][self.who]
+        if (m.get("send") or self.external(m)) and not m.get("answer_send"):
+            return
+        task, key = side_wait.offer(self.db, self.cfg, self.who, self.s, self.now, self.pick)
+        if task and not loop_notices.was_typed(self.db, key) and not side_wait.claimed(self.db, key):
+            self.types(Action.NEXT.value, key, task["id"], "waiting for a log, this side task fits")
 
     def health(self):
         db, who, s, now, tell = self.db, self.who, self.s, self.now, self.tell

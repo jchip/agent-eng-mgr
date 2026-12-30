@@ -103,7 +103,9 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows):
         at = s.get("activity_since", {}).get(who, seen.get("since"))
         since = ago(now - at) if at and word != "out" else "-"
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
-        if has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
+        if has and word == "waiting" and plain.startswith("waits, could take side task "):
+            text = plain.removeprefix("waits, ")
+        elif has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
             text = f"{clean(text)[:30].rstrip()} · {plain}"
         remaining = seen.get("context_left")
         brain = f"🧠{used // 1000:>4}k "

@@ -186,7 +186,7 @@ free_members_info, option_fits, no_fit = _free.free_members_info, _free.option_f
 assignable_ready_count, thin_list_info, free_lacks_decision = _free.assignable_ready_count, _free.thin_list_info, _free.free_lacks_decision
 def member_free_within(db, states, who, now, horizon=ONLY_SOON, cfg=None): return _free.member_free_within(db, states, who, now, horizon, cfg)
 
-_status = IdleStatus(lambda at: _source.hm(at), lambda *a: _source.pick(*a), lambda *a: _source.rest_until(*a), lambda *a: no_fit(*a), REMIND)
+_status = IdleStatus(lambda at: _source.hm(at), lambda *a, **k: _source.pick(*a, **k), lambda *a: _source.rest_until(*a), lambda *a: no_fit(*a), REMIND)
 away_line, member_status = _status.away_line, _status.member_status
 def plain(db, cfg, who, s, now=None): return member_status(db, cfg, who, s, now)[0]
 
@@ -232,7 +232,7 @@ def one_round():
 def _delivery():
     clear = Clear(clear_completed, direct_clear_report, may_clear, measured_context, record_clear_context, _defer_task, TIMER_MIN)
     return Delivery(clear, _source.team, _source.folder, _source.program(), _source.hm, line, describe_line, never_type,
-                    clear_idle_ok, log, line_of, TELL, TIMED_WAKE)
+                    clear_idle_ok, log, line_of, TELL, TIMED_WAKE, _source.pick)
 
 
 def prepare_send(db, cfg, s, key):
@@ -242,7 +242,7 @@ def invoke_send(cmd, text, timeout=None, retry_busy=False):
     return send.invoke_send(cmd, text, SEND_TIMEOUT if timeout is None else timeout, retry_busy, _run_cmd)
 
 def run_send(job, now, typed_acts=None):
-    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, codex_state, agy_ready, invoke_send, keep)
+    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, codex_state, agy_ready, look, invoke_send, keep)
 
 def act(db, cfg, seat, s, key):
     guard = pane.Pane(window.server, window.seats, look, external, window.type_line, WORTH, CACHE_ENDS)

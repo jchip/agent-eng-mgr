@@ -8,6 +8,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
+from . import side_wait
 from .delivery import previous
 
 
@@ -34,14 +35,14 @@ def act(db, cfg, s, key, flow, pane):
         text = f"{why}. It should get \"{flow.describe(what, who)}\": {n['text']}"
         return [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
-        if what == Action.COMPACT or n["key"].startswith("remind "):
+        if what == Action.COMPACT or key.startswith(("remind ", side_wait.PREFIX)):
             return []
         if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.completed(db, n)):
             return []
         return trouble(f"typed at {flow.hm(n['typed'])}, and nothing came of it")
     if pane.external(m):
         return trouble("eng types only to Claude Code")
-    before = previous(db, n, Action.CLEAR)
+    before = None if key.startswith(side_wait.PREFIX) else previous(db, n, Action.CLEAR)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
     if before and not timed and not stop_key and what not in (Action.RENAME, Action.COMPACT):
         tkey = f"not typed save {who} {int(before)}" if what == Action.SAVE else None
@@ -73,7 +74,10 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
     mine_old = set(loop_activity.old_names(db, who))
     if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
         return trouble(f"pane has {again['name']}'s session")
-    if flow.never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=timed or key.startswith("answer "), stop_key=stop_key):
+    answer = timed or key.startswith(("answer ", side_wait.PREFIX))
+    if flow.never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key):
+        return []
+    if key.startswith(side_wait.PREFIX) and not side_wait.matches(db, cfg, again, n, now, flow.pick):
         return []
     info = None
     if what == Action.CLEAR:
@@ -88,8 +92,9 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
             return []
         if what == Action.NEXT and n["key"].startswith("next ") and (not t or t["state"] != "READY" or running(db, who)):
             return []
-        if what == Action.NEXT and n["key"].startswith("side ") and (not t or t["state"] != "READY" or not t["side"] or side_running(db, who)):
-            return []
+        if what == Action.NEXT and n["key"].startswith("side "):
+            if not t or t["state"] != "READY" or not t["side"] or side_running(db, who) or side_wait.main_wait(db, who)[1]:
+                return []
     return _type(db, cfg, s, again, n, now, flow, pane, trouble, info)
 
 

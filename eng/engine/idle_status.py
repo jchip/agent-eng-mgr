@@ -11,6 +11,7 @@ from store import loop_activity, loop_tasks
 from store.db import get
 from store.queue import running, side_running
 from store.state import value
+from . import side_wait
 
 
 def deferred_tasks_summary(db, now):
@@ -83,13 +84,13 @@ class IdleStatus:
         stopped = loop_tasks.member_stopped(db, who)
         if stopped:
             return f"waits, task {stopped['id']} is stopped: {stopped['hold']}, since {self.hm(stopped['changed'])}", at
+        now_ts = time.time() if now is None else now
         if mine and state in ("idle", "shell"):
             u = (value(db, "untils") or {}).get(str(mine["id"]))
             if u and not u.get("ended"):
-                return f"waits for {os.path.basename(u['file'])} until {self.hm(u['by'])}, task {mine['id']}", at
+                return self._log_wait(db, cfg, who, s, now_ts, mine, u, at)
         if mine and state == "shell":
             return f"waits for a command of its own, task {mine['id']}, since {since}", at
-        now_ts = time.time() if now is None else now
         if mine and state == "idle":
             starts = loop_activity.member_start(db, mine["id"], who)
             start = starts[0] if starts else mine["changed"]
@@ -100,6 +101,15 @@ class IdleStatus:
         if mine:
             return "works" + task, at
         return self._free_status(db, cfg, who, now_ts, at, since)
+
+    def _log_wait(self, db, cfg, who, state, now, mine, wait, at):
+        task, _ = side_wait.offer(db, cfg, who, state, now, self.pick)
+        log = f"{os.path.basename(wait['file'])} until {self.hm(wait['by'])}"
+        if task:
+            text = f"waits, could take side task {task['id']} while task {mine['id']} waits for {log}"
+        else:
+            text = f"waits for {log}, task {mine['id']}"
+        return text, max(at, wait["at"]) if at is not None else wait["at"]
 
     def _free_status(self, db, cfg, who, now_ts, at, since):
         t, why = self.pick(db, cfg, who)

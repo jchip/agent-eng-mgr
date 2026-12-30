@@ -83,6 +83,7 @@ class Delivery:
     line_of: Callable
     tell: int
     timed_wake: str
+    pick: Callable
 
     def safe_path(self):
         return re.fullmatch(r"[\w./-]+", self.folder() + self.program)

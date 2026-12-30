@@ -132,7 +132,8 @@ class JamDetection:
                 msg = f"mostly waits ({sum(h)}/{self.wait_rounds} rounds) on task {mine['id']}"
                 if lock:
                     msg += f", in queue at {os.path.basename(lock)}"
-                if self._mostly_waits(db, cfg, who, m, s, mine, msg, now, out) and lock:
+                active_log_wait = str(mine["id"]) in untils
+                if self._mostly_waits(db, cfg, who, m, s, mine, msg, now, out, not active_log_wait) and lock:
                     combined_locks.add(lock)
             if s.get("used", 0) >= self.worth and s.get("short_turns", 0) > self.spin_turns and s.get("all_short"):
                 out.append(notice("LATER", f"spin {who} {int(now // 3600)}", who, mine and mine["id"],
@@ -141,7 +142,7 @@ class JamDetection:
         value(db, "wait_hist", hist)
         return out, combined_locks
 
-    def _mostly_waits(self, db, cfg, who, m, s, mine, msg, now, out):
+    def _mostly_waits(self, db, cfg, who, m, s, mine, msg, now, out, offer_side):
         if m.get("waits_ok"):
             key = f"waits_ok {who} {mine['id']} {int(now // 3600)}"
             prev_waits = value(db, "jam_log_waits")
@@ -154,7 +155,7 @@ class JamDetection:
             out.append(notice("LATER", f"mostly_waits {who} {mine['id']} {int(now // 3600)}",
                               who, mine["id"], msg, "lead"))
         # Offer a fitting READY side task (without machine conflict) to a mostly-waiting member
-        side = self.pick(db, cfg, who, side_only=True)[0]
+        side = self.pick(db, cfg, who, side_only=True)[0] if offer_side else None
         if side and s["state"] in ("idle", "shell"):
             allow_shell = s["state"] == "shell"
             if not self.never_type(db, who, s["state"], allow_shell=allow_shell, what=self.next_line):
