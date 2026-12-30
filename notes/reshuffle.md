@@ -1,11 +1,11 @@
 # Window order
 
-`eng team reshuffle` puts the team's tmux windows first and closes the gaps. Only the lead can use it.
+`aem team reshuffle` puts the team's tmux windows first and closes the gaps. Only the lead can use it.
 
 ```sh
-eng team reshuffle                        # the plan, nothing changes
-eng team reshuffle --apply                # does it
-eng team reshuffle --loop-pane %7         # names the loop's pane when no running loop is found
+aem team reshuffle                        # the plan, nothing changes
+aem team reshuffle --apply                # does it
+aem team reshuffle --loop-pane %7         # names the loop's pane when no running loop is found
 ```
 
 | Before | After |
@@ -19,11 +19,11 @@ eng team reshuffle --loop-pane %7         # names the loop's pane when no runnin
 3. The members, as in `team.json`.
 4. All other windows of the same session, in the order they had.
 
-The first number is the session's `base-index`. A window with two of these roles counts once, at the first. The new numbers go to `members.<id>.window`, so `eng team apply` keeps them. A member is left out when it has no window because it is out, or because `eng` reaches it without tmux. It then loses its old number in `team.json`.
+The first number is the session's `base-index`. A window with two of these roles counts once, at the first. The new numbers go to `members.<id>.window`, so `aem team apply` keeps them. A member is left out when it has no window because it is out, or because AEM reaches it without tmux. It then loses its old number in `team.json`.
 
 ## The loop's pane
 
-`meta.loop_pane` names it, or `--loop-pane` when nothing is saved. Without either, `eng` looks for the running supervisor by the token in `loop.lock`, and takes the pane that it was started in. If a running loop is found in another pane than the one named, `eng` refuses. If the loop moved, correct `meta.loop_pane` with `eng config`. The loop may share a window with a lead or a member, in a pane of its own.
+`meta.loop_pane` names it, or `--loop-pane` when nothing is saved. Without either, AEM looks for the running supervisor by the token in `loop.lock`, and takes the pane that it was started in. If a running loop is found in another pane than the one named, AEM refuses. If the loop moved, correct `meta.loop_pane` with `aem config`. The loop may share a window with a lead or a member, in a pane of its own.
 
 ## What stays
 
@@ -36,12 +36,12 @@ The first number is the session's `base-index`. A window with two of these roles
 - A lead, the loop or a member that isn't out has no known pane, or its pane is in another session.
 - `--loop-pane` differs from `meta.loop_pane`, or the loop's named pane is a lead's or a member's.
 - A window is linked to a second place, or the session is in a session group.
-- tmux restarted since the panes were confirmed. `eng config` confirms them.
+- tmux restarted since the panes were confirmed. `aem config` confirms them.
 - The settings or the windows changed after the plan.
 
-All moves go to tmux as one command list. tmux first compares the session with the plan, and moves nothing if a window, a pane or the selection is different. If a move fails in the middle, `eng` says so and leaves `team.json` as it was. The other windows still have their order then, so the next run completes it.
+All moves go to tmux as one command list. tmux first compares the session with the plan, and moves nothing if a window, a pane or the selection is different. If a move fails in the middle, AEM says so and leaves `team.json` as it was. The other windows still have their order then, so the next run completes it.
 
-There is no undo. `eng team back` still brings back the names and members from before the last `eng team apply`, but with the new window numbers. A settings file that you prepared before a reshuffle has the old numbers. Take a fresh `eng config` first.
+There is no undo. `aem team back` still brings back the names and members from before the last `aem team apply`, but with the new window numbers. A settings file that you prepared before a reshuffle has the old numbers. Take a fresh `aem config` first.
 
 ## For other code
 

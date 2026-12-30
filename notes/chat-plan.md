@@ -21,16 +21,16 @@ For example, a member can ask a second member for help in a DM, invite the lead 
 The CLI comes first. The dashboard uses the same operations. These examples illustrate the flow with generic identities.
 
 ```text
-eng chat dm m2 --from m1 --stdin
-eng chat group create review --invite m2 --invite lead --from m1
-eng chat accept g1 --from lead
-eng chat rooms --from m2
-eng chat join build --from m2
-eng chat send build --from m2 --stdin
-eng chat inbox --from lead
-eng chat read g1 --after 40 --limit 20 --from lead
-eng chat ack g1 --through 46 --from lead
-eng chat leave build --from m2
+aem chat dm m2 --from m1 --stdin
+aem chat group create review --invite m2 --invite lead --from m1
+aem chat accept g1 --from lead
+aem chat rooms --from m2
+aem chat join build --from m2
+aem chat send build --from m2 --stdin
+aem chat inbox --from lead
+aem chat read g1 --after 40 --limit 20 --from lead
+aem chat ack g1 --through 46 --from lead
+aem chat leave build --from m2
 ```
 
 Use stable conversation IDs in scripts. Reject ambiguous names. Provide room creation, invitation, decline, membership listing and per-conversation mute controls. Return a message ID on send. Reading a page never advances the cursor past it. Acknowledging a specific page advances a participant's cursor monotonically. New arrivals during a read stay unread. Never mark a message read merely because a notification reached a pane.

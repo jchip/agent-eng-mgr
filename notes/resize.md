@@ -1,12 +1,12 @@
-# Another size or model for a team
+# Resize a team or change its model
 
-```
-eng team set --count 3 --model claude-opus-5-6            the plan, nothing changes
-eng team set --count 3 --model claude-opus-5-6 --apply    does it
-eng team back                                             the team before that
+```sh
+aem team set --count 3 --model claude-opus-5-6            # Preview the changes
+aem team set --count 3 --model claude-opus-5-6 --apply    # Apply the plan
+aem team back                                             # Restore the previous team
 ```
 
-Only the lead can use it. It works on a managed team: `eng start` made it, and every member has a `model`. Other teams keep `eng team plan` and `apply`.
+Only the lead can resize a team. The team must have been launched with `aem start` and have at least one member. Set an explicit `model` for each member. Other teams can use `aem team plan` and `aem team apply` to change their configuration.
 
 ## What happens to each member
 
@@ -26,7 +26,7 @@ Only the lead can use it. It works on a managed team: `eng start` made it, and e
 - Without `--agent`, the assistant is the one of a member that has this model. A new model that starts with `claude` runs in Claude Code. Any other new model needs `--agent`.
 - `send`, `state` and similar commands belong to one assistant. When the assistant changes, they come from a member that uses the new one, or go away.
 
-A restart loses the conversation. `eng team back` brings back ids, names, models and settings, with new sessions.
+A restart loses the conversation. `aem team back` brings back ids, names, models and settings, with new sessions.
 
 ## What stops it
 
@@ -34,8 +34,8 @@ The plan prints these as `NOT POSSIBLE NOW`. `--apply` refuses before any sessio
 
 - A member that restarts or leaves has an open task, also one that waits or is held. The message names the task.
 - Open work names a member that leaves, or that member has an active job, monitor or schedule.
-- The session isn't idle, or a text stands in its input line.
-- `eng` didn't start the session, or its window has a second pane.
+- The session is busy or has unsent text in its input line.
+- AEM didn't start the session, or its window has a second pane.
 - The assistant can't be launched, or the window order isn't clear.
 
 Machine leases belong to open tasks and jobs. So a member with a lease isn't touched, and no lease is freed.
@@ -45,13 +45,13 @@ Machine leases belong to open tasks and jobs. So a member with a lease isn't tou
 Each member changes in one transaction: check for work again, replace the session, write `team.json`. So the file says what is there. What the loop saw of the old session is forgotten, also by a round that runs at that moment.
 
 - The error lists what was done. The same command goes on from there and starts nobody twice.
-- `eng team back` works from the middle too. It returns to the team before the first try.
-- A restart that fails can leave an empty pane. The next try starts the member in a new window, closes that pane and puts the window at the same number.
+- `aem team back` can restore the team configuration from before the first attempt, even after a partial change.
+- A failed restart can leave an empty pane. On retry, AEM starts the member in a new window, closes the empty pane and restores the window number.
 - A session that started but wasn't written down is found, ended and started again.
-- At the end `eng` looks whether each new session still lives. A wrong model name shows here.
+- At the end AEM looks whether each new session still lives. A wrong model name shows here.
 - A pane that went away for another reason gets a `WARNING` line.
 
-A second `eng team back` goes forward again. After an `eng team apply`, `eng team back` undoes that one, as before.
+A second `aem team back` goes forward again. After an `aem team apply`, `aem team back` undoes that one, as before.
 
 ## Code
 

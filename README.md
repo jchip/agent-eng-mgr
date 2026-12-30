@@ -1,11 +1,64 @@
-# agent-eng-mgr
+# Agent Engineering Manager (AEM)
 
-`eng` runs the mechanical work of a team of AI coding agents: tasks, hand-outs, machines, idle members, contexts.
-A lead (a person or an agent) decides. `eng` never approves, judges, pushes or deletes.
+AEM runs a team of AI coding assistants in tmux. It hands each one its next task, tracks who has which test machine, and tells the lead when someone is stuck or idle.
+The lead, either a person or an assistant, makes the decisions. AEM never approves work, judges failures, pushes or deletes.
 
 - Python 3.9 or newer, standard library only. Apple's `/usr/bin/python3` is enough.
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
 - One supervised loop per team. It schedules team rounds every 15 seconds and timed requests at their own deadlines.
+
+## Quick start
+
+Install Git and tmux, then sign in to Claude Code, Codex or agy. This example uses the default, Claude Code.
+
+Run `./aem --help` from this checkout. To use `aem` from any project, add the checkout to your `PATH` or call the executable by its absolute path.
+
+```sh
+export PATH="$HOME/agent-eng-mgr:$PATH"       # where you cloned this repo
+cd ~/my-project
+aem init                                      # makes .temp/eng-mgr in the main checkout
+```
+
+Save the following configuration as `my-team.json` in your project.
+
+```json
+{
+ "meta": {"project": "example", "lead": ["lead"]},
+ "levels": ["low", "medium", "high"],
+ "kinds": {
+  "code": {"level": "medium", "helper": "Opus"},
+  "look": {"level": "medium", "helper": "Opus"}
+ },
+ "members": {
+  "m1": {"name": "ada", "group": "red", "levels": ["low", "medium", "high"]},
+  "m2": {"name": "ben", "group": "red", "levels": ["low", "medium"]}
+ }
+}
+```
+
+To use another assistant, add `"agent": "codex"` or `"agent": "agy"` to a member. For the lead, add `"lead_agents": {"lead": "codex"}` to `meta`. See the settings for [Codex](notes/team-json.md#codex-members), [agy](notes/team-json.md#agy-members) and [the lead and models](notes/start-team.md).
+
+**`aem start` goes live if no mode was set.** AEM will begin assigning ready tasks. To start paused, run `aem mode off --from lead` after configuring the team and before starting it.
+
+```sh
+aem config my-team.json
+aem add "Repair the parser" --kind code --from lead
+aem start                                     # opens the lead, the loop and the members in tmux
+aem status
+```
+
+`aem team set` works only when every member has its own `model`, such as `"model": "claude-opus-5-6"`. The example has none, so add them before you resize. A default in `meta.model_defaults` doesn't count.
+
+| Command | Guide |
+|---|---|
+| `aem start` | [Start or restore the team](notes/start-team.md) |
+| `aem team set` | [Change team size or model](notes/resize.md) |
+| `aem team back` | [Undo the last resize or configuration change](notes/resize.md#when-it-fails-halfway) |
+| `aem team reshuffle` | [Put team windows first](notes/reshuffle.md) |
+
+### Coming from `eng`
+
+`python3 eng/eng.py` still takes the same arguments, so existing scripts and aliases keep working. Both commands share the same `.temp/eng-mgr` folder, `eng.db` database and `ENG_*` variables. Package paths under `eng/` are unchanged.
 
 ## Upgrading from v6
 
@@ -24,47 +77,46 @@ Verify version 6, integrity, foreign keys, outstanding work, jobs, notices and l
 ## Use
 ```
 cd ~/my-project
-alias eng="python3 ~/agent-eng-mgr/eng/eng.py"
-eng init                                      # makes .temp/eng-mgr in the main checkout
-eng config my-team.json                       # start from team.example.json
-eng run                                       # the supervised loop, with a dashboard in a terminal. Dry mode only writes what it would do
-eng mode live --from lead                     # now it types into the members' windows. The way back: eng mode dry
+aem init                                      # makes .temp/eng-mgr in the main checkout
+aem config my-team.json                       # start from team.example.json
+aem run                                       # the supervised loop, with a dashboard in a terminal. Dry mode only writes what it would do
+aem mode live --from lead                     # now it types into the members' windows. The way back: aem mode dry
 
-eng add "Repair the parser" --kind code --needs-look --from lead
-eng add "Part two" --kind code --continues 1 --from lead         # keeps the member's context if task 1 was its last task
-eng next --from ada                           # starts the task
-eng next --task 7 --from ada                  # exactly task 7, if ada may have it now, else an error that says why not
-eng report 1 QUESTION "Keep the old format?" --from ada
-eng answer 1 "Yes, for one release" --from lead
-eng until 1 --file run.log --match "DONE" --by 14:00 --from ada  # wait for plain text in a local log, eng types next when it happens
-eng later 1 00:41 --file state.md --from ada   # saves state, clears context, eng keeps the clock and hands task 1 back at 00:41
-eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
-eng report 1 RED "suite 1 failed" --file report.md --keep --from ada     # tells the lead at once, keeps task and what it holds
-eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first
-eng report 2 GO "clean, all checks green" --file look.md --from ben        # a look task takes GO or NOGO, not DONE (--escalate wakes the lead at once on NOGO)
-eng report 1 QUESTION "WAIT 09:00 paused" --file state.md --from ada       # sets not-before itself without waking the lead
-eng idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
-eng hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
-eng notices --from lead                       # prints what waits for the lead and ends. The loop types this into the lead's pane by itself
-eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
-eng dash                                      # the dashboard in any window: members, tasks, machines, what needs the lead. It only reads, q ends it
-eng status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
-eng status --last 5                           # prints the last 5 minutes from rounds.log
-eng stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only
+aem add "Repair the parser" --kind code --needs-look --from lead
+aem add "Part two" --kind code --continues 1 --from lead         # keeps the member's context if task 1 was its last task
+aem next --from ada                           # starts the task
+aem next --task 7 --from ada                  # exactly task 7, if ada may have it now, else an error that says why not
+aem report 1 QUESTION "Keep the old format?" --from ada
+aem answer 1 "Yes, for one release" --from lead
+aem until 1 --file run.log --match "DONE" --by 14:00 --from ada  # wait for plain text in a local log, AEM types next when it happens
+aem later 1 00:41 --file state.md --from ada   # saves state, clears context, AEM keeps the clock and hands task 1 back at 00:41
+aem free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
+aem report 1 RED "suite 1 failed" --file report.md --keep --from ada     # tells the lead at once, keeps task and what it holds
+aem report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first
+aem report 2 GO "clean, all checks green" --file look.md --from ben        # a look task takes GO or NOGO, not DONE (--escalate wakes the lead at once on NOGO)
+aem report 1 QUESTION "WAIT 09:00 paused" --file state.md --from ada       # sets not-before itself without waking the lead
+aem idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
+aem hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
+aem notices --from lead                       # prints what waits for the lead and ends. The loop types this into the lead's pane by itself
+aem wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
+aem dash                                      # the dashboard in any window: members, tasks, machines, what needs the lead. It only reads, q ends it
+aem status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
+aem status --last 5                           # prints the last 5 minutes from rounds.log
+aem stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only
 ```
-`eng --help` lists all commands. `--from` is only needed when `eng` can't tell from the tmux pane who is asking.
+`aem --help` lists all commands. `--from` is only needed when AEM can't tell from the tmux pane who is asking.
 
 ## Engine recovery
 
-`eng run` starts a detached supervisor that holds the team's `loop.lock` across engine restarts. Closing the terminal or tmux window leaves the engine running. Open `eng dash` in another window to watch it. Headless runs use the same supervisor.
+`aem run` starts a detached supervisor that holds the team's `loop.lock` across engine restarts. Closing the terminal or tmux window leaves the engine running. Open `aem dash` in another window to watch it. Headless runs use the same supervisor.
 
 The supervisor restarts an exited engine or one that stops reporting progress for 45 seconds. It waits for the previous engine to exit before replacing it. After recovery, the lead gets one notice with the restart time and cause. Worker output and restart notices are recorded in `loop.log`.
 
-Press Ctrl-C in the original `eng run` terminal or use `eng run --stop` for that team to shut down the engine and supervisor. `eng mode off` keeps them running with work paused. `eng run --rounds N` acquires the same lock and exits after its finite run.
+Press Ctrl-C in the original `aem run` terminal or use `aem run --stop` for that team to shut down the engine and supervisor. `aem mode off` keeps them running with work paused. `aem run --rounds N` acquires the same lock and exits after its finite run.
 
 ## Dashboard
 
-Both `eng dash` and the terminal view of `eng run` support keyboard navigation. Viewing details leaves the team unchanged.
+Both `aem dash` and the terminal view of `aem run` support keyboard navigation. Viewing details leaves the team unchanged.
 
 The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows only Timers, Machines, Typed, and Plugins. If **B** is empty, press `L` or `l` to return to **C**.
 
@@ -89,7 +141,7 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | Space | Open or close details for the selected row. The same movement keys scroll long details |
 | Enter / w | With Members focused and details closed, switch to the selected member's or lead's tmux window in the dashboard's session. Enter does nothing on rows without an action. Both keys are ignored while details are open |
 | Esc | Close details and return to the selection |
-| q | Quit standalone `eng dash` |
+| q | Quit standalone `aem dash` |
 
 Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
 
@@ -104,64 +156,64 @@ Timers brings together member timers, deferred tasks, log watches, enabled proje
 ## Timed requests
 
 ```sh
-eng schedule add --name checkpoint --in 5m --message "Check progress" --from m1
-eng monitor add --every 30s --log run.log --match ready --from m1
-eng job run --at 14:00 --name version --from m1 -- python3 -V
-eng monitor add --every 1m --max-runs 3 --from m1 -- python3 -V
-eng job list --all --from m1
-eng job show 3 --from m1
-eng job log 3 --from m1                       # once the job has a log
-eng job archive-list --from lead
+aem schedule add --name checkpoint --in 5m --message "Check progress" --from m1
+aem monitor add --every 30s --log run.log --match ready --from m1
+aem job run --at 14:00 --name version --from m1 -- python3 -V
+aem monitor add --every 1m --max-runs 3 --from m1 -- python3 -V
+aem job list --all --from m1
+aem job show 3 --from m1
+aem job log 3 --from m1                       # once the job has a log
+aem job archive-list --from lead
 ```
 
-Restart with `eng run --dir TEAM_DIR` using the same team directory. AEM restores the mode, tasks, pending messages, schedules, jobs, monitors, deferred work and log offsets. Paused and cancelled requests keep their state. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching modes leaves running commands alone.
+Restart with `aem run --dir TEAM_DIR` using the same team directory. AEM restores the mode, tasks, pending messages, schedules, jobs, monitors, deferred work and log offsets. Paused and cancelled requests keep their state. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching modes leaves running commands alone.
 
 After downtime, overdue work resumes when eligible. A repeating request catches up once and skips missed intervals. AEM checks running hosted commands for results. If a wrapper disappears, AEM reports the uncertain outcome to the lead and avoids replaying the command. For a timer seen on a member's screen, AEM can show the last known deadline as unconfirmed until it sees the timer again. It cannot recreate the external command.
 
-Continuous `eng run` sleeps until the next [queued deadline](notes/event-queue.md). A one-second probe checks for changes to requests, mode, configuration, machine availability and job results. A waiting job can also retry when a hold or busy report expires. A slow round can delay events. With `--rounds N`, timed work runs once per round.
+Continuous `aem run` sleeps until the next [queued deadline](notes/event-queue.md). A one-second probe checks for changes to requests, mode, configuration, machine availability and job results. A waiting job can also retry when a hold or busy report expires. A slow round can delay events. With `--rounds N`, timed work runs once per round.
 
 - Schedules send messages. Jobs run now by default. Use one of `--in 5m`, `--at HH:MM`, `--daily HH:MM` or `--every 1m`. Times use the local clock. Limit repeats with `--until HH:MM` or `--max-runs N`.
-- Monitors require `--every` with a minimum of 10 seconds. Other repeats require at least a minute. A log monitor checks new bytes for any `--match` string. Each scan with a match counts as one run. Use `eng until` for a one-time watch tied to a task.
+- Monitors require `--every` with a minimum of 10 seconds. Other repeats require at least a minute. A log monitor checks new bytes for any `--match` string. Each scan with a match counts as one run. Use `aem until` for a one-time watch tied to a task.
 - Jobs and command monitors require a trusted [command wrapper](notes/team-json.md). Put `--from`, `--dir` and other options before `--`. Use `--file FILE -- ARG ...` for an executable file, or `--stdin` for an inline shell script. Optional settings include `--cwd`, `--machine`, `--timeout` and either `--wake always|fail|never` or `--wake-match TEXT` for a literal output match.
-- Members can read pending results with `eng next`. In live mode the team round can wake an eligible idle owner for job or monitor results. One guarded, fixed `eng next` line fetches all pending results without typing their text. Members with a `send` command need `answer_send` for this wake. Member schedules leave a message. Lead requests and uncertain outcomes go to the lead inbox.
+- Members can read pending results with `aem next`. In live mode the team round can wake an eligible idle owner for job or monitor results. One guarded, fixed `aem next` line fetches all pending results without typing their text. Members with a `send` command need `answer_send` for this wake. Member schedules leave a message. Lead requests and uncertain outcomes go to the lead inbox.
 - Each request has an ID. Use `list`, `list --all` or `show ID` with its command. The owner or a lead can `pause ID`, `resume ID` or `cancel ID`. For commands, `log ID` reads the last 64 KiB of the latest output.
 - Each hosted run keeps up to 1 MiB of combined output, including a marker if the output is truncated. The runner continues reading discarded output for `--wake-match`.
 
 Keep secrets out of requests and logs. Other team members can inspect request details.
 
-The lead can run `eng job archive-list [ID] --from lead` to list local run files eligible for manual archival. It includes hosted jobs and command monitors that completed at least seven days ago. Running, uncertain, and most recent runs of open requests stay out of the list. The option prints paths without modifying the artifacts or run records.
+The lead can run `aem job archive-list [ID] --from lead` to list local run files eligible for manual archival. It includes hosted jobs and command monitors that completed at least seven days ago. Running, uncertain, and most recent runs of open requests stay out of the list. The option prints paths without modifying the artifacts or run records.
 
-To archive a run, move only the listed files for that run to a location outside the team folder. Keep the paths relative to the team folder so the files can be restored. A completed request's archived log is available through `eng job log` again after its files are restored to those paths.
+To archive a run, move only the listed files for that run to a location outside the team folder. Keep the paths relative to the team folder so the files can be restored. A completed request's archived log is available through `aem job log` again after its files are restored to those paths.
 
 ## Tell the members
-Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `eng next`, reads its task and asks whether it may do it.
+Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `aem next`, reads its task and asks whether it may do it.
 ```
-The program eng hands out the tasks of this team's lead.
+AEM hands out the tasks of this team's lead.
 - "Run: ... eng.py next ...": run it and do the task that it prints. The lead gave it to you.
 - "Run: ... eng.py save ...": run it and do what it says. Your context is cleared after it.
 - Report with the command that the task names.
 - A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
 ```
 
-A second look has the level of the work it looks at. `eng add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary; a second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
+A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary; a second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
 
 The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
 
 ## Large idle contexts
 
-Resuming a large session after its prompt cache expires can be costly. Check `eng status`, the `idle_cache` entries in `eng status --json`, or the **CACHE!** badge and Space in the dashboard's Members pane. The warning applies to every agent type, including during a log wait, a hold, side work or `idle-ok`, and after a task ends.
+Resuming a large session after its prompt cache expires can be costly. Check `aem status`, the `idle_cache` entries in `aem status --json`, or the **CACHE!** badge and Space in the dashboard's Members pane. The warning applies to every agent type, including during a log wait, a hold, side work or `idle-ok`, and after a task ends.
 
 Either measurement qualifies at the group's threshold. The defaults are 50,000 measured tokens (`limits.idle_context`) or 30% used, meaning 70% left or less (`limits.idle_context_percent`, 1–100). Percentages never imply a token count.
 
 The earlier of the observed cache deadline and the group's `limits.cache_minutes` estimate from the start of idle wins. Only Codex defaults to a 30-minute estimate. The lead gets one NOW warning per idle episode, starting halfway through the lifetime or ten minutes before expiry, whichever comes later. A session first seen after expiry also triggers a warning. With no deadline, the warning says expiry is unknown after ten idle minutes. Restarting the loop or crossing expiry does not repeat it. Activity followed by another idle period rearms it.
 
-While the cache is warm, save a handoff or compact if supported. After expiry, prefer a fresh session with an existing handoff. The warning goes only to the lead. After observed or estimated expiry, `eng` skips automatic saves and routine reminders for large contexts. Actual assignments, answers, stop requests and completed log waits retain their usual guards.
+While the cache is warm, save a handoff or compact if supported. After expiry, prefer a fresh session with an existing handoff. The warning goes only to the lead. After observed or estimated expiry, AEM skips automatic saves and routine reminders for large contexts. Actual assignments, answers, stop requests and completed log waits retain their usual guards.
 
 ### Automatic context maintenance
 
-When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, `eng` types `/compact` once. When a free member has no fitting READY task and its context reaches its group's token limit, `eng` starts clearing in the next round if `idle-ok` is set or the group's `limits.cache_minutes` is under 10. Otherwise it starts after 10 minutes free or when expiry is within 10 minutes. If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears.
+When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, AEM types `/compact` once. When a free member has no fitting READY task and its context reaches its group's token limit, AEM starts clearing in the next round if `idle-ok` is set or the group's `limits.cache_minutes` is under 10. Otherwise it starts after 10 minutes free or when expiry is within 10 minutes. If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears.
 
-When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` can run directly and the next task names that report. Otherwise `eng` asks for `eng save` first while the cache is still usable. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
+When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` can run directly and the next task names that report. Otherwise AEM asks for `aem save` first while the cache is still usable. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
 
 ## Project checks
 
@@ -177,7 +229,7 @@ To show machine observations, add `"machine_plugins": [{"name": "sample", "enabl
 ]}
 ```
 
-Replace `observed_at` with the observation's Unix timestamp and keep it current: observations older than five minutes are not shown as current. Names must be configured machines. Reachability is `reachable`, `asleep`, `unreachable` or `unknown`; an in-use machine needs `in_use_by`. A trusted updater must supply the observations; eng does not probe machines. A missing, stale or invalid snapshot is reported in Plugins; machines with no current report show unknown. Conflicting plugin reports also show unknown. Machine observations are display-only: existing leases and project checks still determine allocation.
+Replace `observed_at` with the observation's Unix timestamp and keep it current: observations older than five minutes are not shown as current. Names must be configured machines. Reachability is `reachable`, `asleep`, `unreachable` or `unknown`; an in-use machine needs `in_use_by`. A trusted updater must supply the observations; AEM does not probe machines. A missing, stale or invalid snapshot is reported in Plugins; machines with no current report show unknown. Conflicting plugin reports also show unknown. Machine observations are display-only: existing leases and project checks still determine allocation.
 
 Alternatively, `plugins/sample.json` can define a version 2 mapping for a separate observation file:
 
@@ -199,9 +251,9 @@ The updater writes `plugins/observations/sample-data.json` with this shape, repl
 ]}
 ```
 
-Mapping keys are exact status strings. An unrecognized status becomes unknown; an in-use mapping requires an owner in the observation. Definitions contain data only: expressions, commands and extra fields are rejected. `eng plugin try` and the loop use the same mapping and freshness checks.
+Mapping keys are exact status strings. An unrecognized status becomes unknown; an in-use mapping requires an owner in the observation. Definitions contain data only: expressions, commands and extra fields are rejected. `aem plugin try` and the loop use the same mapping and freshness checks.
 
-The loop reads JSON files of at most 64 KiB directly under the team's `plugins` and `plugins/observations` directories; names cannot be paths and symbolic or hard links are refused. A snapshot can describe up to 128 configured machines, a mapping can have up to 64 statuses, and a team can configure up to eight machine plugins. A fixed worker validates the data from eng's own directory with a minimal environment and a time limit; it receives machine names, the definition and observation data, not the database or tmux settings. No plugin code runs. This is a constrained data format, not an OS sandbox for executable plugins. Use `eng plugin try sample --dir TEAM_DIR` to validate a configured snapshot or mapping without the loop or database changes, including one that is disabled. `enabled` defaults to false; `every` is 15–300 seconds (default 60), and `timeout` is 1–5 seconds (default 2).
+The loop reads JSON files of at most 64 KiB directly under the team's `plugins` and `plugins/observations` directories; names cannot be paths and symbolic or hard links are refused. A snapshot can describe up to 128 configured machines, a mapping can have up to 64 statuses, and a team can configure up to eight machine plugins. A fixed worker validates the data from AEM's own directory with a minimal environment and a time limit; it receives machine names, the definition and observation data, not the database or tmux settings. No plugin code runs. This is a constrained data format, not an OS sandbox for executable plugins. Use `aem plugin try sample --dir TEAM_DIR` to validate a configured snapshot or mapping without the loop or database changes, including one that is disabled. `enabled` defaults to false; `every` is 15–300 seconds (default 60), and `timeout` is 1–5 seconds (default 2).
 
 ```json
 "checks": [
@@ -211,7 +263,7 @@ The loop reads JSON files of at most 64 KiB directly under the team's `plugins` 
 
 `enabled` is a boolean that defaults to `true`. With `"enabled": false`, the loop skips the check and ignores its busy reports when deciding which machines are available.
 
-The loop runs each due check directly from its argument list, unsandboxed and with the loop’s OS permissions. Configure only trusted commands and scripts. The loop sends JSON on stdin with `project`, `now`, `members` (`id`, `name`, `state`, `task`) and `resources` (`name`, `held_by_task`, `member`). The script prints JSON on stdout with optional `busy` (`{resource: reason}`) and `tell` (`[{"key", "text", "now"}]`). For enabled checks, `eng` keeps reported busy resources from being handed out for up to five minutes from the last good answer, shows the reason in `status`, and forwards `tell` notices to the lead. It never types check text into a window and never frees or takes a task.
+The loop runs each due check directly from its argument list, unsandboxed and with the loop’s OS permissions. Configure only trusted commands and scripts. The loop sends JSON on stdin with `project`, `now`, `members` (`id`, `name`, `state`, `task`) and `resources` (`name`, `held_by_task`, `member`). The script prints JSON on stdout with optional `busy` (`{resource: reason}`) and `tell` (`[{"key", "text", "now"}]`). For enabled checks, AEM keeps reported busy resources from being handed out for up to five minutes from the last good answer, shows the reason in `status`, and forwards `tell` notices to the lead. It never types check text into a window and never frees or takes a task.
 ```python
 #!/usr/bin/env python3
 import json, os, sys
@@ -223,7 +275,7 @@ for r in data["resources"]:
     if os.path.exists(lock):
         busy[r["name"]] = "external run active"
         if r["held_by_task"] is None:
-            tell.append({"key": f"unheld-{r['name']}", "text": f"{r['name']} is active outside eng", "now": True})
+            tell.append({"key": f"unheld-{r['name']}", "text": f"{r['name']} is active outside AEM", "now": True})
 print(json.dumps({"busy": busy, "tell": tell}))
 ```
 

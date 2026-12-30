@@ -6,7 +6,7 @@ Use this command as `send` and `answer_send` for a member, with flags and values
 python3 eng/agents/codex_input.py --dir TEAM_DIR --from MEMBER [--pid PID]
 ```
 
-The adapter reads one exact fixed line from stdin. Members can receive the existing `eng next`, `eng save`, and `eng stop` lines, plus `/clear`. For a lead, pass `--lead` and use the configured lead ID in `--from`. Lead mode accepts the fixed `eng notices` line and `/compact`. The optional `--pid` pins the foreground Codex process.
+The adapter reads one exact fixed line from stdin. Members can receive the existing `aem next`, `aem save`, and `aem stop` lines, plus `/clear`. For a lead, pass `--lead` and use the configured lead ID in `--from`. Lead mode accepts the fixed `aem notices` line and `/compact`. The optional `--pid` pins the foreground Codex process.
 
 Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when a chat with visible history gives way to the blank startup view, seen twice in the same foreground process. The context percentage proves nothing and is ignored. If the footer names the thread, the new chat must also show a different thread ID. The adapter refuses a clear on an already blank chat because there is no visible change to verify. It also refuses one while the footer shows a UUID whose meaning it cannot verify.
 
@@ -26,7 +26,7 @@ codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id
 ```
 
 - Known items are `model`, `model-with-reasoning`, `current-dir`, `git-branch`, `context-remaining`, `thread-id` and `status` or `run-state`, in any order. The model and thread ID are required. Another item, a name used twice or a footer that does not fit gives no identity.
-- `config.toml` comes from `CODEX_HOME`, or from `.codex` in the home folder. The Codex process and eng must have the same `HOME`, `CODEX_HOME` and `CODEX_SQLITE_HOME`.
+- `config.toml` comes from `CODEX_HOME`, or from `.codex` in the home folder. The Codex process and AEM must have the same `HOME`, `CODEX_HOME` and `CODEX_SQLITE_HOME`.
 - Any other argument, such as `resume`, `--profile` or a second `-c`, gives no identity. So do a `profile` or `status_line_provider` setting and multi-line strings in the file.
 - Restart Codex after changing the setting. The adapter reads the file as it is now, not as it was at the start. It does not read project settings either. In both cases the visible footer must still fit the declared layout.
 
@@ -38,4 +38,4 @@ For an eligible fixed message, the adapter checks that the foreground executable
 
 Different panes can receive commands concurrently. A second delivery to the same pane returns busy (exit 2) before sending. An enqueue attempt ends the delivery, including on error or timeout. If delivery becomes uncertain (exit 5), inspect the pane before taking further action.
 
-In a fresh member chat, run the fixed `eng next` line for the member ID and read the handoff named in its output when present. In a fresh lead chat, run the fixed `eng notices` line for the lead ID to read the team inbox.
+In a fresh member chat, run the fixed `aem next` line for the member ID and read the handoff named in its output when present. In a fresh lead chat, run the fixed `aem notices` line for the lead ID to read the team inbox.

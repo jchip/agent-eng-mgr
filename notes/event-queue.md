@@ -1,6 +1,6 @@
 # Engine deadlines
 
-Continuous `eng run` queues the next 15-second team round, the next timed request, and a one-second change probe. The queue sleeps against the monotonic clock. Schedule and monitor deadlines retain their wall times, so a clock adjustment changes their queued wait. `eng run --rounds N` still performs one timed-work pass per round.
+Continuous `aem run` queues the next 15-second team round, the next timed request, and a one-second change probe. The queue sleeps against the monotonic clock. Schedule and monitor deadlines retain their wall times, so a clock adjustment changes their queued wait. `aem run --rounds N` still performs one timed-work pass per round.
 
 The probe checks SQLite's data version on a read-only connection and reloads the deadline plan after changes. It also checks the team configuration and shared machine database files. Waiting jobs retry after an eligibility change or a known resource expiry. A mode change or a newly scheduled earlier request can update the queue at the next probe.
 
