@@ -46,11 +46,18 @@ Both `eng dash` and the terminal view of `eng run` support keyboard navigation. 
 
 The dashboard starts in **C**, the full view. **A** shows only Members and Tasks. **B** shows only Timers, Machines and Typed. If **B** is empty, press `L` or `l` to return to **C**.
 
-Tab skips empty panes and panes outside the current layout. If just one pane has rows, focus stays there. In **A** or **C**, adding a task makes an empty Tasks pane selectable on the next refresh. The dashboard highlights the focused pane title and marks the selected row with `>`.
+Use `a` through `e` to focus a pane directly, even if it has no rows. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
+
+Tab and Shift-Tab skip empty panes and stay within the current layout. If just one pane has rows, they select that pane. In **A** or **C**, adding a task makes an empty Tasks pane reachable by Tab on the next refresh. The dashboard highlights the focused pane title and marks the selected row with `>`.
 
 | Key | Action |
 |---|---|
 | L / l | Cycle through layouts C → A → B → C |
+| `a` | Focus Members |
+| `b` | Focus Tasks |
+| `c` | Focus Timers |
+| `d` | Focus Machines |
+| `e` | Focus Typed |
 | Tab / Shift-Tab | Move forward or back through panes with rows in the current layout |
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
 | Page Up / Page Down | Scroll one page |
