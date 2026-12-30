@@ -19,15 +19,20 @@ Be my lead and set up AEM for this project. Clone https://github.com/jchip/agent
 alongside the project or reuse an existing checkout. Follow notes/assistant-setup.md there.
 
 Add five members to work with you.
-- 2 on Claude Code with Opus for low, medium and high tasks
-- 2 on Codex with Sol for low and medium tasks
-- 1 on agy with Gemini Neon for low tasks
+- 2 on Claude Code with Opus
+- 1 on Codex with Astra
+- 1 on Codex with Sol
+- 1 on agy with Gemini Neon
+
+Make all five members eligible for low, medium and high tasks.
 
 Handle the setup, start the team and verify that each member can receive work.
 Tell me when the team is ready or if you need my help.
 ```
 
-Use one assistant for everyone or mix them freely. The count excludes the lead. Levels tell AEM which tasks a member can take. Specify reasoning effort separately if you have a preference.
+Use one assistant for everyone or mix them freely. The count excludes the lead. Specify reasoning effort separately if you have a preference.
+
+You can set task levels for individual members. For example, you might limit a member who handles triage to low and medium tasks.
 
 Your assistant follows the [setup guide](notes/assistant-setup.md) and handles the configuration. You may need to sign in or grant permissions. Once the team is ready, tell the lead your goal.
 
