@@ -1,5 +1,9 @@
 """Task links and name history affected by a team change."""
+from domain.shuffle_plan import heard_of
+from domain.values import ActionKind
 from .db import col
+from .notices import retire_action
+from .state import value
 
 OPEN_TASK = "state NOT IN ('DONE','DROPPED')"
 
@@ -27,3 +31,13 @@ def update_old_names(db, before, after):
                    ((m["name"], who) for who, m in before.items() if who not in after or after[who]["name"] != m["name"]))
     db.executemany("DELETE FROM old_name WHERE name = ? AND member = ?",
                    ((m["name"], who) for who, m in after.items()))
+
+
+def remember_names(db, old, cfg, now):
+    """Keep names addressable and start fresh guarded rename notices."""
+    update_old_names(db, old["members"], cfg["members"])
+    heard = {i: heard_of(old, i) for i in old["members"]}
+    value(db, "heard", {**heard, **(value(db, "heard") or {})})
+    now = max(now, (value(db, "shuffled") or 0) + 0.001)
+    value(db, "shuffled", now)
+    retire_action(db, ActionKind.RENAME.value, now)

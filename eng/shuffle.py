@@ -6,13 +6,12 @@ from typing import Callable
 
 from engine import lead_cache
 from domain.errors import No
+from domain.model_roles import assign_roles
 from domain.shuffle_plan import member, heard_of
 from domain.team import called, lead_only
-from domain.values import ActionKind
 from store import shuffle as roster_store
 from store.db import folder, get, note, put
 from store.machines import MachineRepo
-from store.notices import retire_action
 from store.state import read, value
 
 import window
@@ -83,6 +82,8 @@ def shuffle(who, text, do):
     try:
         with source.data() as db:
             old = source.team()
+            lead_only(old, who, "change the team")
+            cfg = assign_roles(cfg, previous=old["members"])
             out, moves = _plan(source, db, old, cfg, hands, wrong)
             if not do:
                 raise Planned
@@ -134,12 +135,7 @@ def _plan(source, db, old, cfg, hands, wrong):
 def _save(source, db, old, cfg, who, out):
     lead_cache.require_unfenced(db)
     source.invalidate_models(db, old, cfg)
-    roster_store.update_old_names(db, old["members"], cfg["members"])
-    heard = {i: heard_of(old, i) for i in old["members"]}
-    value(db, "heard", {**heard, **(read(db, "heard") or {})})
-    now = max(time.time(), (read(db, "shuffled") or 0) + 0.001)
-    value(db, "shuffled", now)
-    retire_action(db, ActionKind.RENAME.value, now)
+    roster_store.remember_names(db, old, cfg, time.time())
     note(db, who, None, "new team: " + "; ".join(out))
     source.remember_tmux(db, cfg)
     source.write(old, BEFORE)

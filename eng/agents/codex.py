@@ -4,6 +4,7 @@ import re
 import subprocess
 
 from agents.codex_startup import without_art
+from domain.model_roles import BLOCKED
 
 
 _PROMPT = re.compile(r"( {0,2})([›»!])(?: (.*))?")
@@ -15,7 +16,7 @@ _COMPACTING = re.compile(r"• Compacting context" + _INTERRUPT)
 _TIP = re.compile(r" +└ Tip: .+")
 _TERMINAL_DETAIL = re.compile(r" {2}└ (?!Tip: ).+")
 _TERMINAL_STATUS = re.compile(r".+ · [0-9]+ background terminals? running(?: · /ps to view · /stop to close)?")
-_MODEL = re.compile(r"(?:model: )?(gpt-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*(?: [a-z][a-z0-9-]*)?)")
+_MODEL = re.compile(rf"(?:model: )?(gpt-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*(?: [a-z][a-z0-9-]*)?|gpt-reserve|{BLOCKED})")
 _EFFORT = re.compile(r"(?: (?:none|minimal|low|medium|high|xhigh|max|ultra|fast|flex|priority))+$")
 _CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left)")
 _FIELDS = re.compile(r" +[·•|] +| {2,}")

@@ -230,7 +230,7 @@ def _dispatcher():
 
 def one_round():
     return team_round.Round(
-        data=_data, team=_team,
+        data=_data, team=_team, write=lambda cfg: _source.write(cfg),
         observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),

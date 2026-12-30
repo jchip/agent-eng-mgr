@@ -38,7 +38,11 @@ def retain_models(model_config, /, cfg, states, cache):
 def invalidate_models(model_config, /, db, old, new):
     """Forget models when a configured member or its agent identity changes."""
     before, after = old.get("members", {}), new.get("members", {})
-    changed = {who for who in before.keys() | after.keys() if model_config(before.get(who)) != model_config(after.get(who))}
+    changed = set()
+    for who in before.keys() | after.keys():
+        was, member = before.get(who, {}), after.get(who, {})
+        if model_config(was) != model_config(member) or (("model" in was or "model" in member) and was != member):
+            changed.add(who)
     if not changed:
         return
     epochs = value(db, "claude_model_epochs") or {}

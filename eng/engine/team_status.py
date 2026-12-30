@@ -3,6 +3,7 @@
 import time
 
 from domain.idle_cache import assess
+from domain.model_roles import effective_model, model_rank
 from domain.team import called
 from plugins import machine as machine_plugins
 from store import assignment, tasks as task_store
@@ -13,8 +14,8 @@ from store.state import read
 
 def status(team, data, task_rows, dead, member_rows, machine_details, lead_status, visible_lead_context, shown, /, source=None):
     """Build the status data for the CLI or an observer with a read-only source."""
-    cfg = team()
     with (source or data)() as db:
+        cfg = team()
         of_loop = {key: item for key in ("mode", "beat", "states", "reservations", "tmux", "lead_context", "shuffled", "machine_plugins")
                    if (item := read(db, key)) is not None}
         tasks = task_rows(db, cfg, of_loop.get("states"), of_loop.get("reservations") or {})
@@ -31,7 +32,10 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
     mode = of_loop.get("mode", "dry")
     lead_context = (visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"), detailed=source is not None)
                     if mode != "off" and not warnings else {})
+    roles = {who: dict(model=model, seniority=m["seniority"], family_rank=model_rank(model))
+             for who, m in cfg["members"].items() if "model" in m and (model := effective_model(m))}
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
+            **({"model_roles": roles} if roles else {}),
             "loop": {"mode": mode, "beat": of_loop.get("beat")},
             "states": seen, "plain": {w: text for w, (text, _) in activity.items()},
             "idle_cache": {w: risk for w, s in seen.items() if mode != "off" and not warnings

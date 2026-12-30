@@ -12,13 +12,17 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `meta.repo` | no | The repo, for people who read the file |
 | `meta.shell_gate` | for hosted commands | Argument list beginning with the absolute path of a trusted wrapper. The runner appends the requested command and arguments. Exit 126 signals refusal. |
 | `meta.lead_panes.<name>` | no | The tmux pane of a lead, so that the lead's commands need no `--from`. In `live` mode, when a notice needs the lead and no `eng wait` is alive, the loop types one fixed line (`Run: ... eng.py notices ...`) into this pane when it is idle with an empty prompt, retrying after 5 minutes and then every 10 minutes. After 3 unread tries, or if the lead pane is gone, the dashboard shows it in red |
+| `meta.lead_models.<name>` | no | A configured lead's launch model |
+| `meta.model_defaults.<agent>` | no | A fallback launch model for `claude`, `codex`, or `agy` |
+| `meta.loop_pane` | no | The loop's tmux pane, like `%7` |
 | `meta.tmux` | no | The team's tmux server: a name (`tmux -L`) or the path of its socket. Without it: the default server |
 | `levels` | yes | How hard a task can be, easy ones first |
 | `kinds.<name>.level` | yes | The level of a task of this kind, when the lead gives none |
 | `kinds.<name>.helper` | yes | Who judges its result: the lead or a model. `eng wait` names it |
 | `kinds.look` | yes | `eng` makes second looks of this kind. Their level is the level of the work, or its `--look-level` |
 | `members.<id>` | yes | A fixed id, like `m1`. It never changes and nobody else gets it. Everything in the database hangs on it |
-| `members.<id>.name` | yes | Today's name. It changes only with `eng team apply` |
+| `members.<id>.name` | unless model is set | Today's name. Change a hand-set name with `eng team apply` |
+| `members.<id>.model` | no | A launch model ID. Enables [model-based names and ranks](model-roles.md) |
 | `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
 | `members.<id>.levels` | yes | The levels this member can do |
 | `members.<id>.seniority` | no | One of `junior`, `senior`, `staff`, `srstaff`, `principal`, in ascending order |

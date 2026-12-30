@@ -20,4 +20,5 @@ class LoopBindings:
     pick: Callable
     rest_until: Callable
     team: Callable
+    write: Callable
     program: Callable

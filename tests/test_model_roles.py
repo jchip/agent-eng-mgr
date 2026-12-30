@@ -1,0 +1,229 @@
+"""Model roles, scheduling, and guarded session renames with synthetic members."""
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from test_eng import Case, eng
+import test_window
+from agents.codex import observe as codex_observe
+from domain.model_roles import assign_roles, configured_model, model_rank
+import loop
+import shuffle
+
+
+class Policy(unittest.TestCase):
+    def test_family_uses_vendor_and_family_across_versions(self):
+        for model, rank in {
+            "claude-fable-5-2": "principal", "gemini-carbon": "principal", "gpt-6.3-astra": "principal",
+            "claude-opus-5-6": "staff", "gemini-neon": "staff", "gpt-6.1-sol": "staff",
+            "claude-3-5-sonnet": "senior", "Gemini Helium": "senior", "gpt-6.1-terra": "senior",
+            "claude-haiku-5-5": "junior", "gemini-hydrogen": "junior", "gpt-6-luna": "junior",
+            "gpt-reserve": "junior", "gpt-7.2-reserve": "junior",
+            "gpt-6.1-solstice": "unknown", "claude-9-astro": "unknown", "sample-opus": "unknown",
+            "gpt-6.3-opus": "unknown", "codex-auto-review": "unknown", "gpt-6.1": "unknown",
+        }.items():
+            with self.subTest(model=model):
+                self.assertEqual(model_rank(model), rank)
+
+    def test_codex_observes_reserve_and_review_footers(self):
+        for model in ("gpt-reserve", "codex-auto-review"):
+            with self.subTest(model=model):
+                snap = codex_observe(f"› Ask Codex to do anything\n\n  {model} high · 50% context left", 0, 2, 0)
+                self.assertEqual(snap.get("model"), model)
+
+    def test_names_reserve_existing_numbers_ids_leads_and_groups(self):
+        original = {"meta": {"lead": ["staff-2"]}, "members": {
+            "new": dict(model="gemini-neon", group="staff-4", levels=["high"]),
+            "stable": dict(model="claude-opus-5-6", name="staff-3"),
+            "staff-5": dict(name="staff-8", seniority="senior"),
+            "other": dict(model="gpt-6.1-sol", name="staff-7"),
+            "last": dict(model="gpt-6.1-sol"),
+            "extra": dict(model="gpt-6.1-sol"),
+        }}
+        before = deepcopy(original)
+        roles = assign_roles(original)
+        self.assertEqual({who: m["name"] for who, m in roles["members"].items()},
+                         {"new": "staff-1", "stable": "staff-3", "staff-5": "staff-8",
+                          "other": "staff-7", "last": "staff-6", "extra": "staff-9"})
+        self.assertEqual(roles["members"]["staff-5"], original["members"]["staff-5"])
+        self.assertEqual(assign_roles(roles), roles)
+        roles["members"]["new"]["levels"].clear()
+        self.assertEqual(original, before)
+
+    def test_derived_rank_updates_and_override_survives_even_if_initially_equal(self):
+        cfg = assign_roles({"members": {
+            "first": dict(model="gpt-6.1-sol"), "second": dict(model="claude-opus-5-6"),
+            "override": dict(model="gemini-neon", seniority="staff"),
+        }})
+        cfg["members"]["first"]["model"] = "gpt-6.1-terra"
+        cfg["members"]["override"]["model"] = "gemini-helium"
+        roles = assign_roles(cfg)["members"]
+        self.assertEqual([(m["name"], m["seniority"]) for m in roles.values()],
+                         [("senior-1", "senior"), ("staff-2", "staff"), ("staff-3", "staff")])
+        self.assertNotIn("model_seniority", roles["override"])
+
+
+class Settings(Case):
+    def test_schema_and_launch_defaults(self):
+        cfg = eng.team()
+        cfg["meta"].update(loop_pane="%80", lead_models={"lead": "claude-fable-5-2"},
+                           model_defaults={"claude": "claude-opus-5-6", "codex": "gpt-6.1-sol"})
+        cfg["members"]["ada"].pop("name")
+        cfg["members"]["ada"]["model"] = "claude-haiku-5-5"
+        cfg["members"]["ben"]["agent"] = "codex"
+        self.assertFalse(eng.faults(cfg))
+        self.assertEqual(configured_model(cfg, "ada"), "claude-haiku-5-5")
+        self.assertEqual(configured_model(cfg, "ben"), "gpt-6.1-sol")
+        self.assertEqual(configured_model(cfg, "lead"), "claude-fable-5-2")
+        self.assertEqual(configured_model(cfg, "cleo"), "claude-opus-5-6")
+        self.assertEqual(assign_roles(cfg)["members"]["cleo"], cfg["members"]["cleo"])
+        cases = [
+            (("members", "ada", "model"), "codex-auto-review", "reserved"),
+            (("members", "ada", "model"), "-flags", "expected a model ID"),
+            (("members", "ada", "model"), [], "must be a text"),
+            (("meta", "lead_models"), {"lead": "CODEX-AUTO-REVIEW"}, "reserved"),
+            (("meta", "lead_models"), {"ghost": "gemini-neon"}, "unknown lead"),
+            (("meta", "model_defaults"), {"claude": "codex-auto-review"}, "reserved"),
+            (("meta", "model_defaults"), {"other": "gemini-neon"}, "unknown assistant"),
+            (("meta", "loop_pane"), "80", "number of a tmux pane"),
+            (("meta", "loop_pane"), cfg["members"]["ada"]["pane"], "loop has it too"),
+        ]
+        for keys, invalid, why in cases:
+            bad = deepcopy(cfg)
+            dest = bad
+            for key in keys[:-1]:
+                dest = dest[key]
+            dest[keys[-1]] = invalid
+            with self.subTest(keys=keys, invalid=invalid):
+                self.assertTrue(any(why in fault for fault in eng.faults(bad)), eng.faults(bad))
+        bad = deepcopy(cfg)
+        bad["members"]["ada"]["model"] = "codex-auto-review"
+        self.no("reserved", assign_roles, bad)
+
+    def test_initial_config_accepts_missing_name_and_legacy_conversion_clears_derived_rank(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].pop("name")
+        cfg["members"]["ada"]["model"] = "sample-future"
+        with patch.dict("os.environ", ENG_DIR=str(Path(self.dir) / "new")):
+            eng.init()
+            eng.config(None, json.dumps(cfg))
+            managed = eng.team()
+            saved = json.loads((Path(self.dir) / "new" / "team.json").read_text())
+            self.assertEqual(saved["members"]["ada"]["name"], "unknown-1")
+            self.assertEqual(managed["members"]["ada"]["name"], "unknown-1")
+            managed["members"]["ada"].pop("model")
+            eng.config("lead", json.dumps(managed))
+            legacy = eng.team()["members"]["ada"]
+            self.assertEqual(legacy["name"], "unknown-1")
+            self.assertNotIn("seniority", legacy)
+            self.assertNotIn("model_seniority", legacy)
+
+    def test_unknown_model_not_guessed_for_minimum_and_notified_once(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="sample-future", state=["status"])
+        shuffle.apply("lead", json.dumps(cfg))
+        no = self.add(only=["ada"], seniority="junior")
+        self.refused("ada", no, "seniority junior")
+        self.assertEqual(eng.status()["model_roles"]["ada"],
+                         dict(model="sample-future", seniority="unknown", family_rank="unknown"))
+        self.assertIn("unknown-1", eng.screen(eng.status()))
+        with patch("loop.look", return_value={"state": "idle", "used": 0, "since": None}):
+            loop.one_round()
+            loop.one_round()
+        with eng.data() as db:
+            keys = loop.value(db, "seen")
+            self.assertIn("model role ada sample-future", keys)
+            notices = [r[0] for r in db.execute("SELECT text FROM notice WHERE types IS NULL")]
+        self.assertEqual(sum("unknown model family for sample-future" in n for n in notices), 1)
+
+    def test_claim_uses_the_role_inside_the_writer_transaction(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="gpt-6.1-sol")
+        shuffle.apply("lead", json.dumps(cfg))
+        no = self.add(only=["ada"], seniority="staff")
+        demoted = eng.team()
+        demoted["members"]["ada"]["model"] = "gpt-6.1-terra"
+        transaction = eng.data
+
+        @contextmanager
+        def data():
+            with transaction() as db:
+                eng.write(assign_roles(demoted))
+                yield db
+
+        with patch("eng.data", data):
+            self.refused("ada", no, "seniority staff")
+
+    def test_review_model_observation_blocks_new_work_even_with_an_override(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="gpt-6.1-sol", seniority="principal", state=["status"])
+        shuffle.apply("lead", json.dumps(cfg))
+        observed = dict(state="idle", since=None, used=0, model="codex-auto-review")
+        with patch("loop.look", side_effect=lambda m, _: dict(observed) if m.get("model") else None):
+            loop.one_round()
+        no = self.add(only=["ada"])
+        self.refused("ada", no, "reserved for automatic reviews")
+        role = eng.status()["model_roles"]["ada"]
+        self.assertEqual((role["seniority"], role["family_rank"]), ("principal", "unknown"))
+
+
+class Observations(test_window.Windows):
+    sess = test_window.Live.sess
+
+    def test_demotion_keeps_task_and_peer_number_and_renames_the_right_session(self):
+        cfg = eng.team()
+        ada, ben = cfg["members"]["ada"], cfg["members"]["ben"]
+        ada.update(model="claude-opus-5-6")
+        ben.update(model="claude-opus-5-6", name="staff-2",
+                   pane=self.window("ben", "-e", "SESSION_NAME=staff-2"))
+        shuffle.apply("lead", json.dumps(cfg))
+        self.live()
+        self.round()
+        self.assertEqual(self.got(), ["/rename staff-1"])
+        self.round()
+        path, s = self.sess()
+        ben_path, _ = self.sess("ben")
+        cfg = eng.team()
+        cfg["members"]["ada"].pop("pane")  # Now placement needs the session name or a saved pin.
+        eng.config("lead", json.dumps(cfg))
+        first = self.add(only=["ada"], seniority="staff")
+        self.gets("ada", first)
+        after = self.add(seniority="staff")
+        with (Path(self.dir) / ".claude/projects/x" / (s["sessionId"] + ".jsonl")).open("a") as out:
+            out.write(json.dumps(dict(type="assistant", timestamp=datetime.now(timezone.utc).isoformat(),
+                                      message=dict(model="claude-sonnet-5-6", usage={}, content=[]))) + "\n")
+        self.round()
+        self.until(lambda: json.loads(Path(path).read_text())["name"] == "senior-1")
+        self.assertEqual(json.loads(Path(ben_path).read_text())["name"], "staff-2")
+        self.assertEqual(Path(self.dir, "ada.got").read_text().splitlines(), ["/rename staff-1", "/rename senior-1"])
+        self.assertEqual((self.task(first)["state"], self.task(first)["member"]), ("RUNNING", "ada"))
+        self.assertEqual(eng.whose("staff-1"), "ada")
+        self.assertEqual(eng.team()["members"]["ada"]["model"], "claude-opus-5-6")
+        self.assertEqual(eng.status()["model_roles"]["ada"],
+                         dict(model="claude-sonnet-5-6", seniority="senior", family_rank="senior"))
+        self.assertNotIn("YOUR TASK", self.done("ada", first))
+        self.refused("ada", after, "seniority staff")
+        self.gets("ben", after)
+
+    def test_observation_cannot_overwrite_an_edit_made_while_reading(self):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(model="claude-opus-5-6")
+        shuffle.apply("lead", json.dumps(cfg))
+        real = loop.look
+
+        def look(m, seat):
+            seen = real(m, seat)
+            if m.get("model"):
+                eng.out("lead", "ada", "paused")
+                seen["model"] = "claude-sonnet-5-6"
+            return seen
+
+        with patch("loop.look", side_effect=look):
+            self.round()
+        m = eng.team()["members"]["ada"]
+        self.assertEqual((m["out"], m["name"], m["seniority"]), ("paused", "staff-1", "staff"))
+        self.assertNotIn("model_observation", m)

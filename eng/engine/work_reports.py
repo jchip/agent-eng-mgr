@@ -71,10 +71,10 @@ class WorkReports:
         return report_text(line), self.file_path(file)
 
     def report(self, who, no, state, line, file="", keep=False, escalate=False):
-        cfg = self.team()
         submitted = Report.submitted(state, line, file, keep, escalate)
         line, file = submitted.line, self.file_path(file)
         with self.data() as db:
+            cfg = self.team()
             t = get(db, no)
             task = Task.from_record(t, is_look(db, t))
             outcome = task.report(submitted, who, called(cfg, task.member))

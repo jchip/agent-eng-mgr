@@ -9,7 +9,7 @@ from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import value
-from . import session_activity
+from . import model_roles, session_activity
 from .logs import scan_tracked
 from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
@@ -106,26 +106,31 @@ class Recorder:
         if not 0 <= now - (value(db, "beat") or now) <= self.dead_after:
             value(db, "awake", now)
         before = value(db, "states") or {}
-        self._models(db, seen)
+        current = self.team()
+        identities = self._models(db, seen, current)
+        seen, updated = model_roles.refresh(db, seen, current, identities)
         self._busy_transitions(db, seen, before)
         observe_clear_contexts(db, states)
         session_activity.observe(db, states, now)
         value(db, "states", record_timers(states, before, seen.timers, now))
         value(db, "lead_context", seen.lead_context)
         apply_untils(db, seen.waits, now)
+        return seen, updated
 
-    def _models(self, db, seen):
+    def _models(self, db, seen, cfg):
         models = value(db, "claude_models") or {}
-        members, current = seen.configured["members"], self.team()["members"]
+        members, current = seen.configured["members"], cfg["members"]
         epochs = value(db, "claude_model_epochs") or {}
         for who, state in seen.states.items():
             if (model_config(members.get(who)) != model_config(current.get(who))
                     or seen.baseline.model_epochs.get(who, 0) != epochs.get(who, 0)):
-                for key in ("model", "effort", "_model_identity"):
+                for key in ("model", "model_source", "effort", "_model_identity"):
                     state.pop(key, None)
+        identities = {who: state["_model_identity"] for who, state in seen.states.items() if state.get("_model_identity")}
         saved = retain_models(model_config, {"members": current}, seen.states, models)
         if saved != models:
             value(db, "claude_models", saved)
+        return identities
 
     def _busy_transitions(self, db, seen, before):
         now, members = seen.now, seen.configured["members"]
@@ -261,7 +266,7 @@ class Planner:
         self._warn_free_ok(db, cfg, now)
         restarted = self.panes.restarted(db, seen)
         found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
-        actions = rules.batch(db, found + self.panes.notices(seen, restarted), now)
+        actions = rules.batch(db, found + self.panes.notices(seen, restarted) + model_roles.unknown_notices(cfg), now)
         checkin, decision = rules.checkin(db, cfg, states, now)
         self.keep(db, actions + ([checkin] if checkin else []), now)
         value(db, "beat", now)
@@ -280,6 +285,7 @@ class Round:
     """One round: read without the lock, decide in one transaction, deliver, then log."""
     data: Callable
     team: Callable
+    write: Callable
     observer: Observer
     plugins: MachinePlugins
     checks: ProjectChecks
@@ -298,10 +304,12 @@ class Round:
         seen = self.observer.observe(configured, baseline)
         machines, results = self.plugins.collect(seen), self.checks.collect(seen)
         with self.data() as db:
-            self.recorder.record(db, seen)
+            seen, updated = self.recorder.record(db, seen)
             check_notices = self.checks.apply(db, seen, results)
             self.plugins.apply(db, seen, machines)
             plan = self.planner.plan(db, seen, check_notices)
+            if updated is not None:
+                self.write(updated)
         typed = self.dispatcher.dispatch(seen, plan)
         self.wake_lead(seen.cfg, seen.seat, seen.now)
         with self.data() as db:

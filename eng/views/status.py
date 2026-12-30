@@ -1,12 +1,36 @@
 """Render a text status from a supplied snapshot."""
 from domain import assistants
 from domain.machine import holder_label
+from domain.model_roles import UNKNOWN
 from .timed import terminal_text
 
 
 def _model_effort(seen):
     return " ".join(terminal_text(seen[key]).replace("\n", " ").replace("\t", " ")
                     for key in ("model", "effort") if seen.get(key))
+
+
+def _member_context(seen, role):
+    used = None if seen.get("context_unknown") else seen.get("used")
+    agent = assistants.member(seen)
+    if agent.percent:
+        remaining = seen.get("context_left")
+        context = f"{remaining}% left" if remaining is not None else "-"
+    elif agent.token_adapter:
+        items = [f"{used // 1000:>4}k" if used else "-", agent.label]
+        items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
+        if (quota := seen.get("quota")) is not None:
+            items.append(f"quota {quota:g}%")
+        context = "  ".join(items)
+    else:
+        context = f"{used // 1000:>4}k" if used is not None else "-"
+    if seen.get("model_source") == "state" and not agent.token_adapter:
+        context += "  " + terminal_text(seen["model"])
+    elif (not agent.external or (agent.percent and role)) and seen.get("model"):
+        context += "  " + _model_effort(seen)
+    if role and not seen.get("model"):
+        context += "  " + terminal_text(role["model"])
+    return context
 
 
 def members(s, title, hm):
@@ -23,29 +47,14 @@ def members(s, title, hm):
         out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread{context}")
     for who, has in s["members"].items():
         seen = s["states"].get(who)
-        if seen:
-            used = None if seen.get("context_unknown") else seen.get("used")
-            agent = assistants.member(seen)
-            if agent.percent:
-                remaining = seen.get("context_left")
-                context = f"{remaining}% left" if remaining is not None else "-"
-            elif agent.token_adapter:
-                items = [f"{used // 1000:>4}k" if used else "-", agent.label]
-                items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
-                if (quota := seen.get("quota")) is not None:
-                    items.append(f"quota {quota:g}%")
-                context = "  ".join(items)
-            else:
-                context = f"{used // 1000:>4}k" if used is not None else "-"
-            if seen.get("model_source") == "state" and not agent.token_adapter:
-                context += "  " + terminal_text(seen["model"])
-            elif not agent.external and seen.get("model"):
-                context += "  " + _model_effort(seen)
-            look = f"{seen['state']:<8}{context}  "
-        else:
-            look = ""
+        role = s.get("model_roles", {}).get(who)
+        look = f"{seen['state']:<8}{_member_context(seen, role)}  " if seen else ""
         work = "; ".join(title[n] for n in has) or "-"
         tags = []
+        if role and not seen:
+            tags.append(terminal_text(role["model"]))
+        if role and role["family_rank"] == UNKNOWN and role["seniority"] != UNKNOWN:
+            tags.append("unknown model family")
         if who in s["out"]:
             tags.append(f"out: {s['out'][who]}")
         if who in s.get("idle_ok", {}):

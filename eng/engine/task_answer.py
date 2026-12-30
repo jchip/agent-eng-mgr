@@ -73,10 +73,11 @@ class TaskAnswers:
 
     def answer(self, who, no, text, file="", *, to=None):
         """Resume with the current member or hand the task directly to the named member."""
-        cfg = self.team()
-        lead_only(cfg, who, "answer")
+        lead_only(self.team(), who, "answer")
         text, file = self.checked(text, file)
         with self.data() as db:
+            cfg = self.team()
+            lead_only(cfg, who, "answer")
             t = get(db, no)
             old = t["member"]
             if to is None and pending_red_keep(db, t):

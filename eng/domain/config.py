@@ -2,6 +2,7 @@
 from .assistants import PROFILES
 from .errors import No
 from .member import SENIORITY
+from .model_roles import MODEL_ID, UNKNOWN, blocked
 from .clock import quiet_window
 from .values import PLAIN, PANE
 
@@ -99,7 +100,8 @@ class ConfigValidator:
     def _meta(self, c):
         meta = {}
         if "meta" in c:
-            meta = self.fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "lead_agents": dict, "tmux": str, "shell_gate": list})
+            meta = self.fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "lead_agents": dict, "tmux": str,
+                                "shell_gate": list, "lead_models": dict, "model_defaults": dict, "loop_pane": str})
             if "shell_gate" in meta:
                 self.words("meta.shell_gate", meta["shell_gate"])
                 if not meta["shell_gate"] or not str(meta["shell_gate"][0]).startswith("/"):
@@ -138,18 +140,64 @@ class ConfigValidator:
             if not isinstance(agent, str) or agent not in PROFILES:
                 *others, last = PROFILES
                 self.errors.append(f"meta.lead_agents.{name}: expected {', '.join(others)} or {last}")
+        for part, keys in (("lead_models", meta.get("lead", [])), ("model_defaults", PROFILES)):
+            for key, model in meta.get(part, {}).items():
+                place = f"meta.{part}.{key}"
+                if key not in keys:
+                    self.errors.append(f"{place}: unknown {'lead' if part == 'lead_models' else 'assistant'}")
+                self._model(place, model)
+        if "loop_pane" in meta:
+            pane = meta["loop_pane"]
+            if not PANE.fullmatch(pane):
+                self.errors.append("meta.loop_pane: must be the number of a tmux pane, like %7")
+            if pane in panes:
+                self.errors.append(f"meta.loop_pane: {panes[pane]} has it too")
+            panes[pane] = "the loop"
         self._member_options(c, panes, called, levels, meta)
+
+    def _model(self, place, model):
+        if self.check(place, model, str):
+            if not MODEL_ID.fullmatch(model):
+                self.errors.append(f"{place}: expected a model ID")
+            elif blocked(model):
+                self.errors.append(f"{place}: {model} is reserved for automatic reviews")
+
+    def _member_model(self, place, m):
+        model = m.get("model")
+        if model:
+            self._model(f"{place}.model", model)
+        ranks = (*SENIORITY, UNKNOWN)
+        if "model_seniority" in m:
+            self.check(f"{place}.model_seniority", m["model_seniority"], str, ranks)
+        if "seniority" in m:
+            allowed = ranks if m.get("model_seniority") == UNKNOWN else SENIORITY
+            self.check(f"{place}.seniority", m["seniority"], str, allowed)
+        if "model_observation" in m:
+            at = f"{place}.model_observation"
+            obs = self.fields(at, m["model_observation"], {"target": list, "model": str}, {})
+            target = obs.get("target", [])
+            if (len(target) != 3 or not isinstance(target[0], str) or target[0] not in PROFILES
+                    or (target[1] is not None and (not isinstance(target[1], str) or not PANE.fullmatch(target[1])))
+                    or not isinstance(target[2], str) or not MODEL_ID.fullmatch(target[2])):
+                self.errors.append(f"{at}.target: invalid member configuration")
+            if obs.get("model") and (len(obs["model"]) > 256 or not obs["model"].isprintable()):
+                self.errors.append(f"{at}.model: expected a printable model label")
 
     def _member_options(self, c, panes, called, levels, meta):
         may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
                "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str,
-               "manage_context": bool}
+               "manage_context": bool, "name": str, "model": str, "model_seniority": str, "model_observation": dict}
         agents = [name for name, p in PROFILES.items() if p.external]
-        for name, m in self.each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
+        members = c.get("members", {})
+        names = set(members) | {m["name"] for m in members.values() if isinstance(m, dict) and isinstance(m.get("name"), str)}
+        for name, raw in members.items():
+            must = {"group": str, "levels": list}
+            if isinstance(raw, dict) and "model" not in raw:
+                must["name"] = str
+            m = self.fields(f"members.{name}", raw, must, may)
             if "agent" in m:
                 self.check(f"members.{name}.agent", m["agent"], str, agents)
-            if "seniority" in m:
-                self.check(f"members.{name}.seniority", m["seniority"], str, SENIORITY)
+            self._member_model(f"members.{name}", m)
             for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
                 if not PLAIN.fullmatch(text):
                     self.errors.append(f"{place}: can have only letters, digits and ._-, at most 40")
@@ -179,7 +227,7 @@ class ConfigValidator:
             self.words(f"members.{name}.restart", m.get("restart", []))
             if "restart" in m and not m["restart"]:
                 self.errors.append(f"members.{name}.restart: must not be empty")
-            if m.get("group") in {*c["members"], *(o.get("name") for o in c["members"].values() if isinstance(o, dict))}:
+            if m.get("group") in names:
                 self.errors.append(f"members.{name}.group: {m['group']} is also the name of a member")
             if m.get("pane") and panes.setdefault(m["pane"], name) != name:
                 self.errors.append(f"members.{name}.pane: {panes[m['pane']]} has it too")

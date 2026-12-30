@@ -7,6 +7,7 @@ from engine import lead_cache
 from domain.clock import ClockTime
 from domain.errors import No
 from domain.machine import holder_label
+from domain.model_roles import assign_roles
 from domain.team import called, lead_only, names_in
 from store import tasks as task_store
 from store.machines import MachineRepo
@@ -42,7 +43,7 @@ def team(b):
     except OSError:
         mtime = None
     b.warn_free_ok(cfg, (file, mtime))
-    return cfg
+    return assign_roles(cfg) if any("model" in m or "model_seniority" in m for m in cfg["members"].values()) else cfg
 
 
 def missed(b, db, old, cfg):
@@ -111,10 +112,6 @@ def config(b, who, text):
         raise No(f"this is not JSON: {e}") from None
     wrong = b.faults(cfg)
     file = os.path.join(d, "team.json")
-    if not wrong and os.path.exists(file):
-        lead_only(b.team(), who, "change the settings")
-        wrong = [f"members.{i}.{k}: changes only with eng team apply" for i, m in b.team()["members"].items()
-                 for k in ("name", "window") if i in cfg["members"] and m.get(k) != cfg["members"][i].get(k)]
     if wrong:
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
     if os.path.exists(file):
@@ -122,12 +119,16 @@ def config(b, who, text):
             lead_cache.require_unfenced(db)
             current = b.team()
             lead_only(current, who, "change the settings")
-            wrong = b.missed(db, current, cfg)
+            cfg = assign_roles(cfg, previous=current["members"])
+            wrong = [f"members.{i}.{k}: changes only with eng team apply" for i, m in current["members"].items()
+                     for k in ("name", "window") if i in cfg["members"] and m.get(k) != cfg["members"][i].get(k)]
+            wrong += b.missed(db, current, cfg)
             if wrong:
                 raise No("nothing was changed\n  " + "\n  ".join(wrong))
             b.invalidate_models(db, current, cfg)
             b.write(cfg)
     else:
+        cfg = assign_roles(cfg)
         b.write(cfg)
     with b.data() as db:
         b.remember_tmux(db, cfg)

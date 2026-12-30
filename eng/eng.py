@@ -290,7 +290,7 @@ main = partial(dispatch.main, _dispatch)
 
 def _bind_entry_points():
     loop.bind(LoopBindings(
-        team=lambda: team(), data=lambda: data(), folder=lambda: folder(), program=lambda: __file__,
+        team=lambda: team(), data=lambda: data(), folder=lambda: folder(), program=lambda: __file__, write=lambda cfg: write(cfg),
         hm=lambda *a, **k: hm(*a, **k), pick=lambda *a, **k: pick(*a, **k), misfit=lambda *a, **k: misfit(*a, **k),
         blocked=lambda *a, **k: blocked(*a, **k), no_machine=lambda *a, **k: no_machine(*a, **k), rest_until=lambda *a, **k: rest_until(*a, **k),
         member_free=lambda *a, **k: member_free(*a, **k), pending_stop=lambda *a, **k: pending_stop(*a, **k),

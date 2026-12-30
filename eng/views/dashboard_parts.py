@@ -177,6 +177,12 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows):
             text = f"{clean(text)[:30].rstrip()} · {plain}"
         risk = s.get("idle_cache", {}).get(who)
         details = [plain, text if has else "", risk["message"] if risk else "", s["out"].get(who)]
+        if role := s.get("model_roles", {}).get(who):
+            if not seen.get("model"):
+                seen = {**seen, "model": role["model"]}
+            details.append(f"Seniority   {role['seniority']}")
+            if role["family_rank"] == "unknown" and role["seniority"] != "unknown":
+                details.append("Unknown model family")
         rows.append(_member_row(who, f"Member · {s['names'][who]}", cut(s["names"][who], names), seen, status,
                                 [(text, "" if has else "dim")], details, at=at, now=now, width=width, quota=quota, wide=wide,
                                 limit=s["context"].get(who), risk=risk))

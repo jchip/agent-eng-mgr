@@ -245,9 +245,9 @@ class WorkHandoff:
         return "\n".join([head] + [f"{k}: {v}" for k, v in rows if v])
 
     def next_task(self, who, task=None):
-        cfg = self.team()
-        if who not in cfg["members"]:
-            raise No(f"{who} is not a member in team.json" + (". The lead uses add, edit, answer, status and show"
-                                                             if who in cfg["meta"]["lead"] else ""))
         with self.data() as db:
+            cfg = self.team()
+            if who not in cfg["members"]:
+                raise No(f"{who} is not a member in team.json" + (". The lead uses add, edit, answer, status and show"
+                                                                 if who in cfg["meta"]["lead"] else ""))
             return self.give_task(db, cfg, who, task)
