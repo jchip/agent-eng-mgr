@@ -55,7 +55,8 @@ def _configured():
 # For members and leads. Slash commands and sessions without a message channel are typed under guard.
 deliver_line = partial(session_delivery.deliver, session_delivery.SessionIO(
     team=lambda: _configured().team(), server=lambda cfg: window.server(cfg), seats=lambda cfg: window.seats(cfg),
-    registration=partial(registration, lambda seat: sessions(seat)), started=lambda pid: process_started(pid),
+    registration=partial(registration, lambda seat: sessions(seat), started=lambda pid: process_started(pid)),
+    started=lambda pid: process_started(pid),
     composer=lambda cfg, pane: window.input_line(cfg, pane), type_line=lambda *args, **kw: window.type_line(*args, **kw)))
 
 

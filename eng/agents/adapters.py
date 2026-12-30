@@ -120,7 +120,8 @@ class Adapter:
         seen = self.observe(io, cfg, pane, seat)
         if not self.profile.external and seen:
             members = set(cfg["members"]) | {m["name"] for m in cfg["members"].values()}
-            if not seen.get("session") or seen.get("name") in members:
+            if (not seen.get("session") or seen.get("name") in members
+                    or any(step["name"] in members for step in seen.get("_continuation", []))):
                 return None
         return seen
 

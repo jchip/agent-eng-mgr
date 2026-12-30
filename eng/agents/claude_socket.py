@@ -16,7 +16,7 @@ IO_TIMEOUT = 2                  # seconds for connecting and for writing
 RECEIPT_TIMEOUT = 5             # seconds for the session to record the message
 READ_MOST = 4 << 20             # bytes of new transcript searched for the receipt
 _SESSION = re.compile(r"[A-Za-z0-9-]{1,80}")
-_SAME = ("pid", "procStart", "sessionId", "messagingSocketPath", "peerProtocol")
+_SAME = ("pid", "procStart", "sessionId", "messagingSocketPath", "peerProtocol", "kind", "jobId", "parkedJobId")
 UNCERTAIN = "sent to the Claude socket, but the session recorded no receipt"
 
 
@@ -28,6 +28,8 @@ def send(session, line, before_send):
     path = session.get("messagingSocketPath")
     if not line.startswith("Run: ") or not path or session.get("peerProtocol") != PROTOCOL or not hasattr(socket, "AF_UNIX"):
         return None
+    if session.get("parkedJobId") is not None:
+        return "the Claude session is parked"
     if why := _untrusted(session, path):
         return why
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:

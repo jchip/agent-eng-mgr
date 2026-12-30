@@ -13,16 +13,32 @@ from agents.claude_transcript import _EFFORT_LEVELS
 _STATUSLINE_LIMIT = 64 << 10
 
 
-def sessions(seat):
-    """All Claude Code sessions in the team's panes: (pane, steps up to the pane's first program, session)."""
+def _private(path, flags):
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        os.close(fd)
+        raise OSError("untrusted session file")
+    return fd
+
+
+def _registrations():
     for file in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
         try:
-            with open(file, encoding="utf-8") as f:
+            with open(file, encoding="utf-8", opener=_private) as f:
                 s = json.load(f)
-            at, steps = seat(s["pid"])
-            s["sessionId"], s.get
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if (type(s["pid"]) is int and s["pid"] > 0 and os.path.basename(file) == f"{s['pid']}.json"
+                    and isinstance(s["sessionId"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", s["sessionId"])):
+                s.pop("_continuation", None)
+                yield s
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
+
+
+def sessions(seat):
+    """Placement and pane pins always refer to the process in the pane."""
+    for s in _registrations():
+        at, steps = seat(s["pid"])
         if at:
             yield at, steps, s
 
@@ -41,10 +57,77 @@ def pin(s):
     return [s["pid"], s.get("procStart")]
 
 
-def registration(sessions, /, pane, seat):
-    """The session file of the program that runs in this pane. One that it started itself is further from the pane."""
+def _continued(session):
+    """Use the latest main continuation in each tail. Conflicting targets are unsafe."""
+    targets = set()
+    for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session}.jsonl")):
+        try:
+            with open(file, "rb", opener=_private) as f:
+                f.seek(max(0, f.seek(0, 2) - (4 << 20)))
+                tail = f.read()
+            if b'"continued-in"' not in tail:
+                continue
+            for line in reversed(tail.splitlines()):
+                if b'"continued-in"' not in line:
+                    continue
+                row = json.loads(line)
+                if isinstance(row, dict) and row.get("type") == "continued-in" and not row.get("isSidechain"):
+                    target = row.get("continuedInSessionId")
+                    targets.add(target if isinstance(target, str) else "")
+                    break
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            return ""
+    if targets:
+        return targets.pop() if len(targets) == 1 else ""
+
+
+def _background(target, direct, started):
+    matches, prefixes = [], []
+    for s in _registrations():
+        if s.get("kind") != "bg":
+            continue
+        job = s.get("jobId")
+        exact = job == target if direct else s["sessionId"] == target
+        if not exact and (direct or not isinstance(job, str) or not job or not target.startswith(job)):
+            continue
+        if birth := started(s["pid"]):
+            (matches if exact else prefixes).append((s, birth))
+    candidates = matches or prefixes
+    return candidates[0] if len(candidates) == 1 else (None, None)
+
+
+def _step(s, birth):
+    return dict(pin=pin(s), birth=birth, session=s["sessionId"], job=s.get("jobId"),
+                parked=s.get("parkedJobId"), name=s.get("name") if isinstance(s.get("name"), str) else None)
+
+
+def registration(sessions, /, pane, seat, *, started=None):
+    """Resolve the pane owner's active session. An empty dict means a broken continuation."""
     found = [(-steps, s.get("statusUpdatedAt") or 0, s["sessionId"], s) for at, steps, s in sessions(seat) if at == pane]
-    return max(found, key=lambda f: f[:3])[3] if found else None
+    if not found:
+        return None
+    current = max(found, key=lambda f: f[:3])[3]
+    started = started or process_started
+    path, visited = [], set()
+    while True:
+        direct = current.get("parkedJobId") is not None
+        target = current["parkedJobId"] if direct else _continued(current["sessionId"])
+        if target is None:
+            return dict(current, _continuation=path) if path else current
+        if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target):
+            return {}
+        visited.add(current["pid"])
+        if not path:
+            birth = started(current["pid"])
+            if not birth:
+                return {}
+            path.append(_step(current, birth))
+        current, birth = _background(target, direct, started)
+        if not current or current["pid"] in visited or seat(current["pid"])[0] not in (None, pane):
+            return {}
+        path.append(dict(_step(current, birth), target=target))
 
 
 def statusline_model(file, session, written, known_model):
@@ -79,15 +162,19 @@ def statusline_model(file, session, written, known_model):
     return {}
 
 
-def claude(sessions, model_process, last_step, /, pane, seat):
+def claude(sessions, model_process, last_step, /, pane, seat, *, started=None):
     """The state of the Claude Code session whose program runs in this pane."""
-    s = registration(sessions, pane, seat)
-    if not s:
+    s = registration(sessions, pane, seat, started=started)
+    if s is None:
         return dict(state="gone", since=None, used=0)
+    if not s:
+        return dict(state="unknown", since=None, used=0)
     since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
     state = s.get("status") if isinstance(s.get("status"), str) and s.get("status") else "unknown"
     name = s.get("name") if isinstance(s.get("name"), str) else None
     out = dict(state=state, since=since, used=0, session=s["sessionId"], name=name)
+    if s.get("_continuation"):
+        out["_continuation"] = s["_continuation"]
     if s.get("messagingSocketPath"):
         out["message_channel"] = True
     identity = model_process(pane, s)

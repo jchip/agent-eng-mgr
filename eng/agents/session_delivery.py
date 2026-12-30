@@ -11,7 +11,7 @@ CHANGED = "the session changed before the message was sent"
 REFUSED = "the session did not take the message"
 UNCERTAIN = "the message may have arrived, but the session did not confirm it"
 UNSENT = (CHANGED, REFUSED, "invalid pane", "no input line is to be seen", "a text stands in its input line")
-IDENTITY = ("pid", "procStart", "sessionId", "name", "status", "statusUpdatedAt", "messagingSocketPath", "peerProtocol")
+IDENTITY = ("pid", "procStart", "sessionId", "name", "status", "statusUpdatedAt", "messagingSocketPath", "peerProtocol", "_continuation")
 
 
 class Changed(Exception):
@@ -42,7 +42,9 @@ def _target(io, cfg, pane):
     """The registration in this pane, and all that must stay the same until the message is sent."""
     try:
         server, found = io.server(cfg), io.registration(pane, io.seats(cfg))
-        born = found and io.started(found["pid"])
+        if not found:
+            return found, None
+        born = io.started(found["pid"])
         if server and born:
             return found, (io.team(), server, born, [found.get(key) for key in IDENTITY])
     except (No, OSError, ValueError, subprocess.SubprocessError):
@@ -61,9 +63,9 @@ def deliver(io, /, cfg, pane, line, before_enter=None, *, seen, agent=None):
     if not send:
         return typed()
     found, target = _target(io, cfg, pane)
-    if not found:
-        return CHANGED if seen.get("message_channel") else typed()
-    if found["sessionId"] != seen.get("session"):
+    if found is None:
+        return CHANGED if seen.get("message_channel") or seen.get("_continuation") else typed()
+    if not found or found["sessionId"] != seen.get("session") or found.get("_continuation") != seen.get("_continuation"):
         return CHANGED
     channel, status = bool(found.get("messagingSocketPath")), found.get("status") or "unknown"
     if (seen.get("message_channel") and not channel) or (channel and status != seen.get("state")):

@@ -82,15 +82,16 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
     again = pane.look(m, pane.seats(cfg))
     want_state = "shell" if allow_shell else "idle"
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != [want_state, s.get("session")]
-            or again["since"] != s["since"]):
+            or again["since"] != s["since"] or again.get("_continuation") != s.get("_continuation")):
         return []                                       # it does something now
     if not idle_rotation.permits(db, cfg, who, again, time.time(), what, key):
         return []
     others = ({o["name"] for i, o in cfg["members"].items() if i != who}
               | {i for i in cfg["members"] if i != who} | set(cfg["meta"].get("lead", [])))
     mine_old = set(loop_activity.old_names(db, who))
-    if again.get("name") and again["name"] != m["name"] and again["name"] in others - mine_old:
-        return trouble(f"pane has {again['name']}'s session")
+    for name in [again.get("name"), *(step["name"] for step in again.get("_continuation", []))]:
+        if name and name != m["name"] and name in others - mine_old:
+            return trouble(f"pane has {name}'s session")
     answer = timed or key.startswith(("answer ", side_wait.PREFIX))
     if flow.never_type(db, who, again["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key):
         return []

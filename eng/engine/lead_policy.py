@@ -34,6 +34,8 @@ def pane_obstacle(pane, info, members, expected_session=_UNPROBED):
         return f"lead pane {pane} has an open dialog"
     if expected_session is not _UNPROBED and (not info.get("session") or info["session"] != expected_session):
         return f"lead session in {pane} changed"
+    if any(step["name"] in members for step in info.get("_continuation", [])):
+        return f"pane {pane} has a member session"
     if info.get("name") and info["name"] in members:
         return f"pane {pane} has {info['name']}'s session"
     return ""

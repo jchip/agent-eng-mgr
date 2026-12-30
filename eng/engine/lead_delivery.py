@@ -122,7 +122,7 @@ class LeadDelivery:
                     last_why = "tmux restarted"
                     break
                 members = member_names(current)
-                delivered, last_why = self.deliver(db, cfg, name, pane, info.get("session"), members, state, now)
+                delivered, last_why = self.deliver(db, cfg, name, pane, info, members, state, now)
             if delivered:
                 text, tries = delivered
                 self.io.log(now, f"WAKE-LEAD {name} ({pane}) try {tries}: {text}")
@@ -130,9 +130,11 @@ class LeadDelivery:
         self.checks.record_blocked(now, last_why or "no lead pane ready")
         return False
 
-    def deliver(self, db, cfg, name, pane, session, members, state, now):
+    def deliver(self, db, cfg, name, pane, info, members, state, now):
         again = self.io.probe(pane, self.io.seats(cfg))
-        why = pane_obstacle(pane, again, members, expected_session=session)
+        if again.get("_continuation") != info.get("_continuation"):
+            return None, f"lead session in {pane} changed"
+        why = pane_obstacle(pane, again, members, expected_session=info.get("session"))
         if why:
             return None, why
         text = FixedLine(ActionKind.WAKE_LEAD, name, program=os.path.abspath(self.io.program), folder=self.io.folder())

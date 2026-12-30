@@ -139,7 +139,8 @@ class ClaudeSocket(unittest.TestCase):
             self.send(str(LINE))
 
     def test_a_changed_or_open_registration_is_refused(self):
-        for more in ({"sessionId": "second"}, {"pid": 1}, {"procStart": "later"}, {"messagingSocketPath": "/tmp/x.sock"}, {"peerProtocol": 2}):
+        for more in ({"parkedJobId": "job"}, {"jobId": "other"}, {"kind": "bg"},
+                     {"sessionId": "second"}, {"pid": 1}, {"procStart": "later"}, {"messagingSocketPath": "/tmp/x.sock"}, {"peerProtocol": 2}):
             with self.subTest(more=more):
                 self.register(**more)
                 self.refused("session changed")
@@ -153,6 +154,11 @@ class ClaudeSocket(unittest.TestCase):
         self.refused("cannot be checked")
         for more in ({"sessionId": "../x"}, {"sessionId": "*"}, {"pid": "1"}, {"pid": True}):
             self.refused("registration is invalid", session={**self.session, **more})
+
+    def test_a_parked_socket_is_refused_even_if_the_registration_matches(self):
+        self.session["parkedJobId"] = "job"
+        self.register()
+        self.refused("parked")
 
     def test_a_session_change_while_connecting_is_refused(self):
         peer = claude_socket._peer

@@ -110,7 +110,10 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
         if observed is None:
             return None
         seen, nonempty, identity = observed
-        return {"agent": selected.profile.name, "pane": pane, "pin": [server, pane, pid, str(birth), identity],
+        pin = [server, pane, pid, str(birth)]
+        if path := seen.get("_continuation"):
+            pin.append(path)
+        return {"agent": selected.profile.name, "pane": pane, "pin": [*pin, identity], "_continuation": path,
                 "state": seen.get("state"), "nonempty": nonempty, "asked": seen.get("asked"),
                 "context_left": seen.get("context_left"), "used": seen.get("used"),
                 "cache_ends": seen.get("cache_ends"), "message_channel": seen.get("message_channel")}
