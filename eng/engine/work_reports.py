@@ -129,12 +129,15 @@ class WorkReports:
         used = state.get("used", 0)
         if fresh(db, who, state) or self.never_type(db, who, "idle"):
             return None
-        if limit and used >= limit:
-            return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. AEM clears it first, then aem next gives the next task"
-        if not m.get("state") and not m.get("send") and used >= self.worth() and not running(db, who):
+        over_limit = limit and used >= limit
+        if not m.get("state") and not m.get("send") and (over_limit or used >= self.worth()) and not running(db, who):
             t, _ = self.pick(db, cfg, who)
-            if t and not self.continues_work(db, t, who):
+            if not t or self.continues_work(db, t, who):
+                return None
+            if not over_limit:
                 return f"Your context is {used // 1000}k and task {t['id']} is new work. AEM clears it first, then aem next gives the next task"
+        if over_limit:
+            return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. AEM clears it first, then aem next gives the next task"
         return None
 
     def settle(self, db, cfg, t, state, line, file, new):

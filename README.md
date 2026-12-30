@@ -265,9 +265,9 @@ While the cache is warm, save a handoff or compact if supported. After expiry, p
 
 ### Automatic context maintenance
 
-When a Claude Code member waits in a task with 100k or more context and its cache ends within 10 minutes, AEM types `/compact` once. When a free member has no fitting READY task and its context reaches its group's token limit, AEM starts clearing in the next round if `idle-ok` is set or the group's `limits.cache_minutes` is under 10. Otherwise it starts after 10 minutes free or when expiry is within 10 minutes. If a `--continues` task is waiting or its last task waits for a look, it keeps context until 10 minutes before the cache ends, then saves and clears.
+A free member keeps its warm session until the final 10 minutes of its observed or estimated cache lifetime. At that point, AEM starts maintenance if usage reaches the group's idle threshold. With no known deadline, the ordinary fallback remains 10 idle minutes for a large context. Pending follow-ups and reviews require a known deadline and a save first. `idle-ok` affects notices only. A fresh session skips maintenance regardless of token count.
 
-When the last task ended DONE, GREEN or GO with a fresh report written after start and no untasked work since, `/clear` can run directly and the next task names that report. Otherwise AEM asks for `aem save` first while the cache is still usable. The same rule applies before an unrelated task at 100k or more context. Returning work and `--continues N` skip that clear when `N` was the member's last task, unless the member is at its own context limit.
+AEM can clear directly after a completed task with a valid report and no later work. Otherwise it requests a handoff with `aem save` and checks the file before clearing. Before unrelated work, only the chosen member prepares its context, at 100k tokens or its configured limit. Returning work and `--continues N` keep the session when N was the member's last task. A waiting Claude Code member with a running task and at least 100k tokens can receive `/compact` once in the last 10 minutes.
 
 ## Project checks
 

@@ -4,7 +4,7 @@ import os
 import stat
 
 from domain import assistants
-from domain.idle_cache import deadline
+from domain.idle_cache import WARNING_SECONDS, deadline
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
@@ -84,7 +84,10 @@ def window(db, cfg, who, s, item):
         end = since + IDLE
     if pending_end is not None:
         end = min(pending_end, end) if end is not None else pending_end
-    return since + min(IDLE, (end - since) / 2 if end is not None else IDLE), end
+    begin = since + min(IDLE, (end - since) / 2 if end is not None else IDLE)
+    if end is not None and not running(db, who) and not side_running(db, who):
+        begin = max(begin, end - WARNING_SECONDS)
+    return begin, end
 
 
 def pause_for_checkpoint(db, cfg, who, s, now):

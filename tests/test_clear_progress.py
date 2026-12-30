@@ -42,6 +42,9 @@ class ClearProgress(Case):
         os.utime(self.file, (self.now, self.now))
         self.done(who, task)
         if idle_ok:
+            cfg = eng.team()
+            cfg["limits"]["cache_minutes"] = {"red": 9}
+            eng.config("lead", json.dumps(cfg))
             until = time.strftime("%H:%M", time.localtime(self.now + 1800))
             eng.idle_ok("lead", who, until, "wait for work")
 

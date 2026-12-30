@@ -45,17 +45,21 @@ class IdleCtxBase(FakeLive):
 
 
 class Req1WhenToClear(IdleCtxBase):
-    def test_1_idle_ok_clears_in_next_round(self):
+    def test_1_idle_ok_keeps_warm_context(self):
         a = self.add("work", only=["ada"])
         self.gets("ada", a)
         rep = self.finish_fresh("ada", a)
         eng.idle_ok("lead", "ada", self.hhmm_at(30 * MIN), "waiting on build")
         self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 55 * MIN)
         self.round()
+        self.assertEqual(self.typed_to("ada"), [])
+        self.round(41 * MIN)
+        self.assertEqual(self.typed_to("ada"), [])
+        self.round(5 * MIN)
         self.assertEqual(self.typed_to("ada"), ["/clear"])
         self.assertIn(rep, eng.next_task("ada"))
 
-    def test_1_without_idle_ok_waits_10_min(self):
+    def test_1_without_idle_ok_waits_for_cache_window(self):
         a = self.add("work", only=["ada"])
         self.gets("ada", a)
         self.finish_fresh("ada", a)
@@ -65,6 +69,8 @@ class Req1WhenToClear(IdleCtxBase):
         self.round(4 * MIN)
         self.assertEqual(self.typed_to("ada"), [])
         self.round(1 * MIN)
+        self.assertEqual(self.typed_to("ada"), [])
+        self.round(35 * MIN)
         self.assertEqual(self.typed_to("ada"), ["/clear"])
 
     def test_1_short_cache_group_clears_in_first_free_round(self):
@@ -136,7 +142,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.gets("ada", a)
         rep_a = self.finish_fresh("ada", a, "DONE")
         eng.idle_ok("lead", "ada", self.hhmm_at(30 * MIN), "idle")
-        self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), ["/clear"])
         self.assertIn("ada:clear(no save, report is there", self.rounds_log()[-1])
@@ -153,7 +159,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.gets("ben", look_id)
         rep_go = self.finish_fresh("ben", look_id, "GO")
         eng.idle_ok("lead", "ben", self.hhmm_at(30 * MIN), "idle")
-        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ben"), ["/clear"])
         self.assertIn("ben:clear(no save, report is there", self.rounds_log()[-1])
@@ -167,7 +173,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.edit(g, hold="pause")
         self.edit(g, state="DROPPED")
         eng.idle_ok("lead", "dora", self.hhmm_at(30 * MIN), "idle")
-        self.set("dora", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("dora", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("dora"), ["/clear"])
         self.add("after green", only=["dora"])
@@ -176,7 +182,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
     def test_2_save_first_for_no_report_red_handed_back_stale_or_untasked_work(self):
         # 1) No task / no report -> save first
         eng.idle_ok("lead", "ada", self.hhmm_at(30 * MIN), "idle")
-        self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
         self.assertIn("ada:save(", self.rounds_log()[-1])
@@ -189,7 +195,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.now += 5
         eng.free_task("ben", t_back, "need other box")
         eng.idle_ok("lead", "ben", self.hhmm_at(30 * MIN), "idle")
-        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ben"), [loop.line("save", "ben")])
 
@@ -199,7 +205,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.gets("cleo", t_stale)
         eng.report("cleo", t_stale, "DONE", "done", stale)
         eng.idle_ok("lead", "cleo", self.hhmm_at(30 * MIN), "idle")
-        self.set("cleo", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("cleo", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("cleo"), [loop.line("save", "cleo")])
 
@@ -209,7 +215,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.finish_fresh("dora", t_extra, "DONE")
         rep_at = self.now
         eng.idle_ok("lead", "dora", self.hhmm_at(30 * MIN), "idle")
-        self.set("dora", "idle", 10, used=80_000, asked=rep_at + 10, cache_ends=self.now + 50 * MIN)
+        self.set("dora", "idle", 10, used=80_000, asked=rep_at + 10, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("dora"), [loop.line("save", "dora")])
 
@@ -226,7 +232,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
         self.gets("ben", lk)
         self.finish_fresh("ben", lk, "NOGO")
         eng.idle_ok("lead", "ben", self.hhmm_at(30 * MIN), "idle")
-        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ben"), [loop.line("save", "ben")])
 
@@ -267,13 +273,13 @@ class Req2DirectClearVsSave(IdleCtxBase):
 
     def test_2_ignored_save_tells_lead_once_and_never_clears(self):
         eng.idle_ok("lead", "ada", self.hhmm_at(30 * MIN), "idle")
-        self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ada", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
 
         # Member goes busy and returns idle WITHOUT calling eng save -> NO clear, lead told ONCE across episodes
         self.now += 60
-        self.set("ada", "idle", 5, used=82_000, cache_ends=self.now + 49 * MIN)
+        self.set("ada", "idle", 5, used=82_000, cache_ends=self.now + 8 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
         alerts1 = [n for n in self.lead_notices() if "not typed again" in n["text"]]
@@ -281,7 +287,7 @@ class Req2DirectClearVsSave(IdleCtxBase):
 
         # A third idle episode does NOT repeat the lead notice or clear
         self.now += 60
-        self.set("ada", "idle", 5, used=82_000, cache_ends=self.now + 48 * MIN)
+        self.set("ada", "idle", 5, used=82_000, cache_ends=self.now + 7 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
         alerts2 = [n for n in self.lead_notices() if "not typed again" in n["text"]]
@@ -376,7 +382,7 @@ class Req3FollowUpAndLookHolds(IdleCtxBase):
         self.gets("cleo", lk2)
         self.finish_fresh("cleo", lk2, "GO")
         eng.idle_ok("lead", "dora", self.hhmm_at(30 * MIN), "idle")
-        self.set("dora", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("dora", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("dora"), ["/clear"])
 
@@ -388,10 +394,10 @@ class Req4GroupLimitsConfig(IdleCtxBase):
         self.gets("ada", a)
         self.finish_fresh("ada", a, "DONE")
         eng.idle_ok("lead", "ada", self.hhmm_at(30 * MIN), "idle")
-        self.set("ada", "idle", 10, used=49_000, cache_ends=self.now + 50 * MIN)
+        self.set("ada", "idle", 10, used=49_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ada"), [])
-        self.set("ada", "idle", 10, used=50_000, cache_ends=self.now + 50 * MIN)
+        self.set("ada", "idle", 10, used=50_000, cache_ends=self.now + 9 * MIN)
         self.round(60)
         self.assertEqual(self.typed_to("ada"), ["/clear"])
 
@@ -401,10 +407,10 @@ class Req4GroupLimitsConfig(IdleCtxBase):
         self.gets("ben", b)
         self.finish_fresh("ben", b, "DONE")
         eng.idle_ok("lead", "ben", self.hhmm_at(30 * MIN), "idle")
-        self.set("ben", "idle", 10, used=70_000, cache_ends=self.now + 50 * MIN)
+        self.set("ben", "idle", 10, used=70_000, cache_ends=self.now + 9 * MIN)
         self.round()
         self.assertEqual(self.typed_to("ben"), [])
-        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("ben", "idle", 10, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round(60)
         self.assertEqual(self.typed_to("ben"), ["/clear"])
 
@@ -428,7 +434,7 @@ class Req5AfterClearFree(IdleCtxBase):
         self.add("high only", level="high", only=["ada"])
         self.now += loop.LEAD_QUIET + 10
         # cleo (low) has no fitting task, free 30 min -> told once in summary
-        self.set("cleo", "idle", loop.LATER, used=80_000, cache_ends=self.now + 50 * MIN)
+        self.set("cleo", "idle", loop.LATER, used=80_000, cache_ends=self.now + 9 * MIN)
         self.round()
         free_notices = [n for n in self.lead_notices() if "cleo" in n["text"] and "free" in n["text"]]
         self.assertEqual(len(free_notices), 1, self.lead_notices())
@@ -718,12 +724,15 @@ class EndToEndTmuxIdleCtx(test_send.SendStandIn):
             f.write("idle 95000 90.0\n")
         eng.idle_ok("lead", "dora", time.strftime("%H:%M", time.localtime(time.time() + self.later + 30 * MIN)), "idle")
         self.round(30)
+        self.assertEqual(self.got("dora"), [])
+        self.round(51 * MIN)
         self.until(lambda: self.got("dora") == [loop.line("save", "dora")], f"expected save first, got {self.got('dora')}")
         self.assertIn("dora:save(", self.rounds_log()[-1])
 
     def test_5_claude_tmux_clear_updates_status_to_0k(self):
         pane = self.claude_window("ada")
         self.settings(lambda c: c["members"]["ada"].update(pane=pane))
+        self.settings(lambda c: c["limits"].update(cache_minutes={"red": 8}))
         a = self.add("c task", only=["ada"])
         self.gets("ada", a)
         self.tmux("send-keys", "-t", pane, "work", "Enter")
@@ -746,6 +755,7 @@ class EndToEndTmuxIdleCtx(test_send.SendStandIn):
         # Claude Code member with draft text, dialog, and busy state
         pane_c = self.claude_window("ada")
         self.settings(lambda c: c["members"]["ada"].update(pane=pane_c))
+        self.settings(lambda c: c["limits"].update(cache_minutes={"red": 8}))
         a = self.add("c work", only=["ada"])
         self.gets("ada", a)
         self.tmux("send-keys", "-t", pane_c, "work", "Enter")

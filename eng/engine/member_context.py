@@ -208,10 +208,10 @@ def manage_context(member, has_task, mine_u, until_ended):
     episode, types = member.episode, member.types
     clearing = compacting = False
     limit, grp_limit = m.get("context"), member.context.idle_limit(cfg, who)
-    ttl, ends = group_cache_ttl(cfg, who), cache_left(cfg, who, s, now)
+    ends = cache_left(cfg, who, s, now)
     saved = (value(db, "saved") or {}).get(who)
-    fitting = None if (has_task or state != "idle") else member.pick(db, cfg, who, handouts=False)[0]
-    ready = member.ready_task() if not has_task and state == "idle" and idle >= member.timing.remind and not m.get("send") else None
+    ready = member.ready_task() if not has_task and state == "idle" else None
+    over_limit = not m.get("state") and limit and used >= limit
     if ready:
         choice = (value(db, ready_assignment.KEY) or {}).get(who)
         cleared = (value(db, "clear_contexts") or {}).get(who, {})
@@ -237,33 +237,28 @@ def manage_context(member, has_task, mine_u, until_ended):
     elif not m.get("state") and has_task and used >= member.timing.worth and ends is not None and 0 < ends <= member.timing.cache_ends:
         if not m.get("send") and not until_ended and not loop_notices.was_typed(db, ckey):
             compacting = types(Action.COMPACT.value, ckey, has_task["id"], f"its cache ends in {mins(ends)} with {used // 1000}k context")
-    elif not m.get("state") and not mine_u and limit and used >= limit and idle >= member.timing.remind:
-        clearing = clear_or_save(f"idle with {used // 1000}k context, its limit is {limit // 1000}k", force_save=bool(has_task))
-    elif ready and used >= member.timing.worth and not member.continues_work(db, ready, who):
-        clearing = clear_or_save(f"idle with {used // 1000}k context, task {ready['id']} is new work", task=ready["id"])
-    elif not has_task and state == "idle" and fitting is None and used >= grp_limit:
-        clearing = _idle_context(member, idle, ttl, ends, clear_or_save)
+    elif has_task and not mine_u and over_limit and idle >= member.timing.remind:
+        clearing = clear_or_save(f"idle with {used // 1000}k context, its limit is {limit // 1000}k", force_save=True)
+    elif ready:
+        if (not m.get("send") and member.ready_due() and (over_limit or used >= member.timing.worth)
+                and not member.continues_work(db, ready, who)):
+            clearing = clear_or_save(f"idle with {used // 1000}k context, task {ready['id']} is new work", task=ready["id"])
+    elif not has_task and state == "idle" and used >= grp_limit:
+        clearing = _idle_context(member, idle, ends, clear_or_save)
     elif not m.get("state") and not has_task and state == "shell" and used >= member.timing.worth and ends is not None and 0 < ends <= member.timing.cache_ends:
         clearing = types(Action.SAVE.value, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context (save first)")
     return clearing or compacting
 
 
-def _idle_context(member, idle, ttl, ends, clear_or_save):
-    db, cfg, who, used = member.db, member.cfg, member.who, member.s["used"]
-    hold_why = member.context.keep(db, cfg, who)
-    if hold_why:
-        if ends is not None and 0 < ends <= member.timing.cache_ends:
-            return clear_or_save(f"its cache ends in {mins(ends)} with {used // 1000}k context ({hold_why})", force_save=True)
+def _idle_context(member, idle, ends, clear_or_save):
+    """Use elapsed idle time only when no observed or estimated expiry exists."""
+    used = member.s["used"] // 1000
+    if ends is not None and not 0 < ends <= member.timing.cache_ends:
         return False
-    idle_ok, _ = member.context.idle_ok(db, cfg, member.now)
-    if who in idle_ok:
-        why = f"idle-ok, {used // 1000}k context"
-    elif ttl is not None and ttl < member.timing.idle_clear:
-        why = f"cache {mins(ttl)}, {used // 1000}k context"
-    elif ends is not None and 0 < ends <= member.timing.cache_ends:
-        why = f"its cache ends in {mins(ends)} with {used // 1000}k context"
-    elif idle >= member.timing.idle_clear:
-        why = f"idle {mins(idle)} with {used // 1000}k context"
-    else:
-        return False
-    return clear_or_save(why)
+    hold = member.context.keep(member.db, member.cfg, member.who)
+    if ends is None:
+        if hold or idle < member.timing.idle_clear:
+            return False
+        return clear_or_save(f"idle {mins(idle)} with {used}k context")
+    why = f"its cache ends in {mins(ends)} with {used}k context"
+    return clear_or_save(f"{why} ({hold})" if hold else why, force_save=bool(hold))

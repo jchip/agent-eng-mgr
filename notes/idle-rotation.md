@@ -27,7 +27,8 @@ out cleanup keep their cost thresholds. A small task can therefore leave
 its session available for the next assignment.
 
 The checkpoint starts after five idle minutes or halfway to the cache
-deadline, whichever comes first. Set `limits.cache_minutes` for the member's
+deadline, whichever comes first. A free member with a known deadline
+waits until the final ten minutes if that comes later. Set `limits.cache_minutes` for the member's
 group when its cache lifetime is known. Routine reminders are suppressed while
 context qualifies for a checkpoint. When usage and expiry are both unavailable,
 the loop uses a five-minute deadline and starts the checkpoint halfway

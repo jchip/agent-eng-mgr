@@ -406,7 +406,7 @@ class Part2CleanContext(FakeLive):
         self.assertIn(f"YOUR TASK\nTask {a} ", out)
         self.assertEqual(self.task(a)["state"], "RUNNING")
 
-    def test_over_limit_with_continues_still_clears(self):
+    def test_continues_keeps_the_session_even_over_the_handoff_limit(self):
         self.set_context("ada", 130_000)
         a = self.add("part 1", only=["ada"])
         b = self.add("part 2", only=["ada"], continues=a)
@@ -414,16 +414,11 @@ class Part2CleanContext(FakeLive):
         self.set_used("ada", 150_000)
 
         out = self.done("ada", a)
-        self.assertNotIn("YOUR TASK", out)
-        self.assertIn("over its limit of 130k", out)
-        self.assertEqual(self.task(b)["state"], "READY")
-
-        self.set("ada", "idle", 130, used=150_000, cache_ends=self.now + 40 * MIN)
-        self.round()
-        self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
+        self.assertIn(f"YOUR TASK\nTask {b} ", out)
+        self.assertEqual(self.task(b)["state"], "RUNNING")
 
     def test_nothing_ready_types_nothing_before_cache_end(self):
-        self.set_context("ada", 300_000)
+        self.set_context("ada", 130_000)
         a = self.add("only task", only=["ada"])
         self.gets("ada", a)
         self.set_used("ada", 150_000)
@@ -436,7 +431,9 @@ class Part2CleanContext(FakeLive):
         self.round()
         self.assertEqual(self.typed_to("ada"), [])
 
-        # At 10 min idle (while cache is still warm): save is typed.
+        # Ten idle minutes alone do not start a save.
+        self.round(5 * MIN)
+        self.assertEqual(self.typed_to("ada"), [])
         self.round(5 * MIN)
         self.assertEqual(self.typed_to("ada"), [loop.line("save", "ada")])
 

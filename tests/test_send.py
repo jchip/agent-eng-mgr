@@ -129,6 +129,7 @@ class SendLoop(Case):
 
     def test_verified_direct_clear_stays_confirmed_through_next_task(self):
         hit = self.verified_sender()
+        self.history["cache_ends"] = self.now + 540
 
         def finish_task():
             task = self.add(only=["ada"])
