@@ -35,25 +35,61 @@ def live_lead_panes(tmux, /, cfg, server):
             and fields[:2] == server and fields[3] == "0"}
 
 
-def read_lead_context(live_lead_panes, codex_state, /, cfg, server):
+def _lead_session(cfg, seen):
+    members = set(cfg["members"]) | {m["name"] for m in cfg["members"].values()}
+    return seen.get("session") and seen.get("name") not in members
+
+
+def read_lead_context(live_lead_panes, codex_state, agy_state, claude, /, cfg, server, seat=None):
     pins = cfg["meta"].get("lead_panes", {})
     live = live_lead_panes(cfg, server) if pins else set()
     readings = {}
     for name, pane in pins.items():
-        if pane in live:
+        if pane not in live:
+            continue
+        # Older teams pin Codex panes without specifying an agent.
+        configured = cfg["meta"].get("lead_agents", {}).get(name)
+        agent = configured or "codex"
+        if agent == "agy":
+            seen = agy_state(cfg, pane)
+        elif agent == "codex":
             seen = codex_state(cfg, pane)
-            if seen["state"] in ("idle", "busy", "waiting") and (left := seen.get("context_left")) is not None:
-                readings[name] = {"pane": pane, "context_left": left}
+            if not configured and seen["state"] == "unreadable" and seat:
+                agent = "claude"
+        if agent == "claude":
+            seen = claude(pane, seat)
+            if not seen or not _lead_session(cfg, seen):
+                continue
+        if seen.get("state") in ("idle", "busy", "waiting"):
+            fields = ("state", "since", "model", "effort", "quota", "context_unknown")
+            reading = {key: seen[key] for key in fields if seen.get(key) is not None}
+            if seen.get("used"):  # Probes also use zero for missing token counts.
+                reading["used"] = seen["used"]
+            if agent == "codex" and seen.get("context_left") is not None:
+                reading["context_left"] = seen["context_left"]
+            readings[name] = dict(reading, pane=pane, agent=agent, configured=configured)
     return {"server": server, "panes": readings} if readings else {}
 
 
-def visible_lead_context(live_lead_panes, /, cfg, server, observed):
+def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=False):
     if not observed or observed["server"] != server:
         return {}
     live = live_lead_panes(cfg, server)
     pins = cfg["meta"].get("lead_panes", {})
-    return {name: {"context_left": reading["context_left"]} for name, reading in observed["panes"].items()
-            if pins.get(name) == reading["pane"] and reading["pane"] in live}
+    visible = {}
+    for name, reading in observed["panes"].items():
+        if pins.get(name) != reading["pane"] or reading["pane"] not in live:
+            continue
+        agent = cfg["meta"].get("lead_agents", {}).get(name)
+        if "configured" in reading and agent != reading["configured"]:
+            continue
+        if agent and agent != reading.get("agent", "codex"):
+            continue
+        if detailed:
+            visible[name] = {k: v for k, v in reading.items() if k not in ("pane", "configured")}
+        elif reading.get("context_left") is not None:
+            visible[name] = {"context_left": reading["context_left"]}
+    return visible
 
 
 def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, server):
@@ -70,8 +106,7 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
             return None
         if agent == "claude":
             seen = claude(pane, seat)
-            members = set(cfg["members"]) | {m["name"] for m in cfg["members"].values()}
-            if not seen.get("session") or seen.get("name") in members:
+            if not _lead_session(cfg, seen):
                 return None
             nonempty = bool(seen.get("used") or seen.get("asked"))
             identity = seen["session"]

@@ -9,6 +9,38 @@ from views import dashboard_layout, dashboard_parts
 
 
 class DashboardViews(Case):
+    def test_lead_and_member_share_metrics_and_leave_room_for_delivery_status(self):
+        data = dash.snapshot()
+        data["leads"] = {"backup": "%89"}
+        data["lead_wake"].update(count=3, blocked=True, blocked_why="open dialog")
+        for agent in ("agy", "claude", "codex"):
+            seen = dict(agent=agent, model="sample" + "x" * 100, state="busy", quota=2, since=40)
+            if agent == "codex":
+                seen["context_left"] = 100
+            else:
+                seen["used"] = 4200
+            data["lead_context"] = {"backup": seen}
+            data["states"]["ada"] = seen
+            data["plain"]["ada"] = "works"
+            data["activity_since"]["ada"] = 40
+            for width in (40, 80, 110):
+                with self.subTest(agent=agent, width=width):
+                    nav = dash.Navigation()
+                    nav.layout = "A"
+                    panel = dash.members_part(data, 100, width)
+                    nav.bind([panel])
+                    lead, member = panel[4][:2]
+                    metrics = lambda row: [(t, c) for t, c in row if t.startswith(("🧠", "🆘", "working"))]
+                    self.assertCountEqual(metrics(lead), metrics(member))
+                    line = dash.plain(dash.panel(panel, 2, width, 3, False, nav)).splitlines()[1]
+                    for part in ("backup (lead)", "3 unread", "🧠100% left" if agent == "codex" else "🧠   4k"):
+                        self.assertIn(part, line)
+                    if width >= 80:
+                        self.assertIn("🆘  2%", line)
+                        self.assertIn("blocked", line)
+                    self.assertNotIn("%89", line)
+                    self.assertIn(seen["model"], lead.details)
+
     def test_dashboard_and_renderers_stay_within_the_size_limits(self):
         for module in (dash, dashboard_layout, dashboard_parts):
             with self.subTest(module=module.__name__):

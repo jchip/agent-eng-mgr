@@ -57,35 +57,44 @@ def lead_part(s, now):
     return "🎉", "Nothing needs the lead", "green", "", []
 
 
-def lead_rows(s, names):
+def _abbreviated(seen):
+    if seen.get("agent") != "agy" and seen.get("model_source") != "state":
+        return re.sub(r"^claude-", "", seen.get("model") or "")
+
+
+def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
     wake, rows = s["lead_wake"], []
     for name, pane in s.get("leads", {}).items():
-        state = "gone" if pane and wake["lead_gone"] else "blocked" if wake["blocked"] else "unanswered" if wake["unanswered"] else ""
+        alarm = "gone" if pane and wake["lead_gone"] else "blocked" if wake["blocked"] else "unanswered" if wake["unanswered"] else ""
         count = wake["count"]
-        left = s.get("lead_context", {}).get(name, {}).get("context_left")
+        seen = s.get("lead_context", {}).get(name, {})
+        if "agent" not in seen and "context_left" in seen:  # Earlier Codex snapshots.
+            seen = dict(seen, agent="codex")
+        status = {"busy": "works", "idle": "free", "waiting": "waits"}.get(seen.get("state"))
         role = "" if name.lower() == "lead" else " (lead)"
-        parts = [("👤 ", ""), (cut(name, max(names, cells(name))), "bold"), (role + "  ", "cyan"),
-                 ((pane or "no pane") + "  ", "dim"), (f"{count} unread  ", "yellow" if count else "dim"),
-                 (state, "red")]
-        if left is not None:
-            parts.append((f"{'  ' if state else ''}{left}% context left", "dim"))
-        rows.append(Row(parts, ("lead", name), f"Lead · {name}", f"Pane   {pane or 'not configured'}",
-                        f"Context remaining   {left}%" if left is not None else "",
-                        "Shared lead inbox", f"Unread   {count}", f"Attempts   {wake['tries']}",
-                        f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
-                        state, wake.get("blocked_why")))
+        inbox = [(f"{count} unread ", "yellow" if count else "dim"), (alarm, "red")]
+        # Leave room for the selection marker, sign, inbox and context in compact rows.
+        room = width - 6 - cells(role + inbox[0][0] + "🧠100% left")
+        label = cut(name, min(cells(name), max(4, room), 22 if width >= 100 else 12)) + role
+        if width >= 60:
+            label = cut(label, max(names, cells(label)))
+        details = [f"Pane   {pane or 'not configured'}", "Shared lead inbox", f"Unread   {count}",
+                   f"Attempts   {wake['tries']}", f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
+                   alarm, wake.get("blocked_why")]
+        rows.append(_member_row(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
+                                at=seen.get("since"), now=now, width=width, quota=quota, wide=wide))
     return rows
 
 
-def _model_segment(row, metrics, width, model, abbreviated, wide):
-    if abbreviated is not None:
-        return (cut(abbreviated, wide) + " ", "blue") if wide else None
-    if model:
-        model = clean(model)
+def _model_segment(row, metrics, width, seen, wide):
+    abbreviated = _abbreviated(seen)
+    model = clean(seen.get("model") or "") if abbreviated is None else abbreviated
+    size = cells(model) if abbreviated is None else wide
+    if size:
         # Leave space for the frame, selection marker, and model separator.
         room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
         if room > 0:
-            return cut(model, min(cells(model), room)) + " ", "blue"
+            return cut(model, min(size, room)) + " ", "blue"
 
 
 def _context(seen):
@@ -98,51 +107,65 @@ def _context(seen):
     return used, f"🧠{used // 1000:>4}k " if used is not None and not codex else "🧠   - "
 
 
+def _member_row(key, title, label, seen, status, tail, details, *, at, now, width, quota, wide, limit=None, risk=None):
+    codex, agy = seen.get("agent") == "codex", seen.get("agent") == "agy"
+    sign, word, colour = STATES.get(status, ("❔", "unknown", "dim"))
+    if status == "gone":
+        sign, word, colour = "👻", "gone", "red"
+    row = [(sign + " ", ""), (label + " ", "bold")]
+    if risk and risk["warn"]:
+        row.append(("CACHE! ", "red" if risk["risk"] == "expired" else "yellow"))
+    used, brain = _context(seen)
+    left = seen.get("quota")
+    low = left is not None and quota is not None and left < quota
+    battery = ("🆘" if low else "🔋") + (f"{left:>3.0f}% " if left is not None else "   - ")
+    since = ago(now - at) if at and now is not None and word != "out" else "-"
+    if seen.get("model_source") != "state":
+        since = since.rjust(6)
+    activity = [(cut(word, 8), colour), (since + " ", "dim")]
+    metrics = [(brain, "red" if not codex and limit and used is not None and used >= limit else ""),
+               (battery, "red" if low else "")]
+    lead = isinstance(key, tuple)
+    if width < 60 and lead:
+        # Keep unread count and context visible on the selected lead.
+        row.append(tail[0])
+        tail = tail[1:] + [(" ", "")] + activity
+    else:
+        metrics = activity + metrics
+    model, effort = seen.get("model"), seen.get("effort")
+    segment = _model_segment(row, metrics + tail if lead else metrics, width, seen, wide)
+    if segment:
+        row.append(segment)
+    return Row(row + metrics + tail, key, title, *details,
+               "Agent   Codex" if codex else "Agent   agy" if agy else "",
+               f"Context   {used:,} tokens" if used is not None else "",
+               f"Context remaining   {seen['context_left']}%" if codex and seen.get("context_left") is not None else "",
+               f"Quota   {left}%" if left is not None else "", model,
+               f"Effort   {clean(effort)}" if agy and effort else "", seen.get("why"))
+
+
 def members_part(s, now, width, *, quota, lead_rows=lead_rows):
     names = min(max([cells(clean(n)) for n in s["names"].values()] or [4]), 22 if width >= 100 else 12)
-    # Only native rows share the abbreviated model column.
-    models = {w: re.sub(r"^claude-", "", seen.get("model") or "") for w in s["members"]
-              if (seen := s["states"].get(w) or {}).get("agent") != "agy" and seen.get("model_source") != "state"}
-    wide = max(map(cells, models.values()), default=0) if width >= 100 else 0
-    title, rows = {t["id"]: t["title"] for t in s["tasks"]}, lead_rows(s, names)
+    states = [s["states"].get(w) or {} for w in s["members"]] + list(s.get("lead_context", {}).values())
+    wide = max((cells(_abbreviated(state) or "") for state in states), default=0) if width >= 100 else 0
+    rows = lead_rows(s, names, now=now, width=width, quota=quota, wide=wide)
+    title = {t["id"]: t["title"] for t in s["tasks"]}
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
-        codex = seen.get("agent") == "codex"
-        agy = seen.get("agent") == "agy"
-        sign, word, colour = STATES.get(re.split(r"[ :,]", plain)[0], ("❔", "unknown", "dim"))
+        status = re.split(r"[ :,]", plain)[0]
         if seen.get("state") == "gone" and who not in s["out"]:
-            sign, word, colour = "👻", "gone", "red"
-        used, brain = _context(seen)
-        limit, left = s["context"].get(who), seen.get("quota")
+            status = "gone"
         at = s.get("activity_since", {}).get(who, seen.get("since"))
-        since = ago(now - at) if at and word != "out" else "-"
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
-        if has and word == "waiting" and plain.startswith("waits, could take side task "):
+        if has and status == "waits" and plain.startswith("waits, could take side task "):
             text = plain.removeprefix("waits, ")
-        elif has and word == "waiting" and width >= 100:          # what it waits for matters more than the whole title
+        elif has and status == "waits" and width >= 100:
             text = f"{clean(text)[:30].rstrip()} · {plain}"
-        row = [(sign + " ", ""), (cut(s["names"][who], names) + " ", "bold")]
         risk = s.get("idle_cache", {}).get(who)
-        if risk and risk["warn"]:
-            row.append(("CACHE! ", "red" if risk["risk"] == "expired" else "yellow"))
-        if seen.get("model_source") != "state":
-            since = since.rjust(6)
-        metrics = [(cut(word, 8), colour), (since + " ", "dim"),
-                   (brain, "red" if not codex and limit and used is not None and used >= limit else ""),
-                   (f"🔋{left:>3.0f}% " if left is not None and left >= quota else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
-                    "red" if left is not None and left < quota else "")]
-        model, effort = seen.get("model"), seen.get("effort")
-        segment = _model_segment(row, metrics, width, model, models.get(who), wide)
-        if segment:
-            row.append(segment)
-        row += metrics + [(text, "" if has else "dim")]
-        rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",
-                        risk["message"] if risk else "",
-                        "Agent   Codex" if codex else "Agent   agy" if agy else "",
-                        f"Context   {used:,} tokens" if used is not None else "",
-                        f"Context remaining   {seen['context_left']}%" if codex and seen.get("context_left") is not None else "",
-                        f"Quota   {left}%" if left is not None else "",
-                        model, f"Effort   {clean(effort)}" if agy and effort else "", seen.get("why"), s["out"].get(who)))
+        details = [plain, text if has else "", risk["message"] if risk else "", s["out"].get(who)]
+        rows.append(_member_row(who, f"Member · {s['names'][who]}", cut(s["names"][who], names), seen, status,
+                                [(text, "" if has else "dim")], details, at=at, now=now, width=width, quota=quota, wide=wide,
+                                limit=s["context"].get(who), risk=risk))
     return "👥", "Members", "blue", "", rows
 
 

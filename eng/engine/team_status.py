@@ -29,7 +29,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         ended = task_store.ended_counts(db)
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     mode = of_loop.get("mode", "dry")
-    lead_context = (visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"))
+    lead_context = (visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"), detailed=source is not None)
                     if mode != "off" and not warnings else {})
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
             "loop": {"mode": mode, "beat": of_loop.get("beat")},

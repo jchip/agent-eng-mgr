@@ -26,8 +26,8 @@ def one_round(team, data, folder, read_lead_context, scan_tracked, observe, read
         active_untils = {k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")}
         lead_server = value(db, "tmux")
         model_epochs = value(db, "claude_model_epochs") or {}
-    lead_context = read_lead_context(configured, lead_server)
     observation = observe(configured, lead_server)
+    lead_context = read_lead_context(configured, lead_server, observation.seat)
     cfg, states = observation.cfg, observation.states
     now = time.time()
     readings = read_timers(observation, now)

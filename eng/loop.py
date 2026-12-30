@@ -104,7 +104,8 @@ agy_state = partial(member_probe.agy_state, _tmux)
 codex_state = partial(member_probe.codex_state, _tmux)
 live_lead_panes = partial(team_observation.live_lead_panes, _tmux)
 _live_lead_panes = lambda cfg, server: live_lead_panes(cfg, server)
-read_lead_context = partial(team_observation.read_lead_context, _live_lead_panes, lambda cfg, pane: codex_state(cfg, pane))
+read_lead_context = partial(team_observation.read_lead_context, _live_lead_panes, lambda cfg, pane: codex_state(cfg, pane),
+                            lambda cfg, pane: agy_state(cfg, pane), lambda pane, seat: look({"pane": pane}, seat))
 visible_lead_context = partial(team_observation.visible_lead_context, _live_lead_panes)
 
 _claude = lambda pane, seat: claude(pane, seat)

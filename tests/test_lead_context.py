@@ -1,4 +1,4 @@
-"""Lead-only Codex telemetry on a private tmux server."""
+"""Lead observations and dashboard rows on a private tmux server."""
 from contextlib import closing, redirect_stdout
 import io
 import json
@@ -73,11 +73,38 @@ class LeadContext(Case):
             self.assertNotIn("lead", status["members"])
             self.assertNotIn("lead", status["states"])
             self.assertIn("0% context left", self.status())
-            row = dash.lead_rows(dash.snapshot(), 8)[0]
-            self.assertIn("0% context left", "".join(text for text, _ in row))
+            data = dash.snapshot()
+            row = dash.members_part(data, time.time(), 140)[4][0]
+            self.assertEqual(row.key, ("lead", "lead"))
+            for width in (40, 80, 140):
+                screen = dash.Screen(False)
+                screen.keys(b"L")
+                view = dash.plain(screen.lines(width, 24))
+                line = next(line for line in view.splitlines() if line.startswith("> "))
+                self.assertNotIn(pane, line)
+                for text in ("lead", "0 unread", "🧠0% left"):
+                    self.assertIn(text, line)
+                if width >= 80:
+                    self.assertIn("idle", line)
+                    self.assertIn("🔋   -", line)
+                if width >= 100:
+                    self.assertIn("gpt-0.1-sample", line)
+            screen.keys(b" ")
+            details = dash.plain(screen.lines(140, 24))
+            location = self.tmux("display-message", "-p", "-t", pane, "#{session_name}:#{window_index} #{window_name} #{pane_id}")
+            self.assertIn("tmux   " + location, details)
+            self.assertIn("Agent   Codex", row.details)
             self.assertIn("Context remaining   0%", row.details)
+            self.assertNotIn("Context   0 tokens", row.details)
+            self.assertNotIn("Quota", details)
+            with patch("window.select_window", return_value=True) as jump:
+                for key in (b"\r", b"w"):
+                    screen.keys(b"\x1b" + key)
+                    self.assertEqual(jump.call_args.args[1], pane)
+                self.assertEqual(jump.call_count, 2)
             with patch("time.time", return_value=status["loop"]["beat"] + loop.DEAD + 1):
                 self.assertEqual(eng.status()["lead_context"], {})
+                self.assertEqual(dash.snapshot()["lead_context"], {})
             probe.assert_called_once()
             self.assertEqual(probe.call_args.args[1], pane)
 
@@ -93,8 +120,57 @@ class LeadContext(Case):
                 loop.one_round()
                 self.assertEqual(eng.status()["lead_context"], {})
                 self.assertNotIn("context left", self.status())
-                details = dash.lead_rows(dash.snapshot(), 8)[0].details
-                self.assertNotIn("Context remaining", "\n".join(details))
+                row = dash.lead_rows(dash.snapshot(), 8)[0]
+                self.assertNotIn("Context remaining", "\n".join(row.details))
+                text = "".join(t for t, _ in row)
+                self.assertIn("🧠   -", text)
+                self.assertNotIn("0k", text)
+                self.assertEqual("gpt-0.1-sample" in row.details, prompt == "›")
+
+    def test_configured_agents_share_member_metrics_and_drop_stale_readings(self):
+        pane = self.composer("Context 91% left")
+        self.pin(pane)
+        cfg = eng.team()
+        for agent, probe, observed in (
+                ("agy", "loop.agy_state", dict(model="Example", effort="high")),
+                ("claude", "loop.claude", dict(session="sample", model="claude-Example", since=time.time() - 75,
+                                             used=4200, quota=3))):
+            with self.subTest(agent=agent):
+                cfg["meta"]["lead_agents"] = {"lead": agent}
+                eng.write(cfg)
+                with patch(probe, return_value=dict(state="busy", **observed)), patch("loop.codex_state") as codex:
+                    loop.one_round()
+                    codex.assert_not_called()
+                data = dash.snapshot()
+                data["lead_wake"].update(count=2, unanswered=True, tries=3, oldest=time.time())
+                self.assertIn("Lead doesn't answer", dash.plain(dash.picture(data, 140, 42, time.time())))
+                row = dash.members_part(data, time.time(), 140)[4][0]
+                text = "".join(t for t, _ in row)
+                for word in ("lead", "2 unread", "unanswered", "working", "Example"):
+                    self.assertIn(word, text)
+                self.assertNotIn(pane, text)
+                self.assertNotIn("% left", text)
+                self.assertIn(("unanswered", "red"), row)
+                if agent == "agy":
+                    self.assertIn("Effort   high", row.details)
+                    self.assertIn("🧠   -", text)
+                    self.assertIn("🔋   -", text)
+                else:
+                    self.assertIn("1m 🧠   4k 🆘  3%", text)
+                    self.assertIn("Context   4,200 tokens", row.details)
+                cfg["meta"]["lead_agents"] = {"lead": "codex"}
+                eng.write(cfg)
+                self.assertNotIn("Example", dash.plain(dash.picture(dash.snapshot(), 160, 40, time.time())))
+
+    def test_default_claude_session_excludes_members_and_unmeasured_tokens(self):
+        self.pin(self.composer("unknown", prompt="❯"))
+        seen = dict(state="idle", session="example", used=0, name="ada")
+        with patch("loop.claude", return_value=seen):
+            loop.one_round()
+            self.assertEqual(dash.snapshot()["lead_context"], {})
+            seen["name"] = "lead"
+            loop.one_round()
+            self.assertEqual(dash.snapshot()["lead_context"]["lead"], {"agent": "claude", "state": "idle"})
 
     def test_changed_pin_and_restarted_server_hide_old_readings(self):
         first = self.composer("gpt-0.1-sample · Context 31% left")
@@ -107,6 +183,7 @@ class LeadContext(Case):
         cfg["meta"]["lead_panes"]["lead"] = second
         eng.write(cfg)  # The config file may have changed before the next loop round.
         self.assertEqual(eng.status()["lead_context"], {})
+        self.assertEqual(dash.snapshot()["lead_context"], {})
         loop.one_round()
         self.assertEqual(eng.status()["lead_context"], {"lead": {"context_left": 64}})
 
@@ -124,3 +201,4 @@ class LeadContext(Case):
         self.assertEqual(eng.status()["lead_context"], {"lead": {"context_left": 87}})
         self.tmux("kill-pane", "-t", second)
         self.assertEqual(eng.status()["lead_context"], {})
+        self.assertEqual(dash.snapshot()["lead_context"], {})
