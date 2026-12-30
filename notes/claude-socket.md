@@ -20,6 +20,12 @@ Claude marks the text as coming **from another session, not from the user**. It 
 - The receiver's `crossSessionInbound` setting can hold or refuse messages. By default, a session that skips permission prompts holds them and asks its user.
 - An identical text sent again at once is dropped. Four seconds later it was accepted. There is also a rate limit.
 
+### Sender label
+
+Claude Code 2.1.358 on macOS kept the generic sender heading for AEM's fixed `next` and `notices` lines. In isolated, logged-out `-p` sessions, adding `senderName` at the top level, under `message` or under `origin` had no visible effect. The same held for top-level `name`, `displayName`, `fromName`, `from_name` and `sender_name`.
+
+The receiver recorded the exact line in the queue. Its transcript kept `origin.kind` as `peer`, `origin.from` as `unknown`, and `origin.verifiedPeerPid` equal to the sending process. Neither record contained the label. These checks cover protocol 1 with an independent sender and the headless transcript. They do not establish what an interactive client or another version might display. AEM leaves the frame unchanged.
+
 ## `send(session, line, before_send)`
 
 | Result | Meaning | Caller |
