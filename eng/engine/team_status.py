@@ -6,7 +6,7 @@ from domain.idle_cache import assess
 from domain.model_roles import effective_model, model_rank
 from domain.team import called
 from plugins import machine as machine_plugins
-from store import assignment, tasks as task_store
+from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import read
@@ -27,6 +27,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         idle_ok_map, rest, seen, activity = member_rows(db, cfg, of_loop, now)
         busy, observations, plugins_enabled, held = machine_details(db, cfg, of_loop, now)
         lw_status = lead_status(db, now)
+        gap = loop_notices.latest_round_gap(db)
         ended = task_store.ended_counts(db)
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     mode = of_loop.get("mode", "dry")
@@ -36,7 +37,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
              for who, m in cfg["members"].items() if "model" in m and (model := effective_model(m))}
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
             **({"model_roles": roles} if roles else {}),
-            "loop": {"mode": mode, "beat": of_loop.get("beat")},
+            "loop": {"mode": mode, "beat": of_loop.get("beat"), **({"gap": gap} if gap else {})},
             "states": seen, "plain": {w: text for w, (text, _) in activity.items()},
             "idle_cache": {w: risk for w, s in seen.items() if mode != "off" and not warnings
                            and (risk := assess(cfg, w, s, now))},

@@ -18,7 +18,7 @@ from engine import checks as project_checks, pane, send
 from engine.checks import parse_check_output
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
-from engine import loop_runtime, loop_session, round_delivery, round_support, team_round
+from engine import host_power, loop_runtime, loop_session, round_delivery, round_support, team_round
 from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
                                    _emit_clear, record_clear_context, clear_progressed)
@@ -295,7 +295,8 @@ check_loop_lock = partial(loop_runtime.check_loop_lock, _folder)
 round_failed = partial(loop_runtime.round_failed, lambda at, text: log(at, text))
 _round, _timed = lambda: one_round(), lambda now, runner: run_timed(now, runner)
 run_events = partial(loop_runtime.run_events, _team, CHECK_TTL, lambda lock: check_loop_lock(lock), _round,
-                     _timed, lambda error: round_failed(error))
+                     _timed, lambda error: round_failed(error), lambda: host_power.Inhibitor(lambda msg: log(time.time(), msg)),
+                     partial(host_power.record_gap, _data, lambda db, ns, now: keep(db, ns, now)))
 
 
 def run(rounds=None, every=EVERY, *, lock=None, progress=None):

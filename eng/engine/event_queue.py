@@ -72,3 +72,4 @@ class TimedEvents:
         if runner.jobs_ready(plan.jobs):
             due = wall
         queue.set("timed", None if due is None else max(self.retry_after, mono + max(0, due - wall)))
+        return plan.keep_awake

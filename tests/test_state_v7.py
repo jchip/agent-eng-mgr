@@ -324,7 +324,7 @@ class Migration(unittest.TestCase):
         before = self.path.read_bytes()
         watch = timed_watch.TimedWatch(str(self.work), 30)
         self.addCleanup(watch.close)
-        expected = timed_watch.Plan((9,), (11,), (("running", "log"),), (33, 35.001))
+        expected = timed_watch.Plan((9,), (11,), (("running", "log"),), (33, 35.001), keep_awake=True)
         self.assertTrue(watch.refresh())
         self.assertEqual(watch.plan, expected)
         self.assertEqual(self.path.read_bytes(), before)

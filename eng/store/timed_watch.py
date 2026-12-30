@@ -13,24 +13,28 @@ class Plan:
     waiting: tuple = ()
     jobs: tuple = ()
     expiry: tuple = ()
+    keep_awake: bool = False
 
 
 def read_plan(db, check_ttl):
     with db:
         db.execute("BEGIN")
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'timed'").fetchone():
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE name IN ('task', 'timed')")}
+        if "task" not in tables:
             return Plan()
         legacy = db.execute("PRAGMA main.user_version").fetchone()[0] == 6
-        if legacy:
-            live = db.execute("SELECT value FROM loop WHERE name = 'mode'").fetchone() == (json.dumps("live"),)
-        else:
-            live = read(db, "mode") == "live"
+        live = setting(db, "mode", legacy) == "live"
+        needed = live and work_pending(db, legacy)
+        if "timed" not in tables:
+            return Plan(keep_awake=needed)
         due = {status: [] for status in ("active", "waiting")}
-        jobs = []
-        for status, at, log in db.execute("""
-            SELECT status, due, (SELECT log FROM job_run WHERE item = timed.id ORDER BY id DESC LIMIT 1)
+        jobs, hosted = [], False
+        for kind, status, at, log in db.execute("""
+            SELECT kind, status, due, (SELECT log FROM job_run WHERE item = timed.id ORDER BY id DESC LIMIT 1)
             FROM timed WHERE status IN ('active','waiting','running','cancelling') ORDER BY due, id
         """):
+            # A monitor recurs without end. It polls while the host is up, but never keeps it up.
+            hosted |= kind != "monitor" and (status not in due or at is not None)
             if status in due:
                 if live and at is not None:
                     due[status].append(at)
@@ -46,7 +50,21 @@ def read_plan(db, check_ttl):
             expiry.extend(h["until"] for h in (settings.get("machine_holds") or {}).values() if h.get("until"))
             expiry.extend(c["ok_at"] + check_ttl + .001 for c in (settings.get("checks") or {}).values()
                           if c.get("ok_at") is not None and c.get("busy"))
-        return Plan(tuple(due["active"]), tuple(due["waiting"]), tuple(jobs), tuple(expiry))
+        return Plan(tuple(due["active"]), tuple(due["waiting"]), tuple(jobs), tuple(expiry), needed or (live and hosted))
+
+
+def setting(db, name, legacy):
+    if legacy:
+        row = db.execute("SELECT value FROM loop WHERE name = ?", (name,)).fetchone()
+        return json.loads(row[0]) if row else None
+    return read(db, name)
+
+
+def work_pending(db, legacy):
+    tasks = db.execute("""SELECT 1 FROM task WHERE state = 'RUNNING'
+                          OR (state = 'READY' AND not_before IS NOT NULL AND hold = '') LIMIT 1""").fetchone()
+    return bool(tasks or any((setting(db, "timed_wakes", legacy) or {}).values())
+                or any(not w.get("ended") for w in (setting(db, "untils", legacy) or {}).values()))
 
 
 class TimedWatch:

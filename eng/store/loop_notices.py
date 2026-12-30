@@ -6,6 +6,11 @@ def keys(db):
     return col(db, "SELECT key FROM notice")
 
 
+def latest_round_gap(db):
+    row = db.execute("SELECT text FROM notice WHERE key LIKE 'engine gap %' AND told IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
 def exists(db, key):
     return db.execute("SELECT 1 FROM notice WHERE key = ?", (key,)).fetchone() is not None
 

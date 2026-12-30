@@ -19,6 +19,18 @@ import loop
 class SupervisedRun(Case):
     def setUp(self):
         super().setUp()
+        helper = Path(self.dir, "caffeinate" if sys.platform == "darwin" else "systemd-inhibit")
+        helper.write_text(f"#!{sys.executable}\n"
+                          "import os, sys, time\n"
+                          "if os.path.basename(sys.argv[0]) == 'caffeinate':\n"
+                          "    while os.getppid() == int(sys.argv[-1]):\n"
+                          "        time.sleep(0.02)\n"
+                          "else:\n"
+                          "    sys.stdin.buffer.read(1)\n")
+        helper.chmod(0o700)
+        path = patch.dict(os.environ, PATH=self.dir + os.pathsep + os.environ["PATH"])
+        path.start()
+        self.addCleanup(path.stop)
         self.program = str(Path(ROOT, "eng", "eng.py"))
         self.pid_file = Path(self.dir, "workers")
         self.socket = Path(self.dir, "server")
