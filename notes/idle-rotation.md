@@ -9,14 +9,28 @@ the fixed `eng save`, `/clear`, and `eng next` lines, and reports success for
 warm session. A custom `state` command can report `?` for an unavailable
 token count.
 
+Automatic saves, clears and restarts skip a fresh session, even if its
+initial context is large. This applies to managed rotation, ordinary idle
+cleanup, members marked out and the handoff before unrelated work.
+Starting or continuing a task, answering, reporting, waiting for a log or
+receiving a human prompt counts as work even at zero reported usage.
+An empty `eng next`, a save, a resume line alone and other fixed housekeeping
+do not count. A verified new session starts with its own work history.
+Neither a lower token count nor time spent idle erases that history.
+
+Observers can supply `user_prompt` as true for a non-housekeeping prompt,
+false for a positively empty or fixed-only history, or omit it when unknown.
+They can also provide `session_started_at` to separate older events.
+The loop stores no prompt text. Managed rotation requires evidence of work
+before starting or retrying a reset. Ordinary handoffs, idle cleanup and
+out cleanup keep their cost thresholds. A small task can therefore leave
+its session available for the next assignment.
+
 The checkpoint starts after five idle minutes or halfway to the cache
 deadline, whichever comes first. Set `limits.cache_minutes` for the member's
-group when its cache lifetime is known. A member without a usage reading can
-qualify through a task start, a report, an observed busy turn, or a fixed work
-prompt after the last verified reset. Routine reminders are suppressed while
-context qualifies for a checkpoint. A rotation's own resume line is excluded
-from evidence of fresh work. When usage and expiry are both unavailable, the
-loop uses a five-minute freshness budget and starts the checkpoint halfway
+group when its cache lifetime is known. Routine reminders are suppressed while
+context qualifies for a checkpoint. When usage and expiry are both unavailable,
+the loop uses a five-minute deadline and starts the checkpoint halfway
 through. An observed return from busy to idle starts that idle clock. With
 only an estimated idle start, recorded work anchors the clock across restarts.
 
@@ -27,9 +41,11 @@ while a save is pending. When a measured session has no known deadline, the
 loop gives the member five minutes to provide a handoff.
 
 The loop records the reset attempt before Enter or external delivery.
-A locally typed clear is confirmed by an empty, new session in the same
-pane with the same agent process when process identity is available.
-An external adapter confirms the clear through its exit status. The loop
+A managed local clear requires a different session ID in the same pane
+with the same agent process when process identity is available. The new
+session must be idle with a verified empty or fixed-only history. A drop in
+usage cannot confirm a reset. An external adapter confirms the clear
+through its exit status after verifying the replacement. The loop
 then uses the existing clear handoff message, which `eng next` displays.
 Running main and side assignments, machine leases, and log waits keep their
 existing state. A pending log wait stays quiet until it matches or times out.

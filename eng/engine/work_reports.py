@@ -16,6 +16,7 @@ from store.machines import MachineRepo
 from store.queue import running
 from store.state import value
 from . import idle_rotation
+from .session_activity import fresh
 
 RED_KEEP_LABEL = "RED (going on)"
 
@@ -126,7 +127,7 @@ class WorkReports:
             return None
         limit = m.get("context")
         used = state.get("used", 0)
-        if self.never_type(db, who, "idle"):
+        if fresh(db, who, state) or self.never_type(db, who, "idle"):
             return None
         if limit and used >= limit:
             return f"Your context is {used // 1000}k, over its limit of {limit // 1000}k. eng clears it first, then eng next gives the next task"

@@ -10,6 +10,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from .member_context import direct_clear_report
+from .session_activity import fresh
 
 
 IDLE = 300
@@ -59,8 +60,7 @@ def episode(who, s):
 def activity(db, who, s, item):
     after = max(item.get("epoch", 0), loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART))
     started, reported = loop_activity.member_work_times(db, who)
-    prompted = max(started, loop_notices.latest_work_prompt(db, who),
-                   (value(db, "busy_after_idle") or {}).get(who, 0), s.get("asked") or 0, s.get("wrote") or 0)
+    prompted = max(started, (value(db, "busy_after_idle") or {}).get(who, 0), s.get("asked") or 0, s.get("wrote") or 0)
     if prompted > after:
         return prompted
     return reported if reported > after else 0
@@ -68,19 +68,17 @@ def activity(db, who, s, item):
 
 def window(db, cfg, who, s, item):
     """Return the checkpoint time and earliest usable cache deadline."""
-    reading = measurement(cfg["members"][who], s)
     since = s.get("since")
     pending_end = item.get("deadline")
-    if since is None or reading is False:
+    if since is None or fresh(db, who, s) is not False:
         return None, pending_end
-    if reading is None or item.get("phase") == "cleared" or s.get("idle_since_estimated"):
+    if s.get("idle_since_estimated"):
         work = activity(db, who, s, item)
-        if not work and (reading is None or item.get("phase") == "cleared"):
+        if item.get("phase") == "cleared" and not work and "user_prompt" not in s:
             return None, pending_end
-        if work and s.get("idle_since_estimated"):
-            since = work
+        since = work or max(since, item.get("epoch", 0))
     end, _ = deadline(cfg, who, {**s, "since": since})
-    if end is None and reading is None:
+    if end is None and measurement(cfg["members"][who], s) is None:
         end = since + IDLE
     if pending_end is not None:
         end = min(pending_end, end) if end is not None else pending_end
@@ -134,6 +132,8 @@ def permits(db, cfg, who, s, now, what, key):
     m = cfg["members"][who]
     rotation = key.startswith((SAVE, CLEAR, RESUME))
     if not m.get("manage_context"):
+        if what in (Action.SAVE, Action.CLEAR, Action.RESTART, Action.END_WAIT, Action.COMPACT) and fresh(db, who, s):
+            return False
         return not rotation
     if m.get("out") or not screen_idle(s):
         return False
@@ -143,9 +143,11 @@ def permits(db, cfg, who, s, now, what, key):
     held = wait and wait["hold"]
     if what == Action.STOP:
         return phase != "clearing" and urgent_stop(db, who, key)
+    if phase in ("saving", "blocked") and item.get("session") and item["session"] != s.get("session"):
+        return False
     if phase == "blocked":
         return (what == Action.CLEAR and key == recovery_key(db, who, item) and not held
-                and not s.get("timer_end") and measurement(m, s) is not False)
+                and not s.get("timer_end") and fresh(db, who, s) is False)
     if phase == "clearing":
         return False
     begin, end = window(db, cfg, who, s, item)
@@ -165,7 +167,10 @@ def permits(db, cfg, who, s, now, what, key):
     if s.get("timer_end"):
         return False
     if what == Action.NEXT and key.startswith("remind "):
-        if begin is not None or (phase == "cleared" and not activity(db, who, s, item)):
+        if phase == "cleared":
+            if not loop_activity.member_started_after(db, who, item["epoch"]):
+                return False
+        elif begin is not None:
             return False
     if what == Action.NEXT and key.startswith(("next ", "remind ", "side ", "side-wait ", RESUME)) and waiting_on_log(db, who):
         return False
@@ -254,7 +259,7 @@ def observe(db, cfg, who, s, now, clear, team):
         process = s.get("_rotation_process")
         same_process = not item.get("process") or (process and process[:4] == item["process"])
         target_matches = item.get("pane") == cfg["members"][who].get("pane")
-        if target_matches and same_process and new_session(item, s) and screen_idle(s) and measurement(cfg["members"][who], s) is False:
+        if target_matches and same_process and new_session(item, s) and screen_idle(s) and fresh(db, who, s) is True:
             n = dict(loop_notices.by_key(db, item["key"]))
             return verified(db, who, item, s, now, n, clear, team)
         if not target_matches or now >= item["at"] + VERIFY:
@@ -262,12 +267,8 @@ def observe(db, cfg, who, s, now, clear, team):
                            "the context reset could not be verified", now)
     elif new_session(item, s):
         return remember(db, who, {"session": s["session"], "epoch": min(now, s.get("since") or now)})
-    elif not item:
-        at = loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART)
-        if at and at >= (s.get("since") or now):
-            return remember(db, who, {"phase": "cleared", "at": at, "epoch": at, "session": s.get("session")})
-        if s.get("session"):
-            return remember(db, who, {"session": s["session"]})
+    elif not item and s.get("session"):
+        return remember(db, who, {"session": s["session"]})
     return item
 
 
@@ -283,7 +284,7 @@ def review(member, flow):
     begin, end = window(db, cfg, who, s, item)
     if not (phase == "saving" or (screen_idle(s) and begin is not None and now >= begin)):
         return resume(member, item)
-    if phase == "saving" and screen_idle(s) and measurement(cfg["members"][who], s) is False:
+    if phase == "saving" and screen_idle(s) and (begin is None or (item.get("session") and not s.get("session"))):
         alert(member, blocked(db, who, item, "the context changed before the reset could be verified", now))
         return not member.pending_stop(db, who)[0]
     info = flow.rotation_source(db, who, s, now)

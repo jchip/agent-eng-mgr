@@ -401,7 +401,7 @@ class Rotation(FakeLive):
         self.round(20)
         self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada"), "/clear"])
 
-        self.set("ada", session="fresh")
+        self.set("ada", session="fresh", user_prompt=False)
         self.round(1)
         self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada"), "/clear", loop.line(loop.NEXT, "ada")])
         self.assertTrue(all(isinstance(line, FixedLine) for line in self.typed_to()))
@@ -423,7 +423,7 @@ class Rotation(FakeLive):
         self.round(1)
         self.assertEqual(self.typed_to(), ["/clear"])
         self.assertEqual(self.inbox(), [])
-        self.set("ada", session="fresh")
+        self.set("ada", session="fresh", user_prompt=False)
         self.round(1)
         self.assertEqual(self.phase(), "cleared")
         self.assertTrue(any(f"Your last report: {self.file}" in message for message in self.inbox()))
@@ -444,7 +444,7 @@ class Rotation(FakeLive):
         self.assertEqual(self.typed_to(), [])
         self.assertEqual(len(self.alerts()), 1)
         self.assertIn("no fresh handoff", self.alerts()[0])
-        self.set("ada", session="fresh")
+        self.set("ada", session="fresh", user_prompt=False)
         self.round()
         self.assertEqual(self.typed_to(), [loop.line(loop.NEXT, "ada")])
 
@@ -466,7 +466,7 @@ class Rotation(FakeLive):
 
     def test_restored_pending_clear_needs_positive_reset_evidence(self):
         self.add()
-        self.set("ada", ago=300, used=200, asked=self.now - 301)
+        self.set("ada", ago=300, used=200, user_prompt=True, asked=self.now - 301)
         self.save()
         real = self._type_line
 
@@ -508,7 +508,7 @@ class Rotation(FakeLive):
         os.utime(handoff, (self.now, self.now))
         loop.save("ada", handoff)
         self.round()
-        self.set("ada", session="fresh")
+        self.set("ada", session="fresh", user_prompt=False)
         self.round(1)
         self.assertEqual(self.task(task), before)
         self.assertEqual(self.task(side)["state"], "READY")
@@ -591,10 +591,10 @@ class Rotation(FakeLive):
         self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
 
     def test_empty_session_and_active_timer_do_not_clear(self):
-        self.set("ada", ago=600)
+        self.set("ada", ago=600, user_prompt=False)
         self.round()
         self.assertEqual(self.typed_to(), [])
-        self.set("ada", ago=600, used=150, timer_end=self.now + 1000, asked=self.now - 601)
+        self.set("ada", ago=600, used=150, user_prompt=True, timer_end=self.now + 1000, asked=self.now - 601)
         self.save()
         self.round()
         self.assertEqual(self.typed_to(), [])
@@ -602,24 +602,24 @@ class Rotation(FakeLive):
         self.round(1)
         self.assertEqual(self.typed_to(), ["/clear"])
 
-    def test_empty_observation_while_saving_does_not_trigger_another_reset(self):
+    def test_lost_identity_while_saving_does_not_trigger_another_reset(self):
         task = self.add(only=["ada"])
         self.gets("ada", task)
         self.set("ada", used=100)
         self.round(300)
         self.save()
-        self.set("ada", asked=self.now - 1)
+        self.set("ada", session=None, asked=self.now - 1)
         self.round(1)
         self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada")])
         self.assertEqual(self.phase(), "blocked")
         self.assertEqual(len(self.alerts()), 1)
 
     def test_different_process_does_not_confirm_interrupted_reset(self):
-        self.set("ada", ago=300, used=200, asked=self.now - 301,
+        self.set("ada", ago=300, used=200, user_prompt=True, asked=self.now - 301,
                  _model_identity=[101, [1, 0], "boot", "%1", "member"])
         self.save()
         self.round()
-        self.set("ada", session="fresh", _model_identity=[102, [2, 0], "boot", "%1", "member"])
+        self.set("ada", session="fresh", user_prompt=False, _model_identity=[102, [2, 0], "boot", "%1", "member"])
         self.round(61)
         self.assertEqual(self.phase(), "blocked")
         self.assertEqual(self.inbox(), [])

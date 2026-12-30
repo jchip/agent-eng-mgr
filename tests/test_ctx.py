@@ -230,7 +230,7 @@ class Part2CleanContext(FakeLive):
         with eng.data() as db:
             loop.value(db, "states", {who: dict(state="busy", since=self.now, used=used)})
 
-    def typed_clear_warnings(self, observed):
+    def typed_clear_warnings(self, observed, **evidence):
         first = self.now
 
         def saved():
@@ -242,7 +242,7 @@ class Part2CleanContext(FakeLive):
         self.round()
         self.assertEqual(self.typed_to(), ["/clear"])
         self.now += 60
-        self.set("ada", "idle", 60, used=observed, asked=first - 1)
+        self.set("ada", "idle", 60, used=observed, asked=first - 1, **evidence)
         self.round()
         self.set("ada", "idle", 60, used=430_000, asked=first - 1)
         saved()
@@ -250,8 +250,14 @@ class Part2CleanContext(FakeLive):
         self.assertEqual(self.typed_to(), ["/clear"])
         return [n for n in self.lead_notices() if "nothing came of it" in n["text"]]
 
-    def test_typed_clear_does_not_warn_after_context_drops(self):
-        self.assertEqual(self.typed_clear_warnings(0), [])
+    def test_typed_clear_does_not_warn_after_verified_replacement(self):
+        self.assertEqual(self.typed_clear_warnings(430_000, session="new", user_prompt=False), [])
+
+    def test_typed_clear_warns_after_drop_in_same_session(self):
+        self.assertEqual(len(self.typed_clear_warnings(0, user_prompt=False)), 1)
+
+    def test_typed_clear_warns_with_unknown_replacement_history(self):
+        self.assertEqual(len(self.typed_clear_warnings(0, session="new")), 1)
 
     def test_typed_clear_warns_when_context_does_not_drop(self):
         self.assertEqual(len(self.typed_clear_warnings(430_000)), 1)

@@ -11,6 +11,7 @@ from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, side_wait
 from .member_context import answer_started, cache_left, group_cache_ttl
+from .session_activity import fresh
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ class Member:
         if entry and entry.get("done"):
             return
         state, used = s["state"], s["used"]
-        if state not in ("idle", "shell") or not self.context.can_type(m):
+        if state not in ("idle", "shell") or not self.context.can_type(m) or fresh(db, who, s):
             return
         episode, types = self.episode, self.types
         saved = (value(db, "saved") or {}).get(who)
@@ -108,8 +109,7 @@ class Member:
         if self.context.allowed(saved, s, now, db, who):
             self.context.emit(db, cfg, who, s, episode, f"after save: handoff saved {saved['file']}", False, tell, types)
             return
-        grp_limit = self.context.idle_limit(cfg, who)
-        if used < grp_limit:
+        if used < self.context.idle_limit(cfg, who):
             if entry:
                 out_clear[who] = {**entry, "done": True}
                 value(db, "out_clear", out_clear)
@@ -121,7 +121,6 @@ class Member:
             self.context.emit(db, cfg, who, s, episode, f"no save, report is there (out with {used // 1000}k context)", True, tell, types)
         else:
             types(Action.SAVE.value, f"save-out {episode}", None, f"out with {used // 1000}k context (save first)")
-
 
     def decide(self):
         db, who, s, now = self.db, self.who, self.s, self.now
@@ -201,6 +200,8 @@ class Member:
 
     def manage_context(self, has_task, mine_u, until_ended):
         db, cfg, who, s, now, tell = self.db, self.cfg, self.who, self.s, self.now, self.tell
+        if fresh(db, who, s):
+            return False
         state, used, idle, m = s["state"], s["used"], now - s["since"], cfg["members"][who]
         episode, types = self.episode, self.types
         clearing = compacting = False

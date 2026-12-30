@@ -9,6 +9,7 @@ from store.db import note, put
 from store.machines import MachineRepo
 from store.queue import last_task
 from store.state import value
+from .session_activity import fresh
 
 
 def answer_started(db, task, who):
@@ -163,12 +164,16 @@ def measured_context(s):
         return s.get("used")
 
 
+def _clear_process(db, who):
+    identity = (value(db, "claude_models") or {}).get(who, {}).get("identity")
+    return identity[:4] if identity else None
+
+
 def record_clear_context(db, n, used):
-    if used is None:
-        return
     clears = value(db, "clear_contexts") or {}
     who = n["member"]
-    clears[who] = {**clears.get(who, {}), "typed": n["typed"], "used": used}
+    state = (value(db, "states") or {}).get(who, {})
+    clears[who] = dict(typed=n["typed"], session=state.get("session"), process=_clear_process(db, who))
     value(db, "clear_contexts", clears)
 
 
@@ -176,8 +181,12 @@ def observe_clear_contexts(db, states):
     clears = value(db, "clear_contexts") or {}
     changed = False
     for who, clear in clears.items():
-        used = measured_context(states.get(who))
-        if clear["typed"] > clear.get("confirmed", 0) and used is not None and used < clear["used"]:
+        s = states.get(who) or {}
+        if (clear["typed"] > clear.get("confirmed", 0) and clear.get("session") and s.get("session")
+                and s["session"] != clear["session"] and s.get("state") == "idle"
+                and not s.get("draft") and not s.get("dialog")
+                and (not clear.get("process") or clear["process"] == _clear_process(db, who))
+                and fresh(db, who, s) is True):
             clear["confirmed"] = clear["typed"]
             changed = True
     if changed:
@@ -187,4 +196,4 @@ def observe_clear_contexts(db, states):
 def clear_completed(db, n):
     who, typed = n["member"], n["typed"]
     clear = (value(db, "clear_contexts") or {}).get(who, {})
-    return clear.get("confirmed", 0) >= typed or loop_activity.member_started_after(db, who, typed)
+    return clear.get("confirmed", 0) >= typed
