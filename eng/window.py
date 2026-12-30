@@ -1,5 +1,6 @@
 """The members' tmux windows: whose window a program runs in, what stands in the input line, and typing one line."""
 import os, re, subprocess, time
+from contextlib import contextmanager
 
 from agents.guard import InputLineGuard
 from domain.values import PANE
@@ -235,3 +236,35 @@ def screen_timer(cfg, pane, now=None, *, details=False):
         return None
     text = tmux(cfg, "capture-pane", "-p", "-t", pane)
     return timer_reading(text, now) if details else parse_timer_line(text, now)
+
+
+@contextmanager
+def dashboard_title(tty):
+    previous = None
+    try:
+        socket, pid, _ = os.environ.get("TMUX", "").rsplit(",", 2)
+        pane = os.environ.get("TMUX_PANE", "")
+        if not socket or not pid.isdigit() or not re.fullmatch(r"%[0-9]+", pane):
+            raise ValueError
+        command = ["tmux", "-N", "-S", socket]
+
+        def run(*args):
+            return subprocess.run(command + list(args), capture_output=True, text=True,
+                                  timeout=2, check=True).stdout.removesuffix("\n")
+
+        identity = pid + " " + os.ttyname(tty.fileno())
+        if run("display-message", "-p", "-t", pane, "#{pid} #{pane_tty}") != identity:
+            raise ValueError
+        previous = run("display-message", "-p", "-t", pane, "#{pane_title}")
+        run("select-pane", "-t", pane, "-T", "AEM")
+    except (ValueError, OSError, subprocess.SubprocessError):
+        previous = None
+    try:
+        yield
+    finally:
+        if previous is not None:
+            try:
+                if run("display-message", "-p", "-t", pane, "#{pid} #{pane_tty} #{pane_title}") == identity + " AEM":
+                    run("select-pane", "-t", pane, "-T", previous.replace("#", "##"))
+            except (OSError, subprocess.SubprocessError):
+                pass

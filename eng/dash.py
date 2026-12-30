@@ -211,7 +211,7 @@ def watch():
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
     try:
-        with keys_quiet(sys.stdin if own else sys.stdout):
+        with window.dashboard_title(sys.stdout), keys_quiet(sys.stdin if own else sys.stdout):
             sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
             before = None
             while True:
