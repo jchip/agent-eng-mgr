@@ -309,6 +309,33 @@ class AgyObservation(unittest.TestCase):
                 self.assertEqual(observe("\n".join(case), len(case) - 1, 159, 0), {"state": "unreadable"})
         self.assertEqual(observe("earlier\n" + wide, 0, 0, 0), {"state": "unreadable"})
 
+    def test_tool_permission_with_and_before_always(self):
+        text = SPACED.replace("tool:manage_task", "tool:sample_tool")
+        for old, new in (("Yes, always grant", "Yes, and always grant"), ("No, always deny", "No, and always deny"),
+                         ("for this conversation", "permission for 'sample_tool' in this conversation"),
+                         ("(save to settings)", "permission for 'sample_tool' (Persist to settings.json)")):
+            self.assertEqual(text.count(old), 2)
+            text = text.replace(old, new)
+        row = text.count("\n")
+        self.assertIn("  2. Yes, and always grant permission for 'sample_tool' in this conversation\n", text)
+        self.assertIn("  6. No, and always deny permission for 'sample_tool' (Persist to settings.json)\n", text)
+        seen = {"state": "waiting", "dialog": "tool:sample_tool Grant requested permission?", "model": "Example Model", "effort": "high"}
+        self.assertEqual(observe(text, row, 0, 0), seen)
+        with self.assertRaises(ValueError):
+            Capture((), row, 0, len(RULE), text).idle()
+        for n in "2356":                                                        # each choice may have the old form
+            old = next(line for line in text.split("\n") if line.startswith(f"  {n}."))
+            self.assertEqual(observe(text.replace(old, old.replace("and ", "")), row, 0, 0), seen)
+            for before, after in ((", and", " and"), (", and", ", or"), ("and ", "and and "), ("and ", "and"), ("and always", "always and"),
+                                  ("Yes, and" if n in "23" else "No, and", "and"), ("Yes" if n in "23" else "No", "No" if n in "23" else "Yes")):
+                with self.subTest(choice=n, after=after):
+                    self.assertIn(before, old)
+                    self.assertEqual(observe(text.replace(old, old.replace(before, after)), row, 0, 0), {"state": "unreadable"})
+        for old, new in (("1. Yes, grant", "1. Yes, and grant"), ("4. No, deny", "4. No, and deny"), ("in this conversation", "here"),
+                         ("settings.json", "disk"), ("and always deny", "and always grant")):
+            with self.subTest(new=new):
+                self.assertEqual(observe(text.replace(old, new), row, 0, 0), {"state": "unreadable"})
+
     def test_auto_cancel_permission_still_needs_a_decision(self):
         menu = permission(footer=ACTIVE)
         self.assertEqual(observe("\n".join(menu), 4, 0, 0),

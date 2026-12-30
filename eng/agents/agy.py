@@ -90,9 +90,9 @@ def _grant_status(rows, cursor_y, label):
             or question != "Grant requested permission?" or hint != "↑/↓ Navigate · tab Amend"
             or sum(line.startswith("> ") for line in choices) != 1):
         return None
-    options = ("Yes, grant permission", r"(?:Yes, )?always grant\b.*\bconversation\b.*",
-               r"(?:Yes, )?always grant\b.*\bsettings\b.*", "No, deny permission",
-               r"(?:No, )?always deny\b.*\bconversation\b.*", r"(?:No, )?always deny\b.*\bsettings\b.*")
+    options = ("Yes, grant permission", r"(?:Yes, (?:and )?)?always grant\b.*\bconversation\b.*",
+               r"(?:Yes, (?:and )?)?always grant\b.*\bsettings\b.*", "No, deny permission",
+               r"(?:No, (?:and )?)?always deny\b.*\bconversation\b.*", r"(?:No, (?:and )?)?always deny\b.*\bsettings\b.*")
     for i, (line, option) in enumerate(zip(choices, options), 1):
         if not re.fullmatch(rf"(?:> )?{i}\. {option}", line, re.I):
             return None
