@@ -67,9 +67,24 @@ class Layouts(Case):
                     focused = self.draw(b"\x1b[Z\x1b[F", width, height)
                     self.assertEqual(self.screen.nav.pane, "NEEDS THE LEAD")
                     self.assertIn("> ❓", "\n".join(focused))
-                    self.assertIn("Which format?", "\n".join(self.draw(b" ", width, height)))
+                    popup = "\n".join(self.draw(b" ", width, height))
+                    self.assertIn("Needs the lead", popup)
+                    self.assertIn("Which format?", popup)
                     self.assertNotIn("NEEDS THE LEAD", "\n".join(self.draw(b"\x1bl", width, height)))
                     self.assertIn("Which format?", "\n".join(self.draw(b"L", width, height)))
+
+    def test_many_alerts_leave_room_for_members_and_tasks(self):
+        self.add("available work")
+        data = dash.snapshot()
+        data["dead"] = [f"alert {i}" for i in range(12)]
+        with patch("dash.snapshot", return_value=data):
+            self.draw(b"L")
+            for width, height, count in ((48, 8, 1), (80, 24, 6), (180, 40, 10)):
+                rows = self.draw(b"b", width, height)
+                self.assertEqual(sum("alert " in row for row in rows), count)
+                self.assertIn("Members", "\n".join(rows))
+                self.assertIn("available work", "\n".join(rows))
+                self.assertIn("> 💀 alert 11", "\n".join(self.draw(b"\t\x1b[F", width, height)))
 
     def test_alerts_in_tiny_layout_and_no_lost_rows_after_resolution(self):
         task = self.add("waiting")

@@ -106,8 +106,10 @@ def navigation_footer(nav, width, height, now):
     return [line([(hint + badge, "dim")], width)]
 
 
-def _lead_panel(lead, width, height, frame, nav, draw_panel, room):
-    n = min(len(lead[4]), max(1, height // 4), room - (2 if frame else 1))
+def _lead_panel(lead, width, height, frame, nav, draw_panel, limit=None):
+    n = min(len(lead[4]), max(1, height // 4))
+    if limit is not None:
+        n = min(n, limit)
     return draw_panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0, nav)
 
 
@@ -134,7 +136,10 @@ def _interactive(parts, lead, width, height, nav, *, frame, full, header, footer
             part = next(p for p in all_parts if p[1] == nav.pane)
             body = draw_panel(part, max(0, room - 1), width, room, False, nav)
         else:
-            body = _lead_panel(lead, width, height, frame, nav, draw_panel, room - minimum + 2) if alerts else []
+            body = []
+            if alerts:
+                # The minimum already includes one row per nonempty pane.
+                body = _lead_panel(lead, width, height, frame, nav, draw_panel, 1 + room - minimum)
             body += draw_column(shown, width, room - len(body), frame, nav=nav)
         return nav.overlay(([header()] + body + bottom)[:height], width), bottom
     return None, bottom
@@ -149,7 +154,7 @@ def picture(lead, primary, side, width, height, nav, *, wide, full, frame, heade
     if short is not None:
         return short
     top = [header()]
-    top += _lead_panel(lead, width, height, frame, nav, draw_panel, height)
+    top += _lead_panel(lead, width, height, frame, nav, draw_panel)
     room = max(0, height - len(top) - len(bottom))
     if wide:
         left = width * 3 // 5

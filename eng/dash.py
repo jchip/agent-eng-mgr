@@ -110,6 +110,7 @@ def picture(s, width, height, now, nav=None):
     full = not nav or nav.layout == "C"
     left = width * 3 // 5 if full and wide else width
     lead = lead_part(s, now)
+
     def heading():
         if nav and nav.layout == "A" and not lead[4] and width >= 80:
             badge = f" {lead[0]} {lead[1]} "
