@@ -1,5 +1,6 @@
 """Exercise lead routing and trusted senders with invented assistants."""
 from dataclasses import replace
+from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -25,9 +26,10 @@ NOTICE = FixedLine(ActionKind.WAKE_LEAD, "lead", program=PROGRAM, folder=FOLDER)
 
 
 class Senders(Case):
-    def send(self, agent, kind="notice", left=None, *, line=NOTICE, **result):
+    def send(self, agent, kind="notice", left=None, *, line=NOTICE, log=None, **result):
         with patch("subprocess.run", **(result or {"return_value": SimpleNamespace(returncode=0)})) as self.run_cmd:
-            return lead_input.send(agent, line, "lead", kind, left, PROGRAM, FOLDER)
+            options = {"log": log} if log is not None else {}
+            return lead_input.send(agent, line, "lead", kind, left, PROGRAM, FOLDER, **options)
 
     def test_each_sender_has_its_exact_command(self):
         head = ["--dir", FOLDER, "--from", "lead"]
@@ -39,7 +41,8 @@ class Senders(Case):
                     self.assertEqual(self.send(agent), "sent")
                     self.assertTrue(lead_input.available(agent))
                     self.run_cmd.assert_called_once_with([sys.executable, "/srv/eng/" + script, *head, *tail],
-                                                         input=str(NOTICE), text=True, capture_output=True, timeout=8)
+                                                         input=str(NOTICE), text=True, capture_output=True,
+                                                         timeout=12 if agent == "codex" else 8)
 
     def test_exit_codes_keep_their_retry_meaning(self):
         for agent, code, kind, left, expected in (
@@ -62,6 +65,37 @@ class Senders(Case):
             for agent in ("codex", "agy"):
                 with self.subTest(agent=agent, error=error):
                     self.assertEqual(self.send(agent, side_effect=error), "uncertain")
+
+    def test_log_uses_only_validated_route_or_stage(self):
+        cases = (
+            (0, "queued\n", "", "sent route=queued"), (0, "typed\n", "", "sent route=typed"),
+            (0, "private output", "", "sent route=unknown"),
+            (2, "private output", "before-paste\n", "blocked stage=before-paste"),
+            (5, "private output", "echo\n", "uncertain stage=echo"),
+            (5, "private output", "echo\nprivate detail\n", "uncertain stage=unknown"),
+        )
+        for code, stdout, stderr, expected in cases:
+            with self.subTest(expected=expected):
+                log = Mock()
+                result = subprocess.CompletedProcess([], code, stdout=stdout, stderr=stderr)
+                self.assertEqual(self.send("codex", log=log, return_value=result), expected.split()[0])
+                log.assert_called_once_with(f"LEAD-DELIVERY lead kind=notice adapter=codex outcome={expected}")
+
+    def test_parent_timeout_logs_uncertainty_without_subprocess_details(self):
+        for agent, limit in (("codex", 12), ("agy", 8)):
+            with self.subTest(agent=agent):
+                log = Mock()
+                failure = subprocess.TimeoutExpired("private command", limit, output="private output", stderr="private error")
+                self.assertEqual(self.send(agent, log=log, side_effect=failure), "uncertain")
+                self.assertEqual(self.run_cmd.call_args.kwargs["timeout"], limit)
+                log.assert_called_once_with(f"LEAD-DELIVERY lead kind=notice adapter={agent} outcome=uncertain stage=timeout")
+
+    def test_failure_to_write_the_log_keeps_the_delivery_outcome(self):
+        log = Mock(side_effect=OSError("log unavailable"))
+        for code, expected in ((0, "sent"), (2, "blocked"), (5, "uncertain")):
+            with self.subTest(expected=expected):
+                result = subprocess.CompletedProcess([], code, stdout="typed\n", stderr="")
+                self.assertEqual(self.send("codex", log=log, return_value=result), expected)
 
     def test_nothing_runs_without_an_external_profile_and_its_own_sender(self):
         for name, profiles, registered in (
@@ -153,6 +187,19 @@ class Routing(Case):
         self.assertTrue(args[1].endswith("agents/fourth_input.py"), args)
         self.assertEqual(self.state("lead_wake")["tries"], 1)
         self.type_line.assert_not_called()
+
+    def test_external_notice_logs_the_echo_stage_and_keeps_its_no_retry_claim(self):
+        self.agents = {"lead": "codex"}
+        self.configure()
+        self.run_cmd.return_value = subprocess.CompletedProcess([], 5, stdout="private adapter text", stderr="echo\n")
+        self.assertTrue(self.external_step())
+        self.assertEqual(self.state("lead_notice_uncertain"), {"who": "lead"})
+        self.assertFalse(self.external_step(now=2000))
+        self.run_cmd.assert_called_once()
+        log = Path(self.team, "loop.log").read_text()
+        self.assertIn("LEAD-DELIVERY lead kind=notice adapter=codex outcome=uncertain stage=echo", log)
+        for detail in ("private adapter text", "private notice", "Run: ", self.team):
+            self.assertNotIn(detail, log)
 
     def test_invalid_failure_classification_clears_the_claim_and_prevents_retry(self):
         class Unhashable(str):

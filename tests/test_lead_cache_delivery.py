@@ -210,7 +210,7 @@ class AdapterInvocation(unittest.TestCase):
     def test_only_fixed_lines_reach_the_specified_adapters(self):
         import lead_wake
         from types import SimpleNamespace
-        source = SimpleNamespace(program=lambda: "/tmp/eng/eng.py")
+        source = SimpleNamespace(program=lambda: "/tmp/eng/eng.py", log=lambda at, text: None)
         for agent, kind, script, expected in (("codex", "compact", "codex_input.py", "/compact"),
                                                ("agy", "compact", "type_line.py", "/compact"),
                                                ("codex", "notice", "codex_input.py", "notices"),
@@ -230,7 +230,7 @@ class AdapterInvocation(unittest.TestCase):
     def test_agy_failure_is_ambiguous_and_not_retried(self):
         import lead_wake
         from types import SimpleNamespace
-        source = SimpleNamespace(program=lambda: "/tmp/eng/eng.py")
+        source = SimpleNamespace(program=lambda: "/tmp/eng/eng.py", log=lambda at, text: None)
         with patch.object(lead_wake, "_configured", return_value=source), \
                 patch.object(lead_wake, "folder", return_value="/tmp/team"), \
                 patch("subprocess.run", return_value=SimpleNamespace(returncode=2)):

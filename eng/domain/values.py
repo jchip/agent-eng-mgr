@@ -85,6 +85,15 @@ class TaskState(str, Enum):
         return self not in (TaskState.DONE, TaskState.DROPPED)
 
 
+class DeliveryStage(str, Enum):
+    BEFORE_PASTE = "before-paste"
+    ECHO = "echo"
+    BEFORE_ENTER = "before-enter"
+    SUBMISSION = "submission"
+    QUEUE = "queue"
+    TIMEOUT = "timeout"
+
+
 class ReportKind(str, Enum):
     GREEN = "GREEN"
     DONE = "DONE"

@@ -257,7 +257,8 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
             return "blocked" if why in session_delivery.UNSENT else "uncertain"
         except (ValueError, OSError, subprocess.SubprocessError):
             return "uncertain"
-    return lead_input.send(seen["agent"], line, who, kind, seen.get("context_left"), source.program(), folder())
+    return lead_input.send(seen["agent"], line, who, kind, seen.get("context_left"), source.program(), folder(),
+                           log=lambda text: source.log(time.time(), text))
 
 
 def _cache_step(cfg, now):

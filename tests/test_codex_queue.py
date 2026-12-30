@@ -1,5 +1,5 @@
 """Exercise fixed native delivery and guarded fallback with synthetic Codex frames."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 from pathlib import Path
 import subprocess
@@ -70,8 +70,10 @@ class QueueDelivery(unittest.TestCase):
 
         with patch.object(sys, "argv", args), patch.object(cli, "_stdin", return_value=str(line)), \
                 patch.object(cli, "Delivery", return_value=self.delivery), redirect_stdout(io.StringIO()) as output, \
+                redirect_stderr(io.StringIO()) as errors, \
                 patch.object(cli, "_pane_lock", side_effect=hold) as lock:
             code = cli.main()
+        self.stderr = errors.getvalue()
         if locked:
             lock.assert_called_once_with("10", "20", "%1")
         else:
@@ -120,6 +122,52 @@ class QueueDelivery(unittest.TestCase):
         self.assertEqual((code, output), (0, "queued"))
         self.delivery.run.assert_called_with(self.binary, "queue", "--thread", THREAD, "--message", str(line))
         self.delivery.send.assert_not_called()
+        self.assertEqual(self.stderr, "")
+
+    def test_queue_failure_emits_a_stage_only_for_lead(self):
+        for lead, failure, stage in (
+            (False, subprocess.CalledProcessError(1, "private command"), ""),
+            (True, subprocess.CalledProcessError(1, "private command"), "queue\n"),
+            (True, subprocess.TimeoutExpired("private command", 1), "timeout\n"),
+        ):
+            with self.subTest(lead=lead, stage=stage):
+                self.delivery.attempted = False
+                self.delivery.capture.return_value = frame(lead=lead)
+                self.delivery.run.side_effect = [HELP, failure]
+                action = ActionKind.WAKE_LEAD if lead else ActionKind.NEXT
+                code, output, _ = self.invoke(action, lead=lead)
+                self.assertEqual(code, 5)
+                self.assertIn("Do not retry automatically", output)
+                self.assertEqual(self.stderr, stage)
+                self.delivery.send.assert_not_called()
+
+    def test_lead_fallback_failure_reports_the_stage_and_preserves_send_counts(self):
+        line = FixedLine(ActionKind.WAKE_LEAD, "lead", program=cli._PROGRAM, folder=self.folder)
+        idle = frame(FOOTER, lead=True, status=False)
+        draft = frame(FOOTER, draft=str(line), lead=True, status=False)._replace(x=2 + len(line))
+        wrong = frame(FOOTER, draft="Unexpected draft", lead=True, status=False)
+        cases = (
+            ("before-paste", [wrong], 2, 0, "composer is not recognizably idle and empty"),
+            ("echo", [idle, idle, wrong], 5, 1, "exact Codex echo"),
+            ("before-enter", [idle, idle, draft, wrong], 5, 1, "echo changed before Enter"),
+            ("submission", [idle, idle, draft, draft], 5, 2, "empty composer after Enter"),
+        )
+
+        def attempted(*args):
+            self.delivery.attempted = True
+
+        self.delivery.send.side_effect = attempted
+        for stage, frames, code, sends, message in cases:
+            with self.subTest(stage=stage):
+                self.delivery.attempted = False
+                self.delivery.send.reset_mock()
+                self.delivery.capture.side_effect = frames
+                with patch.object(cli, "_PASTE_SETTLE", 0), patch.object(cli, "_SUBMISSION_WAIT", 0):
+                    actual, output, _ = self.invoke(ActionKind.WAKE_LEAD, lead=True)
+                self.assertEqual(actual, code)
+                self.assertIn(message, output)
+                self.assertEqual(self.stderr, stage + "\n")
+                self.assertEqual(self.delivery.send.call_count, sends)
 
     def test_the_project_reaches_the_queue_only_as_a_safe_name_that_fits(self):
         for project, width, label in (("example", 240, "(example) "), ("two words", 240, ""), ("x\n/clear", 240, ""), ("", 240, ""),

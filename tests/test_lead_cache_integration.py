@@ -195,9 +195,9 @@ class CacheIntegration(Case):
         self.assertEqual(entered, ["live"])
 
     def test_real_simulated_adapters_can_take_the_database_lock(self):
+        from dataclasses import replace
         import json
         from pathlib import Path
-        from types import SimpleNamespace
         from engine import lead_cache
         scripts = Path(self.dir, "eng")
         (scripts / "agents").mkdir(parents=True)
@@ -205,7 +205,8 @@ class CacheIntegration(Case):
                 "db=sqlite3.connect(os.path.join(sys.argv[sys.argv.index('--dir')+1], 'eng.db'), timeout=1)\n"
                 "db.execute('BEGIN IMMEDIATE'); db.rollback(); db.close()\n"
                 "open(os.path.join(sys.argv[sys.argv.index('--dir')+1], 'observed.json'), 'w').write("
-                "json.dumps({'args':sys.argv[1:], 'input':sys.stdin.read()}))\n")
+                "json.dumps({'args':sys.argv[1:], 'input':sys.stdin.read()}))\n"
+                "print('typed')\n")
         (scripts / "agents" / "codex_input.py").write_text(code)
         (scripts / "type_line.py").write_text(code)
         for agent in ("codex", "agy"):
@@ -217,7 +218,7 @@ class CacheIntegration(Case):
             lead_cache.request(eng.data, eng.team, lead_wake._observe, window.server, window.seats, 1000, "lead")
             claim = lead_cache.claim(eng.data, eng.team, window.server, window.seats, lead_wake._observe,
                                      lambda db, now: False, 1001, "lead", "compact")
-            source = SimpleNamespace(program=lambda: str(scripts / "eng.py"))
+            source = replace(lead_wake._configured(), program=lambda: str(scripts / "eng.py"))
             def send(cfg, who, seen, kind, expiry):
                 with patch.object(lead_wake, "_configured", return_value=source), \
                         patch.object(lead_wake, "folder", return_value=self.team):
@@ -236,6 +237,8 @@ class CacheIntegration(Case):
             from domain.values import ActionKind, FixedLine
             expected = FixedLine(ActionKind.WAKE_LEAD, "lead", program=str(scripts / "eng.py"), folder=self.team)
             self.assertEqual(captured["input"], expected)
+            log = Path(self.team, "loop.log").read_text()
+            self.assertIn(f"LEAD-DELIVERY lead kind=notice adapter={agent} outcome=sent route=typed", log)
 
     def test_no_ordinary_notice_send_in_the_alert_round(self):
         self.step(1000, lambda *args: "sent")

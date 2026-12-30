@@ -22,7 +22,7 @@ from agents.codex_input import ForegroundConflict, ForegroundHelper, ForegroundM
 from agents.guard import InputLineGuard
 from domain.config import ConfigValidator
 from domain.errors import No
-from domain.values import ActionKind, FixedLine, PANE, PLAIN
+from domain.values import ActionKind, DeliveryStage, FixedLine, PANE, PLAIN
 from engine.member_placement import pane_claims
 from store.db import DatabaseError, read_tmux_pin
 from views.cells import cells, clean
@@ -50,10 +50,7 @@ def _pane_lock(server_pid, started, pane):
     """Hold a stable lock for one pane of one live tmux server."""
     if not server_pid.isdecimal() or not started.isdecimal() or not PANE.fullmatch(pane):
         raise Refused("invalid tmux identity for delivery lock")
-    try:
-        _LOCK_DIR.mkdir(mode=0o700)
-    except FileExistsError:
-        pass
+    _LOCK_DIR.mkdir(mode=0o700, exist_ok=True)
     directory = os.open(_LOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(directory)
@@ -87,10 +84,8 @@ class Target(NamedTuple):
 
 class Delivery:
     def __init__(self, folder, who, lead, pid, deadline):
-        self.folder, self.who, self.lead, self.pid = folder, who, lead, pid
-        self.deadline = deadline
-        self.attempted = False
-        self.project = ""
+        self.folder, self.who, self.lead, self.pid, self.deadline = folder, who, lead, pid, deadline
+        self.attempted, self.project, self.stage = False, "", DeliveryStage.BEFORE_PASTE
         self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
 
     def remaining(self):
@@ -248,8 +243,10 @@ class Delivery:
         labelled = line.labelled(self.project)
         if 2 + cells(labelled) < idle.width - 1:        # a wrapped line proves less, so a narrow pane gets no label
             line = labelled
+        self.stage = DeliveryStage.QUEUE
         if codex_queue.deliver(self, target, idle, footer, line):
             return True
+        self.stage = DeliveryStage.BEFORE_PASTE
         end_x = 2 + cells(line)
         if end_x >= idle.width - 1:
             raise Refused("fixed line may wrap in this pane")
@@ -261,13 +258,16 @@ class Delivery:
         if self.capture(target) != idle:
             raise Refused("Codex composer changed before typing", 2)
         self.send(target, idle, line)
+        self.stage = DeliveryStage.ECHO
         if self.remaining() <= _PASTE_SETTLE:
             raise Refused("not enough time to settle Codex paste input before Enter")
         time.sleep(_PASTE_SETTLE)
         echoed = codex_input.wait_for_echo(self, target, idle, line, end_x, cells)
+        self.stage = DeliveryStage.BEFORE_ENTER
         self.recheck(target, "before Enter")
         if self.capture(target) != echoed:
             raise Refused("Codex echo changed before Enter")
+        self.stage = DeliveryStage.SUBMISSION
         self.send(target, echoed)
         self.verify_submission(target, clearing=line == "/clear" and idle)
         return False
@@ -324,16 +324,16 @@ def main():
     try:
         if not PLAIN.fullmatch(args.who) or (args.pid is not None and args.pid <= 0):
             raise Refused("invalid identity or PID", 6)
-        raw = _stdin(delivery.deadline)
-        line = fixed_line(raw, delivery.folder, args.who, args.lead)
+        line = fixed_line(_stdin(delivery.deadline), delivery.folder, args.who, args.lead)
         target = delivery.resolve()
         with _pane_lock(*target.pane[:3]):
             queued = delivery.deliver(line, target)
     except (Refused, No, OSError, ValueError, TypeError, DatabaseError, subprocess.SubprocessError) as error:
-        if isinstance(error, Refused):
-            message, code = str(error), error.code
-        else:
-            message, code = "could not verify the fixed line, team, process, or tmux pane", 4
+        if args.lead:
+            timed_out = isinstance(error, subprocess.TimeoutExpired) or time.monotonic() >= delivery.deadline
+            print((DeliveryStage.TIMEOUT if timed_out else delivery.stage).value, file=sys.stderr)
+        message, code = (str(error), error.code) if isinstance(error, Refused) else (
+            "could not verify the fixed line, team, process, or tmux pane", 4)
         if delivery.attempted:
             print(f"Delivery could not be confirmed. Do not retry automatically. {message}")
             return 5
