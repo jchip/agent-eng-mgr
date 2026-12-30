@@ -83,7 +83,8 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | `f` / `F` | Focus Plugins |
 | Tab / Shift-Tab | Move forward or back through panes with rows in the current layout |
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
-| Page Up / Page Down | Scroll one page |
+| Page Up, `Ctrl+U`, `<`, `,` | Scroll up one page |
+| Page Down, `Ctrl+D`, `>`, `.` | Scroll down one page |
 | Home / End | Jump to the first or last row |
 | Space | Open or close details for the selected row. The same movement keys scroll long details |
 | Enter / w | With Members focused and details closed, switch to the selected member's or lead's tmux window in the dashboard's session. Enter does nothing on rows without an action. Both keys are ignored while details are open |

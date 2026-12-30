@@ -64,9 +64,9 @@ def fragment(row, first, last):
 
 def _motion_delta(key, page):
     """Translate a terminal motion key into a row or popup scroll offset."""
-    if key == b"\x1b[5~":
+    if key in (b"\x1b[5~", b"\x15", b"<", b","):
         return -page
-    if key == b"\x1b[6~":
+    if key in (b"\x1b[6~", b"\x04", b">", b"."):
         return page
     if key in (b"\x1b[H", b"\x1bOH", b"\x1b[1~", b"\x1b[7~"):
         return -10**12

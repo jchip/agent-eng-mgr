@@ -1,4 +1,8 @@
 import os
+import pty
+import re
+import select
+import termios
 import time
 from unittest.mock import patch
 
@@ -6,6 +10,10 @@ from test_eng import Case, eng
 import test_dash_1140
 import dash
 import loop
+
+
+PAGE_UP = (b"\x1b[5~", b"\x15", b"<", b",")
+PAGE_DOWN = (b"\x1b[6~", b"\x04", b">", b".")
 
 
 class Navigation(Case):
@@ -156,6 +164,48 @@ class Navigation(Case):
         nav.keys(b"\x1b[1~")
         self.assertEqual(nav.scroll, 0)
 
+    def test_page_aliases_in_every_pane_and_its_details(self):
+        nav = dash.Navigation()
+        rows = dash.Rows([{"id": i} for i in range(1, 51)],
+                         lambda task: dash.Row([("sample", "head")], task["id"], "sample row", "details"))
+        panes = ("Members", "Tasks", "Timers", "Machines", "Typed", "Plugins")
+        nav.bind([("", pane, "", "", rows) for pane in panes])
+        nav.page = 7
+        for shortcut, pane in zip(b"abcdef", panes):
+            for up, down in zip(PAGE_UP, PAGE_DOWN):
+                with self.subTest(pane=pane, up=up, down=down):
+                    nav.keys(bytes([shortcut]) + b"\x1b[H")
+                    nav.keys(down)
+                    self.assertEqual((nav.pane, nav.selected[pane]), (pane, 8))
+                    nav.keys(up)
+                    self.assertEqual(nav.selected[pane], 1)
+                    nav.keys(b" " + down)
+                    self.assertEqual((nav.popup.key, nav.scroll), (1, 7))
+                    nav.keys(up)
+                    self.assertEqual(nav.scroll, 0)
+                    nav.keys(b"\x1b")
+                    self.assertIsNone(nav.popup)
+                    self.assertEqual((nav.pane, nav.selected[pane]), (pane, 1))
+
+    def test_split_page_key_with_alias_and_escape(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        nav = dash.Navigation()
+        rows = [dash.Row([("sample", "")], i, "row") for i in range(30)]
+        nav.bind([("", "Tasks", "", "", rows)])
+        nav.page = 5
+        os.write(writer, b"6~.")
+        nav.keys(dash._complete_keys(reader, b"b\x1b["))
+        self.assertEqual(nav.selected["Tasks"], 10)
+        nav.keys(b" ...")
+        os.write(writer, b"5~,")
+        nav.keys(dash._complete_keys(reader, b"\x1b["))
+        self.assertEqual(nav.scroll, 5)
+        nav.keys(dash._complete_keys(reader, b"\x1b"))
+        self.assertIsNone(nav.popup)
+        self.assertEqual((nav.pane, nav.selected["Tasks"]), ("Tasks", 10))
+
     def test_tab_cycles_nonempty_panes_across_refreshes(self):
         import json
 
@@ -280,6 +330,62 @@ class Terminal(Case):
                 self.seen = b""
                 os.write(self.fd, b"\x1b")
                 self.shows("Tab")
+                self.assertIsNone(p.poll())
+                if command == "dash":
+                    os.write(self.fd, b"q")
+                else:
+                    p.terminate()
+                self.restored(p)
+
+    def test_terminal_mode_preserves_control_bytes_and_restores_settings(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        with os.fdopen(slave, "rb", buffering=0) as terminal:
+            before = termios.tcgetattr(slave)
+            with dash.keys_quiet(terminal):
+                keys = b"\x15\x04"
+                os.write(master, keys)
+                received = b""
+                for _ in keys:
+                    if select.select([slave], [], [], 0.25)[0]:
+                        received += os.read(slave, len(keys) - len(received))
+                    if received == keys:
+                        break
+                self.assertEqual(received, keys)
+            after = termios.tcgetattr(slave)
+            after[3] &= ~termios.PENDIN
+            before[3] &= ~termios.PENDIN
+            self.assertEqual(after, before)
+
+    def test_page_aliases_are_read_as_keys_in_both_terminals(self):
+        details = "\n".join(f"sample line {i:03}" for i in range(64))
+        for i in range(50):
+            self.add(f"Sample row {i:02}", done_when=details if i == 0 else "")
+
+        def send(key, pattern):
+            self.seen = b""
+            os.write(self.fd, key)
+            self.until(lambda: re.search(pattern, self.seen), (key, pattern))
+            return re.search(pattern, self.seen)[0]
+
+        for command in ("dash", "run"):
+            with self.subTest(command=command):
+                p = self.start(command)
+                self.shows("Tab pane")
+                send(b"b", rb"\b1/50\b")
+                next_page = send(PAGE_DOWN[0], rb"\b[1-9][0-9]/50\b")
+                send(PAGE_UP[0], rb"\b1/50\b")
+                for up, down in zip(PAGE_UP[1:], PAGE_DOWN[1:]):
+                    send(down, rb"\b" + next_page + rb"\b")
+                    send(up, rb"\b1/50\b")
+
+                start = send(b" ", rb"\b1-[0-9]+/[0-9]+\b")
+                next_page = send(PAGE_DOWN[0], rb"\b[1-9][0-9]-[0-9]+/[0-9]+\b")
+                send(PAGE_UP[0], rb"\b" + start + rb"\b")
+                for up, down in zip(PAGE_UP[1:], PAGE_DOWN[1:]):
+                    send(down, rb"\b" + next_page + rb"\b")
+                    send(up, rb"\b" + start + rb"\b")
+                send(b"\x1b", rb"Tab pane")
                 self.assertIsNone(p.poll())
                 if command == "dash":
                     os.write(self.fd, b"q")
