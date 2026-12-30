@@ -48,9 +48,40 @@ def claude(sessions, model_process, last_step, /, pane, seat):
     identity = model_process(pane, s)
     if identity:
         out["_model_identity"] = identity
+    steps = []
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
-        out.update(last_step(file), wrote=os.path.getmtime(file))
+        steps.append(last_step(file))
+        out.update(steps[-1], wrote=os.path.getmtime(file))
+    for key in ("user_prompt", "session_started_at"):
+        out.pop(key, None)
+    return {**out, **session_evidence(s, state, steps)}
+
+
+def session_evidence(s, state, steps):
+    """Join what the session file and its transcripts say about prompts and the start of this session."""
+    prompts = [step.get("user_prompt") for step in steps]
+    if not steps and state == "idle" and not s.get("promptedAt") and transcripts_readable():
+        prompts = [False]           # a new session has no transcript before its first prompt
+    out = {}
+    if True in prompts:
+        out["user_prompt"] = True
+    elif prompts and None not in prompts:
+        out["user_prompt"] = False
+    # sessionSince is set by /clear. A resumed session is older than its process, and its transcript shows that.
+    since = s.get("sessionSince") or s.get("startedAt")
+    starts = [step.get("session_started_at") for step in steps]
+    if type(since) in (int, float) and since > 0 and None not in starts:
+        out["session_started_at"] = min([since / 1000, *starts])
     return out
+
+
+def transcripts_readable():
+    """True when a missing transcript is really missing."""
+    try:
+        with os.scandir(os.path.expanduser("~/.claude/projects")) as found:
+            return all(os.access(e.path, os.R_OK | os.X_OK) for e in found if e.is_dir())
+    except OSError:
+        return False
 
 
 class ProcessInfo(ctypes.Structure):

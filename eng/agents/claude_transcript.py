@@ -1,8 +1,22 @@
 """Read recent Claude transcript context, cache expiry and turn durations."""
 
 import json
+import os
+import re
 import time
 from datetime import datetime
+from hashlib import sha256
+from typing import NamedTuple, Optional
+
+from domain.values import ActionKind, FixedLine
+
+SCAN = 32 << 20                 # bytes of new transcript read for prompts in one look
+SCANS = 64                      # transcripts remembered
+_RUN = re.compile(r"Run: python3 (/\S+/eng\.py) ([a-z-]+) --dir (\S+) --from (\S+)")
+_COMMAND = re.compile(r"<command-name>/([\w:-]+)</command-name>\s*<command-message>/?\1</command-message>"
+                      r"(?:\s*<command-args>(.*?)</command-args>)?\s*", re.S)
+_NOISE = re.compile(r"<(system-reminder|task-notification|local-command-(?:stdout|stderr|caveat)|bash-(?:stdout|stderr))>.*?</\1>", re.S)
+_INTERRUPTED = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 
 
 def _is_compact_user(r, content):
@@ -66,7 +80,7 @@ def last_step(is_compact_user, spin, /, file):
         out.update(answer_context(usage, said.get("model"), at))
     if events:
         out.update(turn_stats(events, cutoff, spin_turn))
-    return out
+    return {**out, **prompt_evidence(file)}
 
 
 def transcript_tail(file):
@@ -100,3 +114,136 @@ def turn_stats(events, cutoff, spin_turn):
         turns.append(last_ans - last_ask)
     return {"short_turns": sum(1 for d in turns if 0 <= d < spin_turn),
             "all_short": bool(turns) and all(0 <= d < spin_turn for d in turns)}
+
+
+class Scan(NamedTuple):
+    """What is known about one transcript up to an offset. It never holds text."""
+    identity: tuple
+    offset: int = 0
+    anchor: str = ""
+    started: Optional[float] = None
+    begun: bool = False
+    prompt: bool = False
+    gap: bool = False
+
+
+_scans = {}
+
+
+def is_fixed(text):
+    """True only for a complete line that eng itself can type."""
+    try:
+        if match := _RUN.fullmatch(text):
+            program, action, folder, who = match.groups()
+            return FixedLine(action, who, program=program, folder=folder) == text
+        if text.startswith("/rename "):
+            return FixedLine(ActionKind.RENAME, "member", name=text[8:]) == text
+    except ValueError:
+        return False
+    return text in ("/clear", "/compact")
+
+
+def _text_prompt(text, human):
+    if match := _COMMAND.fullmatch(text):
+        return not is_fixed(" ".join(filter(None, ("/" + match[1], match[2]))))
+    if not human and (text in _INTERRUPTED or not _NOISE.sub("", text).strip()):
+        return False
+    return not is_fixed(text)
+
+
+def _content_prompt(content, origin):
+    """True for a prompt of somebody else than eng, False for none, None when the content is not understood."""
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if kind == "task-notification":
+        return False
+    if isinstance(content, str):
+        return _text_prompt(content, kind == "human")
+    if not isinstance(content, list):
+        return None
+    found = []
+    for part in content:
+        what = part.get("type") if isinstance(part, dict) else None
+        if what == "text" and isinstance(part.get("text"), str):
+            found.append(_text_prompt(part["text"], kind == "human"))
+        elif what != "tool_result":
+            found.append(True if what in ("image", "document") else None)
+    return True if True in found else None if None in found else False
+
+
+def record_prompt(r, begun):
+    """Classify one record. A summary at the start of a file stands for a history that is not there."""
+    kind = r.get("type") if isinstance(r, dict) else None
+    if not isinstance(kind, str):
+        return None
+    if r.get("isSidechain") or r.get("isMeta"):
+        return False
+    if kind == "user":
+        if r.get("isCompactSummary"):
+            return False if begun else None
+        message = r.get("message")
+        return _content_prompt(message.get("content"), r.get("origin")) if isinstance(message, dict) else None
+    if kind == "attachment":
+        item = r.get("attachment")
+        if not isinstance(item, dict):
+            return None
+        if item.get("type") != "queued_command" or item.get("isMeta") or item.get("commandMode") == "task-notification":
+            return False
+        return _content_prompt(item.get("prompt"), item.get("origin"))
+    if kind == "queue-operation" and r.get("operation") == "enqueue" and "content" in r:
+        return _content_prompt(r["content"], r.get("origin"))
+    return False
+
+
+def _add_line(scan, line):
+    if not line.strip():
+        return scan
+    try:
+        r = json.loads(line)
+    except (ValueError, RecursionError):
+        return scan._replace(gap=True)
+    prompt = record_prompt(r, scan.begun)
+    started = scan.started
+    if started is None and isinstance(r, dict):
+        try:
+            started = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError, AttributeError):
+            pass
+    begun = scan.begun or (isinstance(r, dict) and r.get("type") in ("user", "assistant"))
+    return scan._replace(started=started, begun=begun, prompt=scan.prompt or prompt is True, gap=scan.gap or prompt is None)
+
+
+def _anchor(f, offset):
+    f.seek(max(0, offset - 256))
+    return sha256(f.read(min(offset, 256))).hexdigest()
+
+
+def prompt_evidence(file):
+    """user_prompt says if anybody but eng prompted in this transcript. It is absent when that is not certain.
+    Only what was added since the last look is read."""
+    try:
+        with open(file, "rb") as f:
+            st = os.fstat(f.fileno())
+            scan = _scans.pop(file, None)
+            if not scan or scan.identity != (st.st_dev, st.st_ino) or st.st_size < scan.offset or _anchor(f, scan.offset) != scan.anchor:
+                scan = Scan((st.st_dev, st.st_ino))
+            f.seek(scan.offset)
+            end, rest = min(st.st_size, scan.offset + SCAN), b""
+            offset = scan.offset
+            while offset < end and not scan.prompt:
+                line = f.readline()
+                if not line.endswith(b"\n"):
+                    rest = line             # still being written: judge it now, and read it again later
+                    break
+                offset += len(line)
+                scan = _add_line(scan, line)
+            scan = scan._replace(offset=offset, anchor=_anchor(f, offset))
+    except OSError:
+        return {}
+    _scans[file] = scan
+    while len(_scans) > SCANS:
+        _scans.pop(next(iter(_scans)), None)
+    seen = _add_line(scan, rest)
+    out = {} if seen.started is None else {"session_started_at": seen.started}
+    if seen.prompt:
+        return {**out, "user_prompt": True}
+    return out if seen.gap or offset + len(rest) < st.st_size else {**out, "user_prompt": False}
