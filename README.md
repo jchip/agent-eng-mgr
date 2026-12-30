@@ -73,7 +73,11 @@ eng job show 3 --from m1
 eng job log 3 --from m1
 ```
 
-Keep `eng run` running. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching mode leaves already started commands running. Requests persist across restarts. After downtime, a repeating request catches up once and skips missed intervals. Polling normally takes up to two seconds between rounds. A slow round can delay a run.
+Restart with `eng run --dir TEAM_DIR` using the same team directory. AEM restores the mode, tasks, pending messages, schedules, jobs, monitors, deferred work and log offsets. Paused and cancelled requests keep their state. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching modes leaves running commands alone.
+
+After downtime, overdue work resumes when eligible. A repeating request catches up once and skips missed intervals. AEM checks running hosted commands for results. If a wrapper disappears, AEM reports the uncertain outcome to the lead and avoids replaying the command. For a timer seen on a member's screen, AEM can show the last known deadline as unconfirmed until it sees the timer again. It cannot recreate the external command.
+
+Polling normally takes up to two seconds between rounds. A slow round can delay a run.
 
 - Schedules send messages. Jobs run now by default. Use one of `--in 5m`, `--at HH:MM`, `--daily HH:MM` or `--every 1m`. Times use the local clock. Limit repeats with `--until HH:MM` or `--max-runs N`.
 - Monitors require `--every` with a minimum of 10 seconds. Other repeats require at least a minute. A log monitor checks new bytes for any `--match` string. Each scan with a match counts as one run. Use `eng until` for a one-time watch tied to a task.
