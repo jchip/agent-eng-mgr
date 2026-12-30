@@ -27,7 +27,8 @@ eng later 1 00:41 --file state.md --from ada   # saves state, clears context, en
 eng free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
 eng report 1 RED "suite 1 failed" --file report.md --keep --from ada     # tells the lead at once, keeps task and what it holds
 eng report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first
-eng report 2 GO "clean, all checks green" --file look.md --from ben        # a look task takes GO or NOGO, not DONE
+eng report 2 GO "clean, all checks green" --file look.md --from ben        # a look task takes GO or NOGO, not DONE (--escalate wakes the lead at once on NOGO)
+eng report 1 QUESTION "WAIT 09:00 paused" --file state.md --from ada       # sets not-before itself without waking the lead
 eng idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
 eng hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
 eng wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
@@ -47,7 +48,7 @@ The program eng hands out the tasks of this team's lead.
 - A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
 ```
 
-A second look has the level of the work it looks at. `eng add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. `NOGO` sends the work back to its builder with the file and frees the reviewer at once.
+A second look has the level of the work it looks at. `eng add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary; a second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
 
 The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
 

@@ -172,19 +172,21 @@ class ChecksLoop(Loop):
         self.assertEqual(st["machines"]["bench"]["busy"], "calibration active")
         self.assertIn("busy: calibration active", eng.screen(st))
 
-        # Running task holding nothing triggers one NOW notice per key while bench is unheld & busy.
+        # Running task holding nothing queues one LATER (summary) notice per machine while bench is unheld & busy.
         t_plain = self.add("holds nothing", only=["ada"])
         self.gets("ada", t_plain)
         self.set("ada", "busy", 0, wrote=self.now)
         self.no("bench is busy: calibration active", eng.take, "ada", "bench", t_plain, "23:45")
-        got1 = self.round(60)
+        self.assertEqual(self.round(60), [])
+        got1 = self.round(loop.LATER)
         self.assertEqual(len(got1), 1, got1)
-        self.assertEqual(got1[0][0], "NOW")
+        self.assertIn("know:", got1[0][3])
         self.assertIn("bench is busy (calibration active)", got1[0][3])
         self.assertIn(f"task {t_plain}", got1[0][3])
 
-        # Same state on next round: NOT told again.
+        # Same state on next rounds: NOT told again.
         self.assertEqual(self.round(60), [])
+        self.assertEqual(self.round(loop.LATER), [])
 
         # Check clears busy: bench becomes free in status and ben can take task b.
         self.set_ctrl(ctrl, {"mode": "ok", "out": {}})
@@ -193,10 +195,11 @@ class ChecksLoop(Loop):
         self.assertIsNone(st2["machines"]["bench"]["busy"])
         self.assertNotIn("calibration active", eng.screen(st2))
 
-        # Busy comes back after 10 minutes free while t_plain still holds nothing -> lead is told once again.
+        # Busy comes back after 10 minutes free while t_plain still holds nothing -> lead is told once again in summary.
         self.assertEqual(self.round(loop.CHECK_BUSY_FREE), [])
         self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "second run"}}})
-        got2 = self.round(60)
+        self.assertEqual(self.round(60), [])
+        got2 = self.round(loop.LATER)
         self.assertEqual(len(got2), 1, got2)
         self.assertIn("bench is busy (second run)", got2[0][3])
         self.assertEqual(self.round(60), [])

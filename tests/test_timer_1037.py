@@ -450,14 +450,16 @@ class TestReq3CheckUnchangedRepeat(Loop):
         self.assertEqual(len(got3), 1, got3)
         self.assertIn("queue grew to 3", got3[0][3])
 
-    def test_3_check_busy_dedup_by_check_and_machine_60_min_know_repeat(self):
+    def test_3_check_busy_dedup_by_check_and_machine_once_in_summary(self):
         ctrl = self._setup_check("machines", {"mode": "ok", "out": {"busy": {"bench": "ssh session"}}})
         t = self.add("no machine task", only=["ada"])
         self.gets("ada", t)
         self.set("ada", "busy", 0, wrote=self.now)
-        # First time: told at once.
-        got1 = self.round()
+        # First time: queued as LATER (summary, not immediate NOW).
+        self.assertEqual(self.round(), [])
+        got1 = self.round(loop.LATER)
         self.assertEqual(len(got1), 1, got1)
+        self.assertIn("know:", got1[0][3])
         self.assertIn("bench is busy (ssh session)", got1[0][3])
 
         # Transiently disappears for < 10 min, then comes back with a different reason -> NOT spammed!
@@ -468,13 +470,9 @@ class TestReq3CheckUnchangedRepeat(Loop):
             json.dump({"mode": "ok", "out": {"busy": {"bench": "other job"}}}, f)
         self.assertEqual(self.round(120), [])
 
-        # Continuously busy -> silent until 60 min, then queued as LATER (know), flushed after LATER.
-        self.assertEqual(self.round(50 * MIN), [])
-        self.assertEqual(self.round(10 * MIN), [])
-        got2 = self.round(loop.LATER)
-        self.assertEqual(len(got2), 1, got2)
-        self.assertIn("know:", got2[0][3])
-        self.assertIn("bench is busy (other job)", got2[0][3])
+        # Continuously busy -> once per machine per busy episode (silent on next 60+ min).
+        self.assertEqual(self.round(60 * MIN), [])
+        self.assertEqual(self.round(loop.LATER), [])
 
 
 class TestReq5OutContextClear(Timer1037Base):

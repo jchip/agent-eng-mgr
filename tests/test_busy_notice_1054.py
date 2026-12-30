@@ -118,65 +118,43 @@ class BusyNoticeAndHoldLoop(Loop):
     def hhmm_at(self, offset_sec):
         return time.strftime("%H:%M", time.localtime(self.now + offset_sec))
 
-    # --- Requirement 1: check + machine dedup, 1 NOW then 1 know every 60 min, free 10 min = new
+    # --- Requirement 1 (updated in 1115): busy machine is summary (LATER) once per machine per busy episode; free 10 min = new
     def test_1_dedup_by_check_and_machine_even_when_reason_and_tasks_change(self):
         ctrl, _ = self.make_check("machines", {"mode": "ok", "out": {"busy": {"bench": "ssh session"}}})
         t1 = self.add("job 1", only=["ada"])
         self.gets("ada", t1)
         self.set("ada", "busy", 0, wrote=self.now)
 
-        # First time busy: immediate NOW (under decide:).
-        got1 = self.round()
-        self.assertEqual(len(got1), 1, got1)
-        self.assertEqual(got1[0][0], "NOW")
-        self.assertIn("decide:", got1[0][3])
-        self.assertIn("bench is busy (ssh session)", got1[0][3])
-
-        # Reason changes AND running task list changes every few minutes -> NO new NOW within 60 min!
-        t2 = self.add("job 2", only=["ben"])
-        self.gets("ben", t2)
-        self.set("ben", "busy", 0, wrote=self.now)
-        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "scp copy; ssh session"}}})
-        self.assertEqual(self.round(5 * MIN), [])
-
-        t3 = self.add("job 3", only=["cleo"])
-        self.gets("cleo", t3)
-        self.set("cleo", "busy", 0, wrote=self.now)
-        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "harness run"}}})
-        self.assertEqual(self.round(15 * MIN), [])
-
-        self.done("ben", t2)
-        self.set("ben", "busy", 0, wrote=self.now)
-        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "another reason"}}})
-        self.assertEqual(self.round(35 * MIN), [])                                  # total 55 min < 60 min
-
-        # At 60 minutes continuous busy: queued as LATER ("know"), NOT immediate NOW!
-        self.assertEqual(self.round(5 * MIN), [])                                   # total 60 min: in batch, not NOW
+        # First time busy: queued as LATER (not immediate NOW), flushed under know: on 30-min summary.
+        self.assertEqual(self.round(), [])
         with eng.data() as db:
             batch = loop.value(db, "batch") or []
         busy_items = [b for b in batch if b["key"].startswith("check-busy ")]
         self.assertEqual(len(busy_items), 1, batch)
         self.assertEqual(busy_items[0]["mark"], "LATER")
 
-        # When batch flushes (after LATER = 30 min), it appears under know: (not decide:).
+        # Reason changes AND running task list changes -> NO duplicate notice!
+        t2 = self.add("job 2", only=["ben"])
+        self.gets("ben", t2)
+        self.set("ben", "busy", 0, wrote=self.now)
+        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "scp copy; ssh session"}}})
+        self.assertEqual(self.round(5 * MIN), [])
+
         got_know = self.round(loop.LATER)
         self.assertEqual(len(got_know), 1, got_know)
         self.assertIn("know:", got_know[0][3])
         self.assertNotIn("decide:", got_know[0][3])
-        self.assertIn("bench is busy (another reason)", got_know[0][3])
+        self.assertIn("bench is busy (ssh session)", got_know[0][3])
 
-        # Still busy 20 min after flush (50 min since 60-min emit) -> nothing queued yet.
-        self.assertEqual(self.round(20 * MIN), [])
-        with eng.data() as db:
-            batch2 = [b for b in (loop.value(db, "batch") or []) if b["key"].startswith("check-busy ")]
-        self.assertEqual(batch2, [])
-
-        # At +10 min (60 min since previous know emit) -> second know line queued.
-        self.assertEqual(self.round(10 * MIN), [])
-        with eng.data() as db:
-            batch3 = [b for b in (loop.value(db, "batch") or []) if b["key"].startswith("check-busy ")]
-        self.assertEqual(len(batch3), 1, batch3)
-        self.assertEqual(batch3[0]["mark"], "LATER")
+        # Continues busy with changing reasons/tasks -> once per machine, never repeated while continuously busy!
+        t3 = self.add("job 3", only=["cleo"])
+        self.gets("cleo", t3)
+        self.set("cleo", "busy", 0, wrote=self.now)
+        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "harness run"}}})
+        self.assertEqual(self.round(15 * MIN), [])
+        self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "another reason"}}})
+        self.assertEqual(self.round(60 * MIN), [])
+        self.assertEqual(self.round(loop.LATER), [])
 
     def test_1_free_under_10_min_is_same_episode_free_10_min_is_new(self):
         ctrl, _ = self.make_check("machines", {"mode": "ok", "out": {"busy": {"bench": "run 1"}}})
@@ -184,10 +162,11 @@ class BusyNoticeAndHoldLoop(Loop):
         self.gets("ada", t1)
         self.set("ada", "busy", 0, wrote=self.now)
 
-        # Initial NOW.
-        got1 = self.round()
+        # Initial busy -> flushed in 30-min summary.
+        self.assertEqual(self.round(), [])
+        got1 = self.round(loop.LATER)
         self.assertEqual(len(got1), 1, got1)
-        self.assertIn("decide:", got1[0][3])
+        self.assertIn("know:", got1[0][3])
 
         # Free for 9 minutes (< 10 min), then busy again with a different reason -> NOT new!
         self.set_ctrl(ctrl, {"mode": "ok", "out": {}})
@@ -195,16 +174,17 @@ class BusyNoticeAndHoldLoop(Loop):
         self.assertEqual(self.round(8 * MIN), [])                                   # free for 8m
         self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "run 2"}}})
         self.assertEqual(self.round(MIN), [])                                       # free for 9m < 10m -> same episode
+        self.assertEqual(self.round(loop.LATER), [])
 
-        # Now free for 10 full minutes (>= 10 min), then busy again -> NEW NOW!
+        # Now free for 10 full minutes (>= 10 min), then busy again -> NEW summary item!
         self.set_ctrl(ctrl, {"mode": "ok", "out": {}})
         self.assertEqual(self.round(MIN), [])                                       # free_since set
         self.assertEqual(self.round(10 * MIN), [])                                  # free for 10m -> reset
         self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "run 3"}}})
-        got2 = self.round(MIN)
+        self.assertEqual(self.round(MIN), [])
+        got2 = self.round(loop.LATER)
         self.assertEqual(len(got2), 1, got2)
-        self.assertEqual(got2[0][0], "NOW")
-        self.assertIn("decide:", got2[0][3])
+        self.assertIn("know:", got2[0][3])
         self.assertIn("bench is busy (run 3)", got2[0][3])
 
     def test_1_different_check_or_machine_tracked_independently(self):
@@ -214,20 +194,23 @@ class BusyNoticeAndHoldLoop(Loop):
         self.gets("ada", t1)
         self.set("ada", "busy", 0, wrote=self.now)
 
-        got1 = self.round()
+        self.assertEqual(self.round(), [])
+        got1 = self.round(loop.LATER)
         self.assertEqual(len(got1), 1, got1)
         self.assertIn("check chk-a: bench is busy", got1[0][3])
 
-        # Second machine on same check -> new NOW.
+        # Second machine on same check -> new summary item.
         self.set_ctrl(ctrl1, {"mode": "ok", "out": {"busy": {"bench": "job a", "vm-1": "vm job"}}})
-        got2 = self.round(MIN)
+        self.assertEqual(self.round(MIN), [])
+        got2 = self.round(loop.LATER)
         self.assertEqual(len(got2), 1, got2)
         self.assertIn("vm-1 is busy", got2[0][3])
         self.assertNotIn("bench is busy", got2[0][3])
 
-        # Same machine on a different check -> new NOW.
+        # Same machine on a different check -> new summary item.
         self.set_ctrl(ctrl2, {"mode": "ok", "out": {"busy": {"bench": "other check"}}})
-        got3 = self.round(MIN)
+        self.assertEqual(self.round(MIN), [])
+        got3 = self.round(loop.LATER)
         self.assertEqual(len(got3), 1, got3)
         self.assertIn("check chk-b: bench is busy", got3[0][3])
 
@@ -235,24 +218,28 @@ class BusyNoticeAndHoldLoop(Loop):
         ctrl, _ = self.make_check("machines", {"mode": "ok", "out": {"busy": {"bench": "external"}}})
         # Busy with no running unheld tasks -> silent.
         self.assertEqual(self.round(), [])
-        # First unheld task starts while busy -> NOW.
+        self.assertEqual(self.round(loop.LATER), [])
+        # First unheld task starts while busy -> queued for summary.
         t1 = self.add("job 1", only=["ada"])
         self.gets("ada", t1)
         self.set("ada", "busy", 0, wrote=self.now)
-        got1 = self.round(MIN)
+        self.assertEqual(self.round(MIN), [])
+        got1 = self.round(loop.LATER)
         self.assertEqual(len(got1), 1, got1)
-        self.assertIn("decide:", got1[0][3])
+        self.assertIn("know:", got1[0][3])
         # Unheld tasks stop for 15 min while machine stays continuously busy -> NOT a free break.
         self.done("ada", t1)
         self.set("ada", "busy", 0, wrote=self.now)
         self.assertEqual(self.round(15 * MIN), [])
-        # New unheld task starts -> same episode, no new NOW.
+        self.round(loop.LATER)                                                      # flush DONE
+        # New unheld task starts -> same episode, no new busy notice.
         t2 = self.add("job 2", only=["ben"])
         self.gets("ben", t2)
         self.set("ben", "busy", 0, wrote=self.now)
         self.assertEqual(self.round(MIN), [])
+        self.assertEqual(self.round(loop.LATER), [])
 
-    def test_2_hold_expires_while_still_busy_emits_both_busy_now_and_hold_ended_know(self):
+    def test_2_hold_expires_while_still_busy_emits_both_busy_and_hold_ended_in_summary(self):
         self.make_check("machines", {"mode": "ok", "out": {"busy": {"bench": "overran"}}})
         t1 = self.add("job 1", only=["ada"])
         self.gets("ada", t1)
@@ -260,11 +247,11 @@ class BusyNoticeAndHoldLoop(Loop):
         until = self.hhmm_at(20 * MIN)
         eng.hold_machine("lead", "bench", until, "short job")
         self.assertEqual(self.round(), [])
-        got = self.round(21 * MIN)
+        self.assertEqual(self.round(21 * MIN), [])
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
-        self.assertIn("decide:", got[0][3])
-        self.assertIn("bench is busy (overran)", got[0][3])
         self.assertIn("know:", got[0][3])
+        self.assertIn("bench is busy (overran)", got[0][3])
         self.assertIn("hold on bench ended", got[0][3])
 
     # --- Requirement 2: hold-machine suppresses notices, blocks tasks, auto-frees with one know line
@@ -336,8 +323,7 @@ class BusyNoticeAndHoldLoop(Loop):
         t1 = self.add("job 1", only=["ada"])
         self.gets("ada", t1)
         self.set("ada", "busy", 0, wrote=self.now)
-        self.assertEqual(len(self.round()), 1)                                      # initial NOW
-        self.assertEqual(self.round(60 * MIN), [])                                  # queues 60-min LATER in batch
+        self.assertEqual(self.round(), [])                                          # queues LATER in batch
         with eng.data() as db:
             self.assertTrue(any(b["key"].startswith("check-busy ") for b in (loop.value(db, "batch") or [])))
 
@@ -362,7 +348,8 @@ class BusyNoticeAndHoldLoop(Loop):
             self.set(who, "busy", 0, wrote=self.now)
             tasks.append(t)
 
-        got = self.round()
+        self.assertEqual(self.round(), [])
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
         text = got[0][3]
         for t in tasks[:3]:
@@ -378,8 +365,10 @@ class BusyNoticeAndHoldLoop(Loop):
         for who, t in zip(("dora", "erin"), tasks[3:]):
             self.done(who, t)
             self.set(who, "busy", 0, wrote=self.now)
+        self.round(loop.LATER)                                                      # flush DONEs
         self.set_ctrl(ctrl, {"mode": "ok", "out": {"busy": {"bench": "external run 2"}}})
-        got2 = self.round(MIN)
+        self.assertEqual(self.round(MIN), [])
+        got2 = self.round(loop.LATER)
         self.assertEqual(len(got2), 1, got2)
         text2 = got2[0][3]
         for t in tasks[:3]:

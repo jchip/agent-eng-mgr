@@ -126,7 +126,8 @@ class Rules(Loop):
 
     def test_nothing_fits(self):
         self.add(level="high"); self.now += loop.LEAD_QUIET + 10; self.set("cleo", ago=loop.FREE_WAIT)
-        self.one(self.round(), "NOW", None, None, "cleo free 5 min (level, levels: low)")
+        self.assertEqual(self.round(), [])                                              # 1 of 4 free -> waits for 30m summary
+        self.one(self.round(loop.LATER), "NOW", None, None, "free: cleo (35 min, level)")
         self.assertEqual(self.round(300), [])
 
     def test_a_dialog_or_no_session(self):
@@ -207,7 +208,7 @@ class Rules(Loop):
 
     def test_off(self):
         self.no("only lead", loop.mode, "ada", "off")
-        self.set("ada", ago=999); loop.mode("lead", "off"); self.assertEqual(self.round(), [])
+        self.set("ada", "waiting", 999); loop.mode("lead", "off"); self.assertEqual(self.round(), [])
         self.assertEqual(eng.status()["loop"]["beat"], self.now)                        # off is not dead
         self.assertIn("loop off", eng.screen(eng.status())); loop.mode("lead", "dry"); self.assertEqual(len(self.round()), 1)
 

@@ -4,10 +4,12 @@
 Members:
   eng next [--task N]             starts your next task, or shows the one you have again.
                                   --task: exactly this task, if you may have it now, else an error that says why not
-  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep]
+  eng report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep] [--escalate]
         GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
         RED --keep: reports RED to the lead at once, and keeps the task and its machines.
-        A look task takes GO or NOGO, not DONE. DONE, GO, NOGO and QUESTION answer with your next task.
+        QUESTION "WAIT HH:MM ...": eng sets not-before itself without waking the lead.
+        A look task takes GO or NOGO, not DONE. --escalate wakes the lead at once on NOGO.
+        DONE, GO, NOGO and QUESTION answer with your next task.
   eng save [--file F]             your handoff, before your context is cleared. Without the file: says how
   eng later [TASK HH:MM|now --file F]
                                   saves your state and hands the clock to eng; eng clears you and gives TASK back at HH:MM
@@ -21,7 +23,7 @@ Members:
 The lead:
   eng add "TITLE" --kind K [--priority 1-3] [--level L] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
-          [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--hold WHY]
+          [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
   eng edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   eng answer TASK "TEXT" [--file F]        the member goes on with the task
   eng out MEMBER ["WHY"] [--keep-context]
@@ -265,7 +267,7 @@ def faults(cfg):
     limits = fields("limits", c.get("limits", {}), {},
                     {"running_at_most": dict, "machine_groups": dict,
                      "free_wait_minutes": int, "free_again_minutes": int,
-                     "prepare_minutes": int,
+                     "prepare_minutes": int, "quiet": str, "nogo_now": list,
                      "cache_minutes": dict, "idle_context": dict})
     for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context"):
         for k, v in limits.get(part, {}).items():
@@ -279,6 +281,12 @@ def faults(cfg):
             out.append(f"limits.{part}: must be 1 or more")
     if "prepare_minutes" in limits and not 2 <= limits["prepare_minutes"] <= 5:
         out.append("limits.prepare_minutes: must be 2 to 5")
+    if "quiet" in limits:
+        try:
+            quiet_window(limits["quiet"])
+        except No as e:
+            out.append(f"limits.quiet: {e}")
+    words("limits.nogo_now", limits.get("nogo_now", []))
     for name, m in each("machines", c.get("machines", {}), {}, {"group": str}).items():
         if "group" in m:
             check(f"machines.{name}.group", m["group"], str, list(limits.get("machine_groups", {})))
@@ -599,6 +607,21 @@ def quiet_window(text):
     return f"{parts[0]}-{parts[1]}"
 
 
+WAIT_LINE = re.compile(r"^WAIT\s+(\d{1,2}:\d{2})(?:\s|$)", re.I)
+
+
+def wait_time(line):
+    """HH:MM from a 'WAIT HH:MM ...' question line if valid, else None."""
+    m = WAIT_LINE.match(line.strip())
+    if not m:
+        return None
+    try:
+        time.strptime(m.group(1), "%H:%M")
+    except ValueError:
+        return None
+    return m.group(1)
+
+
 # --- machines
 def in_use(db):
     """{machine: task number, or "7 of <project>" when another team has it}"""
@@ -750,7 +773,7 @@ def last_task(db, who):
         "AND (log.act IN ('started', 'answer started') "
         "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GO:%' OR log.act LIKE 'GREEN:%' "
         "     OR log.act LIKE 'RED:%' OR log.act LIKE 'RED (%' OR log.act LIKE 'NOGO:%' "
-        "     OR log.act LIKE 'QUESTION:%' OR log.act LIKE 'handed back:%') "
+        "     OR log.act LIKE 'QUESTION:%' OR log.act LIKE 'WAIT:%' OR log.act LIKE 'handed back:%') "
         "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
     return row[0] if row else None
 
@@ -818,7 +841,9 @@ def present(db, who, t, head, out):
             f"Quiet time {quiet}: don't run builds or tests then. "
             f"To wait until after it, save your state and run: {command('later', who)} {t['id']} {end_hm} --file <state file>"
         )
-    if not look:
+    if look:
+        out.append(f"Needs the lead at once on NOGO? Add --escalate")
+    else:
         out.append(f"RED and going on? {command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
     if t["kind"] in ("run", "steps"):
         out.append(f"Waiting for a log? {command('until', who)} {t['id']} --file <log> --match <text> --by HH:MM")
@@ -916,12 +941,15 @@ def describe(db, t):
     who = {k: ", ".join(called(cfg, w) for w in names(db, no, k)) for k in NAMES}
     quiet = (loop.value(db, "task_quiet") or {}).get(str(no))
     state_file = ((loop.value(db, "deferred") or {}).get(str(no)) or {}).get("file")
+    escalate = no in set(loop.value(db, "escalate_tasks") or [])
     rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Machines", linked["machines"]),
             ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Continues", t["continues"]),
             ("Only", who["only"]), ("Never", who["never"]),
             ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
             ("Look level", t["look_level"]),
-            ("Side task", t["side"] and "it leaves its member free for others"), ("Minutes", t["minutes"]),
+            ("Side task", t["side"] and "it leaves its member free for others"),
+            ("Escalate", escalate and "yes"),
+            ("Minutes", t["minutes"]),
             ("Not before", hm(t["not_before"])), ("Quiet", quiet), ("State file", state_file),
             ("Until", hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
     for r in db.execute("SELECT * FROM report WHERE task = ? AND state IN ('QUESTION','ANSWER') ORDER BY id", (no,)):
@@ -951,18 +979,21 @@ def checked(line, file):
 
 
 def store(db, no, state, who, line, file):
-    db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)",
-               (time.time(), no, state, who, line, file))
+    rid = db.execute("INSERT INTO report (at, task, state, member, line, file) VALUES (?,?,?,?,?,?)",
+                     (time.time(), no, state, who, line, file)).lastrowid
     label = "RED (going on)" if state == "RED_KEEP" else state
     note(db, who, no, f"{label}: {line}")
+    return rid
 
 
-def report(who, no, state, line, file="", keep=False):
+def report(who, no, state, line, file="", keep=False, escalate=False):
     cfg = team()
     if state not in REPORTS:
         raise No(f"the state is one of {', '.join(REPORTS)}")
     if keep and state != "RED":
         raise No("--keep is only for RED")
+    if escalate and state != "NOGO":
+        raise No("--escalate is only for NOGO")
     line, file = checked(line, file)
     with data() as db:
         t = get(db, no)
@@ -982,8 +1013,13 @@ def report(who, no, state, line, file="", keep=False):
         ended = t["state"] in ("DONE", "DROPPED")
         if keep and (ended or (not t["hold"] and t["state"] != "RUNNING")):
             raise No(f"task {no} is {t['state']}, not RUNNING")
-        store(db, no, "RED_KEEP" if keep else state, who, line, file)
-        out = [f"stored: task {no} {'RED (going on)' if keep else state}"]
+        wait_hm = wait_time(line) if (state == "QUESTION" and not ended and not t["hold"] and t["state"] == "RUNNING") else None
+        stored_state = "WAIT" if wait_hm else ("RED_KEEP" if keep else state)
+        rid = store(db, no, stored_state, who, line, file)
+        if escalate:
+            esc = sorted(set(loop.value(db, "escalated_reports") or []) | {rid})
+            loop.value(db, "escalated_reports", esc)
+        out = [f"stored: task {no} {'RED (going on)' if keep else stored_state}"]
         more = (not keep and who in cfg["members"]
                 and (state in ("DONE", "GO") or (state == "QUESTION" and not ended)
                      or (state in ("RED", "NOGO") and look and not ended and not t["hold"])))
@@ -998,6 +1034,17 @@ def report(who, no, state, line, file="", keep=False):
             machines = held(db, no)
             have = f" with {', '.join(machines)}" if machines else ""
             out.append(f"Task {no} keeps running{have} until you report again or run eng free")
+        elif wait_hm:
+            at = clock(wait_hm)
+            drop_until(db, no)
+            put(db, no, state="READY", not_before=at, due=None, note=line)
+            if file:
+                deferred = dict(loop.value(db, "deferred") or {})
+                deferred[str(no)] = {"file": file, "prefer": who, "at": time.time()}
+                loop.value(db, "deferred", deferred)
+            note(db, "eng", no, f"not before {hm(at)} (from WAIT)")
+            out.append(f"Task {no} is READY, not before {hm(at)}")
+            out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in held(db, no)]
         elif state != "GREEN":
             out += settle(db, cfg, t, state, line, file)
         big = more and over_limit(db, cfg, who)         # no gap, unless its context must be cleared first
@@ -1277,6 +1324,7 @@ def change(who, no, opts):
     if opts.get("not_before"):
         opts["not_before"] = clock(opts["not_before"])
     quiet = quiet_window(opts.pop("quiet")) if "quiet" in opts else None
+    escalate = opts.pop("escalate") if "escalate" in opts else None
     if people.get("look_by"):
         opts["needs_look"] = True
     if opts.get("hold"):
@@ -1290,7 +1338,8 @@ def change(who, no, opts):
             t, act = None, "added"
             no = insert(db, **opts)
         else:
-            t, act = get(db, no), "edited: " + ", ".join([*opts, *links, *people, *(["quiet"] if quiet is not None else [])])
+            extra = [*opts, *links, *people, *(["quiet"] if quiet is not None else []), *(["escalate"] if escalate is not None else [])]
+            t, act = get(db, no), "edited: " + ", ".join(extra)
             if "state" in opts:
                 new_state(db, who, t, opts)
             if people.get("look_by"):
@@ -1305,11 +1354,22 @@ def change(who, no, opts):
             else:
                 qmap.pop(str(no), None)
             loop.value(db, "task_quiet", qmap)
+        if escalate is not None:
+            emap = set(loop.value(db, "escalate_tasks") or [])
+            if escalate:
+                emap.add(no)
+            else:
+                emap.discard(no)
+            loop.value(db, "escalate_tasks", sorted(emap))
         if opts.get("state") == "DROPPED":
             for key in ("deferred", "reservations", "task_quiet"):
                 d = dict(loop.value(db, key) or {})
                 if d.pop(str(no), None) is not None:
                     loop.value(db, key, d)
+            emap = set(loop.value(db, "escalate_tasks") or [])
+            if no in emap:
+                emap.discard(no)
+                loop.value(db, "escalate_tasks", sorted(emap))
         set_lists(db, no, links, people)
         if t and t["state"] == "RUNNING" and "machines" in links:
             for m in set(held(db, no)) - set(links["machines"]):
@@ -1447,7 +1507,7 @@ def spans(db, cfg, now):
             if kind in ("ANSWER", "start", "DONE", "GO") and wait:
                 out.get(wait[0], {"waited": []})["waited"].append((wait[1], at))
                 wait = None
-            if kind in ("DONE", "GO", "RED", "NOGO", "QUESTION", "back") and run:
+            if kind in ("DONE", "GO", "RED", "NOGO", "QUESTION", "WAIT", "back") and run:
                 out.get(run[0], {"worked": []})["worked"].append((run[1], at))
                 run = None
             if kind == "QUESTION" or (kind == "RED" and not look):
@@ -1595,6 +1655,7 @@ def parser():
     c = add("report", "task", "state", "line")
     c.add_argument("--file", default="")
     c.add_argument("--keep", action="store_true")
+    c.add_argument("--escalate", action="store_true")
     add("answer", "task", "line").add_argument("--file", default="")
     c = add("out", "member")
     c.add_argument("why", nargs="?", default="")
@@ -1641,7 +1702,7 @@ def parser():
             opt(n, type=numbers)
         for n in ("--machines", "--only", "--never", "--look-by"):
             opt(n, type=words)
-        for n in ("--needs-look", "--side"):
+        for n in ("--needs-look", "--side", "--escalate"):
             opt(n, action=argparse.BooleanOptionalAction)
     edit.add_argument("--title", default=argparse.SUPPRESS)
     edit.add_argument("--state", choices=("READY", "WAITS", "DROPPED"), default=argparse.SUPPRESS)
@@ -1674,7 +1735,7 @@ def do(cmd, who, a):
     if cmd == "next":
         return next_task(who, a["task"])
     if cmd == "report":
-        return report(who, a["task"], a["state"], a["line"], a["file"], a["keep"])
+        return report(who, a["task"], a["state"], a["line"], a["file"], a["keep"], a["escalate"])
     if cmd == "answer":
         return answer(who, a["task"], a["line"], a["file"])
     if cmd == "team":

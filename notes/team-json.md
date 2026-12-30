@@ -33,6 +33,8 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `limits.free_wait_minutes` | no | Minutes a free member waits before the first notice to the lead (default 5) |
 | `limits.free_again_minutes` | no | Minutes between repeat notices while a member stays free (default 20) |
 | `limits.prepare_minutes` | no | Minutes before a timed task (`--not-before`) to reserve a fitting member (2 to 5, default 5) |
+| `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). Switches off immediate "half team free" alerts |
+| `limits.nogo_now` | no | List of case-insensitive phrases whose match in a `NO GO` line or task title wakes the lead at once |
 | `limits.cache_minutes.<group>` | no | Minutes until the prompt cache of this group ends. Groups under 10 minutes clear in the first free round |
 | `limits.idle_context.<group>` | no | Context token limit for clearing an idle member of this group (default 50000) |
 | `machines.<name>.group` | no | Machines that share a limit |

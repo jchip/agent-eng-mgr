@@ -427,14 +427,11 @@ class Req5AfterClearFree(IdleCtxBase):
     def test_5_after_clear_stays_free_no_next_and_not_told_as_new_free_member(self):
         self.add("high only", level="high", only=["ada"])
         self.now += loop.LEAD_QUIET + 10
-        # cleo (low) has no fitting task, free 5 min -> told once
-        self.set("cleo", "idle", 5 * MIN, used=80_000, cache_ends=self.now + 50 * MIN)
+        # cleo (low) has no fitting task, free 30 min -> told once in summary
+        self.set("cleo", "idle", loop.LATER, used=80_000, cache_ends=self.now + 50 * MIN)
         self.round()
-        free_notices = [n for n in self.lead_notices() if "cleo free" in n["text"]]
+        free_notices = [n for n in self.lead_notices() if "cleo" in n["text"] and "free" in n["text"]]
         self.assertEqual(len(free_notices), 1, self.lead_notices())
-
-        # At 10 min free: save is typed (no prior report)
-        self.round(5 * MIN)
         self.assertEqual(self.typed_to("cleo"), [loop.line("save", "cleo")])
         self.assertIn("cleo:save(", self.rounds_log()[-1])
 
@@ -458,7 +455,7 @@ class Req5AfterClearFree(IdleCtxBase):
         self.assertEqual(eng.status()["states"]["cleo"]["used"], 0)
         self.round(5 * MIN)
         self.assertEqual(self.typed_to("cleo"), [loop.line("save", "cleo"), "/clear"])
-        self.assertEqual(len([n for n in self.lead_notices() if "cleo free" in n["text"]]), 1)
+        self.assertEqual(len([n for n in self.lead_notices() if "cleo" in n["text"] and "free" in n["text"]]), 1)
 
 
 class Req7RemindAndStartNow(IdleCtxBase):
@@ -536,8 +533,9 @@ class Req8And9ActionableAndIdleOkHints(IdleCtxBase):
         t_dep = self.add("after running", level="low", only=["ada"], after=[run_t])
         t_lookdep = self.add("after look", level="low", only=["ada"], after=[done_w])
 
-        # 2 actionable tasks: one --only ada (low), one no --only (level high, blocked only by level for cleo)
-        t_only = self.add("only ada low", level="low", only=["ada"])
+        # 2 actionable tasks: one --only ada (low, P1 so lacks-decision triggers detailed give work),
+        # one no --only (level high, blocked only by level for cleo)
+        t_only = self.add("only ada low", level="low", priority=1, only=["ada"])
         t_level = self.add("high no only", level="high")
 
         # Keep ben and dora busy > 20 min so only cleo is free

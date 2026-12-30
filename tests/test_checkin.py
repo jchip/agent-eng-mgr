@@ -67,25 +67,26 @@ class Checkin(Loop):
         self.assertEqual(len(got), 1, got)
         self.assertIn("nothing written", got[0][3])
 
-    def test_free_member_notifies_at_10_min_and_skips_before(self):
+    def test_free_member_notifies_in_summary_or_when_half_team_free(self):
         self.add(level="high")                                                  # cleo can only do low
         self.advance_past_lead_quiet()
         self.set("cleo", "idle", loop.FREE_WAIT - 60)
         self.assertEqual(self.round(), [])
         self.assertIn("SKIP checkin:", self.log())
-        got = self.round(70)
+        # 1 of 4 free (with READY task): does not wake at 5 min, goes into 30-min summary.
+        self.assertEqual(self.round(70), [])
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
         self.assertIn("give work:", got[0][3])
-        self.assertIn("cleo", got[0][3])
-        self.assertIn("add a task of level low", got[0][3])
+        self.assertIn("free: cleo", got[0][3])
 
     def test_free_member_skipped_when_work_comes_free_within_15_min(self):
-        # Task with not_before in 10 min -> skip; not_before in 20 min -> notify
+        # Task with not_before in 10 min -> skip; not_before in 20 min -> included in summary
         a = self.add(level="low")
         with eng.data() as db:
             eng.put(db, a, not_before=self.now + 600)
         self.advance_past_lead_quiet()
-        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("cleo", "idle", loop.LATER)
         self.assertEqual(self.round(), [])
         self.assertIn("SKIP checkin:", self.log())
         with eng.data() as db:
@@ -99,9 +100,9 @@ class Checkin(Loop):
         b = self.add(level="low", after=[a])
         self.advance_past_lead_quiet()
         # a is due in ~7 min (< 15 min), so cleo has work coming free soon
-        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("cleo", "idle", loop.LATER)
         self.assertEqual(self.round(), [])
-        # Push a's due past 15 min -> now notify
+        # Push a's due past 15 min -> now included in summary
         with eng.data() as db:
             eng.put(db, a, due=self.now + loop.UNBLOCK_SOON + 300)
         got = self.round(60)
@@ -118,19 +119,17 @@ class Checkin(Loop):
     def test_a_free_member_is_told_once_until_another_is_free(self):
         self.add(level="high", only=["ada"], priority=3)
         self.advance_past_lead_quiet()
-        self.set("cleo", "idle", loop.FREE_WAIT)
+        self.set("cleo", "idle", loop.LATER)
         got = self.round()
         self.assertEqual(len(got), 1, got)
-        # Same state 5 min later and 10 min later: told already -> skip. It is no longer told when its wait doubles.
-        self.assertEqual(self.round(300), [])
-        self.assertIn("was told less than", self.log())
-        self.assertEqual(self.round(600), [])
-        # Another member becomes free -> one consolidated notice with all free members
-        self.set("dora", "idle", loop.FREE_WAIT)
+        # Same state 30 min later: nothing changed -> silent!
+        self.assertEqual(self.round(loop.LATER), [])
+        # Another member becomes free for 30 min -> new change, summary includes both!
+        self.set("dora", "idle", loop.LATER)
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
         self.assertIn("dora", got[0][3]); self.assertIn("cleo", got[0][3])
-        self.assertEqual(self.round(600), [])                                   # both timers refreshed together
+        self.assertEqual(self.round(loop.LATER), [])                            # nothing new -> silent
 
     def test_p1_waiting_result_flushes_at_10_min(self):
         a = self.add(priority=2); b = self.add(priority=1, after=[a], only=["ben"])
@@ -145,7 +144,7 @@ class Checkin(Loop):
 
     def test_lead_quiet_defers_non_interruption_batch_but_not_interruption(self):
         self.add(level="high")                                                  # lead just added a task
-        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("cleo", "idle", loop.LATER)
         self.assertEqual(self.round(), [])                                      # deferred: lead active
         self.assertIn("lead changed tasks", self.log())
         # After LEAD_QUIET, it goes out
@@ -163,7 +162,7 @@ class Checkin(Loop):
         # Put a due in 2 min (< SOON = 3 min)
         with eng.data() as db:
             eng.put(db, a, due=self.now + 120)
-        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("cleo", "idle", loop.LATER)
         self.assertEqual(self.round(), [])                                      # waits once for task a
         self.assertIn("waiting once", self.log())
         # Next round: already waited once for that task+due -> sends now
@@ -186,7 +185,7 @@ class Checkin(Loop):
             self.round()
         self.advance_past_lead_quiet()
         self.set("cleo", "idle", loop.FREE_WAIT + 60)
-        got = self.round()
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
         lines = got[0][3].splitlines()
         self.assertLessEqual(len(lines), 15, lines)
@@ -224,10 +223,10 @@ class Checkin(Loop):
         self.assertIn("finished a", got[0][3])
 
     def test_bug2_collected_item_does_not_flush_already_reported_free_member(self):
-        # Once free cleo was reported, a single LATER item 60s later must not flush a new check-in.
+        # Once free cleo was reported in summary, a single LATER item 60s later must not flush a new check-in.
         a = self.add(level="high"); self.gets("ada", a)
         self.advance_past_lead_quiet()
-        self.set("cleo", "idle", loop.FREE_WAIT)
+        self.set("cleo", "idle", loop.LATER)
         got1 = self.round()
         self.assertEqual(len(got1), 1, got1)
         self.done("ada", a, "GREEN", "checkpoint 1")
@@ -241,7 +240,7 @@ class Checkin(Loop):
             self.round()
         self.advance_past_lead_quiet()
         self.set("cleo", "idle", loop.FREE_WAIT + 60)
-        got = self.round()
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
         self.assertIn("in loop.log", got[0][3])
         lg = self.log()
@@ -263,7 +262,7 @@ class Checkin(Loop):
         with eng.data() as db:
             eng.put(db, b, not_before=self.now + 600)                           # opens in 10 min, but dep a is 60 min away
         self.advance_past_lead_quiet()
-        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("cleo", "idle", loop.LATER)
         got = self.round()
         self.assertEqual(len(got), 1, got)
         self.assertIn("cleo", got[0][3])
@@ -271,12 +270,12 @@ class Checkin(Loop):
     def test_small3_free_claude_member_past_tell_in_shell_reports_real_reason(self):
         self.add(level="high")                                                  # cleo is low only
         self.advance_past_lead_quiet()
-        self.set("cleo", "shell", loop.FREE_WAIT + 60)                          # >= TELL (5 min) and >= FREE_WAIT (10 min)
+        self.set("cleo", "shell", loop.LATER)                                   # >= TELL (5 min) and >= LATER
         got = self.round()
         self.assertEqual(len(got), 1, got)
         self.assertIn("cleo", got[0][3])
         self.assertIn("level", got[0][3])
-        self.assertNotIn("(shell,", got[0][3])
+        self.assertNotIn("shell", got[0][3])
 
 
 if __name__ == "__main__":

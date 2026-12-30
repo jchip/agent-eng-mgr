@@ -81,16 +81,16 @@ class WaitsWithSend(SendLoop):
 
 
 class FreeOnce(Loop):
-    """Finding 14/20: free members are told in one consolidated notice after 5 min, then again after 20 min."""
+    """Under 1115: 1 free member goes into 30-min summary if something changed; half team free with nothing READY wakes at once."""
     def setUp(self):
         super().setUp()
-        self.add(level="high", only=["ada"], priority=3)                        # nothing for the members below
         self.now += loop.LEAD_QUIET + 10
 
     def texts(self, found): return [n[3] for n in found if n[0] == "NOW"]
 
-    def test_the_same_free_member_is_told_once_and_again_after_20_minutes(self):
+    def test_the_same_free_member_is_told_once_in_summary_and_half_team_repeats_after_20m(self):
         self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("dora", "idle", loop.FREE_WAIT + 60)                           # 2 of 4 = half team, nothing READY
         first = self.texts(self.round()); self.assertEqual(len(first), 1, first); self.assertIn("cleo", first[0])
         told = []
         for _ in range(3):                                                      # 15 minutes (< FREE_AGAIN 20 min)
@@ -99,24 +99,27 @@ class FreeOnce(Loop):
         again = self.texts(self.round(300)); self.assertEqual(len(again), 1, again); self.assertIn("cleo", again[0])
 
     def test_a_new_free_member_consolidates_all_free_members(self):
-        self.set("cleo", "idle", loop.FREE_WAIT + 60); self.round()
-        self.set("dora", "idle", loop.FREE_WAIT + 10)
-        got = self.texts(self.round(300)); self.assertEqual(len(got), 1, got)
+        self.add(level="high", only=["ada"], priority=3)
+        self.now += loop.LEAD_QUIET + 10
+        self.set("cleo", "idle", loop.LATER); self.round()
+        self.set("dora", "idle", loop.LATER)
+        got = self.texts(self.round(loop.LATER)); self.assertEqual(len(got), 1, got)
         self.assertIn("dora", got[0]); self.assertIn("cleo", got[0])
-        # Refreshing cleo's free_told together keeps both quiet for the next 15 min (< 20 min).
-        self.assertEqual(self.texts(self.round(15 * 60)), [])
+        # Nothing new -> silent on next 30m.
+        self.assertEqual(self.texts(self.round(loop.LATER)), [])
 
     def test_old_free_ok_warns_and_has_no_effect(self):
         cfg = eng.team(); cfg["members"]["cleo"]["free_ok"] = True
         self.assertIn("WARNING: free_ok", eng.config("lead", json.dumps(cfg)))
-        self.set("cleo", "idle", loop.FREE_WAIT + 600)
+        self.set("cleo", "idle", loop.LATER)
         got = self.texts(self.round()); self.assertEqual(len(got), 1, got); self.assertIn("cleo", got[0])
         self.assertRegex(eng.status()["plain"]["cleo"], r"^free since")
         cfg["members"]["cleo"]["free_ok"] = "yes"
         self.no("free_ok", eng.config, "lead", json.dumps(cfg))
 
     def test_a_free_member_is_told_again_when_it_was_busy_between(self):
-        self.set("cleo", "idle", loop.FREE_WAIT + 60); self.round()
+        self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("dora", "idle", loop.FREE_WAIT + 60); self.round()
         self.set("cleo", "busy", 0, wrote=self.now); self.round(60)
         self.set("cleo", "idle", loop.FREE_WAIT + 5); got = self.texts(self.round(loop.FREE_WAIT + 60))
         self.assertEqual(len(got), 1, got)
@@ -125,10 +128,12 @@ class FreeOnce(Loop):
         a = self.add(only=["ben"], level="medium"); self.gets("ben", a)
         self.add(level="low", after=[a]); self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", loop.FREE_WAIT + 60)
+        self.set("dora", "idle", loop.FREE_WAIT + 60)                           # half team free, nothing assignable READY
         got = self.texts(self.round()); self.assertEqual(len(got), 1, got)
         self.assertNotIn("unblock", got[0])                                     # a RUNS: nobody can speed it up
         eng.report("ben", a, "QUESTION", "which?")
         self.set("cleo", "idle", loop.FREE_WAIT + 4000)
+        self.set("dora", "idle", loop.FREE_WAIT + 4000)
         got = self.texts(self.round(3700)); self.assertTrue(got, got)
         self.assertIn(f"unblock task {a}", " ".join(got))
 

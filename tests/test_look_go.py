@@ -188,20 +188,31 @@ class LookGoNoGo(Case):
 
 class LookGoNoGoLoop(Loop):
     def test_lead_notice_says_no_go_for_p1_and_p2_and_go_goes_under_know(self):
-        # P1 look NOGO interrupts immediately with "NO GO:"
+        # First P1 look NOGO (not escalated) goes into the 30-min summary with "NO GO:";
+        # a second NOGO on the same look escalates immediately as NOW under decide:.
         a = self.add(needs_look=True, priority=1, only=["ada"], look_by=["ben"])
         self.gets("ada", a); self.done("ada", a)
         look1 = a + 1
         self.gets("ben", look1)
         eng.report("ben", look1, "NOGO", "crash on empty input", self.file)
-        got = self.round()
+        self.assertEqual(self.round(), [])
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
-        self.assertEqual(got[0][0], "NOW")
-        self.assertIn("decide:", got[0][3])
+        self.assertIn("know:", got[0][3])
         self.assertIn("NO GO: crash on empty input", got[0][3])
         self.assertIn(self.file, got[0][3])
 
-        # P2 look NOGO is collected and appears under decide: with "NO GO:"
+        # Second NOGO on look1 interrupts immediately under decide:.
+        self.gets("ada", a); self.done("ada", a)
+        self.gets("ben", look1)
+        eng.report("ben", look1, "NOGO", "still crashes on empty input", self.file)
+        got_second = self.round(60)
+        self.assertEqual(len(got_second), 1, got_second)
+        self.assertEqual(got_second[0][0], "NOW")
+        self.assertIn("decide:", got_second[0][3])
+        self.assertIn("NO GO: still crashes on empty input", got_second[0][3])
+
+        # P2 look NOGO is collected and appears under know: with "NO GO:"
         b = self.add(needs_look=True, priority=2, only=["dora"], look_by=["ben"])
         self.gets("dora", b); self.done("dora", b)
         look2 = b + 1
@@ -210,7 +221,7 @@ class LookGoNoGoLoop(Loop):
         self.assertEqual(self.round(60), [])
         got2 = self.round(loop.LATER)
         self.assertEqual(len(got2), 1, got2)
-        self.assertIn("decide:", got2[0][3])
+        self.assertIn("know:", got2[0][3])
         self.assertIn("NO GO: missing check", got2[0][3])
 
         # P2 look GO appears under know: with "GO:"

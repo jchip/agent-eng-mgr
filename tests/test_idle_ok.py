@@ -89,12 +89,13 @@ class IdleOkLoop(Loop):
         return time.strftime("%H:%M", time.localtime(self.now + offset_sec))
 
     def test_default_5_and_20_min_timings_and_config_override(self):
+        # Under 1115, half the team free with nothing READY triggers at free_wait_minutes and repeats at free_again_minutes.
         self.assertEqual((loop.FREE_WAIT, loop.FREE_AGAIN), (300, 1200))
-        self.add(level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
 
-        # Default: silent at 4 min, notifies at 5 min.
+        # 2 of 4 active members free with nothing READY: silent at 4 min, notifies at 5 min.
         self.set("cleo", "idle", 240)
+        self.set("dora", "idle", 240)
         self.assertEqual(self.round(), [])
         got1 = self.round(60)
         self.assertEqual(len(got1), 1, got1)
@@ -108,14 +109,17 @@ class IdleOkLoop(Loop):
 
         # Project config overrides both numbers.
         self.set("cleo", "busy", 0, wrote=self.now)
+        self.set("dora", "busy", 0, wrote=self.now)
+        self.round(60)
         cfg = eng.team()
         cfg["limits"]["free_wait_minutes"] = 8
         cfg["limits"]["free_again_minutes"] = 30
         eng.config("lead", json.dumps(cfg))
         self.now += loop.LEAD_QUIET + 10
+        self.set("cleo", "idle", 6 * 60)
         self.set("dora", "idle", 6 * 60)
         self.assertEqual(self.round(), [])                                      # 6 min < 8 min
-        got3 = self.round(120)                                                  # 8 min -> notify dora
+        got3 = self.round(120)                                                  # 8 min -> notify
         self.assertEqual(len(got3), 1, got3)
         self.assertIn("dora", got3[0][3])
         self.assertEqual(self.round(25 * 60), [])                               # 25 min < 30 min
@@ -129,7 +133,7 @@ class IdleOkLoop(Loop):
         eng.config("lead", json.dumps(cfg))
         self.add(level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
-        self.set("cleo", "idle", loop.FREE_WAIT + 30)
+        self.set("cleo", "idle", loop.LATER)
         got = self.round()
         self.assertEqual(len(got), 1, got)
         self.assertIn("cleo", got[0][3])
@@ -137,19 +141,22 @@ class IdleOkLoop(Loop):
         self.assertEqual(self.log().count("WARNING: free_ok (cleo) is removed"), 1)
 
     def test_all_free_members_in_one_notice_with_up_to_5_actionable_tasks(self):
-        # Create held + later + 6 actionable low tasks + 1 high-only task + 1 running task.
+        # Create held + later + 5 actionable low tasks (first is P1 so lacks-decision triggers detailed give work)
+        # + 1 high-only task + 1 running task.
         held_t = self.add("held low job", level="low", priority=1, hold="owner check")
         waits_t = self.add("waits low job", level="low", priority=1, only=["ada"])
         self.gets("ada", waits_t); eng.report("ada", waits_t, "QUESTION", "which format?")
         self.round()                                                            # flush the QUESTION
-        only_tasks = [self.add(f"only job {i}", level="low", priority=2, only=["ada"]) for i in range(5)]
+        busy_ada = self.add("ada long", level="high", only=["ada"], minutes=60)
+        self.gets("ada", busy_ada); self.set("ada", "busy", 0, wrote=self.now)
+        only_tasks = [self.add(f"only job {i}", level="low", priority=1 if i == 0 else 2, only=["ada"]) for i in range(5)]
         high_only = self.add("high only job", level="high", priority=1, only=["ada"])
         running_t = self.add("running job", level="low", priority=1, only=["dora"])
         self.gets("dora", running_t)
         later_t = self.add("waits dep job", level="low", priority=1, only=["ada"], after=[running_t])
         self.now += loop.LEAD_QUIET + 10
 
-        # ben free 7 min, cleo free 2 min (just turned free shortly before) -> ONE notice with both!
+        # ben free 7 min, cleo free 2 min -> P1 only_tasks[0] triggers ONE notice with both and up to 5 actionable tasks!
         self.set("ben", "idle", 7 * 60)
         self.set("cleo", "idle", 2 * 60)
         got = self.round()
@@ -199,11 +206,11 @@ class IdleOkLoop(Loop):
         st = eng.status()
         self.assertNotIn("cleo", st["idle_ok"])
 
-        # Next round tells the lead with the whole idle time (~30 min).
+        # Next round: cleo has been free 31 min (>= LATER), so summary tells with whole idle time (~31 min).
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
         self.assertIn("give work:", got[0][3])
-        self.assertIn("cleo free 31 min", got[0][3])
+        self.assertIn("cleo (31 min", got[0][3])
 
     def test_every_notice_lists_idle_ok_and_out_on_same_line_without_triggering(self):
         until = self.hhmm_at(30 * 60)
@@ -262,16 +269,12 @@ class IdleOkLoop(Loop):
         self.assertNotIn("cleo", eng.status()["idle_ok"])
 
     def test_staggered_free_members_consolidate_and_refresh_timer(self):
-        self.add(level="high", only=["ada"], priority=3)
+        # Nothing READY: 2 of 4 active members (half team) free triggers consolidated notice & refreshes timers.
         self.now += loop.LEAD_QUIET + 10
 
-        # t=5m: ben hits FREE_WAIT (5 min) and is told.
+        # t=5m: ben alone (1/4) stays quiet; cleo joins (2/4, half team) -> ONE notice with both.
         self.set("ben", "idle", 5 * 60)
-        got1 = self.round()
-        self.assertEqual(len(got1), 1, got1)
-        self.assertIn("ben free 5 min", got1[0][3])
-
-        # t=15m: cleo hits FREE_WAIT (5 min) while ben has been free 15 min -> ONE notice with both.
+        self.assertEqual(self.round(), [])
         self.now += 10 * 60
         self.set("cleo", "idle", 5 * 60)
         got2 = self.round()
@@ -279,7 +282,7 @@ class IdleOkLoop(Loop):
         self.assertIn("ben free 15 min", got2[0][3])
         self.assertIn("cleo free 5 min", got2[0][3])
 
-        # t=25m: 10 min after the consolidated notice (would have been ben's 20 min mark) -> quiet!
+        # t=25m: 10 min after the consolidated notice -> quiet!
         self.assertEqual(self.round(10 * 60), [])
 
         # t=35m: 20 min after the consolidated notice -> ONE notice with both again.
@@ -319,7 +322,7 @@ class IdleOkLoop(Loop):
         self.assertEqual(self.round(60), [])
 
         # Control: t_ok does not wake the lead alone, but rides along in the next notice while forbidden tasks stay omitted.
-        t_ok = self.add("for ada ok for cleo", level="low", only=["ada"])
+        t_ok = self.add("for ada ok for cleo", level="low", priority=1, only=["ada"])
         self.assertEqual(self.round(60), [])
         q = self.add("q", only=["ben"]); self.gets("ben", q)
         eng.report("ben", q, "QUESTION", "need answer?")
@@ -329,7 +332,7 @@ class IdleOkLoop(Loop):
         for bad in (l1, w2, t_never_direct, t_never_group):
             self.assertNotIn(f"task {bad}", got_ok[0][3])
 
-        # Also omitted from give work: when cleo is free (after idle-ok --off).
+        # Also omitted from give work: when cleo is free (after idle-ok --off; P1 t_ok triggers lacks-decision).
         eng.idle_ok("lead", "cleo", off=True)
         self.now += loop.LEAD_QUIET + 10
         got_free = self.round(60)
