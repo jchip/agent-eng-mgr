@@ -10,7 +10,24 @@ class CodexObservation(unittest.TestCase):
     def test_idle_with_model_and_context_in_footer(self):
         text = "• Example response\n\n›\n\n  GPT-0.1 Sample high · Context 82% left\n\n"
         self.assertEqual(observe(text, 2, 2, False),
-                         {"state": "idle", "model": "gpt-0.1-sample", "context_left": 82})
+                         {"state": "idle", "model": "gpt-0.1-sample", "effort": "high", "context_left": 82})
+
+    def test_effort_is_separate_from_named_model_and_speed_flags(self):
+        for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+            with self.subTest(level=level):
+                text = f"›\n\n  Model: GPT-0.1 Sample fast {level.upper()} priority · Context 0% left"
+                self.assertEqual(observe(text, 0, 2, False),
+                                 dict(state="idle", model="gpt-0.1-sample", effort=level, context_left=0))
+
+    def test_missing_or_ambiguous_effort_does_not_affect_detection(self):
+        for suffix in ("", " flex", " fast priority", " low high", " high · gpt-0.1-sample low",
+                       " low\n  gpt-0.1-sample high", " · high", " high · gpt-0.1-sample"):
+            with self.subTest(suffix=suffix):
+                text = f"› draft\n\n  gpt-0.1-sample{suffix} · ? for shortcuts"
+                self.assertEqual(observe(text, 0, 2, False), dict(state="waiting", model="gpt-0.1-sample"))
+        conflict = "›\n\n  gpt-0.1 high · gpt-0.2 high"
+        self.assertEqual(observe(conflict, 0, 2, False), {"state": "unreadable"})
+        self.assertEqual(observe("›\n  gpt-0.1 high", 0, 2, False), {"state": "waiting"})
 
     def test_shortcuts_identify_empty_composer_with_placeholder(self):
         text = "  › Ask Codex to do anything\n\n    ? for shortcuts                        100% context left"
@@ -18,7 +35,7 @@ class CodexObservation(unittest.TestCase):
 
     def test_double_angle_prompt_with_ultra_effort_and_separate_hint(self):
         text = "» Ask Codex to do anything\n\n  gpt-0.1-sample ultra\n  ? for shortcuts"
-        self.assertEqual(observe(text, 0, 2, False), {"state": "idle", "model": "gpt-0.1-sample"})
+        self.assertEqual(observe(text, 0, 2, False), {"state": "idle", "model": "gpt-0.1-sample", "effort": "ultra"})
 
     def test_busy_from_nearby_status_or_interrupt_footer(self):
         status = "• Working (7s • esc to interrupt)\n\n›"
@@ -35,7 +52,7 @@ class CodexObservation(unittest.TestCase):
                 "  GPT-0.1 Sample high · folder · main · Context 72% left\n"
                 "  ← for agents · ? for shortcuts")
         self.assertEqual(observe(text, 4, 2, False),
-                         {"state": "busy", "model": "gpt-0.1-sample", "context_left": 72})
+                         {"state": "busy", "model": "gpt-0.1-sample", "effort": "high", "context_left": 72})
 
     def test_compacting_context_with_and_without_tip(self):
         for elapsed, tip, prompt in (("30s", "", "›"), ("1m 2s", "\n  └ Tip: help", "› Ask Codex to do anything")):
@@ -70,7 +87,7 @@ class CodexObservation(unittest.TestCase):
             with self.subTest(decoration=decoration):
                 text = status + decoration + footer
                 self.assertEqual(observe(text, text.splitlines().index("› Ask Codex to do anything"), 2, False),
-                                 {"state": "busy", "model": "gpt-0.1-sample", "context_left": 42})
+                                 {"state": "busy", "model": "gpt-0.1-sample", "effort": "high", "context_left": 42})
 
     def test_wide_terminal_status_above_detail_and_tip(self):
         status = "• Waiting for background terminal (10m 23s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"
@@ -79,7 +96,7 @@ class CodexObservation(unittest.TestCase):
         for line in (status, status.replace("1 background terminal", "2 background terminals")):
             with self.subTest(line=line):
                 self.assertEqual(observe(line + footer, 4, 2, False),
-                                 {"state": "busy", "model": "gpt-0.1-sample", "context_left": 42})
+                                 {"state": "busy", "model": "gpt-0.1-sample", "effort": "high", "context_left": 42})
         self.assertEqual(observe(status + " · ordinary chat" + footer, 4, 2, False)["state"], "idle")
 
     def test_terminal_detail_cannot_bridge_chat_or_blank_lines(self):

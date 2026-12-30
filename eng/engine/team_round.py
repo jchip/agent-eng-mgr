@@ -114,6 +114,7 @@ def apply_models(team, model_config, retain_models, db, states, configured, mode
         if (model_config(configured["members"].get(who)) != model_config(current_members.get(who))
                 or model_epochs.get(who, 0) != current_epochs.get(who, 0)):
             state.pop("model", None)
+            state.pop("effort", None)
             state.pop("_model_identity", None)
     saved_models = retain_models({"members": current_members}, states, models)
     if saved_models != models:

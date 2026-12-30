@@ -57,9 +57,15 @@ def lead_part(s, now):
     return "🎉", "Nothing needs the lead", "green", "", []
 
 
+def _codex_effort(seen):
+    if seen.get("agent") == "codex" and seen.get("model") and seen.get("effort"):
+        return " " + clean(seen["effort"])
+    return ""
+
+
 def _abbreviated(seen):
     if seen.get("agent") != "agy" and seen.get("model_source") != "state":
-        return re.sub(r"^claude-", "", seen.get("model") or "")
+        return re.sub(r"^claude-", "", seen.get("model") or "") + _codex_effort(seen)
 
 
 def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
@@ -88,11 +94,18 @@ def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
 
 def _model_segment(row, metrics, width, seen, wide):
     abbreviated = _abbreviated(seen)
-    model = clean(seen.get("model") or "") if abbreviated is None else abbreviated
+    effort = _codex_effort(seen)
+    model = clean(seen.get("model") or "") + effort if abbreviated is None else abbreviated
     size = cells(model) if abbreviated is None else wide
+    if not size and width >= 60 and effort:
+        size = cells(model)
     if size:
         # Leave space for the frame, selection marker, and model separator.
         room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
+        if effort and cells(model) > room:
+            if room < cells(effort) + 4:
+                return None
+            model = cut(model, room - cells(effort)) + effort
         if room > 0:
             return cut(model, min(size, room)) + " ", "blue"
 
@@ -112,7 +125,8 @@ def _member_row(key, title, label, seen, status, tail, details, *, at, now, widt
     sign, word, colour = STATES.get(status, ("❔", "unknown", "dim"))
     if status == "gone":
         sign, word, colour = "👻", "gone", "red"
-    row = [(sign + " ", ""), (label + " ", "bold")]
+    lead = isinstance(key, tuple)
+    row = [(("🧭" if lead else sign) + " ", ""), (label + " ", "bold")]
     if risk and risk["warn"]:
         row.append(("CACHE! ", "red" if risk["risk"] == "expired" else "yellow"))
     used, brain = _context(seen)
@@ -125,7 +139,6 @@ def _member_row(key, title, label, seen, status, tail, details, *, at, now, widt
     activity = [(cut(word, 8), colour), (since + " ", "dim")]
     metrics = [(brain, "red" if not codex and limit and used is not None and used >= limit else ""),
                (battery, "red" if low else "")]
-    lead = isinstance(key, tuple)
     if width < 60 and lead:
         # Keep unread count and context visible on the selected lead.
         row.append(tail[0])
@@ -141,7 +154,7 @@ def _member_row(key, title, label, seen, status, tail, details, *, at, now, widt
                f"Context   {used:,} tokens" if used is not None else "",
                f"Context remaining   {seen['context_left']}%" if codex and seen.get("context_left") is not None else "",
                f"Quota   {left}%" if left is not None else "", model,
-               f"Effort   {clean(effort)}" if agy and effort else "", seen.get("why"))
+               f"Effort   {clean(effort)}" if effort and (agy or codex and model) else "", seen.get("why"))
 
 
 def members_part(s, now, width, *, quota, lead_rows=lead_rows):

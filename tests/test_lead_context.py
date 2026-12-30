@@ -113,15 +113,17 @@ class LeadContext(Case):
         self.pin(pane)
         for footer, prompt in (("gpt-0.1-sample · ? for shortcuts", "›"), ("Context 99% left", "❯")):
             with self.subTest(prompt=prompt):
-                self.composer("gpt-0.1-sample · Context 42% left", pane)
+                self.composer("gpt-0.1-sample xhigh flex · Context 42% left", pane)
                 loop.one_round()
                 self.assertEqual(eng.status().get("lead_context"), {"lead": {"context_left": 42}})
+                self.assertEqual(dash.snapshot()["lead_context"]["lead"].get("effort"), "xhigh")
                 self.composer(footer, pane, prompt)
                 loop.one_round()
                 self.assertEqual(eng.status()["lead_context"], {})
                 self.assertNotIn("context left", self.status())
                 row = dash.lead_rows(dash.snapshot(), 8)[0]
                 self.assertNotIn("Context remaining", "\n".join(row.details))
+                self.assertNotIn("Effort", "\n".join(row.details))
                 text = "".join(t for t, _ in row)
                 self.assertIn("🧠   -", text)
                 self.assertNotIn("0k", text)

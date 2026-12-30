@@ -24,7 +24,7 @@ _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
 def _footer(rows, input_x):
     """Read recognized fields from the bottom up, stopping at the composer."""
     start = len(rows)
-    hints, models, percents = set(), set(), set()
+    hints, models, efforts, percents = set(), set(), set(), set()
     # The composer allocates up to four visible rows for status and hints.
     for y in range(start - 1, max(0, start - 5), -1):
         if not rows[y] or _PROMPT.fullmatch(rows[y]):
@@ -33,8 +33,11 @@ def _footer(rows, input_x):
         row_hints = set(fields) & (_BUSY_HINTS | {_SHORTCUTS})
         row_models, row_percents = set(), set()
         for field in fields:
-            if match := _MODEL.fullmatch(_EFFORT.sub("", field)):
+            model = _EFFORT.sub("", field)
+            if match := _MODEL.fullmatch(model):
                 row_models.add(match[1].replace(" ", "-"))
+                levels = set(field[len(model):].split()) - {"fast", "flex", "priority"}
+                efforts.update(levels or {None})
             if match := _CONTEXT.fullmatch(field):
                 percent = int(match[1] or match[2])
                 if percent <= 100:
@@ -51,6 +54,8 @@ def _footer(rows, input_x):
     result = {}
     if len(models) == 1:
         result["model"] = next(iter(models))
+        if len(efforts) == 1 and None not in efforts:
+            result["effort"] = next(iter(efforts))
     if len(percents) == 1:
         result["context_left"] = next(iter(percents))
     return start, hints, result

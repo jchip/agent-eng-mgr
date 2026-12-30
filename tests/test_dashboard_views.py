@@ -9,6 +9,31 @@ from views import dashboard_layout, dashboard_parts
 
 
 class DashboardViews(Case):
+    def test_codex_effort_beside_model_and_in_space_details(self):
+        data = dash.snapshot()
+        seen = dict(agent="codex", state="idle", model="gpt-0.1-sample", context_left=0, quota=70)
+        data["lead_context"] = {"lead": dict(seen, effort="xhigh")}
+        data["states"]["ada"] = dict(seen, effort="low")
+        data["lead_wake"]["count"] = 2
+        with patch("dash.snapshot", return_value=data), patch("dash.member_window", return_value=None):
+            for width in (40, 80, 140):
+                with self.subTest(width=width):
+                    screen = dash.Screen(False)
+                    screen.keys(b"L")
+                    for key, level in ((("lead", "lead"), "xhigh"), ("ada", "low")):
+                        view = dash.plain(screen.lines(width, 24))
+                        line = next(text for text in view.splitlines() if text.startswith("> "))
+                        if width >= 80:
+                            self.assertIn("gpt-0.1-sample " + level, line)
+                            self.assertIn("🔋 70%", line)
+                        self.assertIn("🧠0% left", line)
+                        if key != "ada":
+                            self.assertIn("2 unread", line)
+                        screen.keys(b" ")
+                        self.assertEqual(screen.nav.popup.key, key)
+                        self.assertIn("Effort   " + level, dash.plain(screen.lines(width, 24)))
+                        screen.keys(b"\x1b\x1b[B")
+
     def test_lead_and_member_share_metrics_and_leave_room_for_delivery_status(self):
         data = dash.snapshot()
         data["leads"] = {"backup": "%89"}
@@ -17,6 +42,7 @@ class DashboardViews(Case):
             seen = dict(agent=agent, model="sample" + "x" * 100, state="busy", quota=2, since=40)
             if agent == "codex":
                 seen["context_left"] = 100
+                seen["effort"] = "medium"
             else:
                 seen["used"] = 4200
             data["lead_context"] = {"backup": seen}
@@ -30,6 +56,10 @@ class DashboardViews(Case):
                     panel = dash.members_part(data, 100, width)
                     nav.bind([panel])
                     lead, member = panel[4][:2]
+                    self.assertEqual(lead[0], ("🧭 ", ""))
+                    self.assertEqual(member[0], ("🟢 ", ""))
+                    self.assertIn(("working ", "green"), lead)
+                    self.assertIn(("blocked", "red"), lead)
                     metrics = lambda row: [(t, c) for t, c in row if t.startswith(("🧠", "🆘", "working"))]
                     self.assertCountEqual(metrics(lead), metrics(member))
                     line = dash.plain(dash.panel(panel, 2, width, 3, False, nav)).splitlines()[1]
@@ -38,6 +68,8 @@ class DashboardViews(Case):
                     if width >= 80:
                         self.assertIn("🆘  2%", line)
                         self.assertIn("blocked", line)
+                    if agent == "codex" and width == 110:
+                        self.assertIn("… medium", line)
                     self.assertNotIn("%89", line)
                     self.assertIn(seen["model"], lead.details)
 

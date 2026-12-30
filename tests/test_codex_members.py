@@ -42,9 +42,36 @@ class CodexMembers(Windows):
         self.assertEqual((states["cleo"]["used"], states["cleo"]["quota"]), (600, 12))
         s = states["ben"]
         self.assertEqual((s["agent"], s["state"], s["model"], s["context_left"]), ("codex", "idle", "gpt-0.1-sample", 37))
+        self.assertEqual(s.get("effort"), "high")
         self.assertEqual(s["used"], 0)
         self.assertIsNone(s.get("quota"))
         self.assertNotIn("session", s)
+
+    def test_effort_disappears_when_footer_no_longer_reports_it(self):
+        pane = self.composer()
+        self.configure()
+        self.round()
+        self.assertEqual(self.status().get("effort"), "high")
+        self.tmux("kill-pane", "-t", pane)
+        self.composer("gpt-0.1-sample flex · Context 37% left")
+        self.round(20)
+        self.assertEqual(self.status()["model"], "gpt-0.1-sample")
+        self.assertNotIn("effort", self.status())
+
+    def test_invalidating_the_model_during_a_round_also_drops_effort(self):
+        self.composer()
+        self.configure()
+        original = loop.read_timer
+
+        def change_agent(cfg, member, state, now):
+            if member.get("agent") == "codex":
+                self.settings(lambda c: c["members"]["ben"].pop("agent"))
+            return original(cfg, member, state, now)
+
+        with mock.patch("loop.read_timer", side_effect=change_agent):
+            self.round()
+        self.assertNotIn("model", self.status())
+        self.assertNotIn("effort", self.status())
 
     def test_no_number_fallback_or_ambiguous_delivery(self):
         self.configure(pane=self.tmux("display-message", "-p", "-t", "t:0", "#{pane_id}"), send=self.send)
