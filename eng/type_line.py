@@ -22,9 +22,10 @@ def stop(code, why):
 cfg = loop.placed(eng.team())
 m = cfg["members"].get(a.who) or stop(4, f"{a.who} is not a member")
 pane = m.get("pane") or stop(4, cfg["lost"].get(a.who) or f"no pane has ENG_MEMBER={a.who}")
-text = sys.stdin.read().strip()
+raw = sys.stdin.read().strip()
 allowed = {loop.line(what, a.who) for what in (loop.NEXT, loop.SAVE, loop.CLEAR, loop.STOP, loop.LATER_CMD, loop.END_WAIT)}
-if text not in allowed:
+text = next((line for line in allowed if line == raw), None)
+if text is None:
     stop(6, "not the fixed next line")
 allow_shell_text = text in (loop.line(loop.LATER_CMD, a.who), loop.line(loop.END_WAIT, a.who))
 if m.get("state"):

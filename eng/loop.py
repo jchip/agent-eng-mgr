@@ -3,6 +3,14 @@ Dry, as it starts: it types into no window and only says what it would type. Liv
 import fcntl, fnmatch, glob, json, os, re, signal, subprocess, threading, time, uuid
 from datetime import datetime
 
+from domain.clock import ClockTime, QuietWindow, mins, wait_time
+from domain.errors import ValidationError
+from domain.notice import notice
+from domain.values import FixedLine
+from engine.job_runner import JobRunner
+from store.machines import MachineRepo
+from views.timed import terminal_text
+
 import eng, lead_wake, window
 
 EVERY = 60                      # seconds between two rounds
@@ -46,25 +54,22 @@ NEXT, SAVE, CLEAR, RENAME, COMPACT = "next", "save", "clear", "rename", "compact
 STOP, LATER_CMD, END_WAIT, RESTART = "stop", "later", "end-wait", "restart"
 ALLOWED = (NEXT, SAVE, CLEAR, RENAME, COMPACT, STOP, LATER_CMD, END_WAIT)
 COMMANDS = ("state", "send", "answer_send", "restart")      # of a member. {pane} in them is its pane
-PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
 def line(what, who):
-    """All that is ever typed. A member may know nothing any more, so the command is whole."""
+    """Build a fixed member command with the current team paths."""
     if what not in ALLOWED:
         raise ValueError(f"eng never types: {what}")
-    if what == CLEAR:
-        return "/clear"
-    if what == COMPACT:
-        return "/compact"
-    if what == RENAME:
-        name = eng.team()["members"][who]["name"]
-        if not PLAIN.fullmatch(name):
-            raise ValueError(f"bad name: {name}")
-        return "/rename " + name
-    if not PLAIN.fullmatch(who):
-        raise ValueError(f"bad member: {who}")
-    return "Run: " + eng.command(what, who)
+    name = eng.team()["members"][who]["name"] if what == RENAME else ""
+    return FixedLine(what, who, name=name, program=os.path.abspath(eng.__file__), folder=eng.folder())
+
+
+def describe_line(what, who):
+    """A refusal or dry run must still be printable if the path cannot be typed."""
+    try:
+        return str(line(what, who))
+    except ValidationError as error:
+        return f"{what} ({error})"
 
 
 # --- the state of a member: {state, since, used, left, wrote, quota}. since is None when the source doesn't know it
@@ -283,26 +288,12 @@ def last_step(file):
 
 
 # --- the rules
-def mins(seconds): return f"{seconds / 60:.0f} min"
-
-
 def in_quiet_time(cfg, now):
-    """True when now falls inside limits.quiet (HH:MM-HH:MM) in team.json."""
     spec = cfg.get("limits", {}).get("quiet")
-    if not spec or "-" not in spec:
+    if not spec:
         return False
-    a, b = spec.split("-", 1)
-    try:
-        sa, sb = time.strptime(a, "%H:%M"), time.strptime(b, "%H:%M")
-    except ValueError:
-        return False
-    start = sa.tm_hour * 60 + sa.tm_min
-    end = sb.tm_hour * 60 + sb.tm_min
-    if start == end:
-        return False
-    lt = time.localtime(now)
-    cur = lt.tm_hour * 60 + lt.tm_min
-    return (start <= cur < end) if start < end else (cur >= start or cur < end)
+    local = time.localtime(now)
+    return QuietWindow.parse(spec).contains(ClockTime(local.tm_hour, local.tm_min))
 
 
 def judge(db, cfg, states, now):
@@ -323,10 +314,6 @@ def judge(db, cfg, states, now):
         else:
             of_member(db, cfg, who, s, now, tell)
     return out
-
-
-def notice(mark, key, member, task, text, helper, types=None):
-    return dict(mark=mark, key=key, member=member, task=task, text=text, helper=helper, types=types)
 
 
 def _nogo_urgent(db, cfg, r, now):
@@ -394,7 +381,7 @@ def of_reports(db, cfg, now=None):
         if any(f"report {i}" in told for i in twins):       # the same report again, and no new start between: told once
             continue
         told.add(key)
-        is_wait = r["state"] == "WAIT" or (r["state"] == "QUESTION" and bool(eng.wait_time(r["line"])))
+        is_wait = r["state"] == "WAIT" or (r["state"] == "QUESTION" and bool(wait_time(r["line"])))
         helper = "lead" if r["state"] in ("QUESTION", "WAIT") else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
         label = {"NOGO": "NO GO", "RED_KEEP": "RED (going on)"}.get(r["state"], r["state"])
         text = f"{label}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
@@ -434,8 +421,9 @@ def of_p1_busy(db, cfg, now, tell):
 
 def of_timed_machine(db, cfg, now, tell):
     """From 5 min before a timed READY task's start (and after), warns NOW if a machine blocks it, naming machine & holder."""
-    use = eng.in_use(db)
-    until_map = dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
+    repo = MachineRepo(db)
+    leases = repo.leases()
+    use = {m: lease.holder(repo.team) for m, lease in leases.items()}
     held_m, _ = machine_holds_state(db, cfg, now)
     busy = busy_resources(db, cfg, now)
     rows = db.execute(
@@ -459,12 +447,12 @@ def of_timed_machine(db, cfg, now, tell):
                 if isinstance(holder, int):
                     ht = eng.get(db, holder)
                     hwho = eng.called(cfg, ht["member"]) if ht["member"] else "unassigned"
-                    u = until_map.get(m)
+                    u = leases[m].until
                     u_s = f", until {eng.hm(u)}" if u else ""
                     desc = f"held by task {holder} ({hwho}, {ht['state']}{u_s})"
                     hkey = f"task-{holder}"
                 else:
-                    desc = f"held by task {holder}"
+                    desc = f"held by {eng.holder_label(holder)}"
                     hkey = f"ext-{holder}"
             elif m in held_m:
                 h = held_m[m]
@@ -488,18 +476,20 @@ def of_timed_machine(db, cfg, now, tell):
 def of_time(db, now, tell):
     for t in db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND due < ?", (now,)).fetchall():
         tell("LATER", f"over {t['id']} {t['due']}", t["member"], t["id"], f"its time ended at {eng.hm(t['due'])}")
-    for u in db.execute("SELECT * FROM machine_use WHERE team = ?", (eng.folder(),)).fetchall():
-        t, until = eng.get(db, u["task"]), u["until"]
-        if until and until >= now or not until and t["state"] == "RUNNING":
+    for lease in MachineRepo(db).mine():
+        if lease.kind != "task":
             continue
-        text = f"{t['state']} and still holds {u['machine']}, "
+        t, until = eng.get(db, lease.number), lease.until
+        if not lease.is_overdue(now, t["state"] == "RUNNING"):
+            continue
+        text = f"{t['state']} and still holds {lease.machine}, "
         text += f"its time ended at {eng.hm(until)}" if until else "with no end time"
         waits = eng.col(db, "SELECT id FROM task JOIN task_machine ON task = id WHERE state = 'READY' AND machine = ?",
-                        u["machine"])
+                        lease.machine)
         if waits:
             text += f". Task {', '.join(map(str, waits))} waits for it"
         mark = "NOW" if waits else "LATER"
-        tell(mark, f"machine {u['machine']} {t['id']} {t['state']} {until} {mark}", t["member"], t["id"], text)
+        tell(mark, f"machine {lease.machine} {t['id']} {t['state']} {until} {mark}", t["member"], t["id"], text)
 
 
 def of_bottleneck(db, cfg, states, now, tell):
@@ -727,7 +717,7 @@ def prepare_timed(db, cfg, states, now, tell):
             if not why_no:
                 if m.get("state") and not uses_send(m, STOP):
                     tell("NOW", f"not typed {stop_key}", who, mine["id"],
-                         f"eng types only to Claude Code. It should get \"{line(STOP, who)}\": timed task {tid_s} due at {eng.hm(r['not_before'])}")
+                         f"eng types only to Claude Code. It should get \"{describe_line(STOP, who)}\": timed task {tid_s} due at {eng.hm(r['not_before'])}")
                 else:
                     tell("ACT", stop_key, who, mine["id"],
                          f"timed task {tid_s} due at {eng.hm(r['not_before'])}, bring task {mine['id']} to a safe stop", STOP)
@@ -862,7 +852,7 @@ def may_clear(saved, s, now, db=None, who=None):
 def _defer_task(db, who, tid, timer_end, state_file, now):
     """Moves a member's running task back to READY with not_before=timer_end after a verified clear/restart."""
     eng.drop_until(db, tid)
-    db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (tid, eng.folder()))
+    MachineRepo(db).release(tid)
     eng.put(db, tid, state="READY", member=None, due=None, not_before=timer_end)
     deferred = dict(value(db, "deferred") or {})
     deferred[str(tid)] = {"file": state_file, "prefer": who, "at": now}
@@ -908,7 +898,7 @@ def of_out_member(db, cfg, who, s, now, tell):
         if not why_no:
             if m.get("state") and not uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
-                     f"eng types only to Claude Code. It should get \"{line(what, who)}\": {text}")
+                     f"eng types only to Claude Code. It should get \"{describe_line(what, who)}\": {text}")
                 return False
             tell("ACT", key, who, task, text, what)
             return True
@@ -967,7 +957,7 @@ def of_member(db, cfg, who, s, now, tell):
         if not why_no:
             if m.get("state") and not uses_send(m, what):
                 tell("NOW", f"not typed {key}", who, task,
-                     f"eng types only to Claude Code. It should get \"{line(what, who)}\": {text}")
+                     f"eng types only to Claude Code. It should get \"{describe_line(what, who)}\": {text}")
                 return False
             tell("ACT", key, who, task, text, what)
             return True
@@ -1426,10 +1416,7 @@ def busy_with_work(db, who):
         return True
     if any(u["member"] == who and not u.get("ended") for u in (value(db, "untils") or {}).values()):
         return True
-    return bool(eng.col(
-        db, "SELECT 1 FROM machine_use JOIN task ON task.id = machine_use.task "
-            "WHERE machine_use.team = ? AND task.member = ? AND task.state = 'RUNNING' LIMIT 1",
-        eng.folder(), who))
+    return MachineRepo(db).running(who)
 
 
 def waits_for_task(db, t):
@@ -1728,7 +1715,7 @@ def free_lacks_decision(db, cfg, states, free_cands, now, free_again):
             continue
         last_rep = db.execute("SELECT state, at, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", (t["id"],)).fetchone()
         if last_rep and now - last_rep["at"] < free_again:
-            if last_rep["state"] == "QUESTION" and not eng.wait_time(last_rep["line"] or ""):
+            if last_rep["state"] == "QUESTION" and not wait_time(last_rep["line"] or ""):
                 continue
             if last_rep["state"] == "RED" and t["priority"] == 1:
                 continue
@@ -2045,7 +2032,7 @@ def line_of(n):
     who = n["member"] and eng.called(cfg, n["member"])
     task, helper = f"task {n['task']}:" if n["task"] else "", f"[{n['helper']}]" if n["helper"] else ""
     if n["types"]:
-        what = "restart" if n["types"] == RESTART else line(n["types"], n["member"])
+        what = "restart" if n["types"] == RESTART else describe_line(n["types"], n["member"])
         text = f"\"{what}\": {n['text']}"
         sends = bool(n["member"] and uses_send(cfg["members"].get(n["member"], {}), n["types"]))
         verb = ("SENT to" if n.get("typed") else "WOULD send to") if sends else ("TYPED to" if n.get("typed") else "WOULD type to")
@@ -2080,7 +2067,7 @@ def keep(db, notices, now):
 def remember_tmux(db, cfg):
     """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
     db.execute("DELETE FROM loop WHERE name = 'had_env'")           # the lead looked at the numbers: they count again
-    srv = window.server(cfg) if any(map(numbered, cfg["members"].values())) else None
+    srv = window.server(cfg) if cfg["meta"].get("lead_panes") or any(map(numbered, cfg["members"].values())) else None
     if srv:
         value(db, "tmux", srv)
     else:
@@ -2156,6 +2143,28 @@ def apply_untils(db, scanned, now):
             changed = True
     if changed:
         value(db, "untils", untils)
+
+
+def timed_notice(db, item, now, why, uncertain):
+    who = item["owner"]
+    text = terminal_text(f"{item['kind']} {item['id']} {item['name']}: {why}")
+    if who in eng.team()["members"] and not uncertain:
+        eng.message(db, who, text)
+    else:
+        keep(db, [notice("NOW", f"timed {item['last']['token']}", None, None, text, "lead")], now)
+
+
+def machine_blocked(db, cfg, machine):
+    return machine not in cfg.get("machines", {}) or eng.no_machine(db, cfg, -1, [machine])
+
+
+def run_timed(now, runner=None):
+    runner = runner or JobRunner(eng.folder(), timed_notice, machine_blocked)
+    if not runner.pending(now, scan_log):
+        return
+    with eng.data() as db:
+        live = value(db, "mode") == "live"
+        runner.tick(db, eng.team(), now, live)
 
 
 def one_round():
@@ -2311,7 +2320,7 @@ def prepare_send(db, cfg, s, key):
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
 
     def trouble(why, tkey=None):
-        cmd_desc = " ".join(m["restart"]) if what == RESTART else line(what, who)
+        cmd_desc = " ".join(m["restart"]) if what == RESTART else describe_line(what, who)
         text = f"{why}. It should get \"{cmd_desc}\": {n['text']}"
         return None, [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
@@ -2714,7 +2723,7 @@ def act(db, cfg, seat, s, key):
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
 
     def trouble(why, tkey=None):
-        text = f"{why}. It should get \"{line(what, who)}\": {n['text']}"
+        text = f"{why}. It should get \"{describe_line(what, who)}\": {n['text']}"
         return [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
         if what == COMPACT or n["key"].startswith("remind "):
@@ -2844,14 +2853,22 @@ def run(rounds=None, every=EVERY):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise eng.No("the loop of this team runs already") from None
+        runner = JobRunner(eng.folder(), timed_notice, machine_blocked)
         n = 0
+        next_round = 0
         while rounds is None or n < rounds:
-            time.sleep(every if n else 0)
-            n += 1
+            delay = max(0, next_round - time.monotonic())
+            time.sleep(min(2, delay) if rounds is None else delay)
+            round_due = rounds is not None or time.monotonic() >= next_round
+            if round_due:
+                n += 1
+                next_round = time.monotonic() + every
             if os.path.isdir(eng.folder()) and not same(lock):
                 raise eng.No("loop.lock is another file now, so a second loop could run. This one ends")
             try:
-                one_round()
+                if round_due:
+                    one_round()
+                run_timed(time.time(), runner)
             except Exception as e:
                 text = f"{type(e).__name__}: {e}"
                 for say in (lambda: log(time.time(), f"FAILED {text}"),
@@ -2888,9 +2905,10 @@ def mode(who, new):
         more += ". The way back: eng mode dry"
     with eng.data() as db:
         if new == "live":
-            srv = window.server(cfg) if any(numbered(m) for m in eng.team()["members"].values()) else None
+            lead_panes = cfg["meta"].get("lead_panes")
+            srv = window.server(cfg) if lead_panes or any(map(numbered, eng.team()["members"].values())) else None
             want = value(db, "tmux")
-            if want and srv and srv != want and cfg["numbered"]:
+            if want and srv and srv != want and (cfg["numbered"] or lead_panes):
                 raise eng.No("tmux restarted since the panes were set. Check them and run eng config or eng team apply")
             if not want and srv:
                 value(db, "tmux", srv)

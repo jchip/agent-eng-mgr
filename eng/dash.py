@@ -1,14 +1,19 @@
 """The dashboard: a full screen picture of the team that redraws itself. It only reads.
 `eng run` starts it as a program of its own, so that nothing here can slow or stop the loop."""
-import os, re, select, shutil, signal, sqlite3, subprocess, sys, time, unicodedata
+import os, re, select, shutil, signal, subprocess, sys, time
 from contextlib import contextmanager, nullcontext
-from pathlib import Path
+from store.db import snapshot_db
+from store.timed import TimedRepo
+from views.timed import dashboard_item
+from views.cells import ago, cells, clean, cut, line
+from views.navigation import Navigation, Row, Rows
+from views.timers import stamp, timers_part
 
 import eng, loop
 
 READ_EVERY = 2          # seconds between two looks at the data. The clocks move every second
 WIDE, TALL = 130, 36    # from this size on: two columns, and frames around the parts
-COLOURS = dict(bold="1", dim="2", red="1;31", green="32", yellow="33", blue="1;34", cyan="36", alarm="1;97;41", head="1;97;44")
+COLOURS = dict(focus="1;30;46", popup="37;44", bold="1", dim="2", red="1;31", green="32", yellow="33", blue="1;34", cyan="36", alarm="1;97;41", head="1;97;44")
 # Only signs that take two cells everywhere: no sign that needs U+FE0F behind it.
 STATES = {"works": ("🟢", "working", "green"), "waits": ("⏳", "waiting", "yellow"),
           "free": ("💤", "idle", "cyan"), "out": ("🌙", "out", "dim")}
@@ -19,89 +24,22 @@ TYPED = {"next": "👉", "clear": "🧹", "compact": "📦", "save": "💾", "re
          "later": "⏰", "end-wait": "🔔"}
 
 
-# --- text in cells of the terminal
-def clean(text):
-    """Without what has no cell or an unsure one: control characters, joiners, marks, U+FE0F, skin colours."""
-    text = "".join(" " if c.isspace() else c for c in str(text))
-    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me") and not "🏻" <= c <= "🏿")
-
-
-def cells(text):
-    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
-
-
-def cut(text, width):
-    """Exactly so many cells: cut with …, or filled up."""
-    text = clean(text)
-    if cells(text) > width:
-        room, kept = width - 1, ""
-        for c in text:
-            room -= cells(c)
-            if room < 0:
-                break
-            kept += c
-        text = kept + "…" if width > 0 else ""
-    return text + " " * (width - cells(text))
-
-
-def line(parts, width):
-    """One line of exactly so many cells, from (text, colour) parts."""
-    out = []
-    for text, colour in parts:
-        text = clean(text)
-        text = cut(text, min(cells(text), width))
-        out.append((text, colour))
-        width -= cells(text)
-    return out + [(" " * width, "")]
-
-
-def ago(seconds):
-    s = max(0, int(seconds))
-    if s < 60:
-        return f"{s}s"
-    if s < 3600:
-        return f"{s // 60}m"
-    return f"{s // 3600}h{s % 3600 // 60:02}" if s < 86400 else f"{s // 86400}d{s % 86400 // 3600:02}"
-
-
 # --- what it shows
-@contextmanager
 def copied():
-    """The data in memory, as eng.data() gives it. The real files are only read, and only for a moment."""
-    d = eng.folder()
-    file, shared = os.path.join(d, "eng.db"), os.path.expanduser(eng.team().get("machines_db") or "machines.db")
-    if not os.path.exists(file):
-        raise eng.No("no tasks yet: eng add")
-
-    def reads(path):
-        return sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=1)
-    db = sqlite3.connect(":memory:", isolation_level=None)
-    db.row_factory = sqlite3.Row
-    try:
-        for path, take in ((file, lambda real: real.backup(db)),
-                           (os.path.join(d, shared), lambda real: db.executemany(
-                               "INSERT INTO machine_use VALUES (?,?,?,?,?)", real.execute("SELECT * FROM machine_use").fetchall()))):
-            real = reads(path)
-            try:
-                take(real)
-            finally:
-                real.close()
-            if path == file:
-                version = eng.col(db, "PRAGMA user_version")[0]
-                if version != eng.VERSION:
-                    raise eng.No(f"eng.db has version {version}, this eng needs {eng.VERSION}")
-                db.execute("CREATE TABLE machine_use " + eng.MACHINE_USE)
-        yield db
-    finally:
-        db.close()
+    return snapshot_db(eng.folder(), eng.team().get("machines_db"))
 
 
 def snapshot():
     cfg, day = eng.team(), time.mktime((*time.localtime()[:3], 0, 0, 0, 0, 0, -1))
     with copied() as db:
         s = eng.status(lambda: nullcontext(db))
+        for key in ("untils", "deferred", "reservations"):
+            s[key] = loop.value(db, key) or {}
+        s["timed"] = [dashboard_item(r) for r in TimedRepo(db).items(active=True)]
+        s["checks"] = cfg.get("checks", [])
+        s["check_state"] = loop.value(db, "checks") or {}
         s["done"] = [dict(t) for t in db.execute("SELECT * FROM task WHERE state = 'DONE' AND changed >= ? ORDER BY changed DESC", (day,))]
-        s["typed"] = [dict(n) for n in db.execute("SELECT * FROM notice WHERE typed IS NOT NULL ORDER BY typed DESC, id DESC LIMIT 60")]
+        s["typed"] = [dict(n) for n in db.execute("SELECT * FROM notice WHERE typed IS NOT NULL ORDER BY typed DESC, id DESC")]
         going = {t["id"]: eng.col(db, "SELECT state FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", t["id"]) for t in s["tasks"]}
         looks = set(eng.col(db, f"SELECT id FROM task WHERE {eng.LOOK}"))
     s["folder"] = eng.folder()
@@ -143,16 +81,35 @@ def lead_part(s, now):
         sign, colour = ("❓ ", "yellow") if t["state"] == "WAITS" else ("🚨 ", "red")
         rows.append([(sign, ""), (f"#{t['id']} ", "bold"), (s["called"].get(t["member"], "-"), colour),
                      (f" {ago(now - t['changed'])} ", "dim"), (t["note"] or t["title"], colour)])
+    for i, row in enumerate(rows):
+        text = "".join(t for t, _ in row)
+        rows[i] = Row(row, (row[0][0], row[1][0] if len(row) > 2 or row[0][0] == "💀 " else ""), "Needs the lead", text)
     if rows:
         return "🔥", "NEEDS THE LEAD", "alarm", str(len(rows)), rows
     return "🎉", "Nothing needs the lead", "green", "", []
+
+
+def lead_rows(s, names):
+    wake, rows = s["lead_wake"], []
+    for name, pane in s.get("leads", {}).items():
+        state = "gone" if pane and wake["lead_gone"] else "blocked" if wake["blocked"] else "unanswered" if wake["unanswered"] else ""
+        count = wake["count"]
+        role = "" if name.lower() == "lead" else " (lead)"
+        parts = [("👤 ", ""), (cut(name, max(names, cells(name))), "bold"), (role + "  ", "cyan"),
+                 ((pane or "no pane") + "  ", "dim"), (f"{count} unread  ", "yellow" if count else "dim"),
+                 (state, "red")]
+        rows.append(Row(parts, ("lead", name), f"Lead · {name}", f"Pane   {pane or 'not configured'}",
+                        "Shared lead inbox", f"Unread   {count}", f"Attempts   {wake['tries']}",
+                        f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
+                        state, wake.get("blocked_why")))
+    return rows
 
 
 def members_part(s, now, width):
     names = min(max([cells(clean(n)) for n in s["names"].values()] or [4]), 22 if width >= 100 else 12)
     models = {w: re.sub(r"^claude-", "", (s["states"].get(w) or {}).get("model") or "") for w in s["members"]}
     wide = max(map(cells, models.values()), default=0) if width >= 100 else 0
-    title, rows = {t["id"]: t["title"] for t in s["tasks"]}, []
+    title, rows = {t["id"]: t["title"] for t in s["tasks"]}, lead_rows(s, names)
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
         sign, word, colour = STATES.get(re.split(r"[ :,]", plain)[0], ("❔", "unknown", "dim"))
@@ -169,7 +126,9 @@ def members_part(s, now, width):
                 (f"🧠{used // 1000:>4}k ", "red" if limit and used >= limit else ""),
                 (f"🔋{left:>3.0f}% " if left is not None and left >= loop.QUOTA else f"🆘{left:>3.0f}% " if left is not None else "🔋   - ",
                  "red" if left is not None and left < loop.QUOTA else ""), (text, "" if has else "dim")]
-        rows.append(row)
+        rows.append(Row(row, who, f"Member · {s['names'][who]}", plain, text if has else "",
+                        f"Context   {used:,} tokens", f"Quota   {left}%" if left is not None else "",
+                        seen.get("model"), seen.get("why"), s["out"].get(who)))
     return "👥", "Members", "blue", "", rows
 
 
@@ -181,15 +140,21 @@ def tasks_part(s, now, width, room):
             groups[group(t)].append(t)
     groups["done"] = s["done"]
     got = share([len(ts) for ts in groups.values()], room)
-    rows = []
-    for (g, ts), n in zip(groups.items(), got):
-        for t in ts[:n]:
-            who = s["called"].get(t["member"]) if g in ("running", "red", "done") else None
-            more = f" 👤 {who}" if who else ""
-            tail = t.get("why") if g in ("ready", "after", "held") else ago(now - t["changed"]) if g in ("running", "done") else t["note"]
-            rows.append([(GROUPS[g][0] + " ", ""), (f"#{t['id']:<4} P{t['priority']} ", GROUPS[g][2]),
-                         (f"{tail} · " if g == "after" else "", "yellow"), (t["title"], "dim" if g == "done" else ""),
-                         (more, "blue"), (f" ({tail})" if tail and g != "after" else "", "dim")])
+    items = [t for ts, n in zip(groups.values(), got) for t in ts[:n]]
+
+    def render(t):
+        g = "done" if t["state"] == "DONE" else group(t)
+        who = s["called"].get(t["member"]) if g in ("running", "red", "done") else None
+        more = f" 👤 {who}" if who else ""
+        tail = t.get("why") if g in ("ready", "after", "held") else ago(now - t["changed"]) if g in ("running", "done") else t["note"]
+        parts = [(GROUPS[g][0] + " ", ""), (f"#{t['id']:<4} P{t['priority']} ", GROUPS[g][2]),
+                 (f"{tail} · " if g == "after" else "", "yellow"), (t["title"], "dim" if g == "done" else ""),
+                 (more, "blue"), (f" ({tail})" if tail and g != "after" else "", "dim")]
+        return Row(parts, t["id"], f"Task #{t['id']} · {t['state']}", t["title"],
+                   f"Priority {t['priority']}   {t['kind']}   {t['level']}", who,
+                   t["done_when"], t.get("why") or t["note"], t["job"],
+                   f"Due   {stamp(t['due'])}" if t["due"] else "")
+    rows = Rows(items, render)
     counts = "  ".join(f"{sign} {len(groups[g])}" + (f" {word}" if width >= 100 else "") for g, (sign, word, _) in GROUPS.items())
     return "📋", "Tasks", "cyan", counts, rows
 
@@ -200,23 +165,29 @@ def machines_part(s):
         until = f" until {eng.hm(m['until'])}" if m["until"] else ""
         if m["task"]:
             who = member.get(m["task"])
-            rows.append([("🔒 ", ""), (name, "bold"), (f" 👤 {who}" if who else "", "blue"), (f" task {m['task']}{until}", "")])
+            rows.append([("🔒 ", ""), (name, "bold"), (f" 👤 {who}" if who else "", "blue"), (f" {eng.holder_label(m['task'])}{until}", "")])
         elif m["hold"]:
             rows.append([("✋ ", ""), (name, "bold"), (f" held{until}: {m['hold']}", "yellow")])
         elif m["busy"]:
             rows.append([("🚧 ", ""), (name, "bold"), (f" busy: {m['busy']}", "yellow")])
         else:
             free.append(name)
+            continue
+        rows[-1] = Row(rows[-1], name, "Machine · " + name, "".join(t for t, _ in rows[-1]), m.get("busy"))
     used = len(rows)
     if free:
-        rows.append([("🆓 ", ""), (", ".join(free), "green")])
+        rows.append(Row([("🆓 ", ""), (", ".join(free), "green")], "free", "Free machines", *free))
     return "💻", "Machines", "yellow", f"{used} in use, {len(free)} free", rows
 
 
 def typed_part(s):
-    rows = [[(TYPED.get(n["types"], "🤖") + " ", ""), (time.strftime("%H:%M ", time.localtime(n["typed"])), "dim"),
-             (f"{n['types']} ", "cyan"), (s["called"].get(n["member"], n["member"] or "-"), "bold"),
-             (f" #{n['task']}" if n["task"] else "", ""), (f" {n['text']}", "dim")] for n in s["typed"]]
+    def render(n):
+        parts = [(TYPED.get(n["types"], "🤖") + " ", ""), (time.strftime("%H:%M ", time.localtime(n["typed"])), "dim"),
+                 (f"{n['types']} ", "cyan"), (s["called"].get(n["member"], n["member"] or "-"), "bold"),
+                 (f" #{n['task']}" if n["task"] else "", ""), (f" {n['text']}", "dim")]
+        return Row(parts, n["id"], f"Typed · {n['types']}", stamp(n["typed"]), n["member"],
+                   f"Task #{n['task']}" if n["task"] else "", n["text"])
+    rows = Rows(s["typed"], render)
     return "🤖", "Typed", "blue", "" if rows else "nothing yet", rows
 
 
@@ -231,8 +202,10 @@ def share(wants, room):
     return got
 
 
-def panel(part, rows, width, height, frame):
+def panel(part, rows, width, height, frame, nav=None):
     """A title and its rows, exactly so high."""
+    if nav:
+        part = nav.highlight(part, rows, width - 4 if frame else width)
     sign, title, colour, more, all_rows = part
     if height < 1:
         return []
@@ -249,14 +222,14 @@ def panel(part, rows, width, height, frame):
     return [line(r, width) for r in [head, *body]][:height]
 
 
-def column(parts, width, height, frame, got=None):
+def column(parts, width, height, frame, got=None, nav=None):
     """The parts below each other. Each keeps its title, and the rows are dealt out."""
     extra = 2 if frame else 1
     got = got or share([len(p[4]) for p in parts], height - extra * len(parts))
     out = []
     for i, (part, n) in enumerate(zip(parts, got)):
         high = height - len(out) if i == len(parts) - 1 else n + extra
-        out += panel(part, n, width, min(high, height - len(out)), frame)
+        out += panel(part, n, width, min(high, height - len(out)), frame, nav)
     return out
 
 
@@ -273,35 +246,47 @@ def header(s, now, width):
     return line([(left + last + cut(where, max(0, room)) + clock, "head")], width)
 
 
-def picture(s, width, height, now):
-    """Exactly `height` lines of exactly `width` cells, as lists of (text, colour)."""
+def picture(s, width, height, now, nav=None):
+    """Keep every pane in the keyboard order even when only one will fit."""
     frame = width >= WIDE and height >= TALL
+    left = width * 3 // 5 if width >= WIDE else width
     lead = lead_part(s, now)
+    members = members_part(s, now, left)
+    tasks = tasks_part(s, now, left, len(s["tasks"]) + len(s["done"]))
+    timers, machines, typed = timers_part(s, now), machines_part(s), typed_part(s)
+    parts = [members, tasks, timers, machines, typed, lead]
+    footer = []
+    if nav:
+        nav.bind(parts)
+        if height >= 5:
+            help_text = "Esc close   Arrows scroll" if nav.popup else "Tab pane  Arrows move  PgUp/Dn  Home/End  Enter details  Esc cancel"
+            footer = [line([(" " + help_text, "dim")], width)]
+        if height < 17 and nav.panes:
+            part = next(p for p in parts if p[1] == nav.pane)
+            room = max(0, height - len(footer) - 1)
+            body = panel(part, room, width, room + 1, False, nav)
+            return nav.overlay((body + footer)[:height], width)
     top = [header(s, now, width)]
     n = min(len(lead[4]), max(1, height // 4))
-    top += panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0)
-    room = max(0, height - len(top))
+    top += panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0, nav)
+    room = max(0, height - len(top) - len(footer))
+    def visible(n):
+        return tasks if nav and nav.pane == "Tasks" else tasks_part(s, now, left, n)
     if width >= WIDE:
-        left = width * 3 // 5
-        right = width - left - 1
-        members = members_part(s, now, left)
-        extra = 2 if frame else 1
-        n = min(len(members[4]), max(1, (room - 2 * extra) // 2))
-        a = column([members, tasks_part(s, now, left, max(0, room - 2 * extra - n))], left, room, frame)
-        b = column([machines_part(s), typed_part(s)], right, room, frame)
-        rest = [[*x, (" ", ""), *y] for x, y in zip(a, b)]
+        a, b = share([len(members[4]), len(tasks[4])], room - (4 if frame else 2))
+        one = column([members, visible(b)], left, room, frame, [a, b], nav)
+        two = column([timers, machines, typed], width - left - 1, room, frame, nav=nav)
+        rest = [[*x, (" ", ""), *y] for x, y in zip(one, two)]
     else:
-        members, machines, typed = members_part(s, now, width), machines_part(s), typed_part(s)
-        whole = tasks_part(s, now, width, height)
-        free = max(0, room - 4)                         # members and tasks first, the last two get what is left
-        n = min(len(members[4]), free // 2)
-        small = share([min(2, len(machines[4])), min(2, len(typed[4]))], free - n)
-        got = [n, *share([len(whole[4])], free - n - sum(small)), *small]
-        more = share([len(p[4]) - g for p, g in zip((members, whole, machines, typed), got)], free - sum(got))
-        got = [a + b for a, b in zip(got, more)]
-        rest = column([members, tasks_part(s, now, width, got[1]), machines, typed], width, room, False, got)
-    lines = (top + rest)[:height]
-    return lines + [line([], width)] * (height - len(lines))
+        free = max(0, room - 5)
+        wants = [len(part[4]) for part in parts[:-1]]
+        got = share([*wants[:2], *(min(2, n) for n in wants[2:])], free)
+        extra = share([w - g for w, g in zip(wants, got)], free - sum(got))
+        got = [a + b for a, b in zip(got, extra)]
+        rest = column([members, visible(got[1]), timers, machines, typed], width, room, False, got, nav)
+    lines = (top + rest + footer)[:height]
+    lines += [line([], width)] * (height - len(lines))
+    return nav.overlay(lines, width) if nav else lines
 
 
 def painted(lines):
@@ -318,7 +303,11 @@ def plain(lines):
 class Screen:
     """The last good data and the faults. A fault is shown, and written to loop.log once."""
     def __init__(self, logs):
+        self.nav = Navigation()
         self.logs, self.data, self.read, self.unread, self.fault = logs, None, 0, "", ""
+
+    def keys(self, data):
+        return self.nav.keys(data)
 
     def lines(self, width, height):
         now = time.time()
@@ -332,7 +321,7 @@ class Screen:
         out = []
         if self.data:
             try:
-                out = picture(self.data, width, height, now)
+                out = picture(self.data, width, height, now, self.nav)
             except Exception as e:
                 fault = f"{type(e).__name__}: {e}"
         if fault and fault != self.fault and self.logs:
@@ -353,6 +342,9 @@ def watch():
         return plain(picture(snapshot(), *shutil.get_terminal_size(), time.time()))
     own = sys.stdin.isatty()
     screen = Screen(logs=not own)
+    # The embedded dashboard also watches stdin for EOF when the loop exits.
+    keys = sys.stdin.fileno() if own else int(os.environ.pop("ENG_DASH_KEYS", "-1"))
+    inputs = [sys.stdin.fileno()] if keys < 0 or own else [sys.stdin.fileno(), keys]
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
     with keys_quiet(sys.stdin if own else sys.stdout):
@@ -367,10 +359,21 @@ def watch():
                     before = size, int(time.time())
                     sys.stdout.write(painted(screen.lines(*size)))
                     sys.stdout.flush()
-                if select.select([sys.stdin], [], [], 0.2)[0]:
-                    key = os.read(sys.stdin.fileno(), 64)
-                    if not key or b"q" in key.lower():
+                for fd in select.select(inputs, [], [], 0.1)[0]:
+                    data = os.read(fd, 4096)
+                    if not data:
                         return None
+                    if fd != keys:
+                        continue
+                    # A terminal may split an arrow sequence across reads.
+                    while re.search(rb"\x1b(?:(?:\[|O)[0-9;]*)?$", data) and select.select([fd], [], [], 0.05)[0]:
+                        more = os.read(fd, 64)
+                        if not more:
+                            return None
+                        data += more
+                    if screen.keys(data) and own:
+                        return None
+                    before = None
         except (KeyboardInterrupt, OSError):            # OSError: the window is closed
             return None
         finally:
@@ -399,15 +402,20 @@ def keys_quiet(tty):
 @contextmanager
 def beside():
     """The dashboard in the window of a loop, for as long as the loop runs. Only in a real terminal."""
-    p = None
+    p, keys = None, -1
     if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
         try:
             d = eng.folder()
+            keys = os.dup(sys.stdin.fileno()) if sys.stdin.isatty() else -1
             with open(os.path.join(d, "loop.log"), "a") as log:
                 p = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "eng.py"), "dash", "--dir", d],
-                                     stdin=subprocess.PIPE, stderr=log)
+                                     stdin=subprocess.PIPE, stderr=log, pass_fds=(keys,) if keys >= 0 else (),
+                                     env={**os.environ, "ENG_DASH_KEYS": str(keys)})
         except (OSError, eng.No, subprocess.SubprocessError) as e:
             print("no dashboard:", e, flush=True)
+        finally:
+            if keys >= 0:
+                os.close(keys)
     try:
         yield
     finally:

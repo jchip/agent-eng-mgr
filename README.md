@@ -5,7 +5,7 @@ A lead (a person or an agent) decides. `eng` never approves, judges, pushes or d
 
 - Python 3.9 or newer, standard library only. Apple's `/usr/bin/python3` is enough.
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
-- One loop per team, one round a minute.
+- One loop per team. It checks the team once a minute and polls for timed requests between rounds.
 
 ## Use
 ```
@@ -39,6 +39,46 @@ eng status --last 5                           # prints the last 5 minutes from r
 eng stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only
 ```
 `eng --help` lists all commands. `--from` is only needed when `eng` can't tell from the tmux pane who is asking.
+
+## Dashboard
+
+Both `eng dash` and the terminal view of `eng run` support keyboard navigation. Viewing details leaves the team unchanged.
+
+| Key | Action |
+|---|---|
+| Tab / Shift-Tab | Move forward or back through nonempty panes |
+| Up / Down or Left / Right | Move one row and scroll to keep it visible |
+| Page Up / Page Down | Scroll one page |
+| Home / End | Jump to the first or last row |
+| Enter | Open details for the selected row. The same movement keys scroll long details |
+| Esc | Close details and return to the selection |
+| q | Quit standalone `eng dash` |
+
+Members starts with the leads, their configured panes and unread count. Enter shows delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Tasks includes open work and today's completions. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
+
+Timers brings together member timers, deferred tasks, log watches, project checks, schedules and hosted commands. Select a row and press Enter for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
+
+## Timed requests
+
+```sh
+eng schedule add --name checkpoint --in 5m --message "Check progress" --from m1
+eng monitor add --every 30s --log run.log --match ready --from m1
+eng job run --at 14:00 --name version --from m1 -- python3 -V
+eng monitor add --every 1m --max-runs 3 --from m1 -- python3 -V
+eng job list --all --from m1
+eng job show 3 --from m1
+eng job log 3 --from m1
+```
+
+Keep `eng run` running. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching mode leaves already started commands running. Requests persist across restarts. After downtime, a repeating request catches up once and skips missed intervals. Polling normally takes up to two seconds between rounds. A slow round can delay a run.
+
+- Schedules send messages. Jobs run now by default. Use one of `--in 5m`, `--at HH:MM`, `--daily HH:MM` or `--every 1m`. Times use the local clock. Limit repeats with `--until HH:MM` or `--max-runs N`.
+- Monitors require `--every` with a minimum of 10 seconds. Other repeats require at least a minute. A log monitor checks new bytes for any `--match` string. Each scan with a match counts as one run. Use `eng until` for a one-time watch tied to a task.
+- Jobs and command monitors require a trusted [command wrapper](notes/team-json.md). Put `--from`, `--dir` and other options before `--`. Use `--file FILE -- ARG ...` for an executable file, or `--stdin` for an inline shell script. Optional settings include `--cwd`, `--machine`, `--timeout` and either `--wake always|fail|never` or `--wake-match TEXT` for a literal output match.
+- A member gets a queued message through the normal task flow, including `eng next`. Lead requests go to the lead inbox. No command, output or script is typed into a member pane.
+- Each request has an ID. Use `list`, `list --all` or `show ID` with its command. The owner or a lead can `pause ID`, `resume ID` or `cancel ID`. For commands, `log ID` reads the last 64 KiB of the latest output.
+
+Keep secrets out of requests and logs. Other team members can inspect request details. The team folder retains run logs and scripts.
 
 ## Tell the members
 Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `eng next`, reads its task and asks whether it may do it.
@@ -83,4 +123,4 @@ print(json.dumps({"busy": busy, "tell": tell}))
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.
 
-Status: being built. All commands are there, also typing into tmux windows. No real team runs on it yet.
+The rewrite is in progress. See the [implementation review](notes/rewrite-review.md) for current coverage and remaining work.

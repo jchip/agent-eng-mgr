@@ -288,19 +288,19 @@ class PlainStatus(Loop):
         p = self.plain()
         self.assertRegex(p["ada"], r"^works")
         self.assertRegex(p["ben"], rf"^waits for the lead's answer on task {q}, since \d\d:\d\d")
-        self.assertRegex(p["cleo"], r"^free since \d\d:\d\d, no task fits: .*level")
-        self.assertRegex(p["dora"], r"^waits for an open dialog, since \d\d:\d\d")
+        self.assertRegex(p["cleo"], rf"^free since {eng.hm(self.now - 900)}, no task fits: .*level")
+        self.assertRegex(p["dora"], rf"^waits for an open dialog, since {eng.hm(self.now - 300)}")
         text = eng.screen(eng.status())
         self.assertIn("free since", text); self.assertIn("works", text)
 
     def test_free_with_nothing_ready(self):
         self.set("cleo", "idle", 900); self.round()
-        self.assertRegex(self.plain()["cleo"], r"^free since \d\d:\d\d, no task is READY")
+        self.assertRegex(self.plain()["cleo"], rf"^free since {eng.hm(self.now - 900)}, no task is READY")
 
     def test_waits_for_its_own_command_and_out(self):
         a = self.add(only=["ada"]); self.gets("ada", a); self.set("ada", "shell", 120)
         eng.out("lead", "ben", "away"); self.set("ben", "idle", 10); self.round()
-        self.assertRegex(self.plain()["ada"], rf"^waits for a command of its own, task {a}, since \d\d:\d\d")
+        self.assertRegex(self.plain()["ada"], rf"^waits for a command of its own, task {a}, since {eng.hm(self.now - 120)}")
         self.assertRegex(self.plain()["ben"], r"^out: away")
 
 

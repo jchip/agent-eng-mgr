@@ -1,0 +1,139 @@
+"""Read-only navigation. Selection follows item IDs across refreshes."""
+import re
+from .cells import cells, clean, cut
+
+
+class Rows:
+    """Format only the visible slice of a long list."""
+    def __init__(self, items, render):
+        self.items, self.render = items, render
+        self.positions = {r["id"]: i for i, r in enumerate(items)}
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return [self.render(r) for r in self.items[key]]
+        return self.render(self.items[key])
+
+
+class Row(list):
+    def __init__(self, parts, key, title, *details):
+        super().__init__(parts)
+        self.key, self.title = key, title
+        self.details = [str(d) for d in details if d not in (None, "")]
+
+
+def wrap(text, width):
+    for paragraph in text.splitlines() or [""]:
+        row, used = [], 0
+        for char in clean(paragraph):
+            size = cells(char)
+            if used + size > width:
+                yield "".join(row)
+                row, used = [], 0
+            row.append(char)
+            used += size
+        yield "".join(row)
+
+
+def fragment(row, first, last):
+    """Crop the background without leaving half a wide character at a border."""
+    pos, out = 0, []
+    for text, colour in row:
+        kept = []
+        for char in text:
+            end = pos + cells(char)
+            overlap = min(end, last) - max(pos, first)
+            if overlap > 0:
+                kept.append(char if overlap == end - pos else " ")
+            pos = end
+        if kept:
+            out.append(("".join(kept), colour))
+    return out
+
+
+class Navigation:
+    def __init__(self):
+        self.pane = "Members"
+        self.panes = {}
+        self.selected = {}
+        self.popup = None
+        self.scroll = 0
+        self.page = 1
+
+    def bind(self, parts):
+        self.panes = {p[1]: p[4] for p in parts if p[4]}
+        if self.pane not in self.panes:
+            self.pane = next(iter(self.panes), None)
+
+    def index(self):
+        rows = self.panes.get(self.pane, [])
+        key = self.selected.get(self.pane)
+        if isinstance(rows, Rows):
+            return rows.positions.get(key, 0)
+        return next((i for i, row in enumerate(rows) if row.key == key), 0)
+
+    def keys(self, data):
+        """Return True only for an explicit quit. Never forward input to a member."""
+        for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
+            if key.lower() == b"q":
+                return True
+            if key == b"\x1b":
+                self.popup = None
+                continue
+            if not self.panes:
+                continue
+            delta = {b"A": -1, b"D": -1, b"B": 1, b"C": 1}.get(key[-1:], 0) if len(key) > 1 else 0
+            if key in (b"\x1b[5~", b"\x1b[6~"):
+                delta = self.page * (-1 if key.endswith(b"5~") else 1)
+            if key in (b"\x1b[H", b"\x1bOH", b"\x1b[1~", b"\x1b[7~"):
+                delta = -10**12
+            if key in (b"\x1b[F", b"\x1bOF", b"\x1b[4~", b"\x1b[8~"):
+                delta = 10**12
+            if self.popup:
+                self.scroll = max(0, self.scroll + delta)
+            elif key in (b"\t", b"\x1b[Z"):
+                names = list(self.panes)
+                self.pane = names[(names.index(self.pane) + (1 if key == b"\t" else -1)) % len(names)]
+            else:
+                rows = self.panes[self.pane]
+                row = rows[min(len(rows) - 1, max(0, self.index() + delta))]
+                self.selected[self.pane] = row.key
+                if key in (b"\r", b"\n"):
+                    self.popup, self.scroll = row, 0
+        return False
+
+    def highlight(self, part, count, width):
+        sign, title, colour, more, rows = part
+        if title != self.pane or not rows or count < 1:
+            return part
+        i = self.index()
+        if not self.popup:
+            self.page = count
+        self.selected[title] = rows[i].key
+        start = max(0, min(i - count // 2, len(rows) - count))
+        visible = rows[start:start + count]
+        text = "".join(t for t, _ in rows[i])
+        visible[i - start] = [(cut("> " + text, max(0, width)), "focus")]
+        return sign, title, "focus", f"{i + 1}/{len(rows)}  {more}", visible
+
+    def overlay(self, frame, width):
+        if not self.popup or not frame or width < 5:
+            return frame
+        inner = min(88, width - 4)
+        lines = [row for text in self.popup.details for row in wrap(text, inner)]
+        room = min(max(1, len(frame) - 4), len(lines))
+        self.page = room
+        self.scroll = min(self.scroll, len(lines) - room)
+        pos = f"  {self.scroll + 1}-{self.scroll + room}/{len(lines)}" if len(lines) > room else ""
+        box = [("  " + cut(self.popup.title, inner) + "  ", "head")]
+        box.extend(("│ " + cut(t, inner) + " │", "popup") for t in lines[self.scroll:self.scroll + room])
+        box.append(("  " + cut("Esc close   Arrows scroll" + pos, inner) + "  ", "focus"))
+        x = (width - inner - 4) // 2
+        y = max(0, (len(frame) - len(box)) // 2)
+        for j, item in enumerate(box[:len(frame)], y):
+            old = frame[j]
+            frame[j] = [*fragment(old, 0, x), item, *fragment(old, x + inner + 4, width)]
+        return frame

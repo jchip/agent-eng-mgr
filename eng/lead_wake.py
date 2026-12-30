@@ -1,6 +1,8 @@
 """Reaching the lead directly from the loop: types one fixed command into the lead's idle pane when notices wait."""
 import os, re, time
 
+from domain.values import ActionKind, FixedLine, PLAIN
+
 import eng, window
 
 RETRY_FIRST = 300               # 5 min after first try if still unread
@@ -147,7 +149,7 @@ class LeadWake:
         probed = []
         for name in leads:
             pane = lead_panes.get(name)
-            if not pane or not loop.PLAIN.fullmatch(name):
+            if not pane or not PLAIN.fullmatch(name):
                 continue
             probed.append((name, pane, loop.claude(pane, seat)))
         if not probed:
@@ -184,7 +186,7 @@ class LeadWake:
         if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
             self._record_blocked(now, "path has unsupported characters")
             return False
-        if want and srv and srv != want:
+        if not srv or srv != want:
             self._record_blocked(now, "tmux restarted")
             return False
 
@@ -206,6 +208,14 @@ class LeadWake:
                 cur = dict(loop.value(db, "lead_wake") or {})
                 if not count or not self.due(cur, now):
                     return False
+                current = eng.team()
+                if current["meta"] != cfg["meta"] or name not in current["meta"]["lead"]:
+                    last_why = "lead settings changed"
+                    break
+                if loop.value(db, "tmux") != want or window.server(current) != want:
+                    last_why = "tmux restarted"
+                    break
+                members = set(current["members"]) | {m["name"] for m in current["members"].values()}
                 again = loop.claude(pane, window.seats(cfg))
                 if again.get("state") == "gone":
                     last_why = f"lead pane {pane} is gone"
@@ -213,13 +223,13 @@ class LeadWake:
                 if again.get("state") == "waiting":
                     last_why = f"lead pane {pane} has an open dialog"
                     continue
-                if again.get("session") != info.get("session"):
+                if not again.get("session") or again["session"] != info.get("session"):
                     last_why = f"lead session in {pane} changed"
                     continue
                 if again.get("name") and again["name"] in members:
                     last_why = f"pane {pane} has {again['name']}'s session"
                     continue
-                text = f"Run: {eng.command('notices', name)}"
+                text = FixedLine(ActionKind.WAKE_LEAD, name, program=os.path.abspath(eng.__file__), folder=eng.folder())
                 recorded = []
 
                 def record():

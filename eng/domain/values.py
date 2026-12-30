@@ -1,0 +1,91 @@
+"""Only the commands defined here may be sent to a pane."""
+import re
+from enum import Enum
+
+from .errors import ValidationError
+
+PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+PANE = re.compile(r"%[0-9]+")
+PATH = re.compile(r"/[\w./-]+")
+
+
+class ActionKind(str, Enum):
+    NEXT = "next"
+    SAVE = "save"
+    CLEAR = "clear"
+    RENAME = "rename"
+    COMPACT = "compact"
+    STOP = "stop"
+    LATER_CMD = "later"
+    END_WAIT = "end-wait"
+    RESTART = "restart"
+    WAKE_LEAD = "notices"
+
+    def is_typed_line(self):
+        return self != ActionKind.RESTART
+
+
+class FixedLine(str):
+    """An immutable string constructed from a closed list and checked operands."""
+
+    def __new__(cls, action, who, *, program="", folder="", name=""):
+        action = ActionKind(action)
+        if not action.is_typed_line():
+            raise ValidationError(f"eng never types: {action.value}")
+        if not PLAIN.fullmatch(who):
+            raise ValidationError(f"bad member: {who}")
+        if action in (ActionKind.CLEAR, ActionKind.COMPACT):
+            text = "/" + action.value
+        elif action == ActionKind.RENAME:
+            if not PLAIN.fullmatch(name):
+                raise ValidationError(f"bad name: {name}")
+            text = "/rename " + name
+        else:
+            if not PATH.fullmatch(program) or not PATH.fullmatch(folder):
+                raise ValidationError("path has unsupported characters")
+            text = f"Run: python3 {program} {action.value} --dir {folder} --from {who}"
+        return super().__new__(cls, text)
+
+
+class TaskState(str, Enum):
+    READY = "READY"
+    RUNNING = "RUNNING"
+    WAITS = "WAITS"
+    RED = "RED"
+    DONE = "DONE"
+    DROPPED = "DROPPED"
+
+    def is_open(self):
+        return self not in (TaskState.DONE, TaskState.DROPPED)
+
+
+class ReportKind(str, Enum):
+    GREEN = "GREEN"
+    DONE = "DONE"
+    RED = "RED"
+    QUESTION = "QUESTION"
+    GO = "GO"
+    NOGO = "NOGO"
+    RED_KEEP = "RED_KEEP"
+    WAIT = "WAIT"
+    ANSWER = "ANSWER"
+
+    def target_state(self):
+        return {"DONE": TaskState.DONE, "GO": TaskState.DONE, "RED": TaskState.RED,
+                "NOGO": TaskState.RED, "QUESTION": TaskState.WAITS,
+                "WAIT": TaskState.READY, "ANSWER": TaskState.READY}.get(self)
+
+
+class NoticeMark(str, Enum):
+    NOW = "NOW"
+    ACT = "ACT"
+    LATER = "LATER"
+
+    def sort_rank(self):
+        return list(NoticeMark).index(self)
+
+
+class LoopMode(str, Enum):
+    LIVE = "live"
+    DRY = "dry"
+    OFF = "off"

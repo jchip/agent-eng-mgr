@@ -2,6 +2,8 @@
 the key in team.json, so a new name moves nothing. The loop then types /rename where a session has another name."""
 import json, os, time
 
+from domain.shuffle_plan import member, heard_of
+
 import eng, loop, window
 
 BEFORE = "team.before.json"
@@ -103,18 +105,6 @@ def pins(db, old, cfg):
     return out
 
 
-def member(i, was, new):
-    """What changes for this member, in lines."""
-    if not was:
-        return [f"new: {new['name']} ({i})"]
-    if not new:
-        return [f"leaves: {was['name']} ({i}). Its session stays open"]
-    out = [f"renamed: {was['name']} -> {new['name']} ({i})" + ("" if not new.get("state") else
-           ". eng can't type into its window: rename its session yourself")] if was["name"] != new["name"] else []
-    rest = [k for k in {**was, **new} if k != "name" and was.get(k) != new.get(k)]
-    return out + [f"{new['name']}: {k} {json.dumps(was.get(k))} -> {json.dumps(new.get(k))}" for k in rest]
-
-
 def leaves(db, cfg, i, name, to, wrong):
     """The open tasks of a member that leaves go to the member of the plan, or to anybody. A stop stays a stop."""
     out = []
@@ -143,9 +133,6 @@ def leaves(db, cfg, i, name, to, wrong):
 
 
 # --- what a member hears of it
-def heard_of(cfg, i): return [cfg["members"][i]["name"], ", ".join(cfg["meta"]["lead"])]
-
-
 def news(db, i):
     """Its own new name or the lead's, in one line, once. Nothing before the first eng team apply."""
     heard, cfg = loop.value(db, "heard"), eng.team()

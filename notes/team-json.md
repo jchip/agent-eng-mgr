@@ -10,6 +10,7 @@ Start from `team.example.json`. `eng init` makes the folder, with a `.gitignore`
 | `meta.project` | yes | The project's name |
 | `meta.lead` | yes | Names that may add tasks, edit them and change the settings |
 | `meta.repo` | no | The repo, for people who read the file |
+| `meta.shell_gate` | for hosted commands | Argument list beginning with the absolute path of a trusted wrapper. The runner appends the requested command and arguments. Exit 126 signals refusal. |
 | `meta.lead_panes.<name>` | no | The tmux pane of a lead, so that the lead's commands need no `--from`. In `live` mode, when a notice needs the lead and no `eng wait` is alive, the loop types one fixed line (`Run: ... eng.py notices ...`) into this pane when it is idle with an empty prompt, retrying after 5 minutes and then every 10 minutes. After 3 unread tries, or if the lead pane is gone, the dashboard shows it in red |
 | `meta.tmux` | no | The team's tmux server: a name (`tmux -L`) or the path of its socket. Without it: the default server |
 | `levels` | yes | How hard a task can be, easy ones first |
@@ -50,6 +51,12 @@ New settings can't drop anything that open work needs: the member of any open ta
 The loop takes new settings at its next round.
 
 The file for `eng team plan` and `eng team apply` is a whole `team.json`: take `eng config`, change it, keep the ids. It can have one more field, `hands`: `{"m3": "m1"}` gives the open tasks of m3, which leaves, to m1.
+
+## Hosted commands
+
+Without `meta.shell_gate`, jobs and command monitors are disabled. Message schedules and log monitors still work. The lead supplies the wrapper. It runs as the team user in the requested working directory with the team's environment and must enforce the team's policy on every invocation. This includes checking executable files and any script passed to `/bin/sh`. The wrapper must wait for completion and keep children in its process group. Allowing arbitrary commands or a shell that forwards unchecked arguments would give members the team's full OS access.
+
+Changing a script file after scheduling runs the current version through the wrapper and records a change indicator. The digest is informational. Inline scripts are stored with the request and visible in dashboard details. Existing project checks keep their separate configuration.
 
 ## Which pane is whose
 `eng` looks it up each round. It never keeps the number.

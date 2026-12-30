@@ -146,7 +146,8 @@ class PartALeadWakeUnit(Loop):
         self.lead_pane = "%0"
         cfg = eng.team()
         cfg["meta"]["lead_panes"] = {"lead": self.lead_pane}
-        eng.config("lead", json.dumps(cfg))
+        with mock.patch("window.server", return_value=["1234", "1000"]):
+            eng.config("lead", json.dumps(cfg))
         self.add_lead_notice("n-3sess", ago=10)
         three_sessions = [
             ("%0", 1, dict(pid=101, sessionId="sess-tlm", name="tech-lead-manager", status="busy", statusUpdatedAt=1798594004799)),

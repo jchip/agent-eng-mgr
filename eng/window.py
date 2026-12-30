@@ -1,6 +1,8 @@
 """The members' tmux windows: whose window a program runs in, what stands in the input line, and typing one line."""
 import os, re, subprocess, time
 
+from agents.guard import InputLineGuard
+
 RULE, PROMPT = "─" * 10, "❯"        # Claude Code draws its input line between two rules, behind this prompt
 
 
@@ -157,20 +159,8 @@ def input_line(cfg, pane, prompt=PROMPT):
 def type_line(cfg, pane, text, before_enter=None, prompt=PROMPT):
     """Types the text and Enter into an empty input line. Returns why it didn't, or None. Enter comes only when
     exactly this text stands there. If somebody typed at the same moment, all of it stays there for them to see."""
-    before = input_line(cfg, pane, prompt)
-    if before is None:
-        return "no input line is to be seen"
-    if before:
-        return "a text stands in its input line"
-    tmux(cfg, "send-keys", "-t", pane, "-l", "--", text)
-    for _ in range(30):
-        time.sleep(0.1)
-        if input_line(cfg, pane, prompt) == "".join(text.split()):
-            if before_enter:
-                before_enter()
-            tmux(cfg, "send-keys", "-t", pane, "Enter")
-            return None
-    return "the typed line doesn't stand there as it should"
+    return InputLineGuard.type_safely(pane, text, lambda: input_line(cfg, pane, prompt),
+                                      lambda *args: tmux(cfg, *args), before_enter)
 
 
 _TIMER_RE = re.compile(

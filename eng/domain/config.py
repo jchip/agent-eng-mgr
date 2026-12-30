@@ -1,0 +1,177 @@
+"""Validate settings before installing them or using them in a round."""
+from .errors import No
+from .clock import quiet_window
+from .values import PLAIN, PANE
+
+NAMES = {dict: "an object", list: "a list", str: "a text, not empty", int: "a whole number, 0 or more",
+         bool: "true or false"}
+
+
+class ConfigValidator:
+    def __init__(self):
+        self.errors = []
+
+    @classmethod
+    def validate(cls, raw):
+        return cls()._validate(raw)
+
+    def check(self, place, value, kind, words=None):
+        """True when value is of this kind (and one of the words)."""
+        good = isinstance(value, kind)
+        if kind is int:
+            good = good and not isinstance(value, bool) and value >= 0
+        if kind is str:
+            good = good and value.strip()
+        if not good:
+            self.errors.append(f"{place}: must be {NAMES[kind]}")
+        elif words is not None and value not in words:
+            self.errors.append(f"{place}: unknown: {value}. Known: {', '.join(words)}")
+        else:
+            return True
+        return False
+
+    def fields(self, place, value, must, may):
+        """The object's fields that are there and of the right kind."""
+        if not self.check(place or "team.json", value, dict):
+            return {}
+        dot = place + "." if place else ""
+        known = {**must, **may}
+        self.errors.extend(f"{dot}{k}: is missing" for k in must if k not in value)
+        self.errors.extend(f"{dot}{k}: unknown field" for k in value if k not in known)
+        return {k: v for k, v in value.items() if k in known and self.check(dot + k, v, known[k])}
+
+    def each(self, place, value, must, may):
+        return {k: self.fields(f"{place}.{k}", v, must, may) for k, v in value.items()}
+
+    def words(self, place, value, known=None):
+        for n, w in enumerate(value):
+            self.check(f"{place}[{n}]", w, str, known)
+
+    def _validate(self, cfg):
+        c = self.fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
+                   {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list})
+        self.words("queues", c.get("queues", []))
+        self._checks(c)
+        meta = self._meta(c)
+        self._members(c, meta)
+        self._limits(c)
+        return self.errors
+
+    def _checks(self, c):
+        check_names = set()
+        for n, item in enumerate(c.get("checks", [])):
+            place = f"checks[{n}]"
+            ck = self.fields(place, item, {"name": str, "run": list}, {"every": int, "timeout": int})
+            if "name" in ck:
+                if ck["name"] in check_names:
+                    self.errors.append(f"{place}.name: {ck['name']} is already used")
+                check_names.add(ck["name"])
+            if "run" in ck:
+                self.words(f"{place}.run", ck["run"])
+                if not ck["run"]:
+                    self.errors.append(f"{place}.run: must not be empty")
+            for part in ("every", "timeout"):
+                if part in ck and ck[part] < 1:
+                    self.errors.append(f"{place}.{part}: must be 1 or more")
+
+    def _meta(self, c):
+        meta = {}
+        if "meta" in c:
+            meta = self.fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "tmux": str, "shell_gate": list})
+            if "shell_gate" in meta:
+                self.words("meta.shell_gate", meta["shell_gate"])
+                if not meta["shell_gate"] or not str(meta["shell_gate"][0]).startswith("/"):
+                    self.errors.append("meta.shell_gate: use an absolute wrapper path")
+        for place, value in (("meta.lead", meta.get("lead", ["-"])), ("levels", c.get("levels", ["-"]))):
+            self.words(place, value)
+            if not value:
+                self.errors.append(f"{place}: must not be empty")
+        levels = [x for x in c.get("levels", []) if isinstance(x, str)]
+        for name, kind in self.each("kinds", c.get("kinds", {}), {"level": str, "helper": str}, {}).items():
+            if "level" in kind:
+                self.check(f"kinds.{name}.level", kind["level"], str, levels)
+        if "kinds" in c and "look" not in c["kinds"]:
+            self.errors.append("kinds.look: is missing. eng makes tasks of this kind")
+        return meta
+
+    def _members(self, c, meta):
+        levels = [x for x in c.get("levels", []) if isinstance(x, str)]
+        panes, called = {}, {}
+        for i, name in enumerate(meta.get("lead", [])):
+            if isinstance(name, str) and name in c.get("members", {}):
+                self.errors.append(f"meta.lead[{i}]: {name} is also a member id")
+        for name, pane in meta.get("lead_panes", {}).items():
+            if self.check(f"meta.lead_panes.{name}", pane, str):
+                if not PANE.fullmatch(pane):
+                    self.errors.append(f"meta.lead_panes.{name}: must be the number of a tmux pane, like %7")
+                if panes.setdefault(pane, name) != name:
+                    self.errors.append(f"meta.lead_panes.{name}: {panes[pane]} has it too")
+            if not PLAIN.fullmatch(name):
+                self.errors.append(f"meta.lead_panes.{name}: invalid lead id")
+            if name not in meta.get("lead", []):
+                self.errors.append(f"meta.lead_panes.{name}: is not in meta.lead")
+        self._member_options(c, panes, called, levels, meta)
+
+    def _member_options(self, c, panes, called, levels, meta):
+        may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
+               "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
+        for name, m in self.each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
+            for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
+                if not PLAIN.fullmatch(text):
+                    self.errors.append(f"{place}: can have only letters, digits and ._-, at most 40")
+            if "name" in m and called.setdefault(m["name"], name) != name:
+                self.errors.append(f"members.{name}.name: {called[m['name']]} has it too")
+            if m.get("name") != name and m.get("name") in [*c["members"], *meta.get("lead", [])]:
+                self.errors.append(f"members.{name}.name: {m['name']} is the id of another member, or a lead")
+            if m.get("pane") and not PANE.fullmatch(m["pane"]):
+                self.errors.append(f"members.{name}.pane: must be the number of a tmux pane, like %7")
+            self.words(f"members.{name}.levels", m.get("levels", []), levels)
+            self.words(f"members.{name}.takes_first", m.get("takes_first", []), levels)
+            if "levels" in m and "takes_first" in m:
+                for n, lv in enumerate(m["takes_first"]):
+                    if lv in levels and lv not in m["levels"]:
+                        self.errors.append(f"members.{name}.takes_first[{n}]: {lv} is not in its levels")
+            if "rest_minutes" in m and m["rest_minutes"] < 1:
+                self.errors.append(f"members.{name}.rest_minutes: must be 1 or more")
+            self.words(f"members.{name}.state", m.get("state", []))
+            self.words(f"members.{name}.send", m.get("send", []))
+            if "send" in m and not m["send"]:
+                self.errors.append(f"members.{name}.send: must not be empty")
+            self.words(f"members.{name}.answer_send", m.get("answer_send", []))
+            if "answer_send" in m and not (m["answer_send"] and m.get("send")):
+                self.errors.append(f"members.{name}.answer_send: must not be empty, and needs send")
+            self.words(f"members.{name}.restart", m.get("restart", []))
+            if "restart" in m and not m["restart"]:
+                self.errors.append(f"members.{name}.restart: must not be empty")
+            if m.get("group") in {*c["members"], *(o.get("name") for o in c["members"].values() if isinstance(o, dict))}:
+                self.errors.append(f"members.{name}.group: {m['group']} is also the name of a member")
+            if m.get("pane") and panes.setdefault(m["pane"], name) != name:
+                self.errors.append(f"members.{name}.pane: {panes[m['pane']]} has it too")
+
+    def _limits(self, c):
+        limits = self.fields("limits", c.get("limits", {}), {},
+                        {"running_at_most": dict, "machine_groups": dict,
+                         "free_wait_minutes": int, "free_again_minutes": int,
+                         "prepare_minutes": int, "quiet": str, "nogo_now": list,
+                         "cache_minutes": dict, "idle_context": dict})
+        for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context"):
+            for k, v in limits.get(part, {}).items():
+                if self.check(f"limits.{part}.{k}", v, int):
+                    if part == "running_at_most" and k not in ("1", "2", "3"):
+                        self.errors.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
+                    if part in ("cache_minutes", "idle_context") and v < 1:
+                        self.errors.append(f"limits.{part}.{k}: must be 1 or more")
+        for part in ("free_wait_minutes", "free_again_minutes"):
+            if part in limits and limits[part] < 1:
+                self.errors.append(f"limits.{part}: must be 1 or more")
+        if "prepare_minutes" in limits and not 2 <= limits["prepare_minutes"] <= 5:
+            self.errors.append("limits.prepare_minutes: must be 2 to 5")
+        if "quiet" in limits:
+            try:
+                quiet_window(limits["quiet"])
+            except No as e:
+                self.errors.append(f"limits.quiet: {e}")
+        self.words("limits.nogo_now", limits.get("nogo_now", []))
+        for name, m in self.each("machines", c.get("machines", {}), {}, {"group": str}).items():
+            if "group" in m:
+                self.check(f"machines.{name}.group", m["group"], str, list(limits.get("machine_groups", {})))

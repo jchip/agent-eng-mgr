@@ -1,0 +1,178 @@
+import os
+import time
+from unittest.mock import patch
+
+from test_eng import Case, eng
+import test_dash_1140
+import dash
+import loop
+
+
+class Navigation(Case):
+    def setUp(self):
+        super().setUp()
+        self.screen = dash.Screen(False)
+
+    def draw(self, keys=b"", width=80, height=24):
+        self.screen.keys(keys)
+        frame = self.screen.lines(width, height)
+        self.assertEqual(len(frame), height)
+        self.assertEqual({dash.cells("".join(t for t, _ in r)) for r in frame}, {width})
+        return dash.plain(frame)
+
+    def test_leads_in_members_with_delivery_details(self):
+        import json
+        cfg = eng.team()
+        cfg["meta"].update(lead=["lead", "backup"], lead_panes={"lead": "%9"})
+        eng.config("lead", json.dumps(cfg))
+        with eng.data() as db:
+            loop.value(db, "lead_wake", dict(tries=2, pane="%9", blocked_why="open dialog"))
+            loop.keep(db, [loop.notice("NOW", "pending", None, None, "pending", "lead")], time.time())
+        view = self.draw()
+        self.assertIn("lead", view)
+        self.assertIn("backup", view)
+        details = self.draw(b"\r")
+        for text in ("Lead · lead", "%9", "Unread   1", "Attempts   2", "open dialog"):
+            self.assertIn(text, details)
+        self.assertIn("Lead · backup", self.draw(b"\x1b\x1b[B\r"))
+        self.assertNotIn("backup", eng.status()["members"])
+        self.assertEqual(eng.status()["leads"], {"lead": "%9", "backup": None})
+        self.assertIn("backup", eng.screen(eng.status()))
+
+    def test_popup_scrolls_independently(self):
+        self.add("long", done_when="start " + "segment " * 32 + "end")
+        self.draw(width=36, height=10)
+        first = self.draw(b"\t\r", 36, 10)
+        self.assertIn("start", first)
+        self.assertNotIn("end", first)
+        self.assertIn("end", self.draw(b"\x1b[F", 36, 10))
+        self.assertIn("start", self.draw(b"\x1b[H", 36, 10))
+        self.assertIn("long", self.draw(b"\x1b", 36, 10))
+
+    def test_keys_scroll_and_retain_task_after_insert(self):
+        for i in range(18):
+            self.add(f"request {i}", done_when=f"result {i}")
+        self.assertIn("Tab", self.draw())
+        self.assertIn("request 17", self.draw(b"\t" + b"\x1b[B" * 20))
+        self.assertIn("result 17", self.draw(b"\r"))
+        self.add("first", priority=1)
+        self.screen.read = 0
+        self.assertIn("result 17", self.draw(width=160, height=40))
+        self.assertNotIn("result 17", self.draw(b"\x1b", width=160, height=40))
+        self.assertIn("result 16", self.draw(b"\x1b[A\r"))
+        for size in ((1, 1), (16, 4), (38, 8), (130, 36)):
+            self.draw(b"", *size)
+
+    def test_scroll_typed_beyond_sixty_and_restore_selection(self):
+        with eng.data() as db:
+            db.executemany("""INSERT INTO notice (at, mark, key, text, helper, types, typed)
+                              VALUES (1, 'ACT', ?, ?, '', 'next', ?)""",
+                           [(str(i), f"entry-{i:03}", i + 1) for i in range(95)])
+        self.draw()
+        self.assertIn("entry-094", self.draw(b"\t\t"))
+        self.assertIn("entry-000", self.draw(b"\x1b[F"))
+        self.assertIn("entry-000", self.draw(b"\r"))
+        self.draw(b"\x1b")
+        self.assertNotIn("entry-000", self.draw(b"\x1b[5~"))
+        self.assertIn("entry-000", self.draw(b"\x1b[6~"))
+        self.assertIn("entry-094", self.draw(b"\x1b[H"))
+        self.draw(b"\x1b[B")
+        self.assertIn("entry-093", self.draw(b"\t\x1b[Z\r"))
+
+    def test_timer_and_monitor_details_do_not_modify_team(self):
+        a = self.add("scan")
+        self.gets("ada", a)
+        when = time.strftime("%H:%M", time.localtime(time.time() + 900))
+        eng.until("ada", a, self.file, ["ready"], when)
+        b = self.add("resume")
+        self.gets("ben", b)
+        later = time.strftime("%H:%M", time.localtime(time.time() + 1800))
+        with patch("loop.session_of", return_value={}):
+            eng.later("ben", b, later, self.file)
+        self.assertIn("Timers", self.draw())
+        details = self.draw(b"\t\t\r")
+        for word in ("Monitor", "ada", when, "ready", "r.md"):
+            self.assertIn(word, details)
+        self.draw(b"\x1b")
+        details = self.draw(b"\x1b[B\r")
+        for word in ("Schedule", "ben", later, "resume", "r.md"):
+            self.assertIn(word, details)
+        with eng.data() as db:
+            self.assertIsNone(loop.value(db, "untils")[str(a)]["ended"])
+            self.assertEqual(loop.value(db, "deferred")[str(b)]["prefer"], "ben")
+
+
+class Terminal(Case):
+    start = test_dash_1140.Windows.start
+    resize = test_dash_1140.Windows.resize
+    until = test_dash_1140.Windows.until
+    restored = test_dash_1140.Windows.restored
+    shows = test_dash_1140.Windows.shows
+    beat = test_dash_1140.Windows.beat
+
+    def test_request_arriving_between_rounds(self):
+        p = self.start("run")
+        self.until(self.beat)
+        before = self.beat()
+        with eng.data() as db:
+            loop.value(db, "mode", "live")
+        eng.main(["schedule", "add", "--from", "ada", "--message", "between rounds"])
+
+        def delivered():
+            with eng.data() as db:
+                return eng.col(db, "SELECT text FROM message WHERE member='ada'")
+
+        self.until(delivered)
+        self.assertIn("between rounds", delivered()[0])
+        self.assertEqual(self.beat(), before)
+        p.terminate()
+        self.restored(p)
+
+    def test_navigation_in_both_terminals(self):
+        self.add("short", done_when="inside detail")
+        for command in ("dash", "run"):
+            with self.subTest(command=command):
+                p = self.start(command)
+                self.shows("Tab")
+                os.write(self.fd, b"\t\r")
+                self.shows("inside detail")
+                self.seen = b""
+                os.write(self.fd, b"\x1b")
+                self.shows("Tab")
+                self.assertIsNone(p.poll())
+                if command == "dash":
+                    os.write(self.fd, b"q")
+                else:
+                    p.terminate()
+                self.restored(p)
+
+
+class TmuxNavigation(Case):
+    def test_detail_and_escape_on_private_server(self):
+        import subprocess
+        import sys
+        from test_eng import ROOT
+
+        def tmux(*args):
+            return subprocess.run(["tmux", "-S", os.path.join(self.dir, "dash"), *args],
+                                  text=True, capture_output=True, timeout=5, check=True).stdout
+
+        def wait_for(text):
+            end = time.monotonic() + 8
+            while True:
+                frame = tmux("capture-pane", "-p", "-t", "dash")
+                if text in frame:
+                    return
+                self.assertLess(time.monotonic(), end, frame)
+                time.sleep(0.05)
+
+        self.add("first")
+        self.add("second", done_when="popup marker")
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", "dash", "-x", "100", "-y", "26",
+             sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
+        self.addCleanup(tmux, "kill-server")
+        wait_for("Tab pane")
+        tmux("send-keys", "-t", "dash", "Tab", "Down", "Enter")
+        wait_for("popup marker")
+        tmux("send-keys", "-t", "dash", "Escape")
+        wait_for("Tab pane")

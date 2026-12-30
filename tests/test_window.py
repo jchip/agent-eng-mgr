@@ -167,14 +167,17 @@ class Live(Windows):
 
     def test_somebody_scrolls(self):
         self.tmux("copy-mode", "-t", self.pane()); self.assertIsNone(window.input_line(eng.team(), self.pane()))
-        self.assertIn("no input line", window.type_line(eng.team(), self.pane(), "/clear"))
+        self.assertIn("no input line", window.type_line(eng.team(), self.pane(), self.line(loop.CLEAR)))
         self.tmux("send-keys", "-t", self.pane(), "-X", "cancel"); self.assertEqual(window.input_line(eng.team(), self.pane()), "")
 
     def test_a_mixed_text_is_not_sent(self):
-        self.how("slip"); self.assertIn("doesn't stand there", window.type_line(eng.team(), self.pane(), "/clear")); self.assertEqual(self.got(), [])
+        self.how("slip"); self.assertIn("doesn't stand there", window.type_line(eng.team(), self.pane(), self.line(loop.CLEAR))); self.assertEqual(self.got(), [])
 
     def test_a_long_line_that_wraps(self):
-        text = "Run: " + "abc def " * 30; self.assertIsNone(window.type_line(eng.team(), self.pane(), text)); self.assertEqual(self.got(), [text])
+        with mock.patch("eng.folder", return_value=os.path.join(self.dir, "a" * 90)):
+            text = self.line(loop.NEXT)
+        self.assertGreater(len(text), 90)
+        self.assertIsNone(window.type_line(eng.team(), self.pane(), text)); self.assertEqual(self.got(), [text])
 
     def test_nothing_comes_of_it(self):
         self.how("deaf"); a = self.add(); self.live(); self.assertEqual(self.round(200), [])
@@ -299,8 +302,9 @@ class Live(Windows):
         script = f"import sys, termios, tty; tty.setraw(0); sys.stdout.write({menu!r}); sys.stdout.flush()\ndata = sys.stdin.buffer.read(1); open({keyfile!r}, 'wb').write(data)"
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", sys.executable, "-c", script)
         self.until(lambda: "pay-as-you-go" in self.tmux("capture-pane", "-p", "-t", pane))
-        self.assertEqual(window.type_line(eng.team(), pane, "/clear"), "a text stands in its input line")
-        self.assertEqual(window.type_line(eng.team(), pane, "yes"), "a text stands in its input line")
+        self.assertEqual(window.type_line(eng.team(), pane, self.line(loop.CLEAR)), "a text stands in its input line")
+        with self.assertRaises(TypeError):
+            window.type_line(eng.team(), pane, "yes")
         say = [sys.executable, "-c", "print('idle 1000 1.0')"]
         self.settings(lambda c: c["members"]["ben"].update(pane=pane, state=say))
         self.add(only=["ben"]); self.live(); self.round(); self.round(200)
@@ -337,8 +341,8 @@ class Live(Windows):
         for draft in ("\x1b[38;2;87;105;247m/compact\x1b[39m ", "\x1b[38;5;2m/compact\x1b[39m "):
             pane = self.window("ada", "-e", "DRAFT=" + draft)
             self.assertEqual(window.input_line(eng.team(), pane), "/compact")
-            self.assertEqual(window.type_line(eng.team(), pane, "Run: x"), "a text stands in its input line")
-            self.assertNotIn("Run: x", self.tmux("capture-pane", "-p", "-t", pane))
+            self.assertEqual(window.type_line(eng.team(), pane, self.line(loop.NEXT)), "a text stands in its input line")
+            self.assertNotIn("Run: python3", self.tmux("capture-pane", "-p", "-t", pane))
 
     def test_tmux_restart_stops_typing_until_confirmed(self):
         self.settings(lambda c: c["members"]["ben"].update(pane=self.window("ben")))

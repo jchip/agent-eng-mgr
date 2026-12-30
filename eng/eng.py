@@ -16,6 +16,12 @@ Members:
   eng take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
   eng until TASK --file LOG --match TEXT --by HH:MM
                                   wait for plain text in a local log (one or more --match), until HH:MM
+  eng schedule add --name NAME [--in 5m] [--message TEXT]
+  eng monitor add --every 30s --log FILE --match TEXT
+  eng monitor add --every 30s -- COMMAND [ARG ...]
+  eng job run [--at HH:MM] [--timeout 30m] [--machine M] -- COMMAND [ARG ...]
+                                  jobs and monitors require meta.shell_gate. Also accept --file F or --stdin
+  eng schedule|monitor|job list [--all] | show N | pause N | resume N | cancel N
   eng free MACHINE [--force]      --force: the lead, for any holder
   eng free TASK "WHY"             hands a running task back: READY again, never for you
   eng status [--json] [--last N]    eng show TASK
@@ -54,78 +60,36 @@ To give it to another: --only.
 
 --from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
 .temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
-import argparse, json, os, re, shlex, sqlite3, subprocess, sys, time
-from contextlib import contextmanager
+import argparse, json, os, re, shlex, sys, time
+
+from domain.errors import No
+from domain.clock import ClockTime, quiet_window
+from domain.member import Member
+from domain.machine import Machine, holder_label
+from store.machines import MachineRepo
+from domain.queue import TaskQueue
+from domain.task import Report, Task, report_text
+from domain.config import ConfigValidator
+from domain.values import LoopMode
+from domain.team import names_in, called, lead_only, union, cut
+
+from cli import timed
+from views.timed import terminal_text
+from store.db import DatabaseError, col, folder, get, insert, note, put, transaction
+from store.migrations import VERSION
 
 import dash, lead_wake, loop, shuffle
 
-VERSION = 6             # of the tables. Change it with them, and add a step to UPGRADE
-PATIENCE = 30           # seconds to wait for a locked database
-SCHEMA = """
-CREATE TABLE task (
-  id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, priority INTEGER NOT NULL, level TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('READY','RUNNING','WAITS','RED','DONE','DROPPED')),
-  member TEXT, job TEXT NOT NULL DEFAULT '', done_when TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
-  hold TEXT NOT NULL DEFAULT '', needs_look INTEGER NOT NULL DEFAULT 0, side INTEGER NOT NULL DEFAULT 0,
-  minutes INTEGER, not_before REAL, due REAL, changed REAL NOT NULL, look_level TEXT NOT NULL DEFAULT '', continues INTEGER,
-  CHECK (state <> 'RUNNING' OR member IS NOT NULL), CHECK (hold = '' OR state = 'WAITS'));
-CREATE TABLE task_after (task INTEGER NOT NULL REFERENCES task, after INTEGER NOT NULL REFERENCES task,
-  PRIMARY KEY (task, after));
-CREATE TABLE task_looks_at (task INTEGER NOT NULL REFERENCES task, other INTEGER NOT NULL REFERENCES task,
-  PRIMARY KEY (task, other));
-CREATE VIEW needs AS SELECT task, after FROM task_after UNION SELECT task, other FROM task_looks_at;
-CREATE TABLE task_machine (task INTEGER NOT NULL REFERENCES task, machine TEXT NOT NULL, PRIMARY KEY (task, machine));
-CREATE TABLE task_who (task INTEGER NOT NULL REFERENCES task, who TEXT NOT NULL,
-  what TEXT NOT NULL CHECK (what IN ('only','never','look_by')), PRIMARY KEY (task, who, what));
-CREATE TABLE worked_on (task INTEGER NOT NULL REFERENCES task, member TEXT NOT NULL, PRIMARY KEY (task, member));
-CREATE TABLE report (id INTEGER PRIMARY KEY, at REAL NOT NULL, task INTEGER NOT NULL REFERENCES task,
-  state TEXT NOT NULL, member TEXT NOT NULL, line TEXT NOT NULL, file TEXT NOT NULL);
-CREATE TABLE log (id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, task INTEGER, act TEXT NOT NULL);
-CREATE TABLE message (id INTEGER PRIMARY KEY, member TEXT NOT NULL, text TEXT NOT NULL);
-CREATE TABLE old_name (name TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (name, member));
-CREATE TABLE loop (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE notice (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at REAL NOT NULL,
-  mark TEXT NOT NULL CHECK (mark IN ('ACT','NOW','LATER')),
-  member TEXT, task INTEGER, text TEXT NOT NULL, helper TEXT NOT NULL, told REAL, types TEXT, typed REAL);
-"""
-UPGRADE = {             # from this version to the next one
-    1: ["CREATE TABLE message (id INTEGER PRIMARY KEY, member TEXT NOT NULL, text TEXT NOT NULL)"],
-    2: ["ALTER TABLE notice ADD COLUMN types TEXT", "ALTER TABLE notice ADD COLUMN typed REAL",
-        "UPDATE notice SET told = at WHERE mark = 'ACT' AND told IS NULL"],
-    3: ["CREATE TABLE old_name (name TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (name, member))"],
-    4: ["ALTER TABLE task ADD COLUMN look_level TEXT NOT NULL DEFAULT ''"],
-    5: ["ALTER TABLE task ADD COLUMN continues INTEGER"],
-}
-MACHINE_USE = """(
-  machine TEXT PRIMARY KEY, team TEXT NOT NULL, project TEXT NOT NULL, task INTEGER NOT NULL, until REAL)"""
+PATIENCE = 30
+faults = ConfigValidator.validate
 LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"),
          "machines": ("task_machine", "machine")}
 NAMES = ("only", "never", "look_by")
-REPORTS = {"GREEN": None, "DONE": "DONE", "RED": "RED", "QUESTION": "WAITS", "GO": "DONE", "NOGO": "RED"}      # report: the task's new state
 OPEN = "state NOT IN ('DONE','DROPPED')"
 LOOK = "(kind = 'look' OR id IN (SELECT task FROM task_looks_at))"
 
 
-class No(Exception):
-    """Refused. Nothing was changed."""
-
-
 # --- the team's folder and its settings
-def folder():
-    """Where the team lives. Every worktree of a repo has the folder of the main checkout."""
-    if os.environ.get("ENG_DIR"):
-        return os.path.realpath(os.environ["ENG_DIR"])
-
-    def git(what):
-        return subprocess.run(["git", "rev-parse", what], capture_output=True, text=True, timeout=10).stdout.strip()
-    common = git("--git-common-dir")
-    if not common:
-        raise No("no team: this is no git repo. Use --dir or $ENG_DIR")
-    common = os.path.realpath(common)
-    top = os.path.dirname(common) if os.path.basename(common) == ".git" else git("--show-toplevel")
-    return os.path.join(os.path.realpath(top), ".temp", "eng-mgr")
-
-
 _warned_free_ok = set()
 
 
@@ -162,145 +126,6 @@ def team():
     return cfg
 
 
-def faults(cfg):
-    """Every fault of a team.json, each with its place."""
-    out = []
-    names = {dict: "an object", list: "a list", str: "a text, not empty", int: "a whole number, 0 or more",
-             bool: "true or false"}
-
-    def check(place, value, kind, words=None):
-        """True when value is of this kind (and one of the words)."""
-        good = isinstance(value, kind)
-        if kind is int:
-            good = good and not isinstance(value, bool) and value >= 0
-        if kind is str:
-            good = good and value.strip()
-        if not good:
-            out.append(f"{place}: must be {names[kind]}")
-        elif words is not None and value not in words:
-            out.append(f"{place}: unknown: {value}. Known: {', '.join(words)}")
-        else:
-            return True
-        return False
-
-    def fields(place, value, must, may):
-        """The object's fields that are there and of the right kind."""
-        if not check(place or "team.json", value, dict):
-            return {}
-        dot = place + "." if place else ""
-        known = {**must, **may}
-        out.extend(f"{dot}{k}: is missing" for k in must if k not in value)
-        out.extend(f"{dot}{k}: unknown field" for k in value if k not in known)
-        return {k: v for k, v in value.items() if k in known and check(dot + k, v, known[k])}
-
-    def each(place, value, must, may):
-        return {k: fields(f"{place}.{k}", v, must, may) for k, v in value.items()}
-
-    def words(place, value, known=None):
-        for n, w in enumerate(value):
-            check(f"{place}[{n}]", w, str, known)
-
-    c = fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
-               {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list})
-    words("queues", c.get("queues", []))
-    check_names = set()
-    for n, item in enumerate(c.get("checks", [])):
-        place = f"checks[{n}]"
-        ck = fields(place, item, {"name": str, "run": list}, {"every": int, "timeout": int})
-        if "name" in ck:
-            if ck["name"] in check_names:
-                out.append(f"{place}.name: {ck['name']} is already used")
-            check_names.add(ck["name"])
-        if "run" in ck:
-            words(f"{place}.run", ck["run"])
-            if not ck["run"]:
-                out.append(f"{place}.run: must not be empty")
-        for part in ("every", "timeout"):
-            if part in ck and ck[part] < 1:
-                out.append(f"{place}.{part}: must be 1 or more")
-    meta = {}
-    if "meta" in c:
-        meta = fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "tmux": str})
-    for place, value in (("meta.lead", meta.get("lead", ["-"])), ("levels", c.get("levels", ["-"]))):
-        words(place, value)
-        if not value:
-            out.append(f"{place}: must not be empty")
-    levels = [x for x in c.get("levels", []) if isinstance(x, str)]
-    for name, kind in each("kinds", c.get("kinds", {}), {"level": str, "helper": str}, {}).items():
-        if "level" in kind:
-            check(f"kinds.{name}.level", kind["level"], str, levels)
-    if "kinds" in c and "look" not in c["kinds"]:
-        out.append("kinds.look: is missing. eng makes tasks of this kind")
-    panes, called = {}, {}
-    plain = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")          # names and panes are typed or given to tmux
-    for name, pane in meta.get("lead_panes", {}).items():
-        if check(f"meta.lead_panes.{name}", pane, str):
-            panes[pane] = name
-        if name not in meta.get("lead", []):
-            out.append(f"meta.lead_panes.{name}: is not in meta.lead")
-    may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
-           "context": int, "window": int, "waits_ok": bool, "free_ok": bool}
-    for name, m in each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
-        for place, text in ((f"members.{name}", name), (f"members.{name}.name", m.get("name", "x"))):
-            if not plain.fullmatch(text):
-                out.append(f"{place}: can have only letters, digits and ._-, at most 40")
-        if "name" in m and called.setdefault(m["name"], name) != name:
-            out.append(f"members.{name}.name: {called[m['name']]} has it too")
-        if m.get("name") != name and m.get("name") in [*c["members"], *meta.get("lead", [])]:
-            out.append(f"members.{name}.name: {m['name']} is the id of another member, or a lead")
-        if m.get("pane") and not re.fullmatch(r"%\d+", m["pane"]):
-            out.append(f"members.{name}.pane: must be the number of a tmux pane, like %7")
-        words(f"members.{name}.levels", m.get("levels", []), levels)
-        words(f"members.{name}.takes_first", m.get("takes_first", []), levels)
-        if "levels" in m and "takes_first" in m:
-            for n, lv in enumerate(m["takes_first"]):
-                if lv in levels and lv not in m["levels"]:
-                    out.append(f"members.{name}.takes_first[{n}]: {lv} is not in its levels")
-        if "rest_minutes" in m and m["rest_minutes"] < 1:
-            out.append(f"members.{name}.rest_minutes: must be 1 or more")
-        words(f"members.{name}.state", m.get("state", []))
-        words(f"members.{name}.send", m.get("send", []))
-        if "send" in m and not m["send"]:
-            out.append(f"members.{name}.send: must not be empty")
-        words(f"members.{name}.answer_send", m.get("answer_send", []))
-        if "answer_send" in m and not (m["answer_send"] and m.get("send")):
-            out.append(f"members.{name}.answer_send: must not be empty, and needs send")
-        words(f"members.{name}.restart", m.get("restart", []))
-        if "restart" in m and not m["restart"]:
-            out.append(f"members.{name}.restart: must not be empty")
-        if m.get("group") in {*c["members"], *(o.get("name") for o in c["members"].values() if isinstance(o, dict))}:
-            out.append(f"members.{name}.group: {m['group']} is also the name of a member")
-        if m.get("pane") and panes.setdefault(m["pane"], name) != name:
-            out.append(f"members.{name}.pane: {panes[m['pane']]} has it too")
-    limits = fields("limits", c.get("limits", {}), {},
-                    {"running_at_most": dict, "machine_groups": dict,
-                     "free_wait_minutes": int, "free_again_minutes": int,
-                     "prepare_minutes": int, "quiet": str, "nogo_now": list,
-                     "cache_minutes": dict, "idle_context": dict})
-    for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context"):
-        for k, v in limits.get(part, {}).items():
-            if check(f"limits.{part}.{k}", v, int):
-                if part == "running_at_most" and k not in ("1", "2", "3"):
-                    out.append(f"limits.{part}.{k}: must be a priority, 1 to 3")
-                if part in ("cache_minutes", "idle_context") and v < 1:
-                    out.append(f"limits.{part}.{k}: must be 1 or more")
-    for part in ("free_wait_minutes", "free_again_minutes"):
-        if part in limits and limits[part] < 1:
-            out.append(f"limits.{part}: must be 1 or more")
-    if "prepare_minutes" in limits and not 2 <= limits["prepare_minutes"] <= 5:
-        out.append("limits.prepare_minutes: must be 2 to 5")
-    if "quiet" in limits:
-        try:
-            quiet_window(limits["quiet"])
-        except No as e:
-            out.append(f"limits.quiet: {e}")
-    words("limits.nogo_now", limits.get("nogo_now", []))
-    for name, m in each("machines", c.get("machines", {}), {}, {"group": str}).items():
-        if "group" in m:
-            check(f"machines.{name}.group", m["group"], str, list(limits.get("machine_groups", {})))
-    return out
-
-
 def missed(db, old, cfg):
     """What open work needs and new settings don't have."""
     lost = []
@@ -320,7 +145,7 @@ def missed(db, old, cfg):
             need("machines", m, cfg.get("machines", {}), f"task {t['id']} uses it")
         for who in col(db, "SELECT DISTINCT who FROM task_who WHERE task = ?", t["id"]):
             need("members", who, names_in(cfg), f"task {t['id']} names it")
-    mine = col(db, "SELECT machine FROM machine_use WHERE team = ?", folder())
+    mine = [lease.machine for lease in MachineRepo(db).mine()]
     for m in mine:
         need("machines", m, cfg.get("machines", {}), "it is in use")
     for m in loop.machine_holds_state(db, old)[0]:
@@ -328,15 +153,6 @@ def missed(db, old, cfg):
     if mine and cfg.get("machines_db") != old.get("machines_db"):
         lost.append(f"machines_db: can't change, {', '.join(mine)} is in use")
     return lost
-
-
-def names_in(cfg):
-    return set(cfg["members"]) | {m["group"] for m in cfg["members"].values()}
-
-
-def called(cfg, who):
-    """The name of a member today. Leads and groups are their own names."""
-    return cfg["members"].get(who, {}).get("name", who)
 
 
 def whose(given, here=None):
@@ -353,11 +169,6 @@ def whose(given, here=None):
         return who
     which = " or --from ".join(sorted(ids))
     raise No(f"{given} is a name that {len(ids)} members had. Who is it: --from {which}?")
-
-
-def lead_only(cfg, who, what):
-    if who not in cfg["meta"]["lead"]:
-        raise No(f"only {', '.join(cfg['meta']['lead'])} can {what}")
 
 
 def init():
@@ -385,12 +196,18 @@ def config(who, text):
         lead_only(team(), who, "change the settings")
         wrong = [f"members.{i}.{k}: changes only with eng team apply" for i, m in team()["members"].items()
                  for k in ("name", "window") if i in cfg["members"] and m.get(k) != cfg["members"][i].get(k)]
-    if not wrong and os.path.exists(file):
-        with data() as db:
-            wrong = missed(db, team(), cfg)
     if wrong:
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
-    write(cfg)
+    if os.path.exists(file):
+        with data() as db:
+            current = team()
+            lead_only(current, who, "change the settings")
+            wrong = missed(db, current, cfg)
+            if wrong:
+                raise No("nothing was changed\n  " + "\n  ".join(wrong))
+            write(cfg)
+    else:
+        write(cfg)
     with data() as db:
         loop.remember_tmux(db, cfg)
         note(db, who or "lead", None, "new settings")
@@ -500,7 +317,7 @@ def hold_machine(who, machine, until=None, why="", off=False):
     with data() as db:
         use = in_use(db)
         if machine in use:
-            raise No(f"{machine} belongs to task {use[machine]}: first eng free {machine}")
+            raise No(f"{machine} belongs to {holder_label(use[machine])}: first eng free {machine}")
         active, _ = loop.machine_holds_state(db, cfg, now)
         active[machine] = {"since": now, "until": at, "why": why, "by": who}
         loop.value(db, "machine_holds", active)
@@ -513,57 +330,8 @@ def hold_machine(who, machine, until=None, why="", off=False):
 
 
 # --- the data
-@contextmanager
 def data():
-    """One transaction that takes the write lock at its start: whoever comes second sees all that the first did.
-    `machine_use` lies in the team's own database, or in machines_db, which several teams share."""
-    d, shared = folder(), team().get("machines_db")
-    db = sqlite3.connect(os.path.join(d, "eng.db"), timeout=PATIENCE, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    try:
-        db.execute("ATTACH ? AS use", (os.path.join(d, os.path.expanduser(shared or "machines.db")),))
-        db.execute("PRAGMA foreign_keys = ON")
-        db.execute("BEGIN IMMEDIATE")       # locks both files
-        db.execute("CREATE TABLE IF NOT EXISTS use.machine_use " + MACHINE_USE)
-        version = col(db, "PRAGMA main.user_version")[0]
-        if not col(db, "SELECT 1 FROM main.sqlite_master"):
-            for one in SCHEMA.split(";")[:-1]:
-                db.execute(one)
-            db.execute(f"PRAGMA main.user_version = {VERSION}")
-            version = VERSION
-        while version in UPGRADE:
-            for one in UPGRADE[version]:
-                db.execute(one)
-            version += 1
-            db.execute(f"PRAGMA main.user_version = {version}")
-        if version != VERSION:
-            raise No(f"{d}/eng.db has version {version}, this eng needs {VERSION}")
-        tidy(db, d)
-        yield db
-        if db.in_transaction:
-            db.execute("COMMIT")
-    except BaseException:
-        if db.in_transaction:
-            db.execute("ROLLBACK")
-        raise
-    finally:
-        db.close()
-
-
-def tidy(db, d):
-    """This team's folder was moved: its machines come along."""
-    before = col(db, "SELECT value FROM loop WHERE name = 'folder'")
-    if before != [json.dumps(d)]:
-        if before and not os.path.exists(json.loads(before[0])):
-            db.execute("UPDATE machine_use SET team = ? WHERE team = ?", (d, json.loads(before[0])))
-        db.execute("INSERT OR REPLACE INTO loop VALUES ('folder', ?)", (json.dumps(d),))
-
-
-def col(db, sql, *a): return [r[0] for r in db.execute(sql, a)]
-
-
-def note(db, who, task, act):
-    db.execute("INSERT INTO log (at, who, task, act) VALUES (?,?,?,?)", (time.time(), who, task, act))
+    return transaction(folder(), team().get("machines_db"), PATIENCE)
 
 
 def hm(at):
@@ -572,108 +340,43 @@ def hm(at):
     return time.strftime("%H:%M" if today else "%m-%d %H:%M", time.localtime(at)) if at else ""
 
 
-def get(db, no):
-    t = db.execute("SELECT * FROM task WHERE id = ?", (no,)).fetchone()
-    if not t:
-        raise No(f"there is no task {no}")
-    return t
-
-
-def put(db, no, **f):
-    f["changed"] = time.time()
-    db.execute(f"UPDATE task SET {', '.join(k + ' = ?' for k in f)} WHERE id = ?", (*f.values(), no))
-
-
-def insert(db, **f):
-    f = {"state": "READY", "changed": time.time(), **f}
-    sql = f"INSERT INTO task ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})"
-    return db.execute(sql, tuple(f.values())).lastrowid
-
-
 def clock(text):
     """The next time it is HH:MM."""
-    try:
-        h, m = time.strptime(text, "%H:%M")[3:5]
-    except ValueError:
-        raise No(f"not a time: {text}") from None
-    now = time.time()
-    day = time.localtime(now)
-    at = time.mktime((*day[:3], h, m, 0, 0, 0, -1))
-    return at if at > now else time.mktime((*day[:2], day[2] + 1, h, m, 0, 0, 0, -1))
-
-
-def quiet_window(text):
-    """Validates HH:MM-HH:MM for --quiet, or empty string to clear."""
-    if not text:
-        return ""
-    parts = text.split("-")
-    if len(parts) != 2:
-        raise No(f"not a quiet window (use HH:MM-HH:MM): {text}")
-    for part in parts:
-        try:
-            time.strptime(part, "%H:%M")
-        except ValueError:
-            raise No(f"not a quiet window (use HH:MM-HH:MM): {text}") from None
-    return f"{parts[0]}-{parts[1]}"
-
-
-WAIT_LINE = re.compile(r"^WAIT\s+(\d{1,2}:\d{2})(?:\s|$)", re.I)
-
-
-def wait_time(line):
-    """HH:MM from a 'WAIT HH:MM ...' question line if valid, else None."""
-    m = WAIT_LINE.match(line.strip())
-    if not m:
-        return None
-    try:
-        time.strptime(m.group(1), "%H:%M")
-    except ValueError:
-        return None
-    return m.group(1)
+    return ClockTime.parse(text).next_after(time.time())
 
 
 # --- machines
 def in_use(db):
-    """{machine: task number, or "7 of <project>" when another team has it}"""
-    use = {}
-    for r in db.execute("SELECT * FROM machine_use"):
-        use[r["machine"]] = r["task"] if r["team"] == folder() else f"{r['task']} of {r['project']}"
-        if not os.path.exists(r["team"]):       # gone, moved, or its disk is away: only the lead can know. free --force
-            use[r["machine"]] += ", its folder isn't there"
-    return use
+    return MachineRepo(db).holders()
 
 
 def held(db, no):
-    return col(db, "SELECT machine FROM machine_use WHERE task = ? AND team = ? ORDER BY machine", no, folder())
+    return MachineRepo(db).held(no)
 
 
 def no_machine(db, cfg, no, wants):
     """Why this task can't have these machines now, or None."""
-    use = in_use(db)
+    repo = MachineRepo(db)
+    use = repo.leases()
     held_m, _ = loop.machine_holds_state(db, cfg)
     busy = loop.busy_resources(db, cfg)
     for m in wants:
-        if use.get(m, no) != no:
-            return f"{m} belongs to task {use[m]}"
-        if m in held_m:
-            h = held_m[m]
-            return f"{m} is held until {hm(h['until'])}: {h['why']}"
-        if use.get(m) != no and m in busy:
-            return f"{m} is busy: {busy[m]['why']}"
-    used = set(use) | set(wants)
-    for g, most in cfg.get("limits", {}).get("machine_groups", {}).items():
-        if sum(cfg.get("machines", {}).get(m, {}).get("group") == g for m in used) > most:
-            return f"only {most} machines of {g} at once"
-    return None
+        h = held_m.get(m)
+        hold_text = f"until {hm(h['until'])}: {h['why']}" if h else ""
+        machine = Machine(m, use.get(m), hold_text, busy[m]["why"] if m in busy else "")
+        why = machine.blocked(repo.team, no)
+        if why:
+            return why
+    return Machine.group_limit(cfg, set(use) | set(wants))
 
 
 def hold(db, cfg, no, wants, until):
     why = no_machine(db, cfg, no, wants)
     if why:
         raise No(why)
+    repo = MachineRepo(db)
     for m in wants:
-        db.execute("INSERT OR REPLACE INTO machine_use VALUES (?,?,?,?,?)",
-                   (m, folder(), cfg["meta"]["project"], no, until))
+        repo.claim(m, cfg["meta"]["project"], "task", no, until)
 
 
 # --- who gets what
@@ -705,13 +408,8 @@ def names(db, no, what): return col(db, "SELECT who FROM task_who WHERE task = ?
 
 def not_for(db, cfg, t, who):
     """Why the task's own rules keep this member away, or None."""
-    me = cfg["members"][who]
-    only, mine = names(db, t["id"], "only"), {who, me["group"]}
-    if mine & set(names(db, t["id"], "never")) or (only and not mine & set(only)):
-        return "it is for somebody else"
-    if t["level"] not in me["levels"] and who not in only:          # the lead may name a member for a harder task
-        return f"its level is {t['level']}"
-    return None
+    member = Member.from_config(who, cfg["members"][who])
+    return member.not_for(t["level"], names(db, t["id"], "only"), names(db, t["id"], "never"))
 
 
 def misfit(db, cfg, t, who):
@@ -730,14 +428,10 @@ def misfit(db, cfg, t, who):
 
 def rest_until(db, cfg, who, now=None):
     """Timestamp until which member who rests after its last ended task, or None."""
-    mins = cfg["members"].get(who, {}).get("rest_minutes")
-    if not mins:
-        return None
-    ended = (loop.value(db, "rest_from") or {}).get(who)
-    if ended is None:
-        return None
-    until = ended + mins * 60
-    return until if until > (time.time() if now is None else now) else None
+    settings = cfg["members"].get(who)
+    if settings and settings.get("rest_minutes"):
+        ended = (loop.value(db, "rest_from") or {}).get(who)
+        return Member.from_config(who, settings).rest_until(ended, time.time() if now is None else now)
 
 
 def record_rest(db, who, at=None):
@@ -858,15 +552,10 @@ def pick(db, cfg, who, side_only=False):
         else:
             fits.append(t)
     first = [n for n, m in cfg["members"].items() if m.get("first")]
-    my_takes = set(cfg["members"][who].get("takes_first", ()))
-    hard_levels = {lv for m in cfg["members"].values() for lv in m.get("takes_first", ())}
-
-    def order(t):
-        prefer = (deferred.get(str(t["id"])) or {}).get("prefer")
-        leave = who not in first and t["level"] not in my_takes and any(misfit(db, cfg, t, n) is None for n in first)
-        return (t["member"] != who, t["level"] not in my_takes, t["level"] not in hard_levels,
-                prefer != who, t["priority"], leave, -cfg["levels"].index(t["level"]), t["id"])
-    return min((t for t in fits if t["side"] or not side_only), key=order, default=None), why
+    takes = cfg["members"][who].get("takes_first", ())
+    leave = {t["id"] for t in fits if who not in first and t["level"] not in takes
+             and any(misfit(db, cfg, t, n) is None for n in first)}
+    return TaskQueue.pick_for(fits, cfg, who, deferred, leave, side_only), why
 
 
 def running(db, who):
@@ -902,8 +591,9 @@ def continues_work(db, t, who):
 
 
 def start(db, cfg, t, who):
-    due = time.time() + t["minutes"] * 60 if t["minutes"] else None
-    put(db, t["id"], state="RUNNING", member=who, due=due)
+    change = Task.from_record(t).start(who, time.time(), t["minutes"])
+    put(db, t["id"], **change)
+    due = change["due"]
     db.execute("INSERT OR IGNORE INTO worked_on VALUES (?,?)", (t["id"], who))
     hold(db, cfg, t["id"], col(db, "SELECT machine FROM task_machine WHERE task = ?", t["id"]), due)
     loop.clear_idle_ok(db, who)
@@ -1088,12 +778,13 @@ def next_task(who, task=None):
 
 def checked(line, file):
     """The line and the file of a report or an answer."""
-    line = " ".join(line.split())
-    if not line or len(line) > 300:
-        raise No("the line is empty or over 300 characters. Put more into the file")
+    return report_text(line), report_file(file)
+
+
+def report_file(file):
     if file and not (os.path.isfile(file) and os.path.getsize(file)):
         raise No(f"the file is missing or empty: {file}")
-    return line, os.path.abspath(file) if file else ""
+    return os.path.abspath(file) if file else ""
 
 
 def store(db, no, state, who, line, file):
@@ -1106,41 +797,20 @@ def store(db, no, state, who, line, file):
 
 def report(who, no, state, line, file="", keep=False, escalate=False):
     cfg = team()
-    if state not in REPORTS:
-        raise No(f"the state is one of {', '.join(REPORTS)}")
-    if keep and state != "RED":
-        raise No("--keep is only for RED")
-    if escalate and state != "NOGO":
-        raise No("--escalate is only for NOGO")
-    line, file = checked(line, file)
+    submitted = Report.submitted(state, line, file, keep, escalate)
+    line, file = submitted.line, report_file(file)
     with data() as db:
         t = get(db, no)
-        look = is_look(db, t)
-        if look and state == "DONE":
-            raise No("a look task takes GO or NOGO, not DONE")
-        if not look and state in ("GO", "NOGO"):
-            raise No(f"{state} is only for a look task")
-        if keep and look:
-            raise No("--keep is not for a look task")
-        if state in ("DONE", "RED", "GO", "NOGO") and not file:
-            raise No(f"{state} needs --file with a report")
-        if t["member"] not in (None, who):
-            raise No(f"task {no} belongs to {called(cfg, t['member'])}")
-        if t["state"] == "READY" or not t["member"]:
-            raise No(f"task {no} was not started: eng next")
-        ended = t["state"] in ("DONE", "DROPPED")
-        if keep and (ended or (not t["hold"] and t["state"] != "RUNNING")):
-            raise No(f"task {no} is {t['state']}, not RUNNING")
-        wait_hm = wait_time(line) if (state == "QUESTION" and not ended and not t["hold"] and t["state"] == "RUNNING") else None
-        stored_state = "WAIT" if wait_hm else ("RED_KEEP" if keep else state)
+        task = Task.from_record(t, is_look(db, t))
+        outcome = task.report(submitted, who, called(cfg, task.member))
+        wait_hm, stored_state = outcome.wait, outcome.stored
         rid = store(db, no, stored_state, who, line, file)
         if escalate:
             esc = sorted(set(loop.value(db, "escalated_reports") or []) | {rid})
             loop.value(db, "escalated_reports", esc)
         out = [f"stored: task {no} {'RED (going on)' if keep else stored_state}"]
-        more = (not keep and who in cfg["members"]
-                and (state in ("DONE", "GO") or (state == "QUESTION" and not ended)
-                     or (state in ("RED", "NOGO") and look and not ended and not t["hold"])))
+        more = outcome.offer_next and who in cfg["members"]
+        ended = not task.state.is_open()
         if ended:                                   # an addition, or the same report again
             out[0] += f". It stays {t['state']}"
         elif t["hold"]:                             # only the lead ends a stop
@@ -1163,8 +833,8 @@ def report(who, no, state, line, file="", keep=False, escalate=False):
             note(db, "eng", no, f"not before {hm(at)} (from WAIT)")
             out.append(f"Task {no} is READY, not before {hm(at)}")
             out += [f"{m} stays yours. When nothing of yours runs there: eng free {m}" for m in held(db, no)]
-        elif state != "GREEN":
-            out += settle(db, cfg, t, state, line, file)
+        elif outcome.target is not None:
+            out += settle(db, cfg, t, state, line, file, outcome.target.value)
         big = more and over_limit(db, cfg, who)         # no gap, unless its context must be cleared first
         out += [give(db, cfg, who)] if more and not big else messages(db, who)
         out += [big] if big else []
@@ -1188,16 +858,15 @@ def over_limit(db, cfg, who):
     return None
 
 
-def settle(db, cfg, t, state, line, file):
+def settle(db, cfg, t, state, line, file, new):
     """What DONE, GO, RED, NOGO and QUESTION change. Lines for the member."""
     no, out = t["id"], []
     drop_until(db, no)
-    new = "RED" if t["state"] == "RED" and state == "QUESTION" else REPORTS[state]
     put(db, no, state=new, note=line, due=None)
     if state in ("DONE", "GO", "RED", "NOGO") and not t["side"] and t["member"]:
         record_rest(db, t["member"])
     if state in ("DONE", "GO"):
-        db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
+        MachineRepo(db).release(no)
         for key in ("deferred", "reservations", "task_quiet"):
             d = dict(loop.value(db, key) or {})
             if d.pop(str(no), None) is not None:
@@ -1273,7 +942,7 @@ def later(who, no=None, when=None, file=""):
         if t["state"] != "RUNNING" or t["member"] != who:
             raise No(f"task {no} does not run with {called(cfg, who)}")
         drop_until(db, no)
-        db.execute("DELETE FROM machine_use WHERE task = ? AND team = ?", (no, folder()))
+        MachineRepo(db).release(no)
         put(db, no, state="READY", member=None, due=None, not_before=not_before)
         deferred = dict(loop.value(db, "deferred") or {})
         deferred[str(no)] = {"file": file, "prefer": who, "at": now}
@@ -1366,15 +1035,19 @@ def free(who, machine, force=False):
     if force:
         lead_only(cfg, who, "use --force")
     with data() as db:
-        no = in_use(db).get(machine)
-        if no is None:
+        repo = MachineRepo(db)
+        lease = repo.leases().get(machine)
+        if not lease:
             if machine in loop.machine_holds_state(db, cfg)[0]:
                 raise No(f"{machine} is held by the lead: eng hold-machine {machine} --off")
             raise No(f"{machine} is not in use")
+        no = lease.holder(repo.team)
+        if lease.kind == "job":
+            raise No(f"{machine} belongs to {no}")
         mine = isinstance(no, int) and (get(db, no)["member"] == who or who in cfg["meta"]["lead"])
         if not mine and not force:
             raise No(f"{machine} belongs to task {no}")
-        db.execute("DELETE FROM machine_use WHERE machine = ?", (machine,))
+        repo.free(machine)
         owner = isinstance(no, int) and get(db, no)["member"]
         if owner and owner != who:
             message(db, owner, f"{machine} was taken from you by {called(cfg, who)}, task {no}. Don't use it")
@@ -1416,9 +1089,10 @@ def answer(who, no, text, file=""):
             raise No(f"nobody waits for an answer to task {no}: it is {t['state']}")
         store(db, no, "ANSWER", who, text, file)
         put(db, no, state="READY", note="")
+        t = get(db, no)
         away = cfg["members"][t["member"]].get("out")
         busy = side_running if t["side"] else running
-        if not away and not busy(db, t["member"]) and not blocked(db, cfg, get(db, no)):
+        if not away and not busy(db, t["member"]) and not blocked(db, cfg, t):
             start(db, cfg, t, t["member"])
             note(db, t["member"], no, "answer started")
             return f"stored. Task {no} runs again with {called(cfg, t['member'])}"
@@ -1494,7 +1168,7 @@ def change(who, no, opts):
         set_lists(db, no, links, people)
         if t and t["state"] == "RUNNING" and "machines" in links:
             for m in set(held(db, no)) - set(links["machines"]):
-                db.execute("DELETE FROM machine_use WHERE machine = ?", (m,))
+                MachineRepo(db).free(m)
             hold(db, cfg, no, set(links["machines"]) - set(held(db, no)), t["due"])
         only = names(db, no, "only")
         if len(only) == 1 and only[0] in cfg["members"] and names(db, no, "look_by") == only:
@@ -1526,16 +1200,11 @@ def known(*checks):
 def new_state(db, who, t, opts):
     """The rules for --state and --hold. Fills opts."""
     no, state = t["id"], opts["state"]
-    if t["state"] == "RUNNING" and state == "READY":
-        raise No(f"it runs with {called(team(), t['member'])}. First --hold WHY")
-    if t["state"] in ("DONE", "DROPPED") and state == "WAITS":
-        raise No(f"task {no} is {t['state']}")
+    waits, machines = [], []
     if state == "DROPPED":
         waits = col(db, f"SELECT id FROM task JOIN needs ON task = id WHERE after = ? AND {OPEN}", no)
-        if waits:
-            raise No(f"task {', '.join(map(str, waits))} waits for it. Change or drop that first")
-        if held(db, no):
-            raise No(f"it still holds {', '.join(held(db, no))}: eng free")
+        machines = held(db, no)
+    Task.from_record(t).check_edit(state, called(team(), t["member"]), waits, machines)
     if t["hold"] and not opts.get("hold"):
         note(db, who, no, f"the hold ended: {t['hold']}")
     opts["hold"] = opts.get("hold", "")
@@ -1592,7 +1261,9 @@ def status(source=None):
                             if why:
                                 break
             tasks.append({**dict(t), "why": why})
-        use, until = in_use(db), dict(db.execute("SELECT machine, until FROM machine_use").fetchall())
+        repo = MachineRepo(db)
+        leases = repo.leases()
+        use = {name: lease.holder(repo.team) for name, lease in leases.items()}
         dead = loop.dead(db)
         now = time.time()
         idle_ok_map, _ = loop.idle_ok_state(db, cfg, now)
@@ -1613,9 +1284,10 @@ def status(source=None):
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},
             "idle_ok": idle_ok_map,
             "rest": rest,
+            "leads": {name: cfg["meta"].get("lead_panes", {}).get(name) for name in cfg["meta"]["lead"]},
             "members": has, "tasks": tasks, "ended": ended,
             "machines": {m: {"task": use.get(m),
-                             "until": until.get(m) if m in use else (held_m[m]["until"] if m in held_m else None),
+                             "until": leases[m].until if m in use else (held_m[m]["until"] if m in held_m else None),
                              "hold": held_m[m]["why"] if m in held_m else None,
                              "busy": busy[m]["why"] if m in busy else None}
                          for m in cfg.get("machines", {})}}
@@ -1653,31 +1325,6 @@ def spans(db, cfg, now):
     return out
 
 
-def union(parts, lo, hi):
-    """The merged parts, cut to lo..hi."""
-    merged = []
-    for a, b in sorted((max(a, lo), min(b, hi)) for a, b in parts if min(b, hi) > max(a, lo)):
-        if merged and a <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
-        else:
-            merged.append((a, b))
-    return merged
-
-
-def cut(parts, others):
-    """The parts without the others, both merged."""
-    out = []
-    for a, b in parts:
-        for c, d in others:
-            if c < b and d > a:
-                if c > a:
-                    out.append((a, c))
-                a = max(a, d)
-        if b > a:
-            out.append((a, b))
-    return out
-
-
 def stats(hours=24):
     """Per member: the time worked, waited and free, the tasks done, and the notices to the lead per hour. From the
     database only, over the last HOURS hours or since the team began."""
@@ -1705,6 +1352,8 @@ def screen(s):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
     out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}"]
     out += s["dead"] + ["MEMBERS"]
+    for name, pane in s.get("leads", {}).items():
+        out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread")
     for who, has in s["members"].items():
         seen = s["states"].get(who)
         look = f"{seen['state']:<8}{seen['used'] // 1000:>4}k  " if seen else ""
@@ -1732,7 +1381,7 @@ def screen(s):
     for m, u in s["machines"].items():
         until = f" until {hm(u['until'])}" if u["until"] else ""
         if u["task"]:
-            tail = f"task {u['task']}{until}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
+            tail = f"{holder_label(u['task'])}{until}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
         elif u.get("hold"):
             tail = f"held{until}: {u['hold']}" + (f" (busy: {u['busy']})" if u.get("busy") else "")
         elif u.get("busy"):
@@ -1784,6 +1433,7 @@ def parser():
         c.add_argument("--from", dest="who")
         c.add_argument("--dir")
         return c
+    timed.register(add)
     add("next").add_argument("--task", type=whole, default=None)
     add("stats").add_argument("--hours", type=float, default=24)
     add("show", "task")
@@ -1825,7 +1475,7 @@ def parser():
     c = add("team")
     c.add_argument("what", choices=("plan", "apply", "back"))
     c.add_argument("file", nargs="?")
-    add("mode").add_argument("mode", choices=("live", "dry", "off"))
+    add("mode").add_argument("mode", choices=[mode.value for mode in LoopMode])
     for c in ("status", "wait", "notices"):
         p_c = add(c)
         p_c.add_argument("--json", action="store_true")
@@ -1877,6 +1527,8 @@ def do(cmd, who, a):
         with open(0 if a["file"] == "-" else a["file"], encoding="utf-8") as f:
             return config(who, f.read())
     who = me(who)
+    if cmd in ("schedule", "job", "monitor"):
+        return terminal_text(timed.run(cmd, who, a, team(), data))
     if cmd == "next":
         return next_task(who, a["task"])
     if cmd == "report":
@@ -1942,6 +1594,10 @@ def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
 
 def main(argv):
     p = parser()
+    command = []
+    if argv and argv[0] in ("job", "monitor", "schedule") and "--" in argv:
+        index = argv.index("--")
+        argv, command = argv[:index], argv[index + 1:]
     if argv and argv[0] in ("idle-ok", "hold-machine", "out", "later") and "-h" not in argv and "--help" not in argv:
         a = {"cmd": argv[0], **vars(p.subcommands[argv[0]].parse_intermixed_args(argv[1:]))}
     else:
@@ -1950,8 +1606,10 @@ def main(argv):
     if where:
         os.environ["ENG_DIR"] = where
     try:
+        if command:
+            a["argv"] = command
         text = do(cmd, who, a)
-    except sqlite3.Error as e:
+    except DatabaseError as e:
         sys.exit(f"NOT DONE: the database: {e}")
     except (No, OSError, UnicodeDecodeError) as e:
         sys.exit(f"NOT DONE: {e}")
