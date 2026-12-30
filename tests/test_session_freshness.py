@@ -221,6 +221,100 @@ class Freshness(FakeLive):
             loop.run_send(job, self.now)
             send.assert_not_called()
 
+    def prepared_reset(self, action):
+        restart = {"restart": ["restart"]} if action == loop.RESTART else {}
+        self.configure(state=["probe"], send=["start"], answer_send=["answer"], **restart)
+        timer = {"timer_end": self.now + 900} if action in (loop.RESTART, loop.END_WAIT) else {}
+        self.set("ada", ago=610, used=120000, asked=self.now - 611, session_started_at=self.start, **timer)
+        if action != loop.SAVE:
+            self.save()
+        with patch("loop.run_send") as prepared:
+            self.round()
+        job = prepared.call_args.args[0]
+        self.assertEqual(job["notice"]["types"], action)
+        return job
+
+    def check_reset(self, action):
+        job = self.prepared_reset(action)
+        original = self.states["%1"]
+        with patch("loop.invoke_send", return_value=(True, "sent")) as send:
+            for change in (dict(user_prompt=False), dict(session="other", user_prompt=True),
+                           dict(session=None), dict(session_started_at=self.now), dict(state="busy"),
+                           dict(draft=True), dict(dialog=True), dict(since=self.now), dict(asked=self.now)):
+                with self.subTest(change=change):
+                    self.states["%1"] = dict(original, **change)
+                    loop.run_send(job, self.now)
+                    send.assert_not_called()
+            self.states["%1"] = original
+            loop.run_send(job, self.now)
+            send.assert_called_once_with(job["cmd"], job["text"], retry_busy=False)
+
+    def test_recheck_external_save(self):
+        self.check_reset(loop.SAVE)
+
+    def test_recheck_external_restart(self):
+        self.check_reset(loop.RESTART)
+
+    def test_recheck_external_clear(self):
+        self.check_reset(loop.CLEAR)
+
+    def test_recheck_external_end_wait(self):
+        self.check_reset(loop.END_WAIT)
+
+    def test_recheck_external_pin_mode_and_config_during_probe(self):
+        job = self.prepared_reset(loop.SAVE)
+        with patch("loop.invoke_send", return_value=(True, "sent")) as send:
+            for key, change in (("tmux", [42, 42]), ("mode", "dry")):
+                with eng.data() as db:
+                    original = loop.value(db, key)
+                    loop.value(db, key, change)
+                loop.run_send(job, self.now)
+                send.assert_not_called()
+                with eng.data() as db:
+                    loop.value(db, key, original)
+
+            def change_target(member, seat):
+                self.configure(answer_send=["changed"])
+                return self.states["%1"]
+
+            with patch("loop.look", change_target):
+                loop.run_send(job, self.now)
+                send.assert_not_called()
+
+    def test_external_save_rechecks_native_process_with_seats(self):
+        self.configure(send=["start"], answer_send=["answer"])
+        self.idle(120000, True, _model_identity=[10, [1, 0], "boot", "%1", "member"])
+        with patch("loop.run_send") as prepared:
+            self.round()
+        job = prepared.call_args.args[0]
+        with patch("loop.invoke_send", return_value=(True, "sent")) as send, patch("loop.look") as probe:
+            probe.return_value = dict(self.states["%1"], _model_identity=[10, [2, 0], "boot", "%1", "member"])
+            loop.run_send(job, self.now)
+            send.assert_not_called()
+            self.assertTrue(callable(probe.call_args.args[1]))
+            probe.return_value = self.states["%1"]
+            loop.run_send(job, self.now)
+            send.assert_called_once()
+
+    def test_restart_requires_the_handoff_at_dispatch(self):
+        job = self.prepared_reset(loop.RESTART)
+        os.rename(self.file, self.file + ".old")
+        with patch("loop.invoke_send", return_value=(True, "sent")) as send:
+            loop.run_send(job, self.now)
+            send.assert_not_called()
+
+    def test_recheck_external_target_and_latest_round(self):
+        job = self.prepared_reset(loop.SAVE)
+        with patch("loop.invoke_send", return_value=(True, "sent")) as send:
+            self.configure(answer_send=["changed"])
+            loop.run_send(job, self.now)
+            send.assert_not_called()
+            self.configure(answer_send=["answer"])
+            with eng.data() as db:
+                loop.value(db, "states", {"ada": dict(self.states["%1"], session="other")})
+            loop.run_send(job, self.now)
+            send.assert_not_called()
+
     def test_default_save_rechecks_freshness_before_typing(self):
         self.idle(120000, True)
         act = loop.act

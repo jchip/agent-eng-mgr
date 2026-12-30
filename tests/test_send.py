@@ -91,18 +91,35 @@ class SendLoop(Case):
         with eng.data() as db:
             loop.value(db, "saved", {"ada": {"at": self.now, "file": self.file}})
 
+    def verified_sender(self):
+        hit = self.clear_sender()
+        asked = loop.asked
+        self.history = dict(session="original", user_prompt=True, asked=self.now - 1)
+        probe = mock.patch("loop.asked", lambda cmd: dict(asked(cmd), **self.history))
+        probe.start()
+        self.addCleanup(probe.stop)
+        return hit
+
+    def observe_reset(self):
+        # Replay the original episode after observing a verified replacement.
+        with mock.patch.dict(self.history, session="replacement", user_prompt=False, session_started_at=self.now + 1):
+            self.round(60)
+        with eng.data() as db:
+            entry = loop.value(db, "clear_contexts")["ada"]
+            self.assertEqual(entry["confirmed"], entry["typed"])
+
     def clear_warnings(self):
         with eng.data() as db:
             return eng.col(db, "SELECT text FROM notice WHERE mark = 'NOW' AND text LIKE '%nothing came of it%/clear%'")
 
     def test_sent_clear_stays_confirmed_after_context_grows_again(self):
-        hit = self.clear_sender()
+        hit = self.verified_sender()
         self.save_for_clear()
         self.round()
         self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
 
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"))
-        self.round(60)
+        self.observe_reset()
         self.assertEqual(eng.status()["states"]["ada"]["used"], 0)
         self.set_member("ada", state=self.state_cmd("idle 430000 90.0"))
         self.save_for_clear()
@@ -110,8 +127,8 @@ class SendLoop(Case):
         self.assertEqual(self.clear_warnings(), [])
         self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
 
-    def test_direct_clear_is_confirmed_if_member_starts_and_finishes_next_task(self):
-        hit = self.clear_sender()
+    def test_verified_direct_clear_stays_confirmed_through_next_task(self):
+        hit = self.verified_sender()
 
         def finish_task():
             task = self.add(only=["ada"])
@@ -125,7 +142,7 @@ class SendLoop(Case):
         finish_task()
         self.round()
         self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
-        self.now += 60
+        self.observe_reset()
         finish_task()
         self.round(loop.TELL)
         self.assertEqual(self.clear_warnings(), [])
@@ -150,11 +167,11 @@ class SendLoop(Case):
         self.assertEqual(self.read_text(hit).splitlines(), ["/clear"])
 
     def test_confirmed_clear_does_not_hide_a_later_failed_clear(self):
-        hit = self.clear_sender()
+        hit = self.verified_sender()
         self.save_for_clear()
         self.round()
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"))
-        self.round(60)
+        self.observe_reset()
         self.set_member("ada", state=self.state_cmd("busy 430000 90.0"))
         self.round(5)
         self.set_member("ada", state=self.state_cmd("idle 430000 90.0"))

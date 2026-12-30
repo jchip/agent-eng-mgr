@@ -239,13 +239,15 @@ def _delivery():
 
 
 def prepare_send(db, cfg, s, key):
-    return send.prepare_send(db, cfg, s, key, _delivery(), uses_send, external_clear_blocked)
+    return send.prepare_send(db, cfg, s, key, _delivery())
 
 def invoke_send(cmd, text, timeout=None, retry_busy=False):
     return send.invoke_send(cmd, text, SEND_TIMEOUT if timeout is None else timeout, retry_busy, _run_cmd)
 
 def run_send(job, now, typed_acts=None):
-    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, agy_ready, look, pane_look, invoke_send, keep)
+    def recheck(m, seat):
+        return look(m, seat if external(m) else window.seats(_team()))
+    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, agy_ready, recheck, pane_look, invoke_send, keep)
 
 def act(db, cfg, seat, s, key):
     guard = pane.Pane(window.server, window.seats, look, external, window.type_line, WORTH, CACHE_ENDS)

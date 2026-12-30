@@ -10,9 +10,11 @@ from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, side_wait
 from .delivery import previous
+from .eligibility import uses_send
+from .member_context import external_clear_blocked
 
 
-def prepare_send(db, cfg, s, key, flow, uses_send, external_clear_blocked):
+def prepare_send(db, cfg, s, key, flow):
     """Checks all guards for a send command under the DB lock. Returns (job_dict or None, notices)."""
     n, now = dict(loop_notices.by_key(db, key)), time.time()
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
@@ -59,10 +61,13 @@ def prepare_send(db, cfg, s, key, flow, uses_send, external_clear_blocked):
         return None, []
     if waiting_side and not side_wait.matches(db, cfg, s, n, now, flow.pick):
         return None, []
-    return _job(db, cfg, s, n, flow, now, stop_key, allow_shell, external_clear_blocked)
+    job, notices = _job(db, cfg, s, n, flow, now, stop_key, allow_shell)
+    if job and not m.get("manage_context") and what in idle_rotation.RESET_ACTIONS:
+        job["reset"] = (cfg["meta"].get("tmux"), m, dict(s), value(db, "tmux"))
+    return job, notices
 
 
-def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, external_clear_blocked):
+def _job(db, cfg, s, n, flow, now, stop_key, allow_shell):
     who, what, key = n["member"], n["types"], n["key"]
     m = cfg["members"][who]
     defer_timer = flow.clear.timer(s, now)
@@ -138,9 +143,11 @@ def invoke_send(cmd, text, bound, retry_busy, run_cmd):
 def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
     who, key = job["who"], job["key"]
     waiting_side = key.startswith(side_wait.PREFIX)
-    if waiting_side or "external" in job or "managed" in job:
+    if waiting_side or "external" in job or "managed" in job or "reset" in job:
         configured = flow.team()
         cfg = placed(configured)
+    if "reset" in job:
+        return _reset_ready(job, flow, data, cfg, configured, look)
     if "external" in job:
         original, member = job["external"]
         policy = assistant(member)
@@ -175,6 +182,32 @@ def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
             member = flow.team()["members"].get(who, {})
             return _claim_timed(db, who, key, member)
     return True
+
+
+def _reset_ready(job, flow, data, cfg, configured, look):
+    """Probe unlocked, then apply the same policy as preparation to the current target."""
+    who, key = job["who"], job["key"]
+    server, member, observed, pin = job["reset"]
+    if (cfg["meta"].get("tmux"), cfg["members"].get(who)) != (server, member):
+        return False
+    probe = look(member, None) or {}
+    identity = ("state", "session", "session_started_at", "asked")
+    if (probe.get("draft") or probe.get("dialog") or probe.get("since") not in (None, observed.get("since"))
+            or (probe.get("_model_identity") or [])[:4] != (observed.get("_rotation_process") or [])
+            or any(probe.get(k) != observed.get(k) for k in identity)):
+        return False
+    state = {**observed, **{k: v for k, v in probe.items() if v is not None}}
+    with data() as db:
+        current = flow.team()
+        latest = (value(db, "states") or {}).get(who, {})
+        fields = identity + ("since", "user_prompt", "timer_end", "draft", "dialog", "_rotation_process")
+        if (value(db, "mode") != "live" or value(db, "tmux") != pin
+                or current["members"].get(who) != configured["members"].get(who)
+                or current["meta"].get("tmux") != server or not loop_notices.by_key(db, key)
+                or any(latest.get(k) != observed.get(k) for k in fields)):
+            return False
+        checked, _ = prepare_send(db, cfg, state, key, flow)
+        return bool(checked and all(checked[k] == job[k] for k in ("cmd", "notice", "clear_info", "defer_timer")))
 
 
 def _claim_timed(db, who, key, member):

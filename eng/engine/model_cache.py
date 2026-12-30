@@ -17,7 +17,7 @@ def retain_models(model_config, /, cfg, states, cache):
              and item.get("config") == model_config(members[who])}
     for who, state in states.items():
         identity = state.pop("_model_identity", None)
-        if identity and members.get(who, {}).get("manage_context"):
+        if identity and any(members.get(who, {}).get(k) for k in ("manage_context", "send", "restart")):
             state["_rotation_process"] = identity[:4]
         config = model_config(members.get(who))
         if not config:

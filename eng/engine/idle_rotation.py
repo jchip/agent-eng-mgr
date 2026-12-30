@@ -18,6 +18,7 @@ VERIFY = 60
 SAVE = "idle-save "
 CLEAR = "idle-clear "
 RESUME = "idle-resume "
+RESET_ACTIONS = (Action.SAVE, Action.CLEAR, Action.RESTART, Action.END_WAIT, Action.COMPACT)
 
 
 def entry(db, who):
@@ -132,7 +133,7 @@ def permits(db, cfg, who, s, now, what, key):
     m = cfg["members"][who]
     rotation = key.startswith((SAVE, CLEAR, RESUME))
     if not m.get("manage_context"):
-        if what in (Action.SAVE, Action.CLEAR, Action.RESTART, Action.END_WAIT, Action.COMPACT) and fresh(db, who, s):
+        if what in RESET_ACTIONS and fresh(db, who, s):
             return False
         return not rotation
     if m.get("out") or not screen_idle(s):
