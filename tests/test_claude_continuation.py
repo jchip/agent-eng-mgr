@@ -155,7 +155,8 @@ class Continued(Case):
     def deliver(self, change=lambda: None):
         seen = self.seen()
         delivered = []
-        def send(session, line, claim):
+        def send(session, line, claim, project):
+            self.assertEqual(project, self.cfg["meta"]["project"])
             self.assertEqual(session["messagingSocketPath"], "/live.sock")
             change()
             claim()
@@ -190,7 +191,8 @@ class Continued(Case):
             loop.value(db, "mode", "live")
             loop.value(db, "tmux", self.server)
         sent = []
-        def send(session, line, claim):
+        def send(session, line, claim, project):
+            self.assertEqual(project, self.cfg["meta"]["project"])
             claim()
             sent.append((session["pid"], line))
             return ""

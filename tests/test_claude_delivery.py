@@ -23,6 +23,7 @@ import loop
 import window
 
 SECRET = "/private/socket-value"
+NEAR_EXPIRY = 51 * 60  # The fake session records a one-hour cache.
 
 
 class Sessions(Windows):
@@ -50,12 +51,13 @@ class ClaudeDelivery(Sessions):
             p.start()
             self.addCleanup(p.stop)
 
-    def send(self, session, line, before_send):
+    def send(self, session, line, before_send, project):
         """The contract of the socket module. None is only for no endpoint, before anything is sent."""
         if self.result is None:
             return None
         self.before()
         before_send()
+        self.assertEqual(project, eng.team()["meta"]["project"])
         with eng.data() as db:              # the claim is committed before the first byte
             self.claims.append((read(db, "lead_send_active"),
                                 eng.col(db, "SELECT key FROM notice WHERE typed IS NOT NULL")))
@@ -201,7 +203,7 @@ class ClaudeDelivery(Sessions):
         self.tmux("send-keys", "-t", self.pane(), "work", "Enter")
         self.assertEqual(self.got(), ["work"])
         self.live()
-        self.round(400)
+        self.round(NEAR_EXPIRY)
         self.assertEqual([line for _, line in self.sent], [self.line("save")])
         with eng.data() as db:
             self.assertEqual(idle_rotation.entry(db, "ada")["phase"], "saving")
@@ -217,7 +219,7 @@ class ClaudeDelivery(Sessions):
         self.got()
         self.live()
         self.result = "no reply"
-        for later in (400, 60, 60):
+        for later in (NEAR_EXPIRY, 60, 60):
             self.round(later)
         self.assertEqual((len(self.sent), self.got()), (1, ["work"]))
         with eng.data() as db:
@@ -352,7 +354,7 @@ class ClaudeDelivery(Sessions):
 
         def deliver(act, claim=lambda: claims.append(1)):
             claims.clear()
-            with patch.object(agents.claude_socket, "send", lambda session, line, before: act(before)), \
+            with patch.object(agents.claude_socket, "send", lambda session, line, before, project: act(before)), \
                  patch("window.type_line") as typing:
                 why = lead_wake.deliver_line(cfg, self.pane(), self.line("next"), claim, seen=seen)
             typing.assert_not_called()
@@ -382,7 +384,7 @@ class ClaudeDelivery(Sessions):
         self.tmux("send-keys", "-t", self.pane(), "work", "Enter")
         self.got()
         calls.clear()
-        for later in (400, 60, 60):
+        for later in (NEAR_EXPIRY - self.later, 60, 60):
             self.round(later)
         with eng.data() as db:
             self.assertEqual((len(calls), idle_rotation.entry(db, "ada")["phase"]), (1, "saving"))
@@ -433,17 +435,21 @@ class RealSocket(Sessions):
         except FileNotFoundError:
             return []
 
+    def named(self):
+        project = eng.team()["meta"]["project"]
+        return [f'<cross-session-message from-name="AEM ({project})">', self.line("next"), "</cross-session-message>"]
+
     def test_receipt_confirms_one_delivery(self):
         for later in (130, 60):
             self.round(later)
-        self.assertEqual((self.arrived(), self.got()), ([self.line("next")], []))
+        self.assertEqual((self.arrived(), self.got()), (self.named(), []))
         self.assertFalse(any(session_delivery.UNCERTAIN in text for text in self.told()))
 
     def test_lost_receipt_is_told_once_and_not_repeated(self):
         self.how("mute")
         for later in (130, 60, 400):
             self.round(later)
-        self.assertEqual((self.arrived(), self.got()), ([self.line("next")], []))
+        self.assertEqual((self.arrived(), self.got()), (self.named(), []))
         self.assertEqual(sum(session_delivery.UNCERTAIN in text for text in self.told()), 1)
 
     def test_an_unsafe_socket_is_neither_used_nor_typed_around(self):

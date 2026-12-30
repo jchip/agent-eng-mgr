@@ -7,10 +7,10 @@
 Checked with Claude Code 2.1.358 (`peerProtocol` 1). The [official page](https://code.claude.com/docs/en/cross-session-messaging) covers behavior and the auth line. It does not cover the message line or any reply. Those come from the example text in the installed program and from a logged-out Claude in an empty home folder.
 
 - The socket path is `messagingSocketPath` in `~/.claude/sessions/PID.json`.
-- One message is one JSON line: `{"type":"user","message":{"role":"user","content":"..."}}`. There is no hello.
+- One message is one JSON line: `{"type":"user","message":{"role":"user","content":"..."}}`. There is no hello. AEM's content is the line in an envelope, see [Sender label](#sender-label).
 - An auth line with a token is optional on macOS and Linux. This code never reads or sends a token.
 - The socket never answers, also not to bad input. A successful write proves nothing.
-- A session that accepts a message records it in its transcript at once: an `enqueue` record with the exact text. That record is the receipt.
+- A session that accepts a message records it in its transcript at once: an `enqueue` record with the exact content. That record is the receipt.
 
 ## What the receiver sees
 
@@ -22,11 +22,34 @@ Claude marks the text as coming **from another session, not from the user**. It 
 
 ### Sender label
 
-Claude Code 2.1.358 on macOS kept the generic sender heading for AEM's fixed `next` and `notices` lines. In isolated, logged-out `-p` sessions, adding `senderName` at the top level, under `message` or under `origin` had no visible effect. The same held for top-level `name`, `displayName`, `fromName`, `from_name` and `sender_name`.
+AEM names itself. An interactive session shows one collapsed line, and `Ctrl+O` shows the full text under `AEM (sample)`:
 
-The receiver recorded the exact line in the queue. Its transcript kept `origin.kind` as `peer`, `origin.from` as `unknown`, and `origin.verifiedPeerPid` equal to the sending process. Neither record contained the label. These checks cover protocol 1 with an independent sender and the headless transcript. They do not establish what an interactive client or another version might display. AEM leaves the frame unchanged.
+```text
+› Message from @AEM-sample: Run: python3 … (ctrl+o to expand)
+```
 
-## `send(session, line, before_send)`
+The name is not a JSON field. It stands in an envelope inside `message.content`, which `SendMessage` in Claude Code 2.1.358 writes too:
+
+```text
+<cross-session-message from-name="AEM (sample)">
+Run: python3 …
+</cross-session-message>
+```
+
+This comes from a real `SendMessage` frame, caught on a test's own socket from an isolated, logged-out session. That frame has more fields. AEM leaves these out:
+
+| Field | Why AEM leaves it out |
+|---|---|
+| `from`, in the envelope and at the top level | It is a reply address. AEM has no inbox. |
+| `from-mode` | It states the sender's permission mode, which can decide whether a message is held. AEM is no session and has none. |
+| `config_dir_id`, `msg_id`, `msgV`, `priority` | The label works without them. |
+
+- The name is only a claim, and Claude treats it so. The record keeps `origin.kind` `peer`, `origin.from` `unknown` and `origin.verifiedPeerPid`, the real process. The text that says it does not come from the user stays.
+- `crossSessionInbound` works as before. A held message says "peer claims name".
+- `<project>` is `meta.project`. Characters other than letters, digits, `_`, `.`, `-` and space become `-`, and 60 characters are kept. So a project's name cannot add a field.
+- The receipt must hold the whole envelope. The session evidence knows only this envelope with a fixed line in it. Any other counts as somebody's prompt.
+
+## `send(session, line, before_send, project)`
 
 | Result | Meaning | Caller |
 |---|---|---|

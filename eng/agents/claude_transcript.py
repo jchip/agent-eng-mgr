@@ -8,6 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import NamedTuple, Optional
 
+from agents.claude_socket import unnamed
 from domain.values import FixedLine
 
 SCAN = 32 << 20                 # bytes of new transcript read for prompts in one look
@@ -153,10 +154,12 @@ _PEER_WRAPPER = "9dba49287ae581971bda1bda13448b59074ac199ece8d5ce6fa17d70c554145
 
 
 def _peer_fixed(text):
-    rows = text.split("\n")
-    if len(rows) != 4 or rows[2] or not rows[1].startswith("Run: ") or not FixedLine.is_fixed(rows[1]):
+    head, _, rest = text.partition("\n")
+    body, _, foot = rest.rpartition("\n\n")
+    line = unnamed(body)
+    if not line.startswith("Run: ") or not FixedLine.is_fixed(line):
         return False
-    return sha256((rows[0] + "\n\n" + rows[3]).encode("utf-8", "surrogatepass")).hexdigest() == _PEER_WRAPPER
+    return sha256((head + "\n\n" + foot).encode("utf-8", "surrogatepass")).hexdigest() == _PEER_WRAPPER
 
 
 def _text_prompt(text, human):
@@ -164,7 +167,7 @@ def _text_prompt(text, human):
         return not FixedLine.is_fixed(" ".join(filter(None, ("/" + match[1], match[2]))))
     if not human and (text in _INTERRUPTED or not _NOISE.sub("", text).strip()):
         return False
-    return not FixedLine.is_fixed(text)
+    return not FixedLine.is_fixed(text if human else unnamed(text))
 
 
 def _content_prompt(content, origin):
@@ -176,7 +179,7 @@ def _content_prompt(content, origin):
         if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and content[0].get("type") == "text":
             content = content[0].get("text")
         if isinstance(content, str):
-            return not (_peer_fixed(content) or FixedLine.is_fixed(content))
+            return not (_peer_fixed(content) or FixedLine.is_fixed(unnamed(content)))
     if isinstance(content, str):
         return _text_prompt(content, kind == "human")
     if not isinstance(content, list):

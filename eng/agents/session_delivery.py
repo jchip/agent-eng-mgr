@@ -95,7 +95,7 @@ def _send(io, cfg, pane, line, before_enter, send, found, target, typed):
         claimed = True
 
     try:
-        result = send(found, line, claim)
+        result = send(found, line, claim, cfg["meta"]["project"])
     except Exception as error:
         if not claimed and error is stopped and not isinstance(error, Changed):
             raise                   # the caller's own reason to cancel

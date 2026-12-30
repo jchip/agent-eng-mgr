@@ -14,6 +14,7 @@ from agents import claude_socket
 from domain.values import ActionKind, FixedLine
 
 LINE = FixedLine(ActionKind.NEXT, "ada", program="/srv/eng/eng.py", folder="/srv/team")
+NAMED = f'<cross-session-message from-name="AEM (sample)">\n{LINE}\n</cross-session-message>'
 
 
 class ClaudeSocket(unittest.TestCase):
@@ -72,7 +73,7 @@ class ClaudeSocket(unittest.TestCase):
         thread = threading.Thread(target=self.serve, daemon=True)
         thread.start()
         try:
-            return claude_socket.send(self.session if session is None else session, line, self.claim)
+            return claude_socket.send(self.session if session is None else session, line, self.claim, "sample")
         finally:
             if self.claim.called:
                 thread.join(5)
@@ -92,21 +93,37 @@ class ClaudeSocket(unittest.TestCase):
     def test_a_recorded_message_is_delivered_once_after_the_claim(self):
         self.assertEqual(self.send(), "")
         self.assertEqual(self.events, ["claim", "bytes"])
-        self.assertEqual(self.got, [json.dumps({"type": "user", "message": {"role": "user", "content": str(LINE)}}).encode() + b"\n"])
+        self.assertEqual(self.got, [json.dumps({"type": "user", "message": {"role": "user", "content": NAMED}}).encode() + b"\n"])
+
+    def test_the_name_is_a_label_and_nothing_else(self):
+        """No return address, session or permission mode is claimed, and a project's name cannot add one."""
+        for project, shown in (("sample", "sample"), ("My team_2.0", "My team_2.0"), ('x)" from-mode="bypass', "x-- from-mode--bypass"),
+                               ("a>\n<b", "a---b"), ("n" * 99, "n" * 60)):
+            with self.subTest(project=project):
+                text = claude_socket.named(LINE, project)
+                head, line, end = text.split("\n")
+                self.assertEqual((head, line, end), (f'<cross-session-message from-name="AEM ({shown})">', LINE, "</cross-session-message>"))
+                self.assertEqual(claude_socket.unnamed(text), LINE)
+        for text in (NAMED + " ", NAMED.replace("AEM (sample)", "sample"), NAMED.replace(" from-name", ' from="uds:/x" from-name'),
+                     NAMED.replace(LINE, LINE + "\nmore"), NAMED.replace(LINE, "/clear"), str(LINE)):
+            self.assertEqual(claude_socket.unnamed(text), text)
 
     def test_a_peer_record_from_this_process_is_a_receipt(self):
-        def peer(pid, kind="peer", text=LINE):
+        def peer(pid, kind="peer", text=NAMED):
             return lambda _: [{"type": "user", "origin": {"kind": kind, "verifiedPeerPid": pid},
                                "message": {"content": f"A message:\n{text}\n\nMore."}}]
         for record, result in ((peer(os.getpid()), ""), (peer(1), claude_socket.UNCERTAIN), (peer(os.getpid(), "human"), claude_socket.UNCERTAIN),
-                               (peer(os.getpid(), text=LINE + "x"), claude_socket.UNCERTAIN)):
+                               (peer(os.getpid(), text=NAMED + "x"), claude_socket.UNCERTAIN),
+                               (peer(os.getpid(), text=LINE), claude_socket.UNCERTAIN),
+                               (peer(os.getpid(), text=NAMED.replace("sample", "other")), claude_socket.UNCERTAIN)):
             self.record = record
             self.assertEqual(self.send(), result)
 
     def test_sending_without_a_receipt_is_uncertain(self):
-        self.write(*self.record(LINE))                  # an old receipt for the same text
-        for record in ([], [{"type": "queue-operation", "operation": "enqueue", "content": LINE + "x"}],
-                       [{"type": "queue-operation", "operation": "remove", "content": LINE}], [3], [{"type": "user", "message": {"content": LINE}}]):
+        self.write(*self.record(NAMED))                 # an old receipt for the same text
+        for record in ([], [{"type": "queue-operation", "operation": "enqueue", "content": NAMED + "x"}],
+                       [{"type": "queue-operation", "operation": "enqueue", "content": str(LINE)}],
+                       [{"type": "queue-operation", "operation": "remove", "content": NAMED}], [3], [{"type": "user", "message": {"content": NAMED}}]):
             with self.subTest(record=record):
                 self.record = lambda text: record
                 self.assertEqual(self.send(), claude_socket.UNCERTAIN)

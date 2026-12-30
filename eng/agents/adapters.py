@@ -150,9 +150,9 @@ def _agy_failure(code, kind, context_left):
     return "uncertain"
 
 
-def _claude_message(session, line, before_send):
+def _claude_message(session, line, before_send, project):
     from agents import claude_socket
-    return claude_socket.send(session, line, before_send)
+    return claude_socket.send(session, line, before_send, project)
 
 
 def _interactive(name, model, prompt, *, executable, named=False, initial=()):

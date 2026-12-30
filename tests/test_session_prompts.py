@@ -5,7 +5,7 @@ from hashlib import sha256
 from unittest.mock import patch
 
 from test_eng import Case
-from agents import claude_transcript
+from agents import claude_socket, claude_transcript
 import loop
 
 START = 1767225600              # 2026-01-01T00:00:00Z
@@ -99,6 +99,23 @@ class SessionPrompts(Case):
             self.assertIs(self.prompt(queued, user(wrapped + " extra", origin=peer)), True)
             self.assertIs(self.prompt(queued, user(wrapped, origin={"kind": "human"})), True)
             self.assertIs(self.prompt(queued, user(wrapped, origin=peer), user("work", origin=peer)), True)
+
+    def test_the_line_in_its_named_envelope_is_no_prompt(self):
+        named = claude_socket.named(RUN.format("next"), "sample")
+        peer = {"kind": "peer", "from": "unknown", "name": "AEM (sample)"}
+        def queued(content, **more):
+            return {"type": "queue-operation", "operation": "enqueue", "content": content, **more}
+        def wrapped(content):
+            return user(f"Incoming message:\n{content}\n\nEnd of message.", origin=peer, isMeta=True)
+        with patch.object(claude_transcript, "_PEER_WRAPPER", sha256(b"Incoming message:\n\nEnd of message.").hexdigest()):
+            self.assertIs(self.prompt(queued(named), wrapped(named)), False)
+            for other in (named.replace("AEM (sample)", "api-worker"), named.replace(" next ", " report "), named + "\nmore",
+                          named.replace(" from-name", ' from-mode="bypass" from-name'), named.replace("\n</", "\nand more\n</")):
+                with self.subTest(other=other):
+                    self.assertIs(self.prompt(queued(other)), True)
+                    self.assertIs(self.prompt(wrapped(other)), True)
+            self.assertIs(self.prompt(queued(named, origin={"kind": "human"})), True)
+            self.assertIs(self.prompt(user(named, origin={"kind": "human"})), True)
 
     def test_anything_near_a_fixed_line_is_a_prompt(self):
         run = RUN.format("next")

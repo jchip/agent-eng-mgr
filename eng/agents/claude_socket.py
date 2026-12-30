@@ -17,10 +17,23 @@ RECEIPT_TIMEOUT = 5             # seconds for the session to record the message
 READ_MOST = 4 << 20             # bytes of new transcript searched for the receipt
 _SESSION = re.compile(r"[A-Za-z0-9-]{1,80}")
 _SAME = ("pid", "procStart", "sessionId", "messagingSocketPath", "peerProtocol", "kind", "jobId", "parkedJobId")
+_NAMED = re.compile(r'<cross-session-message from-name="AEM \([\w .-]+\)">\n(Run: [^\n]+)\n</cross-session-message>')
 UNCERTAIN = "sent to the Claude socket, but the session recorded no receipt"
 
 
-def send(session, line, before_send):
+def named(line, project):
+    """The line in Claude's own envelope for peer messages. It names AEM and claims no address, session or mode."""
+    name = re.sub(r"[^\w .-]", "-", project)[:60]
+    return f'<cross-session-message from-name="AEM ({name})">\n{line}\n</cross-session-message>'
+
+
+def unnamed(text):
+    """The line in AEM's envelope. Any other text stays as it is."""
+    match = _NAMED.fullmatch(text)
+    return match[1] if match else text
+
+
+def send(session, line, before_send, project):
     """None: no supported endpoint, nothing was sent. "": the session recorded the message. Other text: a failure.
     before_send() runs just before the first byte. If it did not run, nothing was sent."""
     if type(line) is not FixedLine:
@@ -32,6 +45,7 @@ def send(session, line, before_send):
         return "the Claude session is parked"
     if why := _untrusted(session, path):
         return why
+    text = named(line, project)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
         try:
             link.settimeout(IO_TIMEOUT)
@@ -45,11 +59,11 @@ def send(session, line, before_send):
             return f"the Claude socket failed before sending: {type(error).__name__}"
         before_send()
         try:
-            link.sendall((json.dumps({"type": "user", "message": {"role": "user", "content": str(line)}}) + "\n").encode())
+            link.sendall((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
             link.shutdown(socket.SHUT_WR)
         except OSError:
             pass                                        # some of it may have arrived: only a receipt can tell
-        return "" if _received(session, line, before) else UNCERTAIN
+        return "" if _received(session, text, before) else UNCERTAIN
 
 
 def _untrusted(session, path):
@@ -91,7 +105,7 @@ def _transcripts(session):
     return glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session['sessionId']}.jsonl"))
 
 
-def _received(session, line, before):
+def _received(session, text, before):
     """The socket never answers. A session that accepts a message records it in its transcript."""
     end = time.monotonic() + RECEIPT_TIMEOUT
     while True:
@@ -99,7 +113,7 @@ def _received(session, line, before):
             try:
                 with open(file, "rb") as f:
                     f.seek(before.get(file, 0))
-                    if any(_receipt(row, line) for row in f.read(READ_MOST).split(b"\n")[:-1]):
+                    if any(_receipt(row, text) for row in f.read(READ_MOST).split(b"\n")[:-1]):
                         return True
             except OSError:
                 pass
@@ -108,12 +122,12 @@ def _received(session, line, before):
         time.sleep(0.05)
 
 
-def _receipt(row, line):
+def _receipt(row, text):
     try:
         r = json.loads(row)
         if r["type"] == "queue-operation":
-            return r["operation"] == "enqueue" and r["content"] == line
+            return r["operation"] == "enqueue" and r["content"] == text
         return (r["type"] == "user" and r["origin"]["kind"] == "peer" and r["origin"].get("verifiedPeerPid") == os.getpid()
-                and line in r["message"]["content"].split("\n"))
+                and f"\n{text}\n" in r["message"]["content"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
