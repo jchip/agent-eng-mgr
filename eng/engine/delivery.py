@@ -9,6 +9,7 @@ from store import loop_activity, loop_notices
 from store.queue import running
 from store.reports import message
 from store.state import value
+from . import idle_rotation
 
 
 def previous(db, n, *clears):
@@ -44,16 +45,20 @@ class Clear:
         end = state.get("timer_end")
         return end if end and end - now > self.timer_min else None
 
-    def finish(self, db, n, team, info, timer):
+    def finish(self, db, n, team, info, timer, *, rotation_at=None):
         who = n["member"]
         saved = dict(value(db, "saved") or {})
-        entry = saved.pop(who, None)
-        value(db, "saved", saved)
+        entry = saved.get(who)
+        if rotation_at is None or (entry and entry["at"] <= rotation_at):
+            saved.pop(who, None)
+            value(db, "saved", saved)
         out_clear = dict(value(db, "out_clear") or {})
         if who in out_clear or team()["members"].get(who, {}).get("out"):
             out_clear[who] = {**(out_clear.get(who) or {}), "done": True}
             value(db, "out_clear", out_clear)
         kind, path = info or (None, None)
+        if rotation_at is not None:
+            entry = None
         deferred = entry and entry.get("deferred_task")
         if timer and entry and not deferred:
             mine = running(db, who)
@@ -84,9 +89,13 @@ class Delivery:
     tell: int
     timed_wake: str
     pick: Callable
+    rotation_settle: int
 
     def safe_path(self):
         return re.fullmatch(r"[\w./-]+", self.folder() + self.program)
+
+    def rotation_source(self, db, who, s, now):
+        return idle_rotation.source(db, who, s, now, self.clear.allowed, self.rotation_settle)
 
     def record(self, db, n, info, timer, *, used=None, observed=None):
         n["typed"] = time.time()

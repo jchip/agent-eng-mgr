@@ -22,11 +22,11 @@ def external_clear_blocked(m, s):
     return bool(m.get("state") and (s.get("state") == "shell" or s.get("timer_end") is not None))
 
 
-def direct_clear_report(db, who, s, now, settle):
+def direct_clear_report(db, who, s, now, settle, *, managed=False, since=0):
     """Report file path when this member may be cleared directly without a save, else None.
     Requires: last task ended with DONE, GREEN or GO; not handed back; report file exists, is not empty,
     was written after the task started; no /clear since that report; no untasked work since that report."""
-    last = last_task(db, who)
+    last = last_task(db, who, include_side=managed)
     if last is None:
         return None
     start_at = loop_activity.member_start_including_answers(db, last, who)
@@ -35,7 +35,8 @@ def direct_clear_report(db, who, s, now, settle):
     if loop_activity.handed_back_since(db, last, who, start_at):
         return None
     rep = loop_activity.latest_member_report(db, last, who, start_at)
-    if not rep or rep["state"] not in ("DONE", "GREEN", "GO", "WAIT") or not rep["file"]:
+    kinds = ("DONE", "GO") if managed else ("DONE", "GREEN", "GO", "WAIT")
+    if not rep or rep["state"] not in kinds or not rep["file"] or rep["at"] < since:
         return None
     cleared = loop_notices.latest_typed(db, who, Action.CLEAR.value, Action.RESTART.value)
     if cleared >= rep["at"]:
@@ -44,7 +45,7 @@ def direct_clear_report(db, who, s, now, settle):
         st = os.stat(rep["file"])
     except OSError:
         return None
-    if not os.path.isfile(rep["file"]) or st.st_size <= 0 or st.st_mtime < start_at:
+    if not os.path.isfile(rep["file"]) or st.st_size <= 0 or st.st_mtime < max(start_at, since):
         return None
     if s.get("asked") is not None and s["asked"] > rep["at"]:
         return None

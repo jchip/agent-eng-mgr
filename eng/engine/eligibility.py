@@ -13,9 +13,14 @@ def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pendin
     """Why nothing may be typed to this member now, or None. A task in WAITS from its own QUESTION, with no hold,
     does not keep the next line from a member: eng next then gives a second task. Not with a send command: that
     may clear the context first. An answer line never clears. /compact never starts or continues work."""
+    member = team()["members"].get(who, {}) if what else {}
+    if member.get("manage_context") and what in (Action.SAVE, Action.CLEAR):
+        if state != "idle" or member.get("out") or pending_stop(db, who)[0] or loop_tasks.member_stopped(db, who):
+            return "the member is unavailable for context rotation"
+        return None
     if what == Action.COMPACT.value:
         return None
-    typed_next = what == Action.NEXT.value and (answer or not team()["members"].get(who, {}).get("send"))
+    typed_next = what == Action.NEXT.value and (answer or not member.get("send"))
     if state == "shell" and not allow_shell:
         return "a command of its own still runs"
     if what == Action.STOP.value and stop_key:
@@ -36,12 +41,14 @@ def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pendin
 
 def can_type_ctx(m, is_codex, is_agy):
     """True when eng can send /clear and save to this member (Claude Code, or external member with answer_send)."""
+    if m.get("manage_context") and (is_codex(m) or is_agy(m) or m.get("state") or m.get("send")):
+        return bool(m.get("send") and m.get("answer_send"))
     return not (is_codex(m) or is_agy(m)) and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
 
 
 def uses_send(m, what, is_codex, is_agy):
     """True when eng delivers this action through the member's send/answer_send/restart command rather than act()."""
-    if (is_codex(m) or is_agy(m)) and what not in (Action.NEXT.value, Action.STOP.value):
+    if (is_codex(m) or is_agy(m)) and what not in (Action.NEXT.value, Action.STOP.value) and not m.get("manage_context"):
         return False
     if what == Action.RESTART.value:
         return bool(m.get("restart"))

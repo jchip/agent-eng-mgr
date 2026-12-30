@@ -24,6 +24,7 @@ from engine.member_context import (answer_started, group_cache_ttl, cache_left, 
                                    _end_wait_at, _emit_clear, measured_context,
                                    record_clear_context, observe_clear_contexts, clear_completed)
 from engine.member_decisions import Context, Member as MemberDecision, Timing
+from engine import idle_rotation
 from engine.reservations import Reservations
 from engine.task_alerts import in_quiet_time
 from engine.checkins import Checkins
@@ -163,7 +164,8 @@ def _defer_task(db, who, tid, timer_end, state_file, now):
 
 def _member(db, cfg, who, s, now, tell):
     timing = Timing(REMIND, TELL, STUCK, QUOTA, TIMER_MIN, WORTH, CACHE_ENDS, IDLE_CLEAR)
-    context = Context(can_type_ctx, group_idle_limit, direct_clear_report, save_problem, may_clear, _emit_clear, keeps_context, idle_ok_state)
+    context = Context(can_type_ctx, group_idle_limit, direct_clear_report, save_problem, may_clear, _emit_clear,
+                      keeps_context, idle_ok_state, lambda member: idle_rotation.review(member, _delivery()))
     return MemberDecision(db, cfg, who, s, now, tell, timing, context, never_type, external, uses_send, describe_line,
                           _source.pending_stop, _source.pick, _source.continues_work, _source.hm)
 def of_member(db, cfg, who, s, now, tell): _member(db, cfg, who, s, now, tell).decide()
@@ -233,7 +235,7 @@ def one_round():
 def _delivery():
     clear = Clear(clear_completed, direct_clear_report, may_clear, measured_context, record_clear_context, _defer_task, TIMER_MIN)
     return Delivery(clear, _source.team, _source.folder, _source.program(), _source.hm, line, describe_line, never_type,
-                    clear_idle_ok, log, line_of, TELL, TIMED_WAKE, _source.pick)
+                    clear_idle_ok, log, line_of, TELL, TIMED_WAKE, _source.pick, SETTLE)
 
 
 def prepare_send(db, cfg, s, key):

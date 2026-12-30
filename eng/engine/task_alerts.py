@@ -11,6 +11,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.db import get
 from store.machines import MachineRepo
 from store.state import value
+from . import idle_rotation
 
 
 def in_quiet_time(cfg, now):
@@ -42,6 +43,14 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
             tell("NOW", f"idle-cache {episode}", who, None, risk["message"])
         if m.get("out"):
             of_out_member(db, cfg, who, s, now, tell)
+        elif m.get("manage_context"):
+            pos = len(out)
+            of_member(db, cfg, who, s, now, tell)
+            if (key and idle_rotation.permits(db, cfg, who, s, now, Action.NEXT, key)
+                    and not idle_rotation.waiting_on_log(db, who)
+                    and not never_type(db, who, s["state"], what=Action.NEXT, answer=True)
+                    and not loop_notices.was_typed(db, key)):
+                out.insert(pos, notice("ACT", key, who, None, "a timed result is ready", "", Action.NEXT.value))
         elif (key and s["state"] == "idle" and (m.get("answer_send") or not (external(m) or m.get("send")))
               and not never_type(db, who, s["state"], what=Action.NEXT.value, answer=True)
               and not loop_notices.was_typed(db, key)):

@@ -4,6 +4,7 @@ import threading
 
 from store import loop_notices
 from store.state import value
+from . import idle_rotation
 
 
 def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep, run_send, act, /,
@@ -12,6 +13,8 @@ def deliver(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send
     for n in acts_found:
         if n["types"]:
             acts_by_member.setdefault(n["member"], []).append(n)
+    for cands in acts_by_member.values():
+        cands.sort(key=lambda n: not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR)))
     typed_acts = []
     send_jobs = collect_jobs(data, team, signs, placed, is_codex, is_agy, uses_send, prepare_send, keep,
                              cfg, states, restarted, acts_by_member, now)

@@ -135,7 +135,8 @@ class ConfigValidator:
 
     def _member_options(self, c, panes, called, levels, meta):
         may = {"pane": str, "first": bool, "takes_first": list, "rest_minutes": int, "out": str, "state": list, "send": list, "answer_send": list, "restart": list,
-               "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str}
+               "context": int, "window": int, "waits_ok": bool, "free_ok": bool, "agent": str, "seniority": str,
+               "manage_context": bool}
         for name, m in self.each("members", c.get("members", {}), {"name": str, "group": str, "levels": list}, may).items():
             if "agent" in m:
                 self.check(f"members.{name}.agent", m["agent"], str, ("codex", "agy"))
@@ -165,6 +166,8 @@ class ConfigValidator:
             self.words(f"members.{name}.answer_send", m.get("answer_send", []))
             if "answer_send" in m and not (m["answer_send"] and m.get("send")):
                 self.errors.append(f"members.{name}.answer_send: must not be empty, and needs send")
+            if m.get("manage_context") and (m.get("agent") or m.get("state") or m.get("send")) and not (m.get("send") and m.get("answer_send")):
+                self.errors.append(f"members.{name}.manage_context: external members need send and answer_send")
             self.words(f"members.{name}.restart", m.get("restart", []))
             if "restart" in m and not m["restart"]:
                 self.errors.append(f"members.{name}.restart: must not be empty")

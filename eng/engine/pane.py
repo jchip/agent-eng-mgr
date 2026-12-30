@@ -9,7 +9,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import side_wait
+from . import idle_rotation, side_wait
 from .delivery import previous
 
 
@@ -29,6 +29,11 @@ def act(db, cfg, s, key, flow, pane):
     n, now = dict(loop_notices.by_key(db, key)), time.time()
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
     timed = key.startswith(flow.timed_wake)
+    managed = m.get("manage_context")
+    if not idle_rotation.permits(db, cfg, who, s, now, what, key):
+        return []
+    if managed and (key.startswith(side_wait.PREFIX) or (timed and idle_rotation.waiting_on_log(db, who))):
+        return []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or m.get("send")):
         return []
 
@@ -36,14 +41,14 @@ def act(db, cfg, s, key, flow, pane):
         text = f"{why}. It should get \"{flow.describe(what, who)}\": {n['text']}"
         return [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
-        if what == Action.COMPACT or key.startswith(("remind ", side_wait.PREFIX)):
+        if what == Action.COMPACT or key.startswith(("remind ", side_wait.PREFIX, idle_rotation.RESUME)):
             return []
         if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.completed(db, n)):
             return []
         return trouble(f"typed at {flow.hm(n['typed'])}, and nothing came of it")
     if pane.external(m):
         return trouble("eng types only to Claude Code")
-    before = None if key.startswith(side_wait.PREFIX) else previous(db, n, Action.CLEAR)
+    before = None if key.startswith((side_wait.PREFIX, idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
     if before and not timed and not stop_key and what not in (Action.RENAME, Action.COMPACT):
         tkey = f"not typed save {who} {int(before)}" if what == Action.SAVE else None
@@ -70,6 +75,8 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
     if (not again.get("session") or [again.get(k) for k in ("state", "session")] != [want_state, s.get("session")]
             or again["since"] != s["since"]):
         return []                                       # it does something now
+    if not idle_rotation.permits(db, cfg, who, again, time.time(), what, key):
+        return []
     others = ({o["name"] for i, o in cfg["members"].items() if i != who}
               | {i for i in cfg["members"] if i != who} | set(cfg["meta"].get("lead", [])))
     mine_old = set(loop_activity.old_names(db, who))
@@ -82,7 +89,8 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
         return []
     info = None
     if what == Action.CLEAR:
-        info = flow.clear.source(db, who, again, now, key.startswith("clear-direct "))
+        info = (flow.rotation_source(db, who, again, now) if key.startswith(idle_rotation.CLEAR)
+                else flow.clear.source(db, who, again, now, key.startswith("clear-direct ")))
         if not info:
             return []
     if what == Action.COMPACT and not (again["used"] >= pane.worth and 0 < again.get("cache_ends", 0) - now <= pane.cache_ends):
@@ -104,18 +112,57 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
     end = request_deadline(cfg, who, again, what, n["key"])
     if end is not None and time.time() >= end:
         return []
+    if n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR)):
+        return _type_rotation(db, cfg, {**s, **again}, n, flow, pane, info)
     recorded = False
 
     def record():
         nonlocal recorded
+        if not idle_rotation.permits(db, cfg, who, {**s, **again}, time.time(), what, n["key"]):
+            raise RotationCancelled
         timer = flow.clear.timer(s, now) if what == Action.CLEAR else None
         flow.record(db, n, info, timer, observed=again)
         recorded = True
 
-    why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=record)
+    try:
+        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=record)
+    except RotationCancelled:
+        return []
     if why:
         return trouble(f"can't type: {why}") if now - n["at"] >= flow.tell else []
     if not recorded:
         record()
     flow.log_delivery(n)
+    return []
+
+
+class RotationCancelled(Exception):
+    pass
+
+
+def _type_rotation(db, cfg, s, n, flow, pane, info):
+    who, what, key = n["member"], n["types"], n["key"]
+    attempt = None
+
+    def claim():
+        nonlocal attempt
+        now = time.time()
+        if not idle_rotation.permits(db, cfg, who, s, now, what, key):
+            raise RotationCancelled
+        if what == Action.CLEAR:
+            if info != flow.rotation_source(db, who, s, now):
+                raise RotationCancelled
+        attempt = idle_rotation.claim(db, cfg, who, s, now, key, info)
+        if not attempt:
+            raise RotationCancelled
+        loop_notices.commit_delivery(db)
+
+    try:
+        why = pane.type_line(cfg, cfg["members"][who]["pane"], flow.line(what, who), before_enter=claim)
+    except RotationCancelled:
+        return []
+    if attempt and not why and what == Action.SAVE:
+        n["typed"] = attempt["at"]
+        loop_notices.mark_typed(db, n["id"], n["typed"])
+        flow.log_delivery(n)
     return []

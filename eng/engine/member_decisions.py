@@ -9,7 +9,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import side_wait
+from . import idle_rotation, side_wait
 from .member_context import answer_started, cache_left, group_cache_ttl
 
 
@@ -35,6 +35,7 @@ class Context:
     emit: Callable
     keep: Callable
     idle_ok: Callable
+    rotate: Callable
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,8 @@ class Member:
         if end is not None and self.now >= end:
             # Keep unrelated work behind the required save even when it is too late to request one.
             return what == Action.SAVE
+        if not idle_rotation.permits(self.db, self.cfg, who, self.s, self.now, what, key):
+            return False
         why_no = self.never_type(self.db, who, self.s["state"], allow_shell=allow_shell, what=what,
                             answer=key.startswith(("answer ", side_wait.PREFIX)),
                             stop_key=key if what == Action.STOP.value else None)
@@ -87,7 +90,7 @@ class Member:
         db, cfg, who, s, now, tell = self.db, self.cfg, self.who, self.s, self.now, self.tell
         m = cfg["members"][who]
         out_keep = set(value(db, "out_keep") or [])
-        if who in out_keep:
+        if who in out_keep or m.get("manage_context"):
             return
         out_clear = dict(value(db, "out_clear") or {})
         entry = out_clear.get(who)
@@ -123,13 +126,17 @@ class Member:
     def decide(self):
         db, who, s, now = self.db, self.who, self.s, self.now
         idle, state = now - s["since"], s["state"]
+        managed = self.cfg["members"][who].get("manage_context")
+        if state in ("idle", "shell", "busy"):
+            self.health()
+        if managed and self.context.rotate(self):
+            return
         if state not in ("idle", "shell", "busy"):
             if idle >= self.timing.remind:
                 self.tell("NOW", f"{state} {self.episode}", who, None,
                           f"{state} for {mins(idle)}. " + (f"{s['why']}. eng types nothing to it" if s.get("why") else
                                                            "Look at its window, a question may be open"))
             return
-        self.health()
         if state == "busy":
             return
         never = self.never_type(db, who, state, what=Action.NEXT.value)
@@ -146,7 +153,7 @@ class Member:
         self.timer(mine)
         clearing = False
         if self.context.can_type(self.cfg["members"][who]):
-            clearing = self.manage_context(mine or side or waits, mine_u, ended)
+            clearing = not managed and self.manage_context(mine or side or waits, mine_u, ended)
             self.rename()
         for u in ended:
             self.wait_ended(u)
@@ -155,7 +162,7 @@ class Member:
         elif mine:
             if not mine_u:
                 self.remind(mine, clearing, never)
-            elif not clearing and not ended:
+            elif not managed and not clearing and not ended:
                 self.waiting_side()
         elif not clearing:
             self.free(side, untils)

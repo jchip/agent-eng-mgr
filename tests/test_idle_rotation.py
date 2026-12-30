@@ -1,0 +1,337 @@
+"""Exercise context rotation through the loop with a simulated clock and panes."""
+import json
+import os
+import time
+from unittest.mock import patch
+
+from test_ctx import FakeLive
+from test_eng import Case, eng
+from test_window import Windows
+import loop
+from domain.values import FixedLine
+from engine import idle_rotation
+from store.reports import messages
+
+
+class Configuration(Case):
+    def test_rotation_is_boolean_and_external_requires_both_commands(self):
+        base = json.dumps(eng.team())
+        for transport in ({"agent": "codex"}, {"agent": "agy"}, {"state": ["probe"]}, {"send": ["start"]}):
+            with self.subTest(transport=transport):
+                cfg = json.loads(base)
+                member = cfg["members"]["ada"]
+                member.update(transport, manage_context=True)
+                self.no("external members need send and answer_send", eng.config, "lead", json.dumps(cfg))
+                member.update(send=["start"], answer_send=["answer"])
+                eng.config("lead", json.dumps(cfg))
+        cfg["members"]["ada"]["manage_context"] = 1
+        self.no("must be true or false", eng.config, "lead", json.dumps(cfg))
+
+
+class Rotation(FakeLive):
+    def setUp(self):
+        super().setUp()
+        self.now = int(self.now)
+        for target, replacement in (
+            ("loop.tops", lambda seat: {}),
+            ("window.carriers", lambda seat: {"%1": {"ada"}}),
+            ("loop.session_of", lambda cfg, who: self.states[cfg["members"][who]["pane"]]),
+        ):
+            p = patch(target, replacement)
+            p.start()
+            self.addCleanup(p.stop)
+        self.configure(manage_context=True)
+
+    def configure(self, **options):
+        cfg = eng.team()
+        cfg["members"]["ada"].update(options)
+        eng.config("lead", json.dumps(cfg))
+        with eng.data() as db:
+            loop.value(db, "tmux", self.fake_server)
+
+    def phase(self):
+        with eng.data() as db:
+            return idle_rotation.entry(db, "ada").get("phase")
+
+    def set(self, who, state="idle", ago=0, **more):
+        super().set(who, state, ago, **more)
+        if more.get("session", True) is None:
+            self.states[eng.team()["members"][who]["pane"]].pop("session")
+
+    def inbox(self):
+        with eng.data() as db:
+            return messages(db, "ada")
+
+    def alerts(self):
+        return [line for line in self.log().splitlines()
+                if " NOW ada " in line and "Automatic prompts are paused" in line]
+
+    def save(self):
+        os.utime(self.file, (self.now, self.now))
+        loop.save("ada", self.file)
+
+    def test_unfinished_main_and_side_save_once_then_resume_with_handoff(self):
+        main = self.add(machines=["bench"], minutes=30)
+        side = self.add(side=True)
+        self.gets("ada", main)
+        eng.next_task("ada", side)
+        before = [self.task(n) for n in (main, side)]
+        self.set("ada", used=4000)
+        self.round(300)
+        self.round(10)
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada")])
+
+        self.save()
+        self.set("ada", used=4600, asked=self.now - 10)
+        self.round()
+        self.assertEqual(self.phase(), "clearing")
+        self.assertEqual(self.inbox(), [])
+        self.round(20)
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada"), "/clear"])
+
+        self.set("ada", session="fresh")
+        self.round(1)
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada"), "/clear", loop.line(loop.NEXT, "ada")])
+        self.assertTrue(all(isinstance(line, FixedLine) for line in self.typed_to()))
+        self.assertEqual([self.task(n) for n in (main, side)], before)
+        self.assertEqual(self.used(), {"bench": main})
+        self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
+        self.round(350)
+        self.assertEqual(self.typed_to().count("/clear"), 1)
+
+    def test_small_completed_side_uses_direct_report_and_half_ttl(self):
+        task = self.add(side=True, only=["ada"])
+        self.gets("ada", task)
+        self.now += 1
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", task)
+        self.set("ada", used=100, cache_ends=self.now + 100)
+        self.round(49)
+        self.assertEqual(self.typed_to(), [])
+        self.round(1)
+        self.assertEqual(self.typed_to(), ["/clear"])
+        self.assertEqual(self.inbox(), [])
+        self.set("ada", session="fresh")
+        self.round(1)
+        self.assertEqual(self.phase(), "cleared")
+        self.assertTrue(any(f"Your last report: {self.file}" in message for message in self.inbox()))
+        self.round(300)
+        self.assertEqual(self.typed_to(), ["/clear"])
+
+    def test_expired_without_handoff_blocks_answers_and_timed_wakes_once(self):
+        main = self.add(only=["ada"])
+        self.gets("ada", main)
+        eng.report("ada", main, "QUESTION", "Continue?")
+        eng.answer("lead", main, "Continue.")
+        with eng.data() as db:
+            loop.value(db, "timed_wakes", {"ada": "timed wake result"})
+        self.set("ada", ago=301, used=10, cache_ends=self.now)
+        self.round()
+        self.round(5)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(self.typed_to(), [])
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertIn("no fresh handoff", self.alerts()[0])
+        self.set("ada", session="fresh")
+        self.round()
+        self.assertEqual(self.typed_to(), [loop.line(loop.NEXT, "ada")])
+
+    def test_old_file_cannot_authorize_clear_after_save_was_requested(self):
+        task = self.add()
+        self.gets("ada", task)
+        self.set("ada", used=150, cache_ends=self.now + 400)
+        self.round(200)
+        self.assertEqual(self.phase(), "saving")
+        with eng.data() as db:
+            loop.value(db, "saved", {"ada": {"at": self.now, "file": self.file, "session": "sess-ada"}})
+        self.round(10)
+        self.set("ada", used=150, cache_ends=self.now + 390, asked=self.now - 10)
+        self.round(100)
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada")])
+        self.round(90)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada")])
+
+    def test_restored_pending_clear_needs_positive_reset_evidence(self):
+        self.add()
+        self.set("ada", ago=300, used=200, asked=self.now - 301)
+        self.save()
+        real = self._type_line
+
+        def interrupted(cfg, pane, text, before_enter=None):
+            real(cfg, pane, text, before_enter)
+            raise RuntimeError("interrupted after Enter")
+
+        with patch("window.type_line", interrupted):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.round()
+        self.assertEqual(self.phase(), "clearing")
+        self.set("ada", used=10)
+        self.round(30)
+        self.assertEqual(self.typed_to(), ["/clear"])
+        self.assertEqual(self.inbox(), [])
+        self.round(31)
+        self.round(30)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(self.typed_to(), ["/clear"])
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_reset_during_log_wait_preserves_assignment_and_wakes_on_match(self):
+        task = self.add(machines=["bench"], minutes=30)
+        self.gets("ada", task)
+        before = self.task(task)
+        os.utime(self.file, (self.now, self.now))
+        with eng.data() as db:
+            loop.value(db, "untils", {str(task): dict(id=1, task=task, member="ada", file=self.file,
+                       matches=["ready marker"], at=self.now, by=self.now + 1000, pos=os.path.getsize(self.file))})
+        side = self.add(side=True, only=["ada"])
+        self.set("ada", used=800, asked=self.now - 1)
+        self.round(200)
+        self.assertEqual(self.typed_to(), [])
+        self.round(100)
+        os.utime(self.file, (self.now, self.now))
+        handoff = os.path.join(self.team, "handoff.md")
+        with open(handoff, "w") as f:
+            f.write("Waiting for the marker")
+        os.utime(handoff, (self.now, self.now))
+        loop.save("ada", handoff)
+        self.round()
+        self.set("ada", session="fresh")
+        self.round(1)
+        self.assertEqual(self.task(task), before)
+        self.assertEqual(self.task(side)["state"], "READY")
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada"), "/clear"])
+        with open(self.file, "a") as f:
+            f.write("\nready marker\n")
+        self.round(1)
+        self.assertEqual(self.typed_to()[-1], loop.line(loop.NEXT, "ada"))
+        out = eng.next_task("ada")
+        self.assertIn("WAIT ENDED", out)
+        self.assertIn(handoff, out)
+
+    def test_busy_dialog_draft_out_and_hold_take_precedence(self):
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        for state, extra in (("busy", {}), ("waiting", {}), ("idle", {"draft": True})):
+            self.set("ada", state, 301, used=800, **extra)
+            self.round()
+        self.assertEqual(self.typed_to(), [])
+        self.edit(task, hold="pause")
+        self.set("ada", ago=301, used=800)
+        self.round()
+        self.assertEqual(self.typed_to(), [loop.line(loop.STOP, "ada")])
+        self.configure(out="away")
+        self.round(1)
+        self.assertEqual(self.typed_to(), [loop.line(loop.STOP, "ada")])
+
+    def test_external_failed_clear_fences_an_already_prepared_answer(self):
+        self.configure(state=["probe"], send=["start"], answer_send=["answer"])
+        main = self.add(only=["ada"])
+        self.gets("ada", main)
+        with eng.data() as db:
+            eng.store(db, main, "ANSWER", "lead", "Continue.", "")
+            eng.note(db, "ada", main, "answer started")
+        self.set("ada", used=150, session=None)
+        stale_jobs = []
+        with patch("loop.run_send", side_effect=lambda job, now, typed: stale_jobs.append(job)):
+            self.round()
+        self.assertEqual(len(stale_jobs), 1)
+        self.now += 300
+        os.utime(self.file, (self.now, self.now))
+        with eng.data() as db:
+            loop.value(db, "saved", {"ada": {"at": self.now, "file": self.file}})
+        with patch("loop.invoke_send", return_value=(False, "reset not verified")) as invoke:
+            self.round()
+            loop.run_send(stale_jobs[0], self.now)
+            self.round(1)
+        invoke.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertEqual(self.inbox(), [])
+
+    def test_external_verified_clear_then_fixed_answer_send(self):
+        self.configure(state=["probe"], send=["start"], answer_send=["answer"])
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        before = self.task(task)
+        self.set("ada", used=100, session=None)
+        with patch("loop.invoke_send", return_value=(True, "verified")) as invoke:
+            stale_jobs = []
+            self.now += 120
+            with patch("loop.run_send", side_effect=lambda job, now, typed: stale_jobs.append(job)):
+                self.round()
+            self.assertEqual(len(stale_jobs), 1)
+            self.round(180)
+            os.utime(self.file, (self.now, self.now))
+            with eng.data() as db:
+                loop.value(db, "saved", {"ada": {"at": self.now, "file": self.file}})
+            self.round(1)
+            loop.run_send(stale_jobs[0], self.now)
+            self.assertEqual(invoke.call_count, 2)
+            self.set("ada", session=None)
+            self.round(1)
+        self.assertEqual([call.args for call in invoke.call_args_list],
+                         [(["answer"], loop.line(loop.SAVE, "ada")), (["answer"], "/clear"),
+                          (["answer"], loop.line(loop.NEXT, "ada"))])
+        self.assertEqual(self.task(task), before)
+        self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
+
+    def test_empty_session_and_active_timer_do_not_clear(self):
+        self.set("ada", ago=600)
+        self.round()
+        self.assertEqual(self.typed_to(), [])
+        self.set("ada", ago=600, used=150, timer_end=self.now + 1000, asked=self.now - 601)
+        self.save()
+        self.round()
+        self.assertEqual(self.typed_to(), [])
+        self.set("ada", ago=601, used=150, asked=self.now - 601)
+        self.round(1)
+        self.assertEqual(self.typed_to(), ["/clear"])
+
+    def test_empty_observation_while_saving_does_not_trigger_another_reset(self):
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.set("ada", used=100)
+        self.round(300)
+        self.save()
+        self.set("ada", asked=self.now - 1)
+        self.round(1)
+        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada")])
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_different_process_does_not_confirm_interrupted_reset(self):
+        self.set("ada", ago=300, used=200, asked=self.now - 301,
+                 _model_identity=[101, [1, 0], "boot", "%1", "member"])
+        self.save()
+        self.round()
+        self.set("ada", session="fresh", _model_identity=[102, [2, 0], "boot", "%1", "member"])
+        self.round(61)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(self.inbox(), [])
+
+
+class LiveRotation(Windows):
+    def test_native_clear_is_observed_before_resuming(self):
+        self.settings(lambda cfg: cfg["members"]["ada"].update(manage_context=True))
+        task = self.add(only=["ada"], machines=["bench"])
+        self.gets("ada", task)
+        self.live()
+        self.tmux("send-keys", "-t", self.pane(), "work", "Enter")
+        self.assertEqual(self.got(), ["work"])
+        self.round(301)
+        self.assertEqual(self.got(), ["work", self.line(loop.SAVE)])
+
+        now = time.time()
+        os.utime(self.file, (now, now))
+        loop.save("ada", self.file)
+        self.round()
+        self.assertEqual(self.got(), ["work", self.line(loop.SAVE), "/clear"])
+        with eng.data() as db:
+            self.assertEqual(idle_rotation.entry(db, "ada")["phase"], "clearing")
+            self.assertEqual(messages(db, "ada"), [])
+
+        self.round(1)
+        self.assertEqual(self.got(), ["work", self.line(loop.SAVE), "/clear", self.line(loop.NEXT)])
+        self.assertIn(f"Read your handoff first: {self.file}", eng.next_task("ada"))
+        self.assertEqual(self.used(), {"bench": task})

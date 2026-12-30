@@ -19,16 +19,16 @@ def side_running(db, who):
     return db.execute("SELECT * FROM task WHERE state = 'RUNNING' AND member = ? AND side", (who,)).fetchone()
 
 
-def last_task(db, who):
-    """The id of the last non-side task this member worked on, or None."""
+def last_task(db, who, *, include_side=False):
+    """The id of the last task this member worked on, excluding side work by default."""
     row = db.execute(
         "SELECT log.task FROM log JOIN task ON task.id = log.task "
-        "WHERE log.who = ? AND NOT task.side "
+        "WHERE log.who = ? AND (? OR NOT task.side) "
         "AND (log.act IN ('started', 'answer started') "
         "     OR log.act LIKE 'DONE:%' OR log.act LIKE 'GO:%' OR log.act LIKE 'GREEN:%' "
         "     OR log.act LIKE 'RED:%' OR log.act LIKE 'RED (%' OR log.act LIKE 'NOGO:%' "
         "     OR log.act LIKE 'QUESTION:%' OR log.act LIKE 'WAIT:%' OR log.act LIKE 'handed back:%') "
-        "ORDER BY log.id DESC LIMIT 1", (who,)).fetchone()
+        "ORDER BY log.id DESC LIMIT 1", (who, include_side)).fetchone()
     return row[0] if row else None
 
 

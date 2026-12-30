@@ -7,7 +7,7 @@ from domain.values import ActionKind as Action
 from store import loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import side_wait
+from . import idle_rotation, side_wait
 from .delivery import previous
 
 
@@ -17,6 +17,10 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
+    if not idle_rotation.permits(db, cfg, who, s, now, what, key):
+        return None, []
+    if m.get("manage_context") and (waiting_side or (timed and idle_rotation.waiting_on_log(db, who))):
+        return None, []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or not m.get("answer_send")):
         return None, []
     if waiting_side and side_wait.claimed(db, key):
@@ -27,7 +31,7 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
         text = f"{why}. It should get \"{cmd_desc}\": {n['text']}"
         return None, [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
-        if n["key"].startswith(("answer ", "remind ", side_wait.PREFIX)):
+        if n["key"].startswith(("answer ", "remind ", side_wait.PREFIX, idle_rotation.RESUME)):
             return None, []
         if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.completed(db, n)):
             return None, []
@@ -41,7 +45,7 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
     if is_agy(m) and (who not in (*cfg.get("env", ()), *cfg.get("numbered", ())) or not m.get("pane")
                       or not value(db, "tmux") or s["state"] != "idle"):
         return None, []
-    before = None if waiting_side else previous(db, n, Action.CLEAR, Action.RESTART)
+    before = None if waiting_side or key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR, Action.RESTART)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
     if before and not timed and not stop_key:
         tkey = f"not typed save {who} {int(before)}" if what == Action.SAVE else None
@@ -49,7 +53,7 @@ def prepare_send(db, cfg, s, key, flow, uses_send, is_codex, is_agy, external_cl
     if what != Action.RESTART and not flow.safe_path():
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (Action.LATER_CMD, Action.END_WAIT, Action.RESTART))
-    answer = timed or waiting_side or key.startswith("answer ")
+    answer = timed or waiting_side or key.startswith("answer ") or (m.get("manage_context") and what == Action.NEXT)
     if flow.never_type(db, who, s["state"], allow_shell=allow_shell, what=what, answer=answer, stop_key=stop_key):
         return None, []
     if waiting_side and not side_wait.matches(db, cfg, s, n, now, flow.pick):
@@ -70,7 +74,7 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, exte
         return dict(cmd=list(m["restart"]), text="", notice=n, who=who, key=key,
                     clear_info=clear_info, defer_timer=defer_timer), []
     waiting_side = key.startswith(side_wait.PREFIX)
-    no_clear = waiting_side or key.startswith(("answer ", "until ", "remind ", flow.timed_wake)) or what in (Action.SAVE, Action.CLEAR, Action.STOP, Action.LATER_CMD, Action.END_WAIT)
+    no_clear = m.get("manage_context") or waiting_side or key.startswith(("answer ", "until ", "remind ", flow.timed_wake)) or what in (Action.SAVE, Action.CLEAR, Action.STOP, Action.LATER_CMD, Action.END_WAIT)
     if no_clear and (not m.get("answer_send") or (s["state"] != "idle" and not allow_shell)):
         return None, []
     if not no_clear and not n["key"].startswith("side ") and external_clear_blocked(m, s):
@@ -81,17 +85,12 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, exte
     if what == Action.CLEAR:
         if external_clear_blocked(m, s):
             return None, []
-        clear_info = flow.clear.source(db, who, s, now, key.startswith("clear-direct "))
+        clear_info = (flow.rotation_source(db, who, s, now) if key.startswith(idle_rotation.CLEAR)
+                      else flow.clear.source(db, who, s, now, key.startswith("clear-direct ")))
         if not clear_info:
             return None, []
-    if n["task"] and not stop_key and not waiting_side:
-        t = loop_tasks.dispatch_target(db, n["task"])
-        if no_clear and (not t or t["state"] != "RUNNING" or t["member"] != who):
-            return None, []
-        if not no_clear and (not t or t["state"] != "READY"):
-            return None, []
-        if key.startswith("side ") and (not t["side"] or side_running(db, who) or side_wait.main_wait(db, who)[1]):
-            return None, []
+    if not _task_current(db, n, no_clear and not (m.get("manage_context") and key.startswith(("next ", "side "))), stop_key):
+        return None, []
     job = dict(cmd=list(m["answer_send" if no_clear else "send"]), text=flow.line(what, who), notice=n,
                who=who, key=key, clear_info=clear_info, defer_timer=defer_timer)
     if (end := request_deadline(cfg, who, s, what, key)) is not None:
@@ -105,7 +104,23 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell, is_codex, is_agy, exte
     if waiting_side:
         job["side_wait_state"] = (s.get("since"), s.get("session"))
         job["side_wait_target"] = (cfg["meta"].get("tmux"), m)
+    if m.get("manage_context"):
+        job["managed"] = (cfg["meta"].get("tmux"), m, s)
+        job["rotation_seen"] = idle_rotation.entry(db, who)
     return job, []
+
+
+def _task_current(db, n, must_run, stop_key):
+    who, key = n["member"], n["key"]
+    if not n["task"] or stop_key or key.startswith(side_wait.PREFIX):
+        return True
+    t = loop_tasks.dispatch_target(db, n["task"])
+    if must_run:
+        if not t or t["state"] != "RUNNING" or t["member"] != who:
+            return False
+    elif not t or t["state"] != "READY":
+        return False
+    return not key.startswith("side ") or (t["side"] and not side_running(db, who) and not side_wait.main_wait(db, who)[1])
 
 
 def invoke_send(cmd, text, bound, retry_busy, run_cmd):
@@ -124,7 +139,7 @@ def invoke_send(cmd, text, bound, retry_busy, run_cmd):
 def _ready(job, flow, data, placed, codex_state, agy_ready, look):
     who, key = job["who"], job["key"]
     waiting_side = key.startswith(side_wait.PREFIX)
-    if waiting_side or "codex" in job:
+    if waiting_side or "codex" in job or "managed" in job:
         configured = flow.team()
         cfg = placed(configured)
     if "codex" in job:
@@ -139,6 +154,8 @@ def _ready(job, flow, data, placed, codex_state, agy_ready, look):
         if not live or not agy_ready(job["who"], *job["agy"]):
             return False
     timed = key.startswith(flow.timed_wake)
+    if "managed" in job:
+        return _claim_managed(job, flow, data, cfg, configured, look, timed)
     if waiting_side:
         member = cfg["members"].get(who, {})
         if (cfg["meta"].get("tmux"), member) != job["side_wait_target"]:
@@ -153,11 +170,52 @@ def _ready(job, flow, data, placed, codex_state, agy_ready, look):
     if timed:
         # Claim before invoking the external command. An interrupted send may already have typed.
         with data() as db:
-            wakes = value(db, "timed_wakes") or {}
             member = flow.team()["members"].get(who, {})
-            if value(db, "mode") != "live" or wakes.get(who) != key or not member.get("answer_send") or member.get("out"):
+            return _claim_timed(db, who, key, member)
+    return True
+
+
+def _claim_timed(db, who, key, member):
+    wakes = value(db, "timed_wakes") or {}
+    if value(db, "mode") != "live" or wakes.get(who) != key or not member.get("answer_send") or member.get("out"):
+        return False
+    value(db, "timed_wakes", {**wakes, who: None})
+    return True
+
+
+def _claim_managed(job, flow, data, cfg, configured, look, timed):
+    who, key, n = job["who"], job["key"], job["notice"]
+    server, member, observed = job["managed"]
+    if (cfg["meta"].get("tmux"), cfg["members"].get(who)) != (server, member):
+        return False
+    fresh = look(member, None) or {}
+    if (not idle_rotation.screen_idle(fresh) or fresh.get("session") not in (None, observed.get("session"))
+            or fresh.get("since") not in (None, observed.get("since"))):
+        return False
+    state = {**observed, **{k: v for k, v in fresh.items() if v is not None}}
+    what = n["types"]
+    stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
+    with data() as db:
+        now = time.time()
+        current = flow.team()
+        if (value(db, "mode") != "live" or current["members"].get(who) != configured["members"].get(who)
+                or current["meta"].get("tmux") != server or loop_notices.was_typed(db, key)
+                or idle_rotation.entry(db, who) != job["rotation_seen"]):
+            return False
+        if (not idle_rotation.permits(db, cfg, who, state, now, what, key)
+                or flow.never_type(db, who, state["state"], what=what, answer=what == Action.NEXT, stop_key=stop_key)
+                or not _task_current(db, n, not key.startswith(("next ", "side ")), stop_key)):
+            return False
+        if timed:
+            return not idle_rotation.waiting_on_log(db, who) and _claim_timed(db, who, key, member)
+        if key.startswith(idle_rotation.RESUME):
+            return not idle_rotation.waiting_on_log(db, who)
+        if key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR)):
+            info = flow.rotation_source(db, who, state, now) if what == Action.CLEAR else None
+            if what == Action.CLEAR and not info:
                 return False
-            value(db, "timed_wakes", {**wakes, who: None})
+            job["rotation"] = idle_rotation.claim(db, cfg, who, state, now, key, info)
+            return bool(job["rotation"])
     return True
 
 
@@ -201,6 +259,8 @@ def run_send(job, now, typed_acts, flow, data, placed, codex_state, agy_ready, l
             wakes = value(db, "timed_wakes") or {}
             if who in wakes and wakes[who] is None:
                 value(db, "timed_wakes", {**wakes, who: key})
+        elif key.startswith(idle_rotation.CLEAR):
+            _finish_rotation(db, job, n, flow, ok, typed_acts)
         elif ok:
             flow.record(db, n, job.get("clear_info"), job.get("defer_timer"), used=job.get("clear_used"))
             if typed_acts is not None:
@@ -209,7 +269,24 @@ def run_send(job, now, typed_acts, flow, data, placed, codex_state, agy_ready, l
                 flow.log_delivery(n)
             except OSError:
                 pass
-        else:
+        elif not key.startswith(idle_rotation.SAVE):
             cmd_desc = " ".join(job["cmd"]) if n["types"] == Action.RESTART else job["text"]
             text = f"{detail}. It should get \"{cmd_desc}\": {n['text']}"
             keep(db, [notice("NOW", f"not typed {job['key']}", job["who"], n["task"], text, "lead")], now)
+
+
+def _finish_rotation(db, job, n, flow, ok, typed_acts):
+    who, attempt = job["who"], job["rotation"]
+    if idle_rotation.entry(db, who) != attempt:
+        return
+    if not ok:
+        idle_rotation.blocked(db, who, attempt, "the reset command did not verify a context reset")
+        return
+    result = idle_rotation.verified(db, who, attempt, job["managed"][2], time.time(), n, flow.clear, flow.team)
+    if result["phase"] == "cleared":
+        if typed_acts is not None:
+            typed_acts.append(n)
+        try:
+            flow.log_delivery(n)
+        except OSError:
+            pass
