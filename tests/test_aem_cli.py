@@ -42,7 +42,8 @@ class AemCli(unittest.TestCase):
                 help_text = self.cli(entry, "--help")
                 self.assertTrue(help_text.startswith("usage: aem "))
                 self.assertIn("AEM ", help_text)
-                self.assertIn("  aem team set ", help_text)
+                self.assertIn("  aem team set --count N --model MODEL", help_text)
+                self.assertIn("  aem team add MEMBER --agent ASSISTANT --model MODEL", help_text)
                 self.assertIn("Use aem run --stop", help_text)
                 self.assertNotRegex(help_text, r"\beng ")
                 self.assertTrue(self.cli(entry, "report", "--help").startswith("usage: aem report "))
@@ -56,7 +57,7 @@ class AemCli(unittest.TestCase):
         self.configure()
         for args, message in (
             (("team", "set"), "aem team set needs --count"),
-            (("team", "back", "--model", "sample"), "only for aem team set"),
+            (("team", "back", "--model", "sample"), "Use --model and --agent with team set or add."),
             (("team", "reshuffle", "sample"), "aem team reshuffle takes no FILE"),
             (("team", "back", "--apply"), "only for aem team reshuffle"),
             (("team", "plan"), "aem team plan needs a FILE"),
