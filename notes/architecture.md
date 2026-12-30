@@ -648,6 +648,8 @@ How `Engine` stays fast and non-blocking:
 
 ### 7.3 Self-Healing Architecture (Self-Healing Part B)
 
+The current detached `eng run` supervisor is documented in [Engine recovery](../README.md#engine-recovery). The broader design below includes future recovery of the supervisor process itself.
+
 1. **Supervisor watchdog (`engine/supervisor.py`)**:
    - `eng run` starts `Supervisor` in the foreground of tmux window `eng-mgr`.
    - `Supervisor` acquires `supervisor.lock`, starts `Engine` as a child process sharing the terminal TTY, polls every 15 seconds, and atomically writes `supervisor.beat` (`{"pid", "proc_start", "wall", "mono", "seq"}`) on every 15s tick.

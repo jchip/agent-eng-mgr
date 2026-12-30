@@ -46,8 +46,8 @@ The lead:
   eng team back                   the team before the last apply
   eng init                        makes the team's folder
   eng config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
-  eng run                         the loop, once per team, in a window of its own. One round every 15 seconds.
-                                  In a terminal it shows the dashboard
+  eng run                         the supervised loop, once per team. One round every 15 seconds.
+                                  In a terminal it shows the dashboard. Use eng run --stop to stop it.
   eng dash                        the dashboard alone, in any window. It only reads. q ends it
   eng wait [--json]               ends when the lead is needed, and says why in ten lines at most
   eng notices [--json]            prints waiting notices for the lead, marks them read, and ends at once
@@ -81,6 +81,7 @@ from store.db import DatabaseError, col, folder, get, insert, note, put, transac
 from store.migrations import VERSION
 
 import dash, lead_wake, loop, shuffle
+from engine import supervisor
 
 PATIENCE = 30
 faults = ConfigValidator.validate
@@ -1566,7 +1567,9 @@ def parser():
     c.add_argument("why", nargs="?")
     c.add_argument("--force", action="store_true")
     add("config").add_argument("file", nargs="?")
-    add("run").add_argument("--rounds", type=int)
+    run_mode = add("run").add_mutually_exclusive_group()
+    run_mode.add_argument("--rounds", type=int)
+    run_mode.add_argument("--stop", action="store_true")
     c = add("team")
     c.add_argument("what", choices=("plan", "apply", "back"))
     c.add_argument("file", nargs="?")
@@ -1606,8 +1609,13 @@ def do(cmd, who, a):
     if cmd == "stats":
         return stats(a["hours"])
     if cmd == "run":
-        with dash.beside():
-            return loop.run(a["rounds"])
+        if a["rounds"] is not None:
+            with dash.beside():
+                return loop.run(a["rounds"])
+        team()
+        if a["stop"]:
+            return supervisor.request_stop(folder())
+        return supervisor.run(folder(), os.path.abspath(__file__), dash.beside)
     if cmd == "dash":
         return dash.watch()
     if cmd == "status":
@@ -1714,4 +1722,12 @@ def main(argv):
 
 if __name__ == "__main__":
     import eng          # the loop imports this module too: there must be only one of it
-    eng.main(sys.argv[1:])
+    if len(sys.argv) == 6 and sys.argv[1] == "_supervisor":
+        _, _, where, lock, token, timing = sys.argv
+        supervisor.supervise(where, os.path.abspath(__file__), int(lock), token, supervisor.Timing(**json.loads(timing)))
+    elif len(sys.argv) == 6 and sys.argv[1] == "_engine":
+        _, _, where, lock, beat, recovery = sys.argv
+        os.environ["ENG_DIR"] = where
+        loop.engine_child(int(lock), int(beat), json.loads(recovery))
+    else:
+        eng.main(sys.argv[1:])

@@ -166,7 +166,7 @@ class Windows(Case):
         self.before = termios.tcgetattr(self.fd)
         p = subprocess.Popen([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *a, "--dir", self.team], stdin=end, stdout=end,
                              stderr=end, env={**os.environ, "TERM": "xterm-256color"}, start_new_session=True)
-        os.close(end); self.addCleanup(p.wait, 20); self.addCleanup(lambda: p.poll() is None and p.kill()); self.seen = b""
+        os.close(end); self.addCleanup(p.wait, 20); self.addCleanup(lambda: p.poll() is None and p.terminate()); self.seen = b""
         return p
 
     def resize(self, size): fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
@@ -201,7 +201,23 @@ class Windows(Case):
         os.killpg(p.pid, signal.SIGINT); self.restored(p)
 
     def test_the_picture_goes_when_the_loop_is_killed(self):
-        p = self.start("run"); self.shows("👥 Members"); p.kill(); self.restored(p)
+        def unlocked():
+            with open(os.path.join(self.team, "loop.lock"), "a+b") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                return True
+
+        def stop():
+            result = subprocess.run([sys.executable, os.path.join(ROOT, "eng", "eng.py"), "run", "--stop",
+                                     "--dir", self.team], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.until(unlocked)
+
+        p = self.start("run")
+        self.addCleanup(stop)
+        self.shows("👥 Members"); p.kill(); self.restored(p)
 
     def test_the_loop_goes_on_without_its_dashboard(self):
         p = self.start("run", "--rounds", "2"); self.shows("👥 Members"); self.until(self.beat)

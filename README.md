@@ -13,7 +13,7 @@ cd ~/my-project
 alias eng="python3 ~/agent-eng-mgr/eng/eng.py"
 eng init                                      # makes .temp/eng-mgr in the main checkout
 eng config my-team.json                       # start from team.example.json
-eng run                                       # the loop, in a window of its own, with the dashboard. Dry: it only writes what it would do
+eng run                                       # the supervised loop, with a dashboard in a terminal. Dry mode only writes what it would do
 eng mode live --from lead                     # now it types into the members' windows. The way back: eng mode dry
 
 eng add "Repair the parser" --kind code --needs-look --from lead
@@ -39,6 +39,14 @@ eng status --last 5                           # prints the last 5 minutes from r
 eng stats --hours 12                          # per member: time worked, waited, free, tasks done, notices per hour. From the database only
 ```
 `eng --help` lists all commands. `--from` is only needed when `eng` can't tell from the tmux pane who is asking.
+
+## Engine recovery
+
+`eng run` starts a detached supervisor that holds the team's `loop.lock` across engine restarts. Closing the terminal or tmux window leaves the engine running. Open `eng dash` in another window to watch it. Headless runs use the same supervisor.
+
+The supervisor restarts an exited engine or one that stops reporting progress for 45 seconds. It waits for the previous engine to exit before replacing it. After recovery, the lead gets one notice with the restart time and cause. Worker output and restart notices are recorded in `loop.log`.
+
+Press Ctrl-C in the original `eng run` terminal or use `eng run --stop` for that team to shut down the engine and supervisor. `eng mode off` keeps them running with work paused. `eng run --rounds N` acquires the same lock and exits after its finite run.
 
 ## Dashboard
 

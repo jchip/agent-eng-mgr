@@ -8,6 +8,7 @@ from domain.clock import ClockTime, QuietWindow, mins, wait_time
 from domain.errors import ValidationError
 from domain.notice import notice
 from domain.values import FixedLine
+from engine import supervisor
 from engine.job_runner import JobRunner
 from engine.logs import log_anchor, scan_log, scan_tracked
 from store.machines import MachineRepo
@@ -3073,14 +3074,10 @@ def save(who, file):
     return "saved. End your turn now. If anybody asks you something before the clear, save again"
 
 
-def run(rounds=None, every=EVERY):
+def run(rounds=None, every=EVERY, *, lock=None, progress=None):
     """Until it is stopped, or for so many rounds. A round that fails is written down, and the next one comes."""
     eng.team()
-    with open(os.path.join(eng.folder(), "loop.lock"), "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise eng.No("the loop of this team runs already") from None
+    with (lock if lock is not None else supervisor.team_lock(eng.folder())) as active:
         runner = JobRunner(eng.folder(), timed_notice, machine_blocked)
         n = 0
         next_round = 0
@@ -3091,7 +3088,7 @@ def run(rounds=None, every=EVERY):
             if round_due:
                 n += 1
                 next_round = time.monotonic() + every
-            if os.path.isdir(eng.folder()) and not same(lock):
+            if os.path.isdir(eng.folder()) and not supervisor.same_lock(eng.folder(), active.fileno()):
                 raise eng.No("loop.lock is another file now, so a second loop could run. This one ends")
             try:
                 if round_due:
@@ -3105,14 +3102,41 @@ def run(rounds=None, every=EVERY):
                         say()
                     except (OSError, eng.No):       # the folder is away, the disk is full, nobody reads
                         pass
+            if progress:
+                progress()
 
 
-def same(lock):
-    """The lock's path still is the file that this loop holds."""
+def engine_child(lock_fd, beat, recovery):
+    """Run under the supervisor's inherited lock and report progress after each poll."""
+    def progress():
+        nonlocal recovery
+        pulse = b"."
+        if recovery:
+            key, reason = recovery
+            now = time.time()
+            when = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now))
+            try:
+                with eng.data() as db:
+                    keep(db, [notice("NOW", "engine restart " + key, None, None,
+                                     f"Engine restarted at {when}. {reason.capitalize()}.", "lead")], now)
+            except (OSError, eng.No, eng.DatabaseError):
+                pass  # keep trying until the notice commits
+            else:
+                recovery, pulse = None, b"R"
+        os.write(beat, pulse)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
     try:
-        return os.path.samestat(os.fstat(lock.fileno()), os.stat(lock.name))
-    except FileNotFoundError:
-        return False
+        with os.fdopen(lock_fd, "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run(lock=lock, progress=progress)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return
+    finally:
+        os.close(beat)
 
 
 def mode(who, new):

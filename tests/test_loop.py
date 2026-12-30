@@ -400,7 +400,8 @@ class Sources(Case):
 class Program(Case):
     def start(self, *a, **k):
         p = subprocess.Popen([sys.executable, os.path.join(ROOT, "eng", "eng.py"), *a], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "HOME": self.dir, **k})
-        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.communicate()))
+        stop = p.terminate if a[0] == "run" and "--rounds" not in a else p.kill
+        self.addCleanup(lambda: (p.poll() is None and stop(), p.communicate(timeout=20)))
         return p
 
     def until(self, f):
@@ -414,8 +415,8 @@ class Program(Case):
         first = self.start("run"); self.until(self.beat)
         out = self.start("run", "--rounds", "1").communicate(timeout=20); self.assertIn("NOT DONE: the loop of this team runs already", out[1])
         self.new_team("two"); other = self.start("run", "--rounds", "1"); other.communicate(timeout=20); self.assertEqual(other.returncode, 0)
-        os.environ["ENG_DIR"] = self.team; first.kill(); first.wait()
-        again = self.start("run", "--rounds", "1"); again.communicate(timeout=20); self.assertEqual(again.returncode, 0)     # a killed loop leaves no lock
+        os.environ["ENG_DIR"] = self.team; first.terminate(); first.wait(timeout=20)
+        again = self.start("run", "--rounds", "1"); again.communicate(timeout=20); self.assertEqual(again.returncode, 0)
 
     def test_a_failed_round_is_written_down_and_the_next_comes(self):
         real, n = loop.one_round, []
