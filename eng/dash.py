@@ -7,6 +7,7 @@ from store.timed import TimedRepo
 from views.timed import dashboard_item
 from views.cells import ago, cells, clean, cut, line
 from views.navigation import POPUP_HELP, Navigation, Row, Rows
+from views.plugins import plugins_part
 from views.timers import stamp, timers_part
 
 import eng, loop, window
@@ -220,14 +221,22 @@ def typed_part(s):
 
 
 # --- the layout
-def share(wants, room):
-    """Deals the rows out, one each per turn, until all have what they want or none is left."""
+def share(wants, room, focus=None):
+    """Deal out rows in turn, keeping one for the focused pane when possible."""
     got = [0] * len(wants)
     while room > 0 and got != list(wants):
         for i, want in enumerate(wants):
             if got[i] < want and room > 0:
                 got[i], room = got[i] + 1, room - 1
+    if focus is not None and wants[focus] and not got[focus] and any(got):
+        donor = max(range(len(got)), key=got.__getitem__)
+        got[donor] -= 1
+        got[focus] = 1
     return got
+
+
+def focused_index(parts, nav):
+    return next((i for i, part in enumerate(parts) if part[1] == nav.pane), None) if nav else None
 
 
 def panel(part, rows, width, height, frame, nav=None):
@@ -255,7 +264,7 @@ def panel(part, rows, width, height, frame, nav=None):
 def column(parts, width, height, frame, got=None, nav=None):
     """The parts below each other. Each keeps its title, and the rows are dealt out."""
     extra = 2 if frame else 1
-    got = got or share([len(p[4]) for p in parts], height - extra * len(parts))
+    got = got or share([len(p[4]) for p in parts], height - extra * len(parts), focused_index(parts, nav))
     out = []
     for i, (part, n) in enumerate(zip(parts, got)):
         high = height - len(out) if i == len(parts) - 1 else n + extra
@@ -314,14 +323,18 @@ def picture(s, width, height, now, nav=None):
     lead = lead_part(s, now)
     members = members_part(s, now, left)
     tasks = tasks_part(s, now, left, len(s["tasks"]) + len(s["done"]))
-    timers, machines, typed = timers_part(s, now), machines_part(s), typed_part(s)
-    parts = [members, tasks, timers, machines, typed, lead]
+    right = [timers_part(s, now), machines_part(s), typed_part(s), plugins_part(s, now)]
+    parts = [members, tasks, *right]
     footer = []
     if nav:
-        nav.bind(parts)
+        all_parts = [*parts, lead]
+        nav.bind(all_parts)
         footer = navigation_footer(nav, width, height, now)
-        if nav.pane and (height < 3 or (full and height < 17)):
-            part = next(p for p in parts if p[1] == nav.pane)
+        tight = height - len(footer) < 3 and nav.pane in nav.panes
+        if nav.pane and (height < 3 or tight or (full and height < 17)):
+            part = next(p for p in all_parts if p[1] == nav.pane)
+            if height == 2 and part[4]:
+                footer = []
             room = max(0, height - len(footer) - 1)
             body = panel(part, room, width, room + 1, False, nav)
             return nav.overlay((body + footer)[:height], width)
@@ -341,17 +354,17 @@ def picture(s, width, height, now, nav=None):
     def visible(n):
         return tasks if nav and nav.pane == "Tasks" else tasks_part(s, now, left, n)
     if width >= WIDE:
-        a, b = share([len(members[4]), len(tasks[4])], room - (4 if frame else 2))
+        a, b = share([len(members[4]), len(tasks[4])], room - (4 if frame else 2), focused_index(parts[:2], nav))
         one = column([members, visible(b)], left, room, frame, [a, b], nav)
-        two = column([timers, machines, typed], width - left - 1, room, frame, nav=nav)
+        two = column(right, width - left - 1, room, frame, nav=nav)
         rest = [[*x, (" ", ""), *y] for x, y in zip(one, two)]
     else:
-        free = max(0, room - 5)
-        wants = [len(part[4]) for part in parts[:-1]]
-        got = share([*wants[:2], *(min(2, n) for n in wants[2:])], free)
+        free = max(0, room - len(parts))
+        wants = [len(part[4]) for part in parts]
+        got = share([*wants[:2], *(min(2, n) for n in wants[2:])], free, focused_index(parts, nav))
         extra = share([w - g for w, g in zip(wants, got)], free - sum(got))
         got = [a + b for a, b in zip(got, extra)]
-        rest = column([members, visible(got[1]), timers, machines, typed], width, room, False, got, nav)
+        rest = column([members, visible(got[1]), *right], width, room, False, got, nav)
     lines = (top + rest + footer)[:height]
     lines += [line([], width)] * (height - len(lines))
     return nav.overlay(lines, width) if nav else lines

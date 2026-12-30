@@ -3,8 +3,8 @@ import re
 from .cells import cells, clean, cut
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
-_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed")}
-_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
+_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins")}
+_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
 
 
 class Rows:
