@@ -117,24 +117,6 @@ To add one member without changing the other assistants, run `aem team add m4 --
 | `aem team back` | [Undo the last resize or configuration change](notes/resize.md#when-it-fails-halfway) |
 | `aem team reshuffle` | [Put team windows first](notes/reshuffle.md) |
 
-### Coming from `eng`
-
-`python3 eng/eng.py` still takes the same arguments, so existing scripts and aliases keep working. Both commands share the same `.temp/eng-mgr` folder, `eng.db` database and `ENG_*` variables. Package paths under `eng/` are unchanged.
-
-## Upgrading from v6
-
-**Before the first v7 write**, stop all writers and hosted jobs, including writers sharing the machine database. Make a consistent offline backup of the team folder, configuration, logs, referenced files and matching machine database. Include SQLite sidecars. Keep the original backup untouched and rehearse on isolated copies.
-
-The first write converts runtime state to typed tables and verifies it before committing. A failed conversion leaves v6 intact. The dashboard can read v6 using an in-memory copy.
-
-For rollback, stop writers and hosted jobs again. Follow the [v7 rollback and verification steps](notes/state-v7.md) on a separate offline copy of the current v7 database. From the repository root, with `OFFLINE` set to the copy's absolute directory and a new destination name, run
-
-```sh
-(cd eng && python3 -B -m store.rollback "$OFFLINE/eng.db" "$OFFLINE/restored.db")
-```
-
-Verify version 6, integrity, foreign keys, outstanding work, jobs, notices and leases before restoring. The tool leaves the machine database alone. Use the matching leases, original team folder identity and a v6 client. A v7 writer upgrades the restored database again.
-
 ## Use
 
 The lead and the members run most of these commands themselves. You can run them too, for example to set up the team or to look at its work.
