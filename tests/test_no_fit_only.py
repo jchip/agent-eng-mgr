@@ -1,9 +1,11 @@
 """Name the first task reserved for other members in free-member status."""
 import json
 import os
+import time
 from pathlib import Path
 
 from test_eng import Case, eng
+import loop
 
 
 class NoFitOnly(Case):
@@ -53,3 +55,80 @@ class NoFitOnly(Case):
     def test_only_with_no_matching_member_says_so(self):
         no = self.add("Sample high task", only=["red"], never=["ada"], level="high")
         self.assertIn(f"--only task {no} (Sample high task) has no eligible member", self.plain())
+
+    def test_first_reserved_diagnostic_skips_exclusion_and_level_mismatch(self):
+        cfg = eng.team()
+        cfg["members"]["m4"]["levels"] = ["low"]
+        eng.config("lead", json.dumps(cfg))
+        excluded = self.add("excluded", only=["ada"], never=["dora"], level="low")
+        group = self.add("excluded group", only=["ada"], never=["blue"], level="low")
+        high = self.add("wrong level", only=["ada"], level="high")
+        good = self.add("eligible", only=["ada"], level="low")
+        text = self.plain()
+        self.assertIn(f"--only task {good} (eligible) waits for ada", text)
+        for no in (excluded, group, high):
+            self.assertNotIn(f"task {no} ", text)
+        now = time.time()
+        with eng.data() as db:
+            free, skipped = loop.free_members_info(db, eng.team(), {"m4": {"state": "idle", "since": now - 1000, "used": 0}}, now)
+        self.assertFalse(skipped)
+        self.assertEqual(len(free), 1)
+        self.assertIn(f"--only task {good} (eligible) waits for ada", free[0]["why"])
+
+    def test_only_excluded_reserved_task_is_not_named(self):
+        no = self.add("excluded", only=["ada"], never=["dora"], level="low")
+        self.assertNotIn(f"task {no}", self.plain())
+
+    def test_reserved_diagnostic_excludes_review_conflicts(self):
+        work = self.add("own work", level="low", only=["dora"], needs_look=True, look_by=["ada"])
+        self.gets("m4", work)
+        self.done("m4", work)
+        forward = work + 1
+        other = self.add("other work", level="low", only=["ada"], needs_look=True, look_by=["dora"])
+        self.assertIn(f"YOUR TASK\nTask {other} ", eng.next_task("m1", other))
+        self.done("m1", other)
+        review = other + 1
+        self.gets("m4", review)
+        self.done("m4", review, "NOGO")
+        self.edit(other, state="READY", only=["ada"])
+        good = self.add("eligible", only=["ada"], level="low")
+        text = self.plain()
+        self.assertIn(f"--only task {good} (eligible) waits for ada", text)
+        self.assertNotIn(f"task {forward} ", text)
+        self.assertNotIn(f"task {other} ", text)
+
+    def test_reserved_members_exclude_review_conflicts(self):
+        work = self.add("work", level="low", only=["ben"], needs_look=True, look_by=["red"])
+        self.gets("m2", work)
+        self.done("m2", work)
+        text = self.plain()
+        self.assertIn(f"--only task {work + 1}", text)
+        self.assertIn("waits for ada, cleo", text)
+        self.assertNotIn("ben", text)
+
+    def test_reserved_members_exclude_level_mismatch_even_for_direct_only(self):
+        no = self.add("high work", only=["ben"], level="high")
+        text = self.plain()
+        self.assertIn(f"--only task {no} (high work) has no eligible member", text)
+        self.assertNotIn("waits for ben", text)
+
+    def test_reserved_members_exclude_out_members(self):
+        eng.out("lead", "ben", "away")
+        no = self.add("reserved", only=["red"], level="low")
+        text = self.plain()
+        self.assertIn(f"--only task {no} (reserved) waits for ada, cleo", text)
+        self.assertNotIn("ben", text)
+
+    def test_owned_task_does_not_name_ineligible_owner(self):
+        no = self.add("resume", level="low")
+        self.gets("m1", no)
+        self.done("m1", no, "QUESTION")
+        other = self.add("other", only=["ada"])
+        self.gets("m1", other)
+        eng.answer("lead", no, "continue")
+        cfg = eng.team()
+        cfg["members"]["m1"]["levels"] = ["high"]
+        eng.config("lead", json.dumps(cfg))
+        text = self.plain()
+        self.assertIn(f"--only task {no} (resume) has no eligible member", text)
+        self.assertNotIn("waits for ada", text)

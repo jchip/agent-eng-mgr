@@ -1873,12 +1873,19 @@ def free_members_info(db, cfg, states, now):
         elif not why:
             reason = "no READY tasks"
         else:
-            reason = no_fit(db, cfg, why)
+            reason = no_fit(db, cfg, why, who)
         free.append(dict(who=who, idle=now - s["since"], state=s["state"], levels=m["levels"], why=reason))
     return free, skipped
 
 
-def no_fit(db, cfg, why):
+def option_fits(db, cfg, task, who, *, ignore_only=False):
+    """A suggestion must meet the member's level and all non-relaxed task rules."""
+    member = cfg["members"].get(who)
+    return bool(member and task["level"] in member["levels"]
+                and eng.misfit(db, cfg, task, who, ignore_only=ignore_only) is None)
+
+
+def no_fit(db, cfg, why, who=None):
     """The short reason from the long ones that eng.pick gives, why no READY task fits a member."""
     joined = " ".join(why)
     if "rests until " in joined:
@@ -1889,24 +1896,37 @@ def no_fit(db, cfg, why):
         return next((w.strip().split(": ", 1)[1] for w in why if "reserved for " in w), "reserved")
     if "needs seniority " in joined:
         return next(w.strip().split(": ", 1)[1] for w in why if "needs seniority " in w)
-    if "its level is" in joined:
-        return "level"
+    level_fallback = None
     for line in why:
         no, _, reason = line.strip().partition(": ")
         owned = reason.startswith("it belongs to ")
         if not owned and reason != "it is for somebody else":
             continue
         t = eng.get(db, int(no))
+        mismatch = False
+        if who is not None:
+            problem = eng.misfit(db, cfg, dict(t, member=None), who, ignore_only=True)
+            if problem and not problem.startswith("its level is "):
+                continue
+            mismatch = bool(problem)
         if owned:
-            members = [t["member"]]
+            members = [t["member"]] if option_fits(db, cfg, t, t["member"]) else []
         else:
             only = eng.names(db, t["id"], "only")
             if not only:
                 continue
-            members = [w for w in cfg["members"] if not eng.not_for(db, cfg, t, w)]
+            members = [w for w in cfg["members"] if option_fits(db, cfg, t, w)]
         title = " ".join(terminal_text(t["title"]).split())[:60]
-        who = ", ".join(eng.called(cfg, w) for w in members)
-        return f"--only task {no} ({title}) " + (f"waits for {who}" if who else "has no eligible member")
+        names = ", ".join(eng.called(cfg, w) for w in members)
+        detail = f"--only task {no} ({title}) " + (f"waits for {names}" if names else "has no eligible member")
+        if mismatch:
+            level_fallback = level_fallback or detail
+        else:
+            return detail
+    if level_fallback:
+        return level_fallback
+    if "its level is" in joined:
+        return "level"
     if "waits for task" in joined:
         return next((w.strip().split(": ", 1)[1] for w in why if "waits for task" in w), "waits")
     return f"{len(why)} READY don't fit"
@@ -1968,7 +1988,7 @@ def member_status(db, cfg, who, s, now=None):
     q_note = f" (idle-ok since {eng.hm(q['since'])} until {eng.hm(q['until'])}: {q['why']})" if q else ""
     if t:
         return head + f"task {t['id']} fits and is not handed out yet" + q_note, at
-    return head + (f"no task fits: {no_fit(db, cfg, why)}" if why else "no task is READY") + q_note, at
+    return head + (f"no task fits: {no_fit(db, cfg, why, who)}" if why else "no task is READY") + q_note, at
 
 
 def unblock_hint(db, cfg, free_list):
