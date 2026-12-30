@@ -1,0 +1,100 @@
+"""Proofs for a fixed agy command on one pinned tmux pane."""
+from dataclasses import dataclass
+import re
+import time
+
+from . import agy
+
+
+POSITION = ("#{pid} #{start_time} #{pane_id} #{pane_pid} #{session_id} #{window_id} "
+            "#{cursor_y} #{cursor_x} #{pane_width} #{pane_in_mode} #{pane_dead} #{pane_current_command}")
+_HINT = re.compile(r" *\? for shortcuts {2,}(?=\S)", re.I)
+_SELECTED = re.compile(r" *[>❯›] (/clear|/compact)(?: +([A-Za-z ]+)\.?)?")
+_LABELS = {
+    "/clear": {"clear conversation", "clear chat", "reset chat", "start a new chat", "clear conversation history"},
+    "/compact": {"compact conversation", "compact chat", "summarize conversation", "summarize chat"},
+}
+
+
+@dataclass(frozen=True)
+class Capture:
+    identity: tuple
+    y: int
+    x: int
+    width: int
+    screen: str
+
+    @classmethod
+    def read(cls, tmux, cfg, pane, pin):
+        data = tmux(cfg, "display-message", "-p", "-t", pane, POSITION, ";", "capture-pane", "-p", "-t", pane)
+        where, _, screen = (data or "").partition("\n")
+        fields = where.split()
+        if (len(fields) != 12 or fields[:2] != pin or fields[2] != pane or not fields[3].isdigit()
+                or not re.fullmatch(r"\$[0-9]+", fields[4]) or not re.fullmatch(r"@[0-9]+", fields[5])
+                or fields[9:] != ["0", "0", "agy"]):
+            raise ValueError("pinned agy foreground unavailable")
+        return cls(tuple(fields[:6]), *map(int, fields[6:9]), screen.rstrip("\n"))
+
+    def idle(self):
+        status = agy.observe(self.screen, self.y, self.x, 0)
+        rows = self.screen.split("\n")
+        if (status.get("state") != "idle" or not status.get("model")
+                or not _HINT.match(rows[self.y + 2])):
+            raise ValueError("no default idle agy prompt")
+        return status
+
+    def check_echo(self, original, line):
+        if (self.identity, self.width) != (original.identity, original.width):
+            raise ValueError("agy target changed")
+        rows = self.screen.split("\n")
+        # The drawn rules can be narrower than the pane after a resize.
+        # Check the echo cursor against the pane itself and the complete draft.
+        frame = agy._frame(rows, self.y, self.x, pane_width=self.width)
+        if not frame:
+            raise ValueError("agy input frame missing")
+        top, _, draft, footer = frame
+        if (self.y != top + len(draft) or self.x != agy.cells(rows[self.y])
+                or not draft[0].startswith("> ") or any(not row.startswith("  ") for row in draft[1:])
+                or "".join(row[2:] for row in draft) != line):
+            raise ValueError("agy draft changed")
+        old = original.screen.split("\n")
+        if (rows[top] != old[original.y - 1] or rows[self.y + 1] != old[original.y + 1]
+                or rows[:top] != old[max(0, original.y - 1 - top):original.y - 1]):
+            raise ValueError("agy surroundings changed")
+        expected = old[original.y + 2:]
+        if line in _LABELS:
+            selected = _SELECTED.fullmatch(footer[0]) if footer else None
+            if (not selected or selected[1] != line
+                    or (selected[2] and selected[2].lower() not in _LABELS[line])
+                    or footer[1:] not in ([], expected)):
+                raise ValueError("no unique matching slash command")
+            return
+        hint = _HINT.match(expected[0])
+        bare = " " * hint.end() + expected[0][hint.end():]
+        if self.width == agy.cells(expected[0]) and footer == [bare, *expected[1:]]:
+            return
+        if footer != expected:
+            raise ValueError("agy footer changed")
+
+    def fresh_chat(self, original):
+        if (self.identity, self.width) != (original.identity, original.width):
+            raise ValueError("agy target changed after clear")
+        rows = self.screen.split("\n")
+        history = [s.strip() for s in rows[:self.y - 1] if s.strip()]
+        if history not in (["New chat"], ["New conversation"]):
+            return False
+        old = [s.strip() for s in original.screen.split("\n")[:original.y - 1] if s.strip()]
+        if history == old or not re.fullmatch(r"─+(?: *ctx 0% *─*)?", rows[self.y + 1], re.I):
+            return False
+        return self.idle() == original.idle()
+
+
+def cleared(read, original, verify):
+    """Do not retry Enter. Require the same fresh chat on two successive reads."""
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        time.sleep(0.1)
+        if read().fresh_chat(original):
+            verify()
+            return read().fresh_chat(original)
+    return False

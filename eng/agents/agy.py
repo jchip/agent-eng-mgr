@@ -76,14 +76,17 @@ def _permission_status(rows, cursor_y, label):
     return result if result and "effort" in result else None
 
 
+def cells(text):
+    return sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in text if category(c) not in ("Mn", "Me", "Cf"))
+
+
 def _draft_status(footer, width, draft):
     if len(footer) != 1 or not footer[0].startswith("  "):
         return None
     if not any(row.strip() for row in [draft[0][1:], *draft[1:]]):
         return None
     row = footer[0]
-    cells = sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in row if category(c) not in ("Mn", "Me", "Cf"))
-    if cells != width or _CUSTOM_LABEL.match(row.lstrip()):
+    if cells(row) != width or _CUSTOM_LABEL.match(row.lstrip()):
         return None
     result = _model_status(row.strip())
     return result if result and "effort" in result else None
@@ -112,13 +115,13 @@ def _custom_status(rows):
     return {**({"model": model} if model else {}), **({"effort": effort} if effort else {})}
 
 
-def _frame(rows, cursor_y, cursor_x):
+def _frame(rows, cursor_y, cursor_x, *, pane_width=None):
     top = next((y for y in range(cursor_y - 1, -1, -1) if _RULE.fullmatch(rows[y])), -1)
     bottom = next((y for y in range(cursor_y + 1, len(rows)) if _DIVIDER.fullmatch(rows[y])), -1)
     if top < 0 or bottom < 0:
         return None
     width = len(rows[top])
-    if len(rows[bottom]) != width or not 2 <= cursor_x < width:
+    if len(rows[bottom]) != width or not 2 <= cursor_x < (width if pane_width is None else pane_width):
         return None
     draft = rows[top + 1:bottom]
     if not _PROMPT.fullmatch(draft[0]) or any(row and not row.startswith("  ") for row in draft[1:]):

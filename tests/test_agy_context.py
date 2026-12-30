@@ -1,0 +1,259 @@
+"""The CLI talks only to a private foreground fixture. No agent account is involved."""
+import contextlib
+from dataclasses import replace
+import io
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_eng import ROOT, eng
+import test_window
+from agents.agy_delivery import Capture, cleared
+from domain.values import ActionKind, FixedLine
+import loop
+import window
+
+SCRIPT = str(Path(ROOT, "eng", "type_line.py"))
+RULE = "─" * 240
+FOOTER = "? for shortcuts    Example Model · medium"
+MENU = "> /clear  Clear conversation"
+COMPACT = "> /compact  Summarize conversation"
+CONFIRM = "Press Enter to confirm or Esc to cancel"
+
+# A real foreground process named agy that draws only the frames supplied by the test.
+FIXTURE = r'''
+#include <stdio.h>
+#include <string.h>
+#include <termios.h>
+
+int main(int argc, char **v) {
+    struct termios tty;
+    tcgetattr(0, &tty);
+    tty.c_lflag &= ~(ECHO | ICANON);
+    tty.c_cc[VMIN] = 1;
+    tcsetattr(0, TCSANOW, &tty);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    char buf[1024] = "";
+    fputs(v[2], stdout);
+    for (int c; (c = getchar()) != EOF;) {
+        if (c == '\r' || c == '\n') {
+            FILE *f = fopen(v[1], "a");
+            fprintf(f, "%s\n", buf);
+            fclose(f);
+            fputs(v[5], stdout);
+        } else if (strlen(buf) + 1 < sizeof(buf)) {
+            buf[strlen(buf)] = c;
+            printf("%s%s%s\033[3;%zuH", v[3], buf, v[4], strlen(buf) + 3);
+        }
+    }
+}
+'''
+
+
+def screen(history="old conversation", prompt="", footer=FOOTER, divider=RULE):
+    return f"\033[2J\033[H{history}\r\n{RULE}\r\n> {prompt}\r\n{divider}\r\n{footer}\033[3;{3 + len(prompt)}H"
+
+
+class Proof(unittest.TestCase):
+    def frame(self, prompt="", footer=FOOTER, history="old conversation", divider=RULE):
+        rows = "\n".join((history, RULE, "> " + prompt, divider, footer))
+        return Capture(("12", "34", "%9", "56", "$0", "@1"), 2, 2 + len(prompt), 240, rows)
+
+    def test_pinned_capture_rejects_changed_or_unavailable_target(self):
+        header = "12 34 %9 56 $0 @1 2 2 240 0 0 agy"
+        for i, bad in enumerate(("13", "35", "%8", "-", "-", "-", "?", "?", "?", "1", "1", "sh")):
+            fields = header.split()
+            fields[i] = bad
+            with self.subTest(index=i), self.assertRaises(ValueError):
+                Capture.read(lambda *args: " ".join(fields) + "\n" + self.frame().screen, {}, "%9", ["12", "34"])
+
+    def test_slash_requires_one_selected_exact_command_and_unchanged_target(self):
+        idle, echo = self.frame(), self.frame("/clear", MENU)
+        echo.check_echo(idle, "/clear")
+        for footer in ("", FOOTER, "  /clear", MENU + "\n" + COMPACT, "> /clearance", "> /clear  Approve",
+                       "> 1. Yes", "> /compact", MENU + "\n" + CONFIRM):
+            with self.subTest(footer=footer), self.assertRaises(ValueError):
+                self.frame("/clear", footer).check_echo(idle, "/clear")
+        for changed in (replace(echo, identity=("other",)), replace(echo, width=260), replace(echo, x=2),
+                        self.frame("/clear", MENU, "esc to interrupt"), self.frame("/cle ar", MENU)):
+            with self.assertRaises(ValueError):
+                changed.check_echo(idle, "/clear")
+
+    def test_fresh_requires_changed_empty_chat_and_stable_pane(self):
+        idle, fresh = self.frame(), self.frame(history="New chat")
+        self.assertTrue(fresh.fresh_chat(idle))
+        self.assertFalse(fresh.fresh_chat(fresh))
+        self.assertFalse(self.frame(history="New chat", divider=RULE[:-8] + " ctx 45%").fresh_chat(idle))
+        self.assertFalse(self.frame(history="Chat cleared").fresh_chat(idle))
+        for changed in (replace(fresh, identity=("other",)), self.frame("draft", history="New chat"),
+                        self.frame(history="New chat", footer=FOOTER + "\n" + CONFIRM)):
+            with self.assertRaises(ValueError):
+                changed.fresh_chat(idle)
+        frames = iter((fresh, idle))
+        self.assertFalse(cleared(lambda: next(frames), idle, lambda: None))
+
+
+class Adapter(test_window.Windows):
+    @classmethod
+    def setUpClass(cls):
+        compiler = shutil.which("cc")
+        if not compiler:
+            raise unittest.SkipTest("private foreground fixture needs cc")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.binary = Path(tmp.name, "agy")
+        subprocess.run([compiler, "-x", "c", "-", "-o", str(cls.binary)], input=FIXTURE,
+                       text=True, check=True, capture_output=True, timeout=20)
+
+    def launch(self, *, lead=False, first=None, echo=FOOTER, after=None, prefix="", env=()):
+        self.received = Path(self.dir, "received")
+        self.tmux("set-option", "-t", "t", "default-size", "240x30")
+        start = "\033[2J\033[Hold conversation\r\n" + RULE + "\r\n> " + prefix
+        end = "\r\n" + RULE + "\r\n" + echo.replace("\n", "\r\n")
+        self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, str(self.binary),
+                                str(self.received), first or screen(), start, end, after or screen())
+        self.tmux("resize-window", "-t", self.target, "-x", "240", "-y", "30")
+        self.until(lambda: "shortcuts" in self.capture())
+        self.assertEqual(self.tmux("display-message", "-p", "-t", self.target, "#{pane_current_command}"), "agy")
+
+        def setup(cfg):
+            if lead:
+                cfg["meta"]["lead_panes"] = {"lead": self.target}
+            else:
+                cfg["members"]["ben"].update(agent="agy", pane=self.target, send=["send"], answer_send=["answer"])
+        self.settings(setup)
+        with eng.data() as db:
+            loop.value(db, "tmux", window.server(eng.team()))
+
+    def capture(self):
+        return self.tmux("capture-pane", "-p", "-t", self.target)
+
+    def run_cli(self, line, *, lead=False, who=None, manage=None, prompt=">", change=None):
+        who = who or ("lead" if lead else "ben")
+        cmd = [SCRIPT, "--dir", self.team, "--from", who, "--prompt", prompt] + (["--lead"] if lead else [])
+        if manage is None and change is None:
+            result = subprocess.run([sys.executable, "-B", *cmd], input=line, capture_output=True, text=True, timeout=15)
+            return result.returncode, result.stdout + result.stderr
+        team, tmux = eng.team, window.tmux
+
+        def configured():
+            cfg = team()
+            if manage is not None:  # The configuration owner adds this field separately.
+                cfg["members"]["ben"]["manage_context"] = manage
+            return cfg
+
+        def observe(cfg, *args):
+            result = tmux(cfg, *args)
+            if change and args[0] == "send-keys" and "-l" in args:
+                change()
+            return result
+
+        with patch.object(eng, "team", configured), patch.object(window, "tmux", observe), \
+             patch.object(sys, "stdin", io.StringIO(line)), patch.object(sys, "argv", cmd), \
+             patch.object(sys, "path", sys.path.copy()), patch.dict(os.environ), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            try:
+                runpy.run_path(SCRIPT, run_name="__main__")
+            except SystemExit as exit:
+                return exit.code, output.getvalue()
+        return 0, output.getvalue()
+
+    def delivered(self, line, **kwargs):
+        code, out = self.run_cli(line + "\n", **kwargs)
+        self.assertEqual(code, 0, out)
+        self.until(self.received.exists)
+        self.assertEqual(self.received.read_text().splitlines(), [line])
+
+    def blocked(self, line, **kwargs):
+        code, out = self.run_cli(line, **kwargs)
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(self.received.exists(), out)
+
+    def notices(self, who="lead"):
+        return FixedLine(ActionKind.WAKE_LEAD, who, program=os.path.abspath(eng.__file__), folder=eng.folder())
+
+    def test_only_opted_in_member_can_save(self):
+        self.launch()
+        line = loop.line(loop.SAVE, "ben")
+        for value in (None, False, 1, "true"):
+            self.blocked(line, manage=value)
+        self.blocked("/clear")
+        self.blocked("/compact", manage=True)
+        self.blocked(self.notices(), manage=True)
+        self.blocked(line, manage=True, prompt="x")
+        self.blocked(" " + line, manage=True)
+        self.assertNotIn("Run:", self.capture())
+        self.delivered(line, manage=True)
+
+    def test_lead_accepts_only_its_own_exact_notices_line(self):
+        self.launch(lead=True)
+        good = self.notices()
+        for text in ("/clear", "yes", "1", self.notices("ben"), loop.line(loop.SAVE, "ben"),
+                     good + " ", good + "\n\n", good + "\n/compact", good.replace("notices", "next")):
+            self.blocked(text, lead=True)
+        self.blocked(good, lead=True, who="ben")
+        self.blocked(good, lead=True, prompt="x")
+        self.assertNotIn("Run:", self.capture())
+        self.delivered(good, lead=True)
+
+    def test_selected_compact_goes_to_the_lead_once(self):
+        self.launch(lead=True, echo=COMPACT)
+        self.delivered("/compact", lead=True)
+
+    def test_clear_needs_a_new_empty_chat(self):
+        self.launch(echo=MENU, after=screen("New chat"))
+        self.delivered("/clear", manage=True)
+
+    def test_same_screen_after_enter_is_not_clear_proof(self):
+        self.launch(echo=MENU)
+        code, output = self.run_cli("/clear", manage=True)
+        self.assertEqual(code, 5, output)
+        self.assertEqual(self.received.read_text().splitlines(), ["/clear"])
+
+    def test_wrong_selection_blocks_enter(self):
+        self.launch(lead=True, echo=MENU)
+        self.blocked("/compact", lead=True)
+        self.assertIn("> /compact", self.capture())
+
+    def test_extra_menu_and_confirmation_block_enter(self):
+        self.launch(lead=True, echo=COMPACT + "\n" + CONFIRM)
+        self.blocked("/compact", lead=True)
+        self.assertIn("> /compact", self.capture())
+
+    def test_confirmation_before_delivery_prevents_even_literal_input(self):
+        self.launch(lead=True, first=screen(footer=FOOTER + "\r\n" + CONFIRM))
+        self.blocked("/compact", lead=True)
+        self.assertNotIn("/compact", self.capture())
+
+    def test_wrong_echo_spacing_prevents_enter(self):
+        self.launch(prefix=" ")
+        self.blocked(loop.line(loop.SAVE, "ben"), manage=True)
+        self.assertIn("Run:", self.capture())
+
+    def test_member_identity_in_lead_pane_prevents_even_literal_input(self):
+        self.launch(lead=True, env=("-e", "ENG_MEMBER=ben"))
+        self.blocked(self.notices(), lead=True)
+        self.assertNotIn("Run:", self.capture())
+
+    def test_repin_after_literal_prevents_enter(self):
+        self.launch(lead=True, echo=COMPACT)
+
+        def change():
+            with eng.data() as db:
+                loop.value(db, "tmux", ["0", "0"])
+        self.blocked("/compact", lead=True, change=change)
+        self.assertIn("> /compact", self.capture())
+
+    def test_lead_mapping_change_after_literal_prevents_enter(self):
+        self.launch(lead=True)
+
+        def change():
+            self.settings(lambda cfg: cfg["meta"].pop("lead_panes"))
+        self.blocked(self.notices(), lead=True, change=change)
+        self.assertIn("Run:", self.capture())
