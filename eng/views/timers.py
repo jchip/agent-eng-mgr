@@ -1,4 +1,5 @@
 """Rows for member timers, scheduled work and log or command monitors."""
+import os
 import shlex
 import time
 
@@ -50,9 +51,14 @@ def timers_part(s, now):
         saved = s.get("deferred", {}).get(tid, {})
         reserved = s.get("reservations", {}).get(tid, {})
         who = saved.get("prefer") or task["member"] or reserved.get("member")
+        state_file = saved.get("file")
+        handoff = ""
+        if state_file:
+            label = "Handoff" if os.path.isfile(state_file) else "Handoff missing"
+            handoff = f"{label}   {state_file}"
         add(("task", tid), "Schedule", who, due, f"#{tid} {task['title']}",
             f"Not before   {stamp(due)}", f"Reserved for   {reserved['member']}" if reserved else "",
-            f"Handoff   {saved['file']}" if saved.get("file") else "", "Resume through eng next",
+            handoff, "Resume through eng next",
             f"Task instructions   {task['job']}" if task["job"] else "")
     for check in s.get("checks", []):
         last = s["check_state"].get(check["name"], {}).get("last_run")

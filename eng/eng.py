@@ -635,7 +635,8 @@ def present(db, who, t, head, out):
     out.extend([head, describe(db, get(db, t["id"])), f"Report: {rep}", "Start now, don't ask first."])
     state_file = ((loop.value(db, "deferred") or {}).get(str(t["id"])) or {}).get("file")
     if state_file:
-        out.append(f"Continue from state file: {state_file}")
+        label = "Continue from state file:" if os.path.isfile(state_file) else "Missing state file at"
+        out.append(f"{label} {state_file}")
     quiet = (loop.value(db, "task_quiet") or {}).get(str(t["id"]))
     if quiet:
         end_hm = quiet.split("-", 1)[1]
