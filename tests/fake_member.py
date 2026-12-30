@@ -12,15 +12,18 @@ base = os.path.join(home, ".claude")
 if not external:
     os.makedirs(os.path.join(base, "projects/x"), exist_ok=True)
     os.makedirs(os.path.join(base, "sessions"), exist_ok=True)
-s = dict(pid=os.getpid(), sessionId=str(uuid.uuid4()), status="idle", statusUpdatedAt=int(time.time() * 1000), name="its-old-name")
-ext = dict(state="idle", tokens=int(os.environ.get("TOKENS", "0")), quota=os.environ.get("QUOTA", "90.0"))
-text = os.environ.get("DRAFT", "")
-
-
 def how():
     try:
         with open(os.path.join(home, name + ".how")) as f: return f.read()
     except OSError: return ""
+
+
+s = dict(pid=os.getpid(), sessionId=str(uuid.uuid4()),
+         status="busy" if "busy" in how() else "idle",
+         statusUpdatedAt=int(os.environ.get("STATUS_AT", str(int(time.time() * 1000)))),
+         name=os.environ.get("SESSION_NAME", "its-old-name"))
+ext = dict(state="idle", tokens=int(os.environ.get("TOKENS", "0")), quota=os.environ.get("QUOTA", "90.0"))
+text = os.environ.get("DRAFT", "")
 
 
 def keep(**new):
@@ -100,6 +103,6 @@ while True:
             if text[0] != "/" or text == "/clear": record("user", text)
             if text[0] != "/":
                 record("assistant", [], usage={"input_tokens": int(os.environ.get("CLAUDE_TOKENS", "200000"))}); time.sleep(0.3)
-                keep(status="idle", statusUpdatedAt=int(time.time() * 1000))
+                keep(status="busy" if "busy" in how() else "idle", statusUpdatedAt=int(time.time() * 1000))
         text = ""
     draw()

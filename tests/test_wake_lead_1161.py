@@ -119,20 +119,91 @@ class PartALeadWakeUnit(Loop):
         self.run_round()
         self.assertEqual(len(self.typed), 1)
 
-    def test_rule2_busy_retries_next_round_and_never_types_over_text(self):
+    def test_rule2_dialog_and_draft_retry_next_round_while_busy_and_shell_type(self):
         self.add_lead_notice("n1", ago=10)
-        self.lead_state["state"] = "busy"
+        # Open dialog (waiting) -> refused, does not count as a try.
+        self.lead_state["state"] = "waiting"
         self.run_round()
         self.assertEqual(self.typed, [])
-        # Next round: idle, but half-typed text in input line -> refused, does not count as a try.
-        self.lead_state["state"] = "idle"
+        # Busy with half-typed text in input line -> refused, does not count as a try.
+        self.lead_state["state"] = "busy"
         self.run_round(60, type_why="a text stands in its input line")
         self.assertEqual(self.typed, [])
         with eng.data() as db:
-            self.assertEqual(lead_wake.LeadWake.status(db, self.now)["tries"], 0)
-        # Next round: idle with empty prompt -> types immediately.
+            st = lead_wake.LeadWake.status(db, self.now)
+            self.assertEqual(st["tries"], 0)
+            self.assertEqual(st["blocked_why"], "a text stands in its input line")
+        # Next round: still busy, empty prompt -> types immediately!
         self.run_round(60)
         self.assertEqual(len(self.typed), 1)
+        # Shell state with empty prompt also types on retry.
+        self.lead_state["state"] = "shell"
+        self.run_round(5 * MIN)
+        self.assertEqual(len(self.typed), 2)
+
+    def test_1173_real_three_session_pane_old_busy_types(self):
+        # Exact real shape from 12-29 23:07: 3 sessions in pane %0, two busy with hours-old timestamps.
+        self.lead_pane = "%0"
+        cfg = eng.team()
+        cfg["meta"]["lead_panes"] = {"lead": self.lead_pane}
+        eng.config("lead", json.dumps(cfg))
+        self.add_lead_notice("n-3sess", ago=10)
+        three_sessions = [
+            ("%0", 1, dict(pid=101, sessionId="sess-tlm", name="tech-lead-manager", status="busy", statusUpdatedAt=1798594004799)),
+            ("%0", 4, dict(pid=102, sessionId="sess-other", name="other", status="idle", statusUpdatedAt=1798590000000)),
+            ("%0", 4, dict(pid=103, sessionId="sess-real", name="lead-real", status="busy", statusUpdatedAt=1798600408254)),
+        ]
+
+        def fake_type(cfg_, pane, text, before_enter=None, prompt=window.PROMPT):
+            if before_enter:
+                before_enter()
+            self.typed.append((pane, text))
+            return None
+
+        with mock.patch("loop.sessions", side_effect=lambda seat: iter(three_sessions)), \
+             mock.patch("window.type_line", side_effect=fake_type), \
+             mock.patch("window.server", return_value=["1234", "1000"]), \
+             mock.patch("window.seats", return_value=lambda pid: (None, 0)):
+            loop.one_round()
+        expected = f"Run: {eng.command('notices', 'lead')}"
+        self.assertEqual(self.typed, [("%0", expected)])
+
+    def test_1173_blocked_10_minutes_shows_red_on_dashboard_with_reason(self):
+        self.add_lead_notice("n-blk", ago=10)
+        self.lead_state["state"] = "busy"
+        # Blocked by owner's half-typed text at t=0.
+        self.run_round(0, type_why="a text stands in its input line")
+        self.assertEqual(self.typed, [])
+        # At 9 min: not red yet.
+        self.run_round(9 * MIN, type_why="a text stands in its input line")
+        with eng.data() as db:
+            self.assertFalse(lead_wake.LeadWake.status(db, self.now)["blocked"])
+        # At 10 min: dashboard shows red with the reason.
+        self.run_round(1 * MIN, type_why="a text stands in its input line")
+        with eng.data() as db:
+            st = lead_wake.LeadWake.status(db, self.now)
+            self.assertTrue(st["blocked"])
+            self.assertEqual(st["blocked_why"], "a text stands in its input line")
+            self.assertEqual(st["tries"], 0)
+        lines = dash.picture(dash.snapshot(), 140, 30, self.now)
+        red_texts = [t for row in lines for t, c in row if c == "red"]
+        self.assertTrue(any("a text stands in its input line" in t for t in red_texts), red_texts)
+        # Next round: prompt clears -> types and clears blocked alarm.
+        self.run_round(60)
+        self.assertEqual(len(self.typed), 1)
+        with eng.data() as db:
+            self.assertFalse(lead_wake.LeadWake.status(db, self.now)["blocked"])
+        lines_ok = dash.picture(dash.snapshot(), 140, 30, self.now)
+        flat_ok = "\n".join("".join(t for t, _ in row) for row in lines_ok)
+        self.assertNotIn("can't wake lead", flat_ok.lower())
+
+        # Also test blocked by open dialog (waiting) for 10 min.
+        self.lead_state["state"] = "waiting"
+        self.run_round(5 * MIN)
+        self.run_round(10 * MIN)
+        lines_dlg = dash.picture(dash.snapshot(), 140, 30, self.now)
+        red_dlg = [t for row in lines_dlg for t, c in row if c == "red"]
+        self.assertTrue(any("open dialog" in t for t in red_dlg), red_dlg)
 
     def test_rule3_retry_schedule_5m_then_10m_and_dashboard_red_after_3_tries(self):
         self.add_lead_notice("n1", ago=10)
@@ -236,9 +307,9 @@ class PartARealTmux(Windows):
                 (time.time() - 10, "NOW", key, None, None, text, "lead"),
             )
 
-    def lead_got(self):
+    def lead_got(self, who="lead"):
         time.sleep(0.1)
-        path = os.path.join(self.dir, "lead.got")
+        path = os.path.join(self.dir, f"{who}.got")
         if not os.path.exists(path):
             return []
         with open(path) as f:
@@ -255,15 +326,9 @@ class PartARealTmux(Windows):
                 return
         self.fail(f"no session found for pane {pane}")
 
-    def test_real_tmux_types_notices_line_into_idle_lead_pane_and_refuses_draft_and_busy(self):
+    def test_real_tmux_types_notices_into_forever_busy_lead_and_refuses_draft_and_dialog(self):
         self.add_lead_notice("n1", "please decide")
-        # 1. Busy lead pane: nothing typed.
-        self.set_lead_status(self.lead_pane, "busy")
-        self.until(lambda: loop.claude(self.lead_pane, window.seats(eng.team()))["state"] == "busy")
-        loop.one_round()
-        self.assertEqual(self.lead_got(), [])
-
-        # 2. Idle lead pane, but user is typing draft text: nothing typed, draft preserved.
+        # 1. Draft text in input line: nothing typed, draft preserved.
         draft_pane = self.window("lead_draft", "-e", "DRAFT=my draft")
         self.settings(lambda c: c["meta"].update(lead_panes={"lead": draft_pane}))
         self.until(lambda: window.input_line(eng.team(), draft_pane) == "mydraft")
@@ -271,13 +336,24 @@ class PartARealTmux(Windows):
         self.assertEqual(window.input_line(eng.team(), draft_pane), "mydraft")
         self.assertFalse(os.path.exists(os.path.join(self.dir, "lead_draft.got")))
 
-        # 3. Idle lead pane with empty prompt: next round types the fixed notices command!
-        self.settings(lambda c: c["meta"].update(lead_panes={"lead": self.lead_pane}))
-        self.set_lead_status(self.lead_pane, "idle")
-        self.until(lambda: loop.claude(self.lead_pane, window.seats(eng.team()))["state"] == "idle")
+        # 2. Open dialog on screen: nothing typed.
+        self.how("dialog", "lead_draft")
+        self.tmux("send-keys", "-t", draft_pane, "x")
+        self.until(lambda: window.input_line(eng.team(), draft_pane) is None)
+        loop.one_round()
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "lead_draft.got")))
+
+        # 3. Real tmux pane whose fake agent stays 'busy' forever (hours-old timestamp): line must arrive!
+        self.how("busy", "lead_busy")
+        old_ms = str(int((time.time() - 3 * 3600) * 1000))
+        busy_pane = self.window("lead_busy", "-e", f"STATUS_AT={old_ms}", "-e", "SESSION_NAME=tech-lead-manager")
+        self.settings(lambda c: c["meta"].update(lead_panes={"lead": busy_pane}))
+        self.until(lambda: loop.claude(busy_pane, window.seats(eng.team()))["state"] == "busy")
         loop.one_round()
         expected = f"Run: {eng.command('notices', 'lead')}"
-        self.until(lambda: expected in self.lead_got())
+        self.until(lambda: expected in self.lead_got("lead_busy"))
+        # Agent stays busy after receiving the line too.
+        self.assertEqual(loop.claude(busy_pane, window.seats(eng.team()))["state"], "busy")
 
     def test_real_tmux_lead_pane_killed_logs_and_recovers_when_recreated(self):
         self.tmux("kill-pane", "-t", self.lead_pane)

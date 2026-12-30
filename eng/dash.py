@@ -132,6 +132,10 @@ def lead_part(s, now):
     if lw.get("unanswered"):
         n, age = lw["count"], ago(now - lw["oldest"])
         rows.append([("🔕 ", ""), (f"Lead doesn't answer ({lw['tries']} tries, {n} notice{'s' if n != 1 else ''} waiting, oldest {age})", "red")])
+    if lw.get("blocked"):
+        n, age = lw["count"], ago(now - lw["blocked_since"])
+        why = lw.get("blocked_why") or "unknown reason"
+        rows.append([("🚫 ", ""), (f"Can't wake lead for {age} ({n} notice{'s' if n != 1 else ''} waiting): {why}", "red")])
     for who, seen in s["states"].items():
         if seen.get("state") == "waiting" and who in s["members"] and who not in s["out"]:
             rows.append([("💬 ", ""), (s["called"][who], "bold"), (" has an open dialog in its window", "yellow")])

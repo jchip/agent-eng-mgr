@@ -1,5 +1,5 @@
 """992 (finding 20): 5/20 min free notices, batched free + actionable tasks, free_ok removed, and eng idle-ok."""
-import json, os, subprocess, sys, time, unittest
+import json, os, re, subprocess, sys, time, unittest
 
 from test_eng import ROOT, Case, eng
 from test_loop import Loop
@@ -29,8 +29,9 @@ class IdleOkCommand(Case):
 
         # Exactly 45 minutes ahead is accepted.
         at_cap = self.hhmm(45 * 60)
+        shown_cap = eng.hm(eng.clock(at_cap))
         out = eng.idle_ok("lead", "cleo", at_cap, "waiting for build")
-        self.assertIn(f"cleo is idle-ok until {at_cap}: waiting for build", out)
+        self.assertIn(f"cleo is idle-ok until {shown_cap}: waiting for build", out)
         st = eng.status()
         self.assertIn("cleo", st["idle_ok"])
         self.assertEqual(st["idle_ok"]["cleo"]["why"], "waiting for build")
@@ -48,11 +49,12 @@ class IdleOkCommand(Case):
             return r.stdout + r.stderr
 
         until = self.hhmm(25 * 60)
+        shown = eng.hm(eng.clock(until))
         out = run("idle-ok", "cleo", "--until", until, "waiting for run", "--from", "lead")
-        self.assertIn(f"cleo is idle-ok until {until}: waiting for run", out)
+        self.assertIn(f"cleo is idle-ok until {shown}: waiting for run", out)
         eng.out("lead", "ben", "away")
         scr = run("status")
-        self.assertRegex(scr, rf"idle-ok/out:.*cleo idle-ok since \d\d:\d\d until {until} \(waiting for run\).*ben out \(away\)")
+        self.assertRegex(scr, rf"idle-ok/out:.*cleo idle-ok since \d\d:\d\d until {re.escape(shown)} \(waiting for run\).*ben out \(away\)")
         run("idle-ok", "cleo", "--off", "--from", "lead")
         st = json.loads(run("status", "--json"))
         self.assertEqual(st["idle_ok"], {})

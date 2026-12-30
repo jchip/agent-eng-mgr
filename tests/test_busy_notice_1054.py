@@ -34,22 +34,23 @@ class HoldMachineCommand(Case):
         self.done("ada", t)
 
         # Lead holds bench (no 45-min cap: 90 min works).
+        shown = eng.hm(eng.clock(until))
         out = eng.hold_machine("lead", "bench", until, "external run")
-        self.assertIn(f"bench is held until {until}: external run", out)
+        self.assertIn(f"bench is held until {shown}: external run", out)
 
         # status JSON and screen show it.
         st = eng.status()
         self.assertEqual(st["machines"]["bench"]["hold"], "external run")
         self.assertIsNotNone(st["machines"]["bench"]["until"])
         self.assertIsNone(st["machines"]["bench"]["task"])
-        self.assertIn(f"held until {until}: external run", eng.screen(st))
+        self.assertIn(f"held until {shown}: external run", eng.screen(st))
 
         # No task can start on it or take it while held.
         b = self.add("needs bench", machines=["bench"], only=["ben"])
-        self.refused("ben", b, f"bench is held until {until}: external run")
+        self.refused("ben", b, f"bench is held until {shown}: external run")
         plain = self.add("plain", only=["ada"])
         self.gets("ada", plain)
-        self.no(f"bench is held until {until}: external run", eng.take, "ada", "bench", plain, until)
+        self.no(f"bench is held until {shown}: external run", eng.take, "ada", "bench", plain, until)
         self.no("eng hold-machine bench --off", eng.free, "lead", "bench")
 
         # eng config cannot drop a held machine.
@@ -59,8 +60,9 @@ class HoldMachineCommand(Case):
 
         # Updating an existing lead hold works.
         until2 = self.hhmm(120 * MIN)
+        shown2 = eng.hm(eng.clock(until2))
         out2 = eng.hold_machine("lead", "bench", until2, "extended run")
-        self.assertIn(f"bench is held until {until2}: extended run", out2)
+        self.assertIn(f"bench is held until {shown2}: extended run", out2)
         self.assertEqual(eng.status()["machines"]["bench"]["hold"], "extended run")
 
         # --off releases it cleanly; tasks can now get it.
@@ -77,10 +79,11 @@ class HoldMachineCommand(Case):
             return r.stdout + r.stderr
 
         until = self.hhmm(40 * MIN)
+        shown = eng.hm(eng.clock(until))
         out1 = run("hold-machine", "bench", "full suite", "--until", until, "--from", "lead")
-        self.assertIn(f"bench is held until {until}: full suite", out1)
+        self.assertIn(f"bench is held until {shown}: full suite", out1)
         scr = run("status")
-        self.assertIn(f"held until {until}: full suite", scr)
+        self.assertIn(f"held until {shown}: full suite", scr)
 
         out2 = run("hold-machine", "bench", "--off", "--from", "lead")
         self.assertIn("bench is no longer held", out2)
@@ -89,7 +92,7 @@ class HoldMachineCommand(Case):
 
         # Intermixed order: --until before WHY also works.
         out3 = run("hold-machine", "vm-1", "--until", until, "driver test", "--from", "lead")
-        self.assertIn(f"vm-1 is held until {until}: driver test", out3)
+        self.assertIn(f"vm-1 is held until {shown}: driver test", out3)
         run("hold-machine", "vm-1", "--off", "--from", "lead")
 
         self.assertIn("eng hold-machine", run("--help"))
@@ -269,18 +272,19 @@ class BusyNoticeAndHoldLoop(Loop):
         need_bench = self.add("needs bench", machines=["bench"], only=["ben"])
 
         until = self.hhmm_at(30 * MIN)
+        shown = eng.hm(eng.clock(until))
         eng.hold_machine("lead", "bench", until, "full suite")
 
         # While held: no task gets bench, no busy or tell notice comes, check sees held_by_task set.
         self.assertEqual(self.round(), [])
         self.assertEqual(self.round(10 * MIN), [])
-        self.refused("ben", need_bench, f"bench is held until {until}: full suite")
+        self.refused("ben", need_bench, f"bench is held until {shown}: full suite")
         with open(dump) as f:
             payload = json.load(f)
         by_res = {r["name"]: r for r in payload["resources"]}
         self.assertIsNotNone(by_res["bench"]["held_by_task"])
         self.assertEqual(by_res["bench"]["member"], "lead")
-        self.assertIn(f"held until {until}: full suite (busy: full run)", eng.screen(eng.status()))
+        self.assertIn(f"held until {shown}: full suite (busy: full run)", eng.screen(eng.status()))
 
         # Clear busy before hold ends so expiry produces only the hold-ended know line.
         self.set_ctrl(ctrl, {"mode": "ok", "out": {}})

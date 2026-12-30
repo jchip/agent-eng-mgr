@@ -38,9 +38,10 @@ class FewerNoticesConfigAndWait(Case):
         self.assertEqual(self.used(), {"bench": a})
 
         target_hm = time.strftime("%H:%M", time.localtime(time.time() + 90 * MIN))
+        expected_hm = eng.hm(eng.clock(target_hm))
         out = eng.report("ada", a, "QUESTION", f"WAIT {target_hm} waiting for window", self.file)
         self.assertIn(f"stored: task {a} WAIT", out)
-        self.assertIn(f"Task {a} is READY, not before {target_hm}", out)
+        self.assertIn(f"Task {a} is READY, not before {expected_hm}", out)
         self.assertIn("bench stays yours", out)
         self.assertIn(f"YOUR TASK\nTask {b} ", out)
 

@@ -6,6 +6,7 @@ import eng, window
 RETRY_FIRST = 300               # 5 min after first try if still unread
 RETRY_AGAIN = 600               # 10 min between later tries
 ALARM_TRIES = 3                 # after 3 unread tries, dashboard shows red
+BLOCKED_ALARM = 600             # after 10 min unable to type, dashboard shows red with reason
 WAIT_ALIVE = 60                 # max seconds since eng wait's last heartbeat before it counts as dead
 
 
@@ -69,6 +70,9 @@ class LeadWake:
         tries = st.get("tries") or 0
         gone = bool(st.get("gone"))
         alive = cls.waiter_alive(db, now)
+        blocked_since = st.get("blocked_since") or 0
+        blocked_why = st.get("blocked_why") or ""
+        blocked = bool(blocked_since and count and not alive and now - blocked_since >= BLOCKED_ALARM)
         return {
             "tries": tries,
             "last_at": st.get("last_at") or 0,
@@ -78,6 +82,9 @@ class LeadWake:
             "oldest": oldest,
             "unanswered": bool(tries >= ALARM_TRIES and count and not alive),
             "lead_gone": gone,
+            "blocked": blocked,
+            "blocked_since": blocked_since,
+            "blocked_why": blocked_why,
         }
 
     @classmethod
@@ -104,9 +111,19 @@ class LeadWake:
             for n in notices:
                 db.execute("UPDATE notice SET told = ? WHERE id = ?", (now, n.get("id")))
             st = dict(loop.value(db, "lead_wake") or {})
-            if st.get("tries") or st.get("last_at"):
+            if st.get("tries") or st.get("last_at") or st.get("blocked_since") or st.get("blocked_why"):
                 st["tries"], st["last_at"] = 0, 0
+                st["blocked_since"], st["blocked_why"] = 0, ""
                 loop.value(db, "lead_wake", st)
+
+    def _record_blocked(self, now, reason):
+        import loop
+        with eng.data() as db:
+            cur = dict(loop.value(db, "lead_wake") or {})
+            if not cur.get("blocked_since"):
+                cur["blocked_since"] = now
+            cur["blocked_why"] = reason
+            loop.value(db, "lead_wake", cur)
 
     def _lead_order(self, cfg, lead_panes):
         leads = [n for n in cfg["meta"].get("lead", []) if n in lead_panes]
@@ -117,7 +134,7 @@ class LeadWake:
         """One loop round: track lead pane availability and type the fixed notices command when due."""
         import loop
         lead_panes = cfg["meta"].get("lead_panes") or {}
-        if not lead_panes or not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
+        if not lead_panes:
             return False
         with eng.data() as db:
             if loop.value(db, "mode") != "live":
@@ -125,8 +142,6 @@ class LeadWake:
             want = loop.value(db, "tmux")
             st = dict(loop.value(db, "lead_wake") or {})
         srv = window.server(cfg)
-        if want and srv and srv != want:
-            return False
         members = {o["name"] for o in cfg["members"].values()} | set(cfg["members"])
         leads = self._lead_order(cfg, lead_panes)
         probed = []
@@ -158,17 +173,31 @@ class LeadWake:
             alive = self.waiter_alive(db, now)
             count, _ = self.waiting_notices(db, now)
             if alive or not count:
-                if st.get("tries") or st.get("last_at"):
+                if st.get("tries") or st.get("last_at") or st.get("blocked_since") or st.get("blocked_why"):
                     st["tries"], st["last_at"] = 0, 0
+                    st["blocked_since"], st["blocked_why"] = 0, ""
                     loop.value(db, "lead_wake", st)
                 return False
             if not self.due(st, now):
                 return False
 
+        if not re.fullmatch(r"[\w./-]+", eng.folder() + eng.__file__):
+            self._record_blocked(now, "path has unsupported characters")
+            return False
+        if want and srv and srv != want:
+            self._record_blocked(now, "tmux restarted")
+            return False
+
+        last_why = ""
         for name, pane, info in probed:
-            if info.get("state") != "idle":
+            if info.get("state") == "gone":
+                last_why = f"lead pane {pane} is gone"
+                continue
+            if info.get("state") == "waiting":
+                last_why = f"lead pane {pane} has an open dialog"
                 continue
             if info.get("name") and info["name"] in members:
+                last_why = f"pane {pane} has {info['name']}'s session"
                 continue
             with eng.data() as db:
                 if loop.value(db, "mode") != "live" or self.waiter_alive(db, now):
@@ -178,9 +207,17 @@ class LeadWake:
                 if not count or not self.due(cur, now):
                     return False
                 again = loop.claude(pane, window.seats(cfg))
-                if (again.get("state") != "idle" or again.get("session") != info.get("session")
-                        or again.get("since") != info.get("since")
-                        or (again.get("name") and again["name"] in members)):
+                if again.get("state") == "gone":
+                    last_why = f"lead pane {pane} is gone"
+                    continue
+                if again.get("state") == "waiting":
+                    last_why = f"lead pane {pane} has an open dialog"
+                    continue
+                if again.get("session") != info.get("session"):
+                    last_why = f"lead session in {pane} changed"
+                    continue
+                if again.get("name") and again["name"] in members:
+                    last_why = f"pane {pane} has {again['name']}'s session"
                     continue
                 text = f"Run: {eng.command('notices', name)}"
                 recorded = []
@@ -190,15 +227,19 @@ class LeadWake:
                     cur["last_at"] = now
                     cur["gone"] = False
                     cur["pane"] = pane
+                    cur["blocked_since"] = 0
+                    cur["blocked_why"] = ""
                     loop.value(db, "lead_wake", cur)
                     db.execute("COMMIT")
                     recorded.append(cur["tries"])
 
                 why = window.type_line(cfg, pane, text, before_enter=record)
                 if why:
+                    last_why = why
                     continue
                 if not recorded:
                     record()
             loop.log(now, f"WAKE-LEAD {name} ({pane}) try {recorded[0]}: {text}")
             return True
+        self._record_blocked(now, last_why or "no lead pane ready")
         return False
