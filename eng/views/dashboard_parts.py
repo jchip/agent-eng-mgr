@@ -62,8 +62,8 @@ def lead_part(s, now):
     return "🎉", "Nothing needs the lead", "green", "", []
 
 
-def _inline_effort(seen, agent):
-    if not agent.token_adapter and seen.get("model") and seen.get("effort"):
+def _inline_effort(seen):
+    if seen.get("model") and seen.get("effort"):
         return " " + clean(seen["effort"])
     return ""
 
@@ -71,7 +71,7 @@ def _inline_effort(seen, agent):
 def _abbreviated(seen, agent):
     if not agent.token_adapter and seen.get("model_source") != "state":
         model = (seen.get("model") or "").removeprefix(assistants.profile().name + "-")
-        return model + _inline_effort(seen, agent)
+        return model + _inline_effort(seen)
 
 
 def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
@@ -100,14 +100,18 @@ def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0):
 
 def _model_segment(row, metrics, width, seen, wide, agent):
     abbreviated = _abbreviated(seen, agent)
-    effort = _inline_effort(seen, agent)
+    effort = _inline_effort(seen)
+    # Leave space for the frame, selection marker, and model separator.
+    room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
+    if agent.token_adapter and effort:
+        full = cells(clean(seen["model"]) + effort)
+        if full > room and (width < 80 or room < cells(effort) + 4):
+            effort = ""  # A tight row keeps as much of the model as it can.
     model = clean(seen.get("model") or "") + effort if abbreviated is None else abbreviated
     size = cells(model) if abbreviated is None else wide
     if not size and width >= 60 and effort:
         size = cells(model)
     if size:
-        # Leave space for the frame, selection marker, and model separator.
-        room = width - sum(cells(clean(part)) for part, _ in row + metrics) - 7
         if effort and cells(model) > room:
             if room < cells(effort) + 4:
                 return None

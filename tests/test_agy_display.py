@@ -30,6 +30,47 @@ class AgyDashboard(TestCase):
                     self.assertIn(detail, selected.details)
                 self.assertNotIn("Context   0 tokens", selected.details)
 
+    def rows(self, width, model="Gemini Neon", effort="high", **more):
+        """The lead's and the member's row for the same session."""
+        seen = {"agent": "agy", "state": "idle", "model": model, "used": 4200, "quota": 70, **more}
+        if effort:
+            seen["effort"] = effort
+        wake = dict(blocked=False, unanswered=False, count=2, tries=0, last_at=None, lead_gone=False)
+        data = dict(names={"m": "worker"}, members={"m": []}, states={"m": seen}, plain={"m": "free"}, out={}, context={},
+                    tasks=[], leads={"lead": None}, lead_context={"lead": seen}, lead_wake=wake)
+        panel = dash.members_part(data, 100, width)
+        lines = dash.plain(dash.panel(panel, 2, width, 3, False)).splitlines()[1:3]
+        return list(zip(("lead", "worker"), lines, panel[4]))
+
+    def test_effort_stands_beside_the_model_for_lead_and_member(self):
+        for width in (72, 80, 100, 140):
+            for name, line, selected in self.rows(width):
+                with self.subTest(width=width, name=name):
+                    self.assertIn(name, line)
+                    self.assertIn("Gemini Neon high ", line)
+                    for part in ("🧠   4k", "🔋 70%", "2 unread" if name == "lead" else "free"):
+                        self.assertIn(part, line)
+                    for detail in ("Gemini Neon", "Effort   high", "Context   4,200 tokens"):
+                        self.assertIn(detail, selected.details)
+        for _, line, _ in self.rows(100, effort=None):
+            self.assertIn("Gemini Neon idle", line)
+        for _, line, _ in self.rows(100, model=None):
+            self.assertNotIn("high", line)
+
+    def test_effort_never_shortens_the_model_in_a_narrow_row(self):
+        for width in range(40, 80):
+            for (name, line, _), (_, plain, _) in zip(self.rows(width), self.rows(width, effort=None)):
+                with self.subTest(width=width, name=name):
+                    if "Gemini Neon high " not in line:
+                        self.assertEqual(line, plain)
+
+    def test_a_long_model_is_cut_before_its_effort_at_standard_width(self):
+        for name, line, selected in self.rows(100, model="Example " + "x" * 100):
+            with self.subTest(name=name):
+                self.assertRegex(line, r"Example x+… high ")
+                self.assertIn("🔋 70%", line)
+                self.assertIn("Example " + "x" * 100, selected.details)
+
     def test_long_model_leaves_room_for_metrics_and_keeps_full_details(self):
         model = "Example " + "x" * 100
         state = {"agent": "agy", "model": model, "used": 4200, "quota": 9}
