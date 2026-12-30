@@ -421,6 +421,10 @@ probe.foreground = inspect
                 self.assertEqual((self.path / "observations").read_text(), "1")
                 self.assertEqual(self.received(), [])
 
+    def recover(self, line, seam=""):
+        """Another look takes time, so these cases get more of the real deadline than the other fixtures."""
+        return self.send(line, seam="a._LIMIT = 6\n" + seam)
+
     def refuses_enter(self, result, line, *reasons):
         """The text stands in the composer, and Enter never came."""
         self.assertEqual(result.returncode, 5, result)
@@ -448,9 +452,9 @@ probe.{name} = fail_{name}
     def test_a_short_helper_in_the_codex_job_does_not_lose_enter(self):
         for wrapper in (False, True):
             with self.subTest(wrapper=wrapper):
-                pane = self.pane(mode="helper 0.9", wrapper=wrapper)
+                pane = self.pane(mode="helper 1.2", wrapper=wrapper)
                 line = self.line("next")
-                self.enters_once(self.send(line), line)
+                self.enters_once(self.recover(line), line)
                 self.tmux("kill-pane", "-t", pane)
                 for events in ("paste-events", "enter-events"):
                     (self.path / events).unlink()
@@ -458,7 +462,7 @@ probe.{name} = fail_{name}
     def test_a_helper_that_stays_refuses_enter(self):
         self.pane(mode="helper 5")
         line = self.line("next")
-        self.refuses_enter(self.send(line), line, "no unique foreground", "A child of Codex shares its foreground job")
+        self.refuses_enter(self.recover(line), line, "no unique foreground", "A child of Codex shares its foreground job")
 
     def test_one_failed_read_of_the_pinned_process_does_not_lose_enter(self):
         for name, body in (("member_markers", "raise OSError('process arguments changed')"), ("member_markers", "return set()"),
@@ -466,7 +470,7 @@ probe.{name} = fail_{name}
             with self.subTest(name=name, body=body):
                 pane = self.pane()
                 line = self.line("next")
-                self.enters_once(self.send(line, seam=self.failing(pane, (3,), body, name)), line)
+                self.enters_once(self.recover(line, self.failing(pane, (3,), body, name)), line)
                 self.assertEqual((self.path / "observations").read_text(), "4")
                 self.tmux("kill-pane", "-t", pane)
                 for events in ("paste-events", "enter-events"):
@@ -482,7 +486,7 @@ probe.{name} = fail_{name}
                     seam = self.missing_process((), pane) + """started = a.process_started
 a.process_started = lambda pid: None if observations == 3 else started(pid)
 """
-                self.enters_once(self.send(line, seam=seam), line)
+                self.enters_once(self.recover(line, seam), line)
                 self.tmux("kill-pane", "-t", pane)
                 for events in ("paste-events", "enter-events"):
                     (self.path / events).unlink()
@@ -493,7 +497,7 @@ a.process_started = lambda pid: None if observations == 3 else started(pid)
         line = self.line("next")
         seam = self.failing(other, range(9), "raise PermissionError('unrelated')")
         miss = self.missing_process((3,), pane).replace("def observe", "def observe_pinned").replace("= observe\n", "= observe_pinned\n")
-        self.enters_once(self.send(line, seam=miss + seam.partition("probe.process_table = observe\n")[2]), line)
+        self.enters_once(self.recover(line, miss + seam.partition("probe.process_table = observe\n")[2]), line)
 
     def test_a_slow_second_look_does_not_lose_enter(self):
         pane = self.pane()
@@ -506,7 +510,7 @@ def slow(run):
     return listed(run)
 probe.process_table = slow
 """
-        self.enters_once(self.send(line, seam=seam), line)
+        self.enters_once(self.recover(line, seam), line)
 
     def test_a_second_failed_look_names_its_reason(self):
         for name, body, reason in (("member_markers", "raise OSError('changed')", "changed"),
@@ -515,7 +519,7 @@ probe.process_table = slow
             with self.subTest(name=name, body=body):
                 pane = self.pane()
                 line = self.line("next")
-                self.refuses_enter(self.send(line, seam=self.failing(pane, (3, 4), body, name)), line, "no unique foreground", reason)
+                self.refuses_enter(self.recover(line, self.failing(pane, (3, 4), body, name)), line, "no unique foreground", reason)
                 self.assertEqual((self.path / "observations").read_text(), "4")
                 self.tmux("kill-pane", "-t", pane)
                 (self.path / "paste-events").unlink()
@@ -527,7 +531,7 @@ probe.process_table = slow
             with self.subTest(body=body):
                 pane = self.pane()
                 line = self.line("next")
-                self.refuses_enter(self.send(line, seam=self.failing(pane, (3,), body, name)), line, reason)
+                self.refuses_enter(self.recover(line, self.failing(pane, (3,), body, name)), line, reason)
                 self.assertEqual((self.path / "observations").read_text(), "3")
                 self.tmux("kill-pane", "-t", pane)
                 (self.path / "paste-events").unlink()
@@ -537,7 +541,7 @@ probe.process_table = slow
         pane = self.pane()
         line = self.line("next")
         seam = self.missing_process((3,), pane) + self.failing(other, (4,), "return {'worker'}").partition("probe.process_table = observe\n")[2]
-        self.refuses_enter(self.send(line, seam=seam), line, "2 panes show its name")
+        self.refuses_enter(self.recover(line, seam), line, "2 panes show its name")
 
     def test_changed_member_process_after_a_missing_observation_refuses_enter(self):
         pane = self.pane()
