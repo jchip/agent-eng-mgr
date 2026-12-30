@@ -14,7 +14,7 @@ from agents.codex_input import Footer, THREAD_ID
 _FIELDS = {
     "model": re.compile(r"[^·]+"),
     "dir": re.compile(r"~|~?/[^·]*"),
-    "branch": re.compile(rf"(?!{THREAD_ID}$)[\w./@-]+"),        # a UUID may only be the thread
+    "branch": re.compile(rf"(?!{THREAD_ID}$)[\w./@-]+", re.IGNORECASE),
     "context": re.compile(r"Context ([0-9]|[1-9][0-9]|100)% left"),
     "thread": re.compile(THREAD_ID),
     "state": re.compile(r"[A-Z][A-Za-z ]*"),
@@ -55,6 +55,11 @@ class Layout(NamedTuple):
         name = codex._MODEL.fullmatch(codex._EFFORT.sub("", found["model"].lower()))
         if shown or not name:
             return None
+        if "thread" in found and "branch" in self.fields and "branch" not in found:
+            start, end = sorted(self.fields.index(field) for field in ("branch", "thread"))
+            # A lone UUID can fill either slot unless a visible field separates them.
+            if not any(field in found for field in self.fields[start + 1:end]):
+                return None
         context = _FIELDS["context"].fullmatch(found.get("context", ""))
         location = tuple(found[key] for key in ("dir", "branch") if key in found)
         return Footer(name[1], int(context[1]) if context else None, location, bool(hint), found.get("thread"),
