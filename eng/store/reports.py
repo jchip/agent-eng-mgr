@@ -1,5 +1,7 @@
 """Reports, member messages and activity log queries."""
 from .db import col
+from .loop_activity import latest_start_entry
+from .state import value
 
 
 def add(db, at, no, state, who, line, file):
@@ -24,12 +26,25 @@ def message(db, who, text):
     db.execute("INSERT INTO message (member, text) VALUES (?,?)", (who, text))
 
 
+def expect_reading(db, task, who, report):
+    """Remember that this member has not read this answer to its main task yet."""
+    start = latest_start_entry(db, task["id"])
+    if not task["side"] and start and start["who"] == who:
+        receipts = value(db, "answer_receipts") or {}
+        receipts[who] = dict(task=task["id"], report=report, start=start["id"], read=False)
+        value(db, "answer_receipts", receipts)
+
+
 def messages(db, who):
     return col(db, "SELECT text FROM message WHERE member = ? ORDER BY id", who)
 
 
 def clear_messages(db, who):
     db.execute("DELETE FROM message WHERE member = ?", (who,))
+    receipts = value(db, "answer_receipts") or {}
+    if who in receipts and not receipts[who]["read"]:
+        receipts[who]["read"] = True
+        value(db, "answer_receipts", receipts)
 
 
 def log_action(db, at, who, no, act):

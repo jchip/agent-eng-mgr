@@ -13,9 +13,8 @@ from .session_activity import fresh
 
 
 def answer_started(db, task, who):
-    """True when the last start of this task was made by an answer (eng.answer marks it), and for this member."""
-    last = loop_activity.latest_start_entry(db, task)
-    return bool(last and last["act"] == "answer started" and last["who"] == who)
+    """Whether this member has an answer for the current run."""
+    return bool(loop_activity.answer_for(db, task, who))
 
 
 def external_clear_blocked(m, s):

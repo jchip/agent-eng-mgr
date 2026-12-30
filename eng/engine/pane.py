@@ -37,6 +37,8 @@ def act(db, cfg, s, key, flow, pane):
         return []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or m.get("send")):
         return []
+    if key.startswith("answer ") and not loop_activity.answer_unread(db, n):
+        return []                                       # act() keeps the lock, so this holds until Enter
 
     def trouble(why, tkey=None):
         text = f"{why}. It should get \"{flow.describe(what, who)}\": {n['text']}"

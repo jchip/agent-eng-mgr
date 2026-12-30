@@ -5,7 +5,7 @@ from domain.assistants import member as assistant
 from domain.idle_cache import request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action
-from store import loop_notices, loop_tasks
+from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, side_wait
@@ -27,6 +27,8 @@ def prepare_send(db, cfg, s, key, flow):
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or not m.get("answer_send")):
         return None, []
     if waiting_side and side_wait.claimed(db, key):
+        return None, []
+    if key.startswith("answer ") and not loop_activity.answer_unread(db, n):
         return None, []
 
     def trouble(why, tkey=None):
@@ -208,6 +210,14 @@ def _reset_ready(job, flow, data, cfg, configured, look):
         return bool(checked and all(checked[k] == job[k] for k in ("cmd", "notice", "clear_info", "defer_timer")))
 
 
+def _answer_waits(job, flow, data):
+    """The member may have read the answer, or lost the task, after this job was prepared."""
+    with data() as db:
+        member = flow.team()["members"].get(job["who"], {})
+        return (value(db, "mode") == "live" and not member.get("out") and member.get("answer_send") == job["cmd"]
+                and not loop_notices.was_typed(db, job["key"]) and loop_activity.answer_unread(db, job["notice"]))
+
+
 def _claim_timed(db, who, key, member):
     wakes = value(db, "timed_wakes") or {}
     if value(db, "mode") != "live" or wakes.get(who) != key or not member.get("answer_send") or member.get("out"):
@@ -281,6 +291,8 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
     who, key = job["who"], job["key"]
+    if key.startswith("answer ") and not _answer_waits(job, flow, data):
+        return
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
     ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side)

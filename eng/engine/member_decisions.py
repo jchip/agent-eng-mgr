@@ -10,7 +10,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, side_wait
-from .member_context import answer_started, cache_left, group_cache_ttl
+from .member_context import cache_left, group_cache_ttl
 from .session_activity import fresh
 
 
@@ -308,18 +308,18 @@ class Member:
         m, episode, types = self.cfg["members"][who], self.episode, self.types
         idle = min(now - self.s["since"], now - mine["changed"])         # it may have got the task just now
         handed = int(loop_activity.latest_start(db, mine["id"]))
-        open_question = loop_tasks.has_open_question(db, who)
-        can_remind = not m.get("send") or bool(m.get("answer_send"))
-        if (idle >= self.timing.remind and can_remind and not open_question and not clearing
-                and not (m.get("send") and answer_started(db, mine["id"], who))):
-            types(Action.NEXT.value, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
-        if m.get("send") and answer_started(db, mine["id"], who):
-            key = f"{who} {mine['id']} {handed}"        # once per answer: no episode in it
-            if m.get("answer_send"):
-                types(Action.NEXT.value, f"answer {key}", mine["id"], "its answer came and it is idle")
-            else:
-                tell("NOW", f"answered {key}", who, mine["id"],
+        answer = loop_activity.answer_for(db, mine["id"], who)
+        due = idle >= self.timing.remind and not loop_tasks.has_open_question(db, who) and not clearing
+        woken = answer and loop_notices.was_typed(db, answer["key"])
+        settled = answer and (woken or (m.get("send") and answer["state"] == "ANSWER"))     # no reminder after this answer
+        if answer and not answer["read"]:
+            if m.get("send") and not m.get("answer_send"):
+                tell("NOW", f"answered {who} {mine['id']} {answer['id']}", who, mine["id"],
                      "its answer came and it is idle. It has no answer_send: tell it yourself")
+            elif not woken and (m.get("send") or due or (answer["state"] == "ANSWER_KEEP" and not clearing)):
+                types(Action.NEXT.value, answer["key"], mine["id"], "its answer came and it is idle")
+        elif due and not settled and (not m.get("send") or m.get("answer_send")):
+            types(Action.NEXT.value, f"remind {episode} {mine['id']} {handed}", mine["id"], f"idle for {mins(idle)} with a task")
         if idle >= self.timing.tell and not never:
             tell("NOW", f"idle {episode} {mine['id']} {handed}", who, mine["id"],
                  f"idle for {mins(idle)} with a task, and no report")

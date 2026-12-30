@@ -22,6 +22,7 @@ HOLD = dict(by=str, since=float, until=float, why=str)
 ADDED_RECORDS = {
     "hold_stops": Records("task_hold_stop", "task_id", dict(member=str, key=str)),
     "timed_wakes": Records("member_timed_wake", "member", dict(wake=str), str),
+    "answer_receipts": Records("member_answer_receipt", "member", dict(task=int, start=int, report=int, read=bool)),
     "machine_plugins": Records("machine_plugin_runtime", "name", dict(
         last_run=float, ok=bool, ok_at=float, err_seq=int, history=list, machines=list, observed_at=float, config=dict)),
     "clear_contexts": Records("member_clear_context", "member", dict(typed=float, used=int, confirmed=float)),

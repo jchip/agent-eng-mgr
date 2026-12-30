@@ -17,7 +17,8 @@ from store import assignment, migrations, state, timed_watch
 from store.db import snapshot_db, transaction
 from store.timed import TimedRepo
 
-ADDED_KEYS = {"hold_stops", "timed_wakes", "machine_plugins", "clear_contexts", "claude_models", "claude_model_epochs"}
+ADDED_KEYS = {"hold_stops", "timed_wakes", "machine_plugins", "clear_contexts", "claude_models", "claude_model_epochs",
+              "answer_receipts"}
 ASSIGNMENTS = [(1, "senior", None), (2, "staff", "m"), (4, None, "other")]
 
 
@@ -54,6 +55,7 @@ def inventory(folder):
                                       matched="done", line="done now")},
         hold_stops={"3": {"member": "other", "key": "hold-stop 3 8"}},
         timed_wakes={"m": "timed wake sample", "sent": None},
+        answer_receipts={"m": dict(task=1, start=40, report=12, read=False)},
         machine_plugins={"sample": dict(last_run=7, ok=True, ok_at=7, err_seq=None, observed_at=6,
                                         history=[{"at": 7, "ok": True, "summary": "1 machine"}],
                                         machines=[{"name": "node", "reachability": "reachable", "in_use": False}],
@@ -285,6 +287,7 @@ class Migration(unittest.TestCase):
         with snapshot_db(str(self.work), None) as db:
             self.assertIs(state.read(db, "states")["old"]["context_unknown"], True)
             self.assertIsNone(state.read(db, "timed_wakes")["sent"])
+            self.assertIs(state.read(db, "answer_receipts")["m"]["read"], False)
         target = self.root / "earlier-v7-restored.db"
         result = self.rollback(target)
         self.assertEqual(result.returncode, 0, result.stderr)

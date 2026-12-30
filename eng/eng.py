@@ -98,7 +98,7 @@ from engine import workspace
 from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
-from engine.work_reports import RED_KEEP_LABEL, WorkReports, report_file, still, store
+from engine.work_reports import WorkReports, report_file, still, store
 from engine import admin_read, lease_admin, supervisor, task_answer, task_edit, team_status
 from engine.lease_admin import free_hint
 from engine.task_edit import known
@@ -209,7 +209,7 @@ later, stop_msg, end_wait_msg, until = _work_deferral.later, _work_deferral.stop
 
 _admin_team, _admin_data = lambda: team(), lambda: data()
 free = partial(lease_admin.free, _admin_team, _admin_data, lambda db, cfg: loop.machine_holds_state(db, cfg))
-pending_red_keep = partial(task_answer.pending_red_keep, RED_KEEP_LABEL)
+pending_red_keep = task_answer.pending_red_keep
 
 def take(who, machine, no, until):
     return lease_admin.take(team, data, clock, hold, hm, who, machine, no, until)
@@ -217,9 +217,11 @@ def take(who, machine, no, until):
 def free_task(who, no, why):
     return lease_admin.free_task(team, data, held, free_hint, drop_until, record_rest, loop.keep, loop.notice, who, no, why)
 
-def answer(who, no, text, file="", *, to=None):
-    return task_answer.answer(team, data, checked, pending_red_keep, store, answered_own_task, misfit, blocked, member_free,
-                              not_for, held, free_hint, observed_busy, start, who, no, text, file, to=to)
+_answers = task_answer.TaskAnswers(
+    team=_admin_team, data=_admin_data, checked=checked, start=start,
+    routing=task_answer.AnswerRouting(misfit=misfit, blocked=blocked, member_free=member_free,
+                                      not_for=not_for, observed_busy=observed_busy))
+answer = _answers.answer
 
 new_state = partial(task_edit.new_state, _admin_team, lambda db, no: held(db, no))
 
