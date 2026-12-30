@@ -1,7 +1,8 @@
 # Agent Engineering Manager (AEM)
 
-AEM runs a team of AI coding assistants in tmux. It hands each one its next task, tracks who has which test machine, and tells the lead when someone is stuck or idle.
-The lead, either a person or an assistant, makes the decisions. AEM never approves work, judges failures, pushes or deletes.
+AEM runs a team of AI coding assistants in tmux. You work primarily with the **lead**, an AI coding assistant that plans the work, sets priorities, reviews results and reports back to you. Give the lead a high-end model when one is available.
+
+Tell the lead what you want to accomplish and which decisions to bring back to you. AEM assigns tasks to eligible members, tracks progress and test machines, and alerts the lead when someone is stuck or idle. AEM never approves work, judges failures, pushes or deletes.
 
 - Python 3.9 or newer, standard library only. Apple's `/usr/bin/python3` is enough.
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
@@ -40,14 +41,20 @@ Save the following configuration as `my-team.json` in your project.
 }
 ```
 
+Use `meta.lead_models` to choose a model for each lead. For this example, add `"lead_models": {"lead": "MODEL"}` inside `meta` and replace `MODEL` with a model ID your assistant accepts. If you omit it, AEM uses the assistant's entry in `meta.model_defaults` or the CLI's own default.
+
 **`aem start` goes live if no mode was set.** AEM will begin assigning ready tasks. To start paused, run `aem mode off --from lead` after configuring the team and before starting it.
 
 ```sh
 aem config my-team.json
-aem add "Repair the parser" --kind code --from lead
 aem start                                     # opens the lead, the loop and the members in tmux
-aem status
 ```
+
+If you started outside tmux, run `tmux attach -t aem-example` first. Open the lead's window and describe your goal in plain language.
+
+> You're the lead. The parser fails on empty files. Use AEM to split the fix and regression tests across the team. Review the changes and tell me when they're ready. Check with me before changing the file format.
+
+The lead creates tasks and AEM assigns them. Ask the lead for updates or change priorities as the team works. You can also run `aem status` or `aem dash` from the project directory.
 
 ### Mix assistants
 
@@ -129,6 +136,9 @@ For rollback, stop writers and hosted jobs again. Follow the [v7 rollback and ve
 Verify version 6, integrity, foreign keys, outstanding work, jobs, notices and leases before restoring. The tool leaves the machine database alone. Use the matching leases, original team folder identity and a v6 client. A v7 writer upgrades the restored database again.
 
 ## Use
+
+The lead and the members run most of these commands themselves. You can run them too, for example to set up the team or to look at its work.
+
 ```
 cd ~/my-project
 aem init                                      # makes .temp/eng-mgr in the main checkout
@@ -339,5 +349,3 @@ print(json.dumps({"busy": busy, "tell": tell}))
 - The settings: `notes/team-json.md`. What the rules are, and why: `notes/design.md`.
 - [Adding an assistant adapter](notes/assistants.md).
 - Tests: `python3 -m unittest discover tests`, and the same with `/usr/bin/python3`.
-
-The rewrite is in progress. See the [implementation review](notes/rewrite-review.md) for current coverage and remaining work.
