@@ -22,11 +22,9 @@ def prepare_send(db, cfg, s, key, flow):
     waiting_side = key.startswith(side_wait.PREFIX)
     if not idle_rotation.permits(db, cfg, who, s, now, what, key):
         return None, []
-    if m.get("manage_context") and waiting_side:
+    if waiting_side and (m.get("manage_context") or side_wait.claimed(db, key)):
         return None, []
     if timed and ((value(db, "timed_wakes") or {}).get(who) != key or not m.get("answer_send")):
-        return None, []
-    if waiting_side and side_wait.claimed(db, key):
         return None, []
     if key.startswith("answer ") and not loop_activity.answer_unread(db, n):
         return None, []
