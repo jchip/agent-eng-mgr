@@ -187,6 +187,14 @@ class Frame(NamedTuple):
                 and self.rows[:self.y] == previous.rows[:previous.y]
                 and self._replace(x=end_x).echo(previous, line, end_x))
 
+    def partial_echo(self, previous, line, end_x):
+        """Recognize a redraw at the full cursor position with only a prefix visible."""
+        if (line.startswith("/") or self.y != previous.y or not 0 <= self.y < len(self.rows)
+                or self.rows[:self.y] != previous.rows[:previous.y] or self.layout != previous.layout):
+            return False
+        prefix = self.rows[self.y][len(_PROMPT):]
+        return 0 < len(prefix) < len(line) and line.startswith(prefix) and self.echo(previous, prefix, end_x)
+
     def selection_prefix(self, styled_row):
         """Return the text before a reverse-video suffix that extends to the end."""
         row = self.rows[self.y]
@@ -216,9 +224,16 @@ def wait_for_echo(delivery, target, idle, line, end_x, cells):
     """Prove the exact echo and recover a selected suffix with one guarded End."""
     if type(line) is not FixedLine:
         raise TypeError("expected a fixed line")
-    selected, until = None, min(delivery.deadline, time.monotonic() + 1.5)
-    while True:
+    selected = partial = None
+    until = min(delivery.deadline, time.monotonic() + 1.5)
+    while partial is None or time.monotonic() < until:
         echoed = delivery.capture(target)
+        if partial is not None:
+            y = partial.y
+            row = partial.rows[y]
+            if (time.monotonic() >= until or len(echoed.rows) <= y or not echoed.rows[y].startswith(row)
+                    or echoed._replace(rows=(*echoed.rows[:y], row, *echoed.rows[y + 1:])) != partial):
+                break
         if echoed.echo(idle, line, end_x):
             if selected is not None and echoed != selected._replace(x=end_x):
                 raise Refused("Codex echo changed after End")
@@ -230,9 +245,12 @@ def wait_for_echo(delivery, target, idle, line, end_x, cells):
                 raise Refused("exact Codex suffix selection could not be verified before End")
             delivery.send(target, echoed, end=True)
             selected = echoed
-        if echoed != (selected or idle) or time.monotonic() >= until:
-            raise Refused("exact Codex echo or selected slash command could not be verified")
+        if selected is None and echoed.partial_echo(idle, line, end_x):
+            partial = echoed
+        if echoed != (selected or partial or idle) or time.monotonic() >= until:
+            break
         time.sleep(0.04)
+    raise Refused("exact Codex echo or selected slash command could not be verified")
 
 
 def _ancestors(pid, parents):

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 ENG = ROOT / "eng"
@@ -23,6 +23,7 @@ from agents.codex_input import Frame, _NATIVE
 from cli import codex_input as adapter
 from domain.values import FixedLine
 from store import state
+from views.cells import cells
 
 
 BANNER = ">_ OpenAI Codex (v0.1.0)"
@@ -38,6 +39,7 @@ OLD = "• Previous answer"
 FIXTURE = '''
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -63,6 +65,8 @@ def draw():
         menu = marker + command + "  " + description + "\\r\\n\\r\\n"
     shown = (draft + "x" if mode == "bad-echo" and draft else draft)
     if draft and mode == "suffix-partial":
+        shown = draft[:-1]
+    if draft and mode == "partial-redraw" and not log.with_name("finish-redraw").exists():
         shown = draft[:-1]
     if draft and at_end and mode == "suffix-changed":
         shown = draft[:-1] + "!"
@@ -109,6 +113,12 @@ while data := os.read(0, 4096):
         if rest:
             raise RuntimeError("multiple writes")
         draw()
+        if mode == "partial-redraw":
+            release = log.with_name("finish-redraw")
+            while not release.exists() and not select.select([0], [], [], 0.02)[0]:
+                pass
+            if release.exists():
+                draw()
     if enter:
         with log.with_name("enter-events").open("a") as f:
             f.write((draft + "\\n") * (1 + rest.count(b"\\r")))
@@ -174,6 +184,75 @@ class FrameChecks(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 changed = echo._replace(rows=tuple(row.replace(fragment, replacement) for row in echo.rows))
                 self.assertFalse(changed.echo(idle, line, 2 + len(line)))
+
+    def save_frames(self):
+        line = FixedLine("save", "worker", program="/example/eng.py", folder="/example")
+        end = 2 + cells(line)
+        return (line, self.frame(), self.frame(prompt="› " + line[:-3], x=end, below=FOOTER),
+                self.frame(prompt="› " + line, x=end, below=FOOTER))
+
+    def test_partial_echo_cannot_wait_past_existing_bound(self):
+        line, idle, partial, exact = self.save_frames()
+        for deadline, capture_delay in ((0.08, 0), (9, 0), (9, 1.5)):
+            with self.subTest(deadline=deadline, capture_delay=capture_delay):
+                now = 0.0
+                bound = min(deadline, 1.5)
+                observed = []
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def capture(_):
+                    nonlocal now
+                    observed.append(now)
+                    if len(observed) > 1:
+                        now += capture_delay
+                    return partial if now < bound else exact
+
+                delivery = Mock(deadline=deadline)
+                delivery.capture.side_effect = capture
+                with patch.object(process, "time", Mock(monotonic=lambda: now, sleep=sleep)):
+                    with self.assertRaisesRegex(process.Refused, "exact Codex echo"):
+                        process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
+                self.assertGreater(len(observed), 1)
+                self.assertLess(observed[-1], bound)
+                self.assertGreaterEqual(now, bound)
+                delivery.send.assert_not_called()
+
+    def test_partial_echo_refuses_unverified_composer_or_draft_change(self):
+        line, idle, partial, exact = self.save_frames()
+        prefix = line[:-3]
+        cases = (
+            ("different draft", self.frame(prompt="› " + prefix + "!", x=exact.x, below=FOOTER)),
+            ("cursor", partial._replace(x=exact.x - 1)),
+            ("width", partial._replace(width=partial.width - 1)),
+            ("height", partial._replace(height=partial.height - 1)),
+            ("composer row", self.frame(above=OLD + "\n", prompt="› " + prefix, x=exact.x, below=FOOTER)),
+            ("transcript", self.frame(above="• Other answer", prompt="› " + prefix, x=exact.x, below=FOOTER)),
+            ("footer", self.frame(prompt="› " + prefix, x=exact.x, below=FOOTER.replace("37%", "38%"))),
+            ("pane", process.Refused("tmux pane changed before capture")),
+        )
+        for name, invalid in cases:
+            for earlier in ([], [partial]):
+                with self.subTest(change=name, earlier_partial=bool(earlier)):
+                    delivery = Mock(deadline=time.monotonic() + 9)
+                    delivery.capture.side_effect = [*earlier, invalid, exact]
+                    with patch.object(process.time, "sleep"), self.assertRaises(process.Refused):
+                        process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
+                    self.assertEqual(delivery.capture.call_count, len(earlier) + 1)
+                    delivery.send.assert_not_called()
+
+        for next_frame in (idle, self.frame(prompt="› " + prefix[:-1], x=exact.x, below=FOOTER),
+                           self.frame(above=OLD + "\n", prompt="› " + line, x=exact.x, below=FOOTER),
+                           exact._replace(rows=("", OLD, *exact.rows[2:]))):
+            with self.subTest(next_frame=next_frame):
+                delivery = Mock(deadline=time.monotonic() + 9)
+                delivery.capture.side_effect = [partial, next_frame, exact]
+                with patch.object(process.time, "sleep"), self.assertRaises(process.Refused):
+                    process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
+                self.assertEqual(delivery.capture.call_count, 2)
+                delivery.send.assert_not_called()
 
     def test_submission_requires_a_new_empty_composer_at_the_cursor(self):
         line = "Run: example"
@@ -776,6 +855,38 @@ probe.foreground = foreground
             result = self.send(line, "--lead", who="owner")
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(self.received(), member + lead[:i])
+
+    def test_partial_redraw_submits_only_after_exact_save_echo(self):
+        self.pane(mode="partial-redraw", installed=True)
+        line = self.line("save")
+        seam = f"""a._LIMIT = 9
+snapshot = a.Delivery.capture
+def capture(self, target, *, selection_y=None):
+    shown = snapshot(self, target, selection_y=selection_y)
+    if self.attempted and selection_y is None and shown.rows[shown.y] == {("› " + line[:-1])!r}:
+        Path(self.folder, "finish-redraw").touch()
+    return shown
+a.Delivery.capture = capture
+"""
+        result = self.send(line, seam=seam)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertTrue((self.path / "finish-redraw").exists())
+        self.assertFalse((self.path / "end-events").exists())
+        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
+        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
+        self.assertEqual(self.received(), [line])
+
+    def test_lasting_partial_redraw_never_sends_end_or_enter(self):
+        pane = self.pane(mode="partial-redraw", installed=True)
+        line = self.line("save")
+        result = self.send(line, seam="a._LIMIT = 9")
+        self.assertEqual(result.returncode, 5, result)
+        self.assertIn("exact Codex echo or selected slash command could not be verified", result.stdout)
+        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
+        self.assertFalse((self.path / "end-events").exists())
+        self.assertFalse((self.path / "enter-events").exists())
+        self.assertEqual(self.received(), [])
+        self.assertIn("› " + line[:-1] + "\n", self.tmux("capture-pane", "-p", "-t", pane))
 
     def test_selected_suffix_recovers_member_and_lead_lines_once(self):
         self.pane(mode="suffix", installed=True, width=190)
