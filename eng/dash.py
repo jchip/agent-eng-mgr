@@ -235,6 +235,8 @@ def panel(part, rows, width, height, frame, nav=None):
     sign, title, colour, more, all_rows = part
     if height < 1:
         return []
+    if nav and title in nav.labels:
+        sign = nav.labels[title] + (" " + sign if width >= 16 else "")
     cut_off = f" {rows}/{len(all_rows)}" if rows < len(all_rows) else ""
     head = [("╭─ " if frame else "", edge), (f"{sign} {title}{cut_off} ", colour), (f" {more} " if more else "", "bold")]
     used = sum(cells(clean(t)) for t, _ in head)
@@ -282,7 +284,7 @@ def navigation_footer(nav, width, height, now):
         badge += " layout"
     elif width < 3:
         badge = (nav.layout + "L")[:width]
-    if nav.layout == "C" and height < 17 and nav.panes and width >= 16:
+    if nav.layout == "C" and height < 17 and nav.pane and width >= 16:
         badge = time.strftime("%H:%M:%S  ", time.localtime(now)) + badge
     if nav.popup:
         help_text = POPUP_HELP
@@ -290,6 +292,8 @@ def navigation_footer(nav, width, height, now):
         help_text = "No rows"
         if height >= 4:
             return [line([(badge.rjust(width), "dim")], width), line([(" " + help_text, "dim")], width)]
+    elif nav.pane not in nav.panes:
+        help_text = "No rows  Tab pane"
     else:
         tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
         jump = "  Enter/w window" if nav.pane == "Members" else ""
@@ -313,20 +317,20 @@ def picture(s, width, height, now, nav=None):
     if nav:
         nav.bind(parts)
         footer = navigation_footer(nav, width, height, now)
+        if nav.pane and (height < 3 or (full and height < 17)):
+            part = next(p for p in parts if p[1] == nav.pane)
+            room = max(0, height - len(footer) - 1)
+            body = panel(part, room, width, room + 1, False, nav)
+            return nav.overlay((body + footer)[:height], width)
         if not full:
             shown = [part for part in parts if nav.includes(part[1])]
             room = max(0, height - len(footer) - 1)
-            if nav.panes and room < len(shown) + len(nav.panes):
+            if nav.pane and room < len(shown) + len(nav.panes):
                 part = next(p for p in shown if p[1] == nav.pane)
                 body = panel(part, max(0, room - 1), width, room, False, nav)
             else:
                 body = column(shown, width, room, frame, nav=nav)
             return nav.overlay(([header(s, now, width)] + body + footer)[:height], width)
-        if height < 17 and nav.panes:
-            part = next(p for p in parts if p[1] == nav.pane)
-            room = max(0, height - len(footer) - 1)
-            body = panel(part, room, width, room + 1, False, nav)
-            return nav.overlay((body + footer)[:height], width)
     top = [header(s, now, width)]
     n = min(len(lead[4]), max(1, height // 4))
     top += panel(lead, n, width, n + (2 if frame and n else 1), frame and n > 0, nav)

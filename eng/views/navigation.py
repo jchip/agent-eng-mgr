@@ -4,6 +4,7 @@ from .cells import cells, clean, cut
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
 _LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed")}
+_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
 
 
 class Rows:
@@ -58,9 +59,12 @@ def fragment(row, first, last):
 
 
 class Navigation:
+    labels = {title: f"[{key.decode()}]" for key, title in _SHORTCUTS.items()}
+
     def __init__(self):
         self.layout = "C"
         self.pane = "Members"
+        self._direct = False
         self._all_panes = {}
         self.panes = {}
         self.selected = {}
@@ -71,15 +75,15 @@ class Navigation:
 
     def bind(self, parts):
         # A layout key and its next navigation key can arrive in the same read.
-        self._all_panes = {p[1]: p[4] for p in parts if p[4]}
+        self._all_panes = {p[1]: p[4] for p in parts}
         self._focus_layout()
 
     def includes(self, title):
         return self.layout == "C" or title in _LAYOUT_PANES[self.layout]
 
     def _focus_layout(self):
-        self.panes = {title: rows for title, rows in self._all_panes.items() if self.includes(title)}
-        if self.pane not in self.panes:
+        self.panes = {title: rows for title, rows in self._all_panes.items() if rows and self.includes(title)}
+        if not self._direct and self.pane not in self.panes:
             self.pane = next(iter(self.panes), None)
 
     def index(self):
@@ -101,9 +105,23 @@ class Navigation:
             if key.lower() == b"l":
                 if not self.popup:
                     self.layout = {"C": "A", "A": "B", "B": "C"}[self.layout]
+                    self._direct = False
                     self._focus_layout()
                 continue
-            if not self.panes:
+            if not self.popup and key.lower() in _SHORTCUTS:
+                self.pane = _SHORTCUTS[key.lower()]
+                self._direct = True
+                if not self.includes(self.pane):
+                    self.layout = "C"
+                self._focus_layout()
+                continue
+            if self.panes and not self.popup and key in (b"\t", b"\x1b[Z"):
+                # Include an empty starting pane only to find its neighbours.
+                names = [name for name in self._all_panes if name in self.panes or name == self.pane]
+                self.pane = names[(names.index(self.pane) + (1 if key == b"\t" else -1)) % len(names)]
+                self._direct = False
+                continue
+            if not self.popup and self.pane not in self.panes:
                 continue
             if key in (b"\r", b"\n", b"w"):
                 if self.popup or self.pane != "Members" or not jump:
@@ -120,9 +138,6 @@ class Navigation:
                 delta = 10**12
             if self.popup:
                 self.scroll = max(0, self.scroll + delta)
-            elif key in (b"\t", b"\x1b[Z"):
-                names = list(self.panes)
-                self.pane = names[(names.index(self.pane) + (1 if key == b"\t" else -1)) % len(names)]
             else:
                 rows = self.panes[self.pane]
                 row = rows[min(len(rows) - 1, max(0, self.index() + delta))]
@@ -133,8 +148,10 @@ class Navigation:
 
     def highlight(self, part, count, width):
         sign, title, colour, more, rows = part
-        if title != self.pane or not rows or count < 1:
+        if title != self.pane:
             return part
+        if not rows or count < 1:
+            return sign, title, "focus", more, rows
         i = self.index()
         if not self.popup:
             self.page = count
