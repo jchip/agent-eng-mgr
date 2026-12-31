@@ -12,7 +12,9 @@ from unittest.mock import patch
 from test_ctx import FakeLive
 from test_eng import eng
 from test_window import Windows
+from engine import idle_rotation
 from engine.member_context import checkpoint_wanted
+from store import loop_notices
 import loop
 import test_idle_rotation
 
@@ -307,6 +309,97 @@ class Managed(test_idle_rotation.Rotation):
                 with self.subTest(change=change):
                     loop.value(db, "idle_rotation", {"ada": {**reset, **change}})
                     self.assertIs(checkpoint_wanted(db, "ada", state), bool(change))
+
+    def stale_save(self):
+        """Run the old loop's two rounds. Only its checkpoint bookkeeping differed."""
+        self.ready(user_prompt=True)
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", self.no_)
+        loop.checkpoint(eng.whose, "lead", "ada")
+        with eng.data() as db:
+            episode = loop.value(db, "checkpoints")["ada"]["episode"]
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send, \
+                patch.object(idle_rotation, "retire_checkpoint"), \
+                patch.object(idle_rotation, "checkpoint_wanted", side_effect=lambda db, who, s: idle_rotation.episode(who, s) == episode):
+            self.round(1)
+            self.round(1)
+        self.assertEqual([c.args[1] for c in send.call_args_list], ["/clear", loop.line(SAVE, "ada")])
+        with eng.data() as db:
+            item = idle_rotation.entry(db, "ada")
+            self.assertEqual((item["phase"], item["key"]), ("saving", "idle-save " + episode))
+            self.assertEqual(loop_notices.typed_at(db, "idle-clear " + episode), item["epoch"])
+            self.assertGreater(loop_notices.typed_at(db, item["key"]), item["epoch"])
+        self.now += 1
+        self.file = os.path.join(self.dir, "handoff.md")
+        with open(self.file, "w") as file:
+            file.write("saved work")
+        self.save()
+        return episode
+
+    def test_upgrade_resumes_after_duplicate_save_without_a_second_reset(self):
+        episode = self.stale_save()
+        task = self.add(only=["ada"], machines=["bench"])
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(3700)  # The old deadline passed before the upgrade.
+            self.round(1)
+            self.assertEqual(self.phase(), "cleared")
+            send.assert_called_once_with(["answer"], loop.line(NEXT, "ada"), retry_busy=False)
+        with eng.data() as db:
+            item = idle_rotation.entry(db, "ada")
+            self.assertEqual(item["key"], "idle-clear " + episode)
+            self.assertEqual(item["epoch"], loop_notices.typed_at(db, item["key"]))
+            self.assertNotIn("ada", loop.value(db, "checkpoints"))
+            self.assertEqual(loop.value(db, "saved")["ada"]["file"], self.file)
+        self.assertEqual(self.task(task)["state"], "READY")
+        self.assertIn(f"Task {task} ", eng.next_task("ada"))
+        self.assertEqual(self.used(), {"bench": task})
+
+    def test_upgrade_requires_both_deliveries_and_the_registered_handoff(self):
+        episode = self.stale_save()
+        self.add(only=["ada"])
+        by_key = loop_notices.by_key
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            for prefix in ("idle-clear ", "idle-save "):
+                for damage in (None, {"typed": None}, {"typed": self.now + 30}, {"member": "other"}, {"types": "next"}):
+                    def damaged(db, key):
+                        row = by_key(db, key)
+                        if key != prefix + episode:
+                            return row
+                        return {**row, **damage} if damage else None
+                    with self.subTest(prefix=prefix, damage=damage), patch.object(loop_notices, "by_key", damaged):
+                        self.round(1)
+                        self.assertEqual(self.phase(), "saving")
+                        send.assert_not_called()
+            for request in (None, {"episode": "ada 1 ", "at": self.now - 20}, {"episode": episode, "at": self.now}):
+                def read(db, key, *args):
+                    if key == "checkpoints" and not args:
+                        return {"ada": request}
+                    return loop.value(db, key, *args)
+                with self.subTest(request=request), patch("engine.member_context.value", read):
+                    self.round(1)
+                    self.assertEqual(self.phase(), "saving")
+                    send.assert_not_called()
+            for change in ({"draft": "text"}, {"dialog": "question"}, {"session": "other"}, {"timer_end": self.now + 600}):
+                with self.subTest(change=change), patch.dict(self.screen, change):
+                    self.round(1)
+                    self.assertEqual(self.phase(), "saving")
+                    send.assert_not_called()
+            os.rename(self.file, self.file + ".missing")
+            self.round(1)
+            self.assertEqual(self.phase(), "saving")
+            send.assert_not_called()
+
+    def test_upgrade_does_not_discard_intervening_work(self):
+        self.stale_save()
+        task = self.add(only=["ada"], machines=["bench"])
+        self.gets("ada", task)
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(1)
+            self.assertEqual(self.phase(), "saving")
+            send.assert_not_called()
+        self.assertEqual(self.used(), {"bench": task})
+        with eng.data() as db:
+            self.assertEqual(loop.value(db, "saved")["ada"]["file"], self.file)
 
     def test_an_unverified_reset_is_not_bypassed(self):
         self.ready()

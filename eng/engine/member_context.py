@@ -26,6 +26,44 @@ def checkpoint_wanted(db, who, s):
     return not (rotation.get("phase") == "cleared" and rotation.get("key") and asked["at"] <= rotation["epoch"])
 
 
+def retire_checkpoint(db, who, episode, at):
+    requests = value(db, CHECKPOINTS) or {}
+    request = requests.get(who)
+    if request and request["at"] <= at and request["episode"] == episode:
+        del requests[who]
+        value(db, CHECKPOINTS, requests)
+
+
+def repeated_save(member, flow, item, episode, clear_key):
+    """Restore the original verified clear only for a proven duplicate save. Leave uncertain repeats fenced."""
+    db, who, s, now = member.db, member.who, member.s, member.now
+    reset = item["epoch"]
+    request = (value(db, CHECKPOINTS) or {}).get(who)
+    clear = loop_notices.by_key(db, clear_key)
+    matches = request and request.get("episode") == episode and 0 < request.get("at", 0) <= reset
+    if not clear and not matches:
+        return item
+    m = member.cfg["members"][who]
+    if (not matches or not clear or clear["member"] != who or clear["types"] != Action.CLEAR
+            or clear["typed"] != reset or not episode.endswith(" ") or not episode.startswith(who + " ")
+            or not item.get("pane") or item["pane"] != m.get("pane")
+            or s.get("session") or s.get("timer_end") or s.get("state") != "idle" or s.get("draft") or s.get("dialog")):
+        return None
+    sent = loop_notices.by_key(db, item["key"])
+    saved = (value(db, "saved") or {}).get(who)
+    if (not sent or sent["member"] != who or sent["types"] != Action.SAVE or not sent["typed"]
+            or not saved or not saved.get("file") or saved.get("session") or saved.get("deferred_task")
+            or not 0 < reset < item["at"] <= sent["typed"] <= saved.get("at", 0) <= now
+            or loop_notices.latest_typed(db, who, Action.SAVE) != sent["typed"]
+            or loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART, Action.NEXT) != reset
+            or loop_activity.latest_member_work(db, who) >= reset
+            or flow.rotation_source(db, who, s, now) != ("handoff", saved["file"])):
+        return None
+    retire_checkpoint(db, who, episode, reset)
+    return dict(phase="cleared", at=reset, epoch=reset, key=clear_key, session=None,
+                pane=item["pane"], recovered_save=saved["at"])
+
+
 def answer_started(db, task, who):
     """Whether this member has an answer for the current run."""
     return bool(loop_activity.answer_for(db, task, who))

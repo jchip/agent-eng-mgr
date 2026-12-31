@@ -10,7 +10,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import ready_assignment
-from .member_context import CHECKPOINTS, checkpoint_wanted, direct_clear_report
+from .member_context import checkpoint_wanted, direct_clear_report, repeated_save, retire_checkpoint
 from .session_activity import fresh
 
 
@@ -60,7 +60,8 @@ def episode(who, s):
 
 
 def activity(db, who, s, item):
-    after = max(item.get("epoch", 0), loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART))
+    after = max(item.get("epoch", 0), item.get("recovered_save", 0),
+                loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART))
     started, reported = loop_activity.member_work_times(db, who)
     prompted = max(started, (value(db, "busy_after_idle") or {}).get(who, 0), s.get("asked") or 0, s.get("wrote") or 0)
     if prompted > after:
@@ -73,6 +74,8 @@ def window(db, cfg, who, s, item):
     since = s.get("since")
     pending_end = item.get("deadline")
     if since is None or fresh(db, who, s) is not False:
+        return None, pending_end
+    if item.get("phase") == "cleared" and item.get("recovered_save") and not activity(db, who, s, item):
         return None, pending_end
     if s.get("idle_since_estimated"):
         work = activity(db, who, s, item)
@@ -253,11 +256,7 @@ def verified(db, who, item, s, now, n, clear, team):
     n["typed"] = now
     loop_notices.mark_typed(db, n["id"], now)
     clear.finish(db, n, team, (kind, path), None, rotation_at=item["at"])
-    requests = value(db, CHECKPOINTS) or {}
-    request = requests.get(who)
-    if request and request["at"] <= item["at"] and item["key"] == CLEAR + request["episode"]:
-        del requests[who]
-        value(db, CHECKPOINTS, requests)
+    retire_checkpoint(db, who, item["key"][len(CLEAR):], item["at"])
     return remember(db, who, {"phase": "cleared", "at": now, "epoch": now, "key": item["key"],
                               "session": s.get("session"), "pane": item.get("pane")})
 
@@ -291,6 +290,14 @@ def review(member, flow):
         return True
     if phase == "blocked":
         return recover(member, flow, item)
+    if (phase == "saving" and item.get("epoch") and not item.get("session")
+            and cfg["members"][who].get("agent") == "codex" and item.get("key", "").startswith(SAVE)):
+        prior = item["key"][len(SAVE):]
+        restored = repeated_save(member, flow, item, prior, CLEAR + prior)
+        if restored is None:
+            return True
+        if restored is not item:
+            item, phase = remember(db, who, restored), restored["phase"]
     begin, end = window(db, cfg, who, s, item)
     if not (phase == "saving" or (screen_idle(s) and begin is not None and now >= begin)):
         return resume(member, item)
