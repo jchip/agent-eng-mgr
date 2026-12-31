@@ -54,7 +54,8 @@ def command(cfg, who):
         prompt = FixedLine(ActionKind.WAKE_LEAD, who, program=PROGRAM, folder=folder())
     else:
         raise No(f"unknown assistant {who}")
-    build = adapter(agent).launch
+    tool = adapter(agent)
+    build = tool.launch
     if not callable(build):
         raise No(f"{who}: no launch adapter")
     model = configured_model(cfg, who)
@@ -63,6 +64,8 @@ def command(cfg, who):
     if model is not None and (not isinstance(model, str) or not MODEL_ID.fullmatch(model) or blocked(model)):
         raise No(f"{who}: invalid or reserved model")
     args = build(called(cfg, who), model, prompt)
+    if tool.launch_overrides:
+        args[1:1] = tool.launch_overrides(Path(folder(), "status", who + ".json"))
     path = shutil.which(args[0])
     if not path:
         raise No(f"{who}: cannot find {args[0]} on PATH")
