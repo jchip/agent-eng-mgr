@@ -75,16 +75,20 @@ def invalid_constant(_value):
     raise ValueError("invalid statusline JSON")
 
 
-def capture(assistant, data):
-    payload = json.loads(data, object_pairs_hook=unique_object, parse_constant=invalid_constant)
-    session = payload[SESSION_KEYS[assistant]]
-    workspace = payload["workspace"]["project_dir"]
-    if not isinstance(session, str) or not SAFE_ID.fullmatch(session) or not isinstance(workspace, str):
-        return
-    project = Path(workspace)
+def decode_payload(data):
+    return json.loads(data, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+
+
+def project_path(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid project path")
+    project = Path(value)
     if not project.is_absolute() or ".." in project.parts:
-        return
-    name = f"{assistant}-{session}.json"
+        raise ValueError("invalid project path")
+    return project
+
+
+def save_for_project(project, name, data):
     # Keep each directory open and never traverse a symlink during lookup or publication.
     with ExitStack() as paths:
         ancestors = [paths.enter_context(directory(project.anchor))]
@@ -98,6 +102,15 @@ def capture(assistant, data):
             except FileNotFoundError:
                 continue
             return
+
+
+def capture(assistant, data):
+    payload = decode_payload(data)
+    session = payload[SESSION_KEYS[assistant]]
+    if not isinstance(session, str) or not SAFE_ID.fullmatch(session):
+        return
+    project = project_path(payload["workspace"]["project_dir"])
+    save_for_project(project, f"{assistant}-{session}.json", data)
 
 
 def main(args):
