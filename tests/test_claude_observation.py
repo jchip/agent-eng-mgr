@@ -199,3 +199,66 @@ class ClaudeHookFallback(unittest.TestCase):
         delivery = lead_agent(tmux, probe, None, None, lambda _: [1, 0], cfg, "lead", pane, None, server)
         self.assertEqual(context["panes"]["lead"]["state"], "idle")
         self.assertEqual(delivery["state"], "unknown")
+
+    def test_team_round_uses_hook_state_for_scheduling_while_delivery_stays_native(self):
+        from test_eng import ROOT, eng
+        from engine import team_round
+        from store import state as store_state
+
+        with tempfile.TemporaryDirectory() as team_tmp, \
+             patch.dict(os.environ, ENG_DIR=str(Path(team_tmp).resolve() / "team")):
+            with open(os.path.join(ROOT, "team.example.json")) as f:
+                cfg = json.load(f)
+            cfg["members"] = {"ada": {"name": "ada", "group": "blue", "levels": ["low"], "pane": "%1"}}
+            cfg["meta"]["project"] = "sample"
+            eng.init()
+            eng.config(None, json.dumps(cfg))
+            with eng.data() as db:
+                store_state.value(db, "mode", "live")
+            import re
+            no = int(re.search(r"Task (\d+)", eng.change("lead", None, {"kind": "read", "title": "work", "only": ["ada"]}))[1])
+
+            self.write_event("sess-1", {"session_id": "sess-1", "event": "UserPromptSubmit", "at": self.now - 5})
+            busy_reading = self.probe({"pid": 100, "sessionId": "sess-1"})
+            self.write_event("sess-1", {"session_id": "sess-1", "event": "Stop", "at": self.now - 3})
+            idle_reading = self.probe({"pid": 100, "sessionId": "sess-1"})
+
+            def run_round(reading):
+                observer = team_round.Observer(
+                    server=lambda *_: None,
+                    seats=lambda *_: lambda *_: ("%1", 0),
+                    numbered=lambda *_: False,
+                    placed=lambda c: {**c, "lost": {}},
+                    look=lambda m, seat: dict(reading),
+                    lead_context=lambda *_: {},
+                    timer=lambda *_: None,
+                )
+                recorder = team_round.Recorder(team=eng.team, dead_after=60, settle=10)
+                with eng.data() as db:
+                    baseline = team_round.Baseline.read(db)
+                seen = observer.observe(eng.team(), baseline)
+                with eng.data() as db:
+                    seen, _ = recorder.record(db, seen)
+                    assigned = loop.assign_ready(db, eng.team(), seen.states, self.now + loop.REMIND + 5)
+                    saved = dict(store_state.value(db, "states") or {})
+                return saved, assigned
+
+            saved_busy, assigned_busy = run_round(busy_reading)
+            self.assertEqual(saved_busy["ada"]["state"], "busy")
+            self.assertEqual(assigned_busy, {})
+
+            saved_idle, assigned_idle = run_round(idle_reading)
+            self.assertEqual(saved_idle["ada"]["state"], "idle")
+            self.assertEqual(saved_idle["ada"]["since"], self.now - 3)
+            self.assertEqual(assigned_idle["ada"]["id"], no)
+
+            # Actual delivery probe still sees native state "unknown" and refuses to type.
+            key = f"next {no}"
+            with eng.data() as db:
+                db.execute(
+                    "INSERT INTO notice (at, mark, key, member, task, text, helper, types) VALUES (?,?,?,?,?,?,?,?)",
+                    (self.now, "NOW", key, "ada", no, f"Run: aem next {no}", "ada", "next"),
+                )
+                job, out = loop.prepare_send(db, eng.team(), dict(idle_reading), key)
+            self.assertIsNone(job)
+            self.assertTrue(out and out[0]["key"].startswith("not typed "))

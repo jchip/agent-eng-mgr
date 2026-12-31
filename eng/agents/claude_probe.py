@@ -243,6 +243,9 @@ def claude(sessions, model_process, last_step, /, pane, seat, *, started=None, f
         file, written = max(transcripts, key=lambda item: item[1].st_mtime_ns)
         if sum(info.st_mtime_ns == written.st_mtime_ns for _, info in transcripts) == 1:
             out.update(statusline_model(file, s["sessionId"], written, out.get("model")))
+    if folder is not None:
+        from agents import claude_snapshot
+        claude_snapshot.apply(out, s, folder, started=started)
     for key in ("user_prompt", "session_started_at"):
         out.pop(key, None)
     return {**out, **session_evidence(s, state, steps)}

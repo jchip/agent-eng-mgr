@@ -10,6 +10,7 @@ from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import value
 from . import model_roles, session_activity
+from .team_observation import display_reading
 from .delivery import update_handout_key
 from .logs import scan_tracked
 from .member_context import _end_wait_at, observe_clear_contexts
@@ -93,7 +94,7 @@ class Observer:
         states = {}
         for who, m in cfg["members"].items():
             if s := lost.get(who) or self.look(m, seat):
-                states[who] = dict(s)
+                states[who] = display_reading(dict(s))
             completed()
         for who, s in states.items():
             if assistant(cfg["members"][who]).external:
