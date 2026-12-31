@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import unittest
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
@@ -20,10 +21,14 @@ import window
 PYTHON = _executable(os.getpid())
 CODEX_OPTIONS = ["-c", 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]']
 FAKE = r"""
-import json, os, sys, time
+import json, os, signal, sys, time
+def stop(*_):
+    print("\x1b[4;1H", flush=True)
+    sys.exit()
+signal.signal(signal.SIGTERM, stop)
 with open('calls', 'a') as log:
     print(json.dumps([os.environ['TMUX_PANE'], os.environ.get('ENG_MEMBER'), os.environ['ENG_DIR'], sys.argv]), file=log)
-print('› \r\n\r\n? for shortcuts\x1b[1;3H', flush=True, end='')
+print('\x1b[2J\x1b[H› \r\n\r\n? for shortcuts\x1b[1;3H', flush=True, end='')
 time.sleep(90)
 """
 
@@ -32,6 +37,7 @@ class Startup(Case):
     def setUp(self):
         super().setUp()
         self.root = Path(self.dir).resolve()
+        (self.root / ".zshrc").write_text("unset HISTFILE\n")
         self.program = str(Path(ROOT, "eng", "eng.py"))
         for name in ("claude", "agy", "codex"):
             exe = self.root / name
@@ -105,7 +111,11 @@ class Startup(Case):
             self.assertEqual((self.root / file).read_text().splitlines()[0], "#!" + PYTHON)
         cfg = eng.team()
         started = self.tmux("display-message", "-pt", cfg["meta"]["loop_pane"], "#{pane_start_command}")
-        self.assertIn(PYTHON, started)
+        self.assertEqual(started.strip(), "")
+        for record in team_launch.records()["panes"].values():
+            self.assertNotEqual(record["pid"], record["shell"]["pid"])
+            self.assertEqual(int(self.tmux("display-message", "-pt", record["pane"], "#{pane_pid}")),
+                             record["shell"]["pid"])
 
     def test_restart_twice_then_remove(self):
         cfg, pane, new = self.worker()
@@ -118,6 +128,7 @@ class Startup(Case):
             self.assertTrue(team_launch.owned(new, "one", pane))
             after = team_launch.records()["panes"]["one"]
             self.assertEqual(after["window"], before["window"])
+            self.assertEqual(after["shell"], before["shell"])
             self.assertNotEqual(after["pid"], before["pid"])
             self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), prior)
             self.ready(count, pane)
@@ -228,18 +239,41 @@ class Startup(Case):
         self.assertTrue(team_launch.owned(cfg, "one", pane))
         self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), "off")
 
-    def test_restart_rechecks_dead_command(self):
+    def test_legacy_direct_pane_restarts_into_a_shell(self):
+        cfg = eng.team()
+        self.tmux("-f", "/dev/null", "new-session", "-ds", "example", "-c", str(self.root),
+                  "-e", "ENG_DIR=" + self.team, "-e", "ENG_MEMBER=one", *team_launch.command(cfg, "one"))
+        row, = team_launch.panes(cfg)
+        self.ready(1, row[4])
+        state = team_launch.session_record(cfg, row)
+        state["panes"]["one"] = team_launch.identity(row)
+        team_launch.save(state)
+        cfg["members"]["one"]["pane"] = row[4]
+        self.tmux("set-option", "-t", row[4], "default-shell", "/bin/sh")
+        with patch("team_launch.os.kill") as kill:
+            self.no("default shell", team_launch.restart_owned, cfg, "one", row[4], cfg)
+            kill.assert_not_called()
+        self.assertTrue(team_launch.owned(cfg, "one", row[4]))
+        self.tmux("set-option", "-u", "-t", row[4], "default-shell")
+        self.assertEqual(team_launch.restart_owned(cfg, "one", row[4], cfg), row[4])
+        self.ready(2, row[4])
+        self.assertTrue(team_launch.owned(cfg, "one", row[4]))
+        self.assertEqual(team_launch.identity(team_launch.panes(cfg)[0]), team_launch.records()["panes"]["one"]["shell"])
+        login = self.tmux("display-message", "-pt", row[4], "#{default-shell}").strip()
+        self.assertEqual(self.tmux("display-message", "-pt", row[4], "#{pane_start_command}").strip(), login + " -il")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_restart_rechecks_shell_before_typing(self):
         cfg, pane, new = self.worker()
-        tmux = window.tmux
+        original = team_launch._run
 
-        def changed(config, *args):
-            if args[-1] == "#{pane_start_command}" and tmux(config, "display-message", "-pt", pane, "#{pane_dead}") == "1\n":
-                return "other"
-            self.assertNotEqual(args[0], "respawn-pane")
-            return tmux(config, *args)
+        def changed(*args):
+            self.tmux("send-keys", "-t", pane, "-l", "draft > ")
+            return original(*args)
 
-        with patch("window.tmux", side_effect=changed):
-            self.no("dead pane", team_launch.restart_owned, cfg, "one", pane, new)
+        with patch("team_launch._run", side_effect=changed):
+            self.no("shell", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertTrue(self.tmux("capture-pane", "-pt", pane).rstrip().endswith("draft >"))
         self.assertFalse(team_launch.owned(cfg, "one", pane))
         self.assertEqual(len(self.calls()), 1)
 
@@ -248,18 +282,105 @@ class Startup(Case):
         tmux = window.tmux
 
         def race(config, *args):
-            if args[0] == "respawn-pane":
-                self.assertNotIn("-k", args)
-                self.assertEqual(tmux(config, "display-message", "-pt", pane, "#{pane_dead}"), "1\n")
-                self.assertIsNotNone(tmux(config, "respawn-pane", "-t", pane, "cat"))
+            self.assertNotEqual(args[0], "respawn-pane")
+            if args[0] == "if-shell" and "send-keys" in args[-2]:
+                self.assertIsNotNone(tmux(config, "respawn-pane", "-k", "-t", pane, "cat"))
             return tmux(config, *args)
 
         with patch("window.tmux", side_effect=race):
-            self.no("restart", team_launch.restart_owned, cfg, "one", pane, new)
-        self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_dead}"), "0\n")
+            self.no("launch", team_launch.restart_owned, cfg, "one", pane, new)
+        self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_current_command}").strip(), "cat")
         self.assertFalse(team_launch.owned(cfg, "one", pane))
-        self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), "")
         self.assertEqual(len(self.calls()), 1)
+
+    def test_interrupt_returns_to_same_shell_with_command_in_history(self):
+        cfg, pane, _ = self.worker()
+        parent = team_launch.records()["panes"]["one"]["shell"]
+        self.tmux("send-keys", "-t", pane, "C-c")
+        self.until(lambda: team_launch.shell.foreground(parent["pid"]) == parent["pid"])
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(team_launch.identity(team_launch.panes(cfg)[0]), parent)
+        self.tmux("send-keys", "-t", pane, "Up")
+        self.until(lambda: "".join(self.tmux("capture-pane", "-pJt", pane).splitlines()).rstrip().endswith("--model small"))
+        self.tmux("send-keys", "-t", pane, "Enter")
+        self.ready(2, pane)
+        self.assertEqual(*self.calls())
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertFalse(team_launch.stop_owned(cfg, "one", pane))
+        self.start("ownership")
+        self.assertEqual(len(self.calls()), 2)
+
+    def styled_history(self, width):
+        model = "sample-" + "x" * 180
+        cfg = eng.team()
+        cfg["members"]["one"]["model"] = model
+        (self.root / ".zshrc").write_text("unset HISTFILE\nPROMPT='%F{cyan}sample %~%f\n%F{green}❯%f '\n")
+        with patch.dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(self.root)):
+            self.tmux("-f", "/dev/null", "new-session", "-ds", "example", "-x", str(width), "-n", "spare", "cat")
+        row, = team_launch.panes(cfg)
+        guard = team_launch.InputLineGuard
+        with patch.object(guard, "launch", wraps=guard.launch) as send:
+            pane = team_launch._spawn(cfg, "one", row[2], team_launch.command(cfg, "one"),
+                                      team_launch.session_record(cfg, row))
+        self.ready(1, pane)
+        line = send.call_args_list[0].args[1]
+        self.assertGreater(len(line), 2 * width)
+        self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_width}").strip(), str(width))
+        self.assertEqual(self.calls()[0], [pane, "one", team_launch.folder(),
+                                         [str(self.root / "codex"), *CODEX_OPTIONS, "--model", model]])
+        record = team_launch.records()["panes"]["one"]
+        parent = record["shell"]
+        self.assertEqual((parent["image"], record["image"], record["prompt"]), ("/bin/zsh", PYTHON, "❯ "))
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+        self.tmux("send-keys", "-t", pane, "C-c")
+        self.until(lambda: team_launch.shell.foreground(parent["pid"]) == parent["pid"])
+        self.assertEqual(team_launch.identity(team_launch.panes(cfg)[-1]), parent)
+        self.tmux("send-keys", "-t", pane, "Up")
+        self.until(lambda: "".join(self.tmux("capture-pane", "-pJt", pane).splitlines()).rstrip().endswith("❯ " + line))
+        self.tmux("send-keys", "-t", pane, "Enter")
+        self.ready(2, pane)
+        self.assertEqual(*self.calls())
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(team_launch.panes(cfg)[0], row)
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_styled_history_80(self):
+        self.styled_history(80)
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_styled_history_190(self):
+        self.styled_history(190)
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_styled_prompt_with_a_draft_is_never_typed_into(self):
+        (self.root / ".zshrc").write_text("unset HISTFILE\nPROMPT='%F{green}❯%f '\nprint -z 'draft > '\n")
+        with patch.dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(self.root)), \
+                patch.object(team_launch.InputLineGuard, "launch", side_effect=AssertionError("typed into draft")):
+            self.no("shell", self.worker)
+        self.assertEqual(self.tmux("capture-pane", "-p").strip(), "❯ draft >")
+        self.assertFalse(self.calls())
+
+    def test_changed_echo_cannot_submit(self):
+        tmux = window.tmux
+
+        def changed(cfg, *args):
+            if args[0] == "if-shell":
+                self.assertNotIn("Enter", args[-2])
+                result = tmux(cfg, *args)
+                tmux(cfg, "send-keys", "-t", args[3], "BSpace", "x")
+                return result
+            return tmux(cfg, *args)
+
+        with patch("window.tmux", side_effect=changed):
+            self.no("shell", self.worker)
+        self.assertEqual(self.calls(), [])
+
+    def test_no_arbitrary_launch_input(self):
+        for who in ("one", team_launch.LOOP):
+            self.no("fixed", team_launch._spawn, self.cfg, who, None, ["other"])
+        with self.assertRaises(TypeError):
+            team_launch.InputLineGuard.launch("%1", "other", [], self.fail)
+        self.assertIsNone(self.tmux("list-panes"))
 
     def test_start_repeat_restore(self):
         text = self.start()
@@ -299,9 +420,11 @@ class Startup(Case):
         self.assertEqual(after["meta"]["lead_panes"]["lead"], lead)
         self.assertEqual(token, lock.read_bytes())
         supervisor.request_stop(self.team)
-        self.until(lambda: after["meta"]["loop_pane"] not in (self.tmux("list-panes", "-a", "-F", "#{pane_id}") or "").split())
+        loop_pane = after["meta"]["loop_pane"]
+        self.until(lambda: not team_launch.owned(after, team_launch.LOOP, loop_pane))
         self.start()
         self.assertNotEqual(token, lock.read_bytes())
+        self.assertEqual(eng.team()["meta"]["loop_pane"], loop_pane)
         self.assertEqual(len(self.calls()), 4)
 
     def test_live_replacement_is_never_owned_or_replaced(self):

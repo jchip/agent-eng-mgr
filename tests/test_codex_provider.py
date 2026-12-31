@@ -130,7 +130,8 @@ os.execv(command, [command, *args])
         args = ["a b", "a'b", "$var", "--sample=x"]
         self.config.write_text(SELECTED + "args=" + json.dumps(args))
         with patch.object(codex_provider, "RELAY", relay):
-            program = team_launch._program(self.cfg, "one", self.command())
-        result = subprocess.run(program[program.index("--") + 1:], cwd=self.root, capture_output=True, timeout=5)
+            _, line = team_launch._program(self.cfg, "one", self.command())
+        import shlex
+        result = subprocess.run(shlex.split(line), cwd=self.root, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), args)

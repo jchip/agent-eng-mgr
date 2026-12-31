@@ -46,6 +46,7 @@ class AddMember(Case):
         home.start()
         self.addCleanup(home.stop)
         self.root = Path(self.dir).resolve()
+        (self.root / ".zshrc").write_text("unset HISTFILE\n")
         self.program = str(Path(ROOT, "eng", "eng.py"))
         self.socket = str(self.root / "socket")
         self.cfg = {"meta": {"tmux": self.socket}}

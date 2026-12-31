@@ -125,6 +125,16 @@ def _member(launch, cfg, member, chosen, model):
 
 def _launched(io, cfg, state, member, token):
     launch = io.launch
+    previous = state["additions"][member]
+    saved = previous.get("pending") or state["panes"].get(member)
+    if saved and "shell" in saved:
+        rows = launch.panes(cfg)
+        matches = [row for row in rows if row[4] == saved["pane"]]
+        check = dict(state, panes={member: saved})
+        if matches and (not launch.verified(cfg, check, member, saved["pane"], rows)
+                        or sum(r[3] == saved["window"] for r in rows) != 1):
+            raise No(f"cannot recover the earlier launch of {member}")
+        return matches[0] if matches else None
     field = "ENG_LAUNCH=" + token
     listed = io.window.tmux(cfg, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_start_command}")
     if listed is None:

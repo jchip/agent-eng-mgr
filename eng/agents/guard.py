@@ -52,7 +52,7 @@ class InputLineGuard:
         return InputLineGuard._send_if(pane, "C-o", fields, send)
 
     @staticmethod
-    def _send_if(pane, keys, fields, send):
+    def _send_if(pane, keys, fields, send, *, remove=False):
         if not PANE.fullmatch(pane):
             return False
         gate = "1"
@@ -60,8 +60,26 @@ class InputLineGuard:
             if not re.fullmatch(r"[a-z_]+", key) or not re.fullmatch(r"[\w%./-]+|[$@][0-9]+", value):
                 return False
             gate = f"#{{&&:{gate},#{{==:#{{{key}}},{value}}}}}"
-        command = "send-keys"
+        command = "kill-pane" if remove else "send-keys"
         result = send("if-shell", "-F", "-t", pane, gate,
                       f"{command} -t {pane} {keys}; display-message -p sent",
                       "display-message -p refused")
         return result is not None and result.strip() == "sent"
+
+    @staticmethod
+    def launch(pane, line, fields, send, *, enter=False):
+        """Hex keeps shell quoting and separators out of tmux's command parser."""
+        from .shell import FIELDS, LaunchLine
+        if type(line) is not LaunchLine:
+            raise TypeError("expected a fixed launch command")
+        if tuple(k for k, _ in fields) != FIELDS or dict(fields).get("pane_id") != pane:
+            return False
+        keys = "Enter" if enter else "-H " + line.encode().hex(" ")
+        return InputLineGuard._send_if(pane, keys, fields, send)
+
+    @staticmethod
+    def remove_shell(pane, fields, send):
+        from .shell import FIELDS
+        if tuple(k for k, _ in fields) != FIELDS or dict(fields).get("pane_id") != pane:
+            return False
+        return InputLineGuard._send_if(pane, "", fields, send, remove=True)

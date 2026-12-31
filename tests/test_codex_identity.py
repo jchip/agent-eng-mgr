@@ -297,11 +297,14 @@ class PlainCodex(Windows):
                 cfg["meta"].update(lead_agents={who: "codex"}, lead_models={who: "sample"})
             else:
                 cfg["members"][who].update(agent="codex", model="sample")
+            Path(self.dir, ".zshrc").write_text("unset HISTFILE\n")
+            row = team_launch.panes(cfg)[0]
             with patch("team_launch.shutil.which", return_value=self.binary):
-                args = team_launch._program(cfg, who, team_launch.command(cfg, who))
+                self.target = team_launch._spawn(cfg, who, row[2], team_launch.command(cfg, who),
+                                                 team_launch.session_record(cfg, row))
         else:
             args = [*(() if lead else ("-e", "ENG_MEMBER=ben")), self.binary]
-        self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-e", "HOME=" + self.dir, *args)
+            self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-e", "HOME=" + self.dir, *args)
         self.tmux("resize-window", "-t", self.target, "-x", "240", "-y", "24")
         self.until(lambda: "gpt-0.1" in self.tmux("capture-pane", "-p", "-t", self.target))
         send = [sys.executable, os.path.join(ROOT, "eng", "agents", "codex_input.py"), "--dir", self.team]

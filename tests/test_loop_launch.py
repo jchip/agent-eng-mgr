@@ -43,7 +43,7 @@ class Interpreter(unittest.TestCase):
                                           ("darwin", "/x/bin/python3.9", ["/v/python3"]), ("linux", framework, ["/v/python3"]),
                                           ("darwin", OSError(), ["/v/python3"])):
             with self.subTest(platform=platform, image=image), patch("sys.platform", platform), \
-                    patch("sys.executable", "/v/python3"), patch("team_launch._executable", side_effect=[image]):
+                    patch("sys.executable", "/v/python3"), patch("agents.shell._executable", side_effect=[image]):
                 self.assertEqual(team_launch.interpreter(), expected)
 
     def test_the_runtime_is_the_same_also_in_a_virtual_environment(self):
@@ -65,6 +65,7 @@ class SlowLauncher(Case):
     def setUp(self):
         super().setUp()
         self.root = Path(self.dir).resolve()
+        (self.root / ".zshrc").write_text("unset HISTFILE\n")
         # It changes its image long after two equal looks, and before the last check.
         for name, text in (("claude", FAKE), ("launcher", f'#!/bin/bash\nsleep 1.5\nexec "{IMAGE}" "$@"\n')):
             exe = self.root / name
@@ -98,8 +99,13 @@ class SlowLauncher(Case):
 
     def test_a_loop_that_does_change_its_image_is_still_refused(self):
         cfg = eng.team()
-        pane = team_launch._spawn(cfg, team_launch.LOOP, None, [str(self.root / "launcher"), "-c", "input()"])
+        fake = self.root / "launcher"
+        fake.write_text(f'#!/bin/bash\nwhile [ ! -e switch ]; do sleep .1; done\nexec "{IMAGE}" -c "input()"\n')
+        with patch("agents.shell.interpreter", return_value=[str(fake)]):
+            args = team_launch.shell.loop_command(team_launch.folder(), False)
+            pane = team_launch._spawn(cfg, team_launch.LOOP, None, args)
         self.assertTrue(team_launch.owned(cfg, team_launch.LOOP, pane))
+        (self.root / "switch").touch()
         self.until(lambda: not team_launch.owned(cfg, team_launch.LOOP, pane))
         self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_dead}").strip(), "0")
 

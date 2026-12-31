@@ -55,6 +55,7 @@ class MixedStart(Case):
     def setUp(self):
         super().setUp()
         self.root = Path(self.dir).resolve()
+        (self.root / ".zshrc").write_text("unset HISTFILE\n")
         self.program = str(Path(ROOT, "eng", "eng.py"))
         for name in PROFILES:
             exe = self.root / name

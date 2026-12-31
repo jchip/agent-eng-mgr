@@ -78,11 +78,17 @@ def existing(cfg, here):
         session = here[2]
     if not session and any(r[7] == launch.session_name(cfg) or r[:3] == state.get("session") for r in rows):
         raise No("cannot verify team session ownership")
-    found = {}
+    found, returned = {}, {}
     for who, pane in configured(cfg).items():
         saved = state.get("panes", {}).get(who, {}).get("pane")
         for target in {pane, saved} & current:
             if not launch.verified(cfg, state, who, target, rows):
+                record = state.get("panes", {}).get(who, {})
+                row = launch._slot(cfg, state, who, target)
+                if (row and record.get("shell") and launch.identity(row) == record["shell"]
+                        and launch.shell.foreground(record["shell"]["pid"], alone=True) == record["shell"]["pid"]):
+                    returned[who] = row
+                    continue
                 raise No(f"cannot verify ownership of {who} in {target}")
             found[who] = target
     if rows:
@@ -95,7 +101,7 @@ def existing(cfg, here):
             for who in ids & cfg["members"].keys():
                 if found.get(who) != pane:
                     raise No(f"cannot verify ownership of {who} in {pane}")
-    return session, found
+    return session, found, returned
 
 
 def prepare(cfg, pin):
@@ -107,7 +113,7 @@ def prepare(cfg, pin):
     here = caller(cfg)
     if pin and here and pin != here[:2]:
         raise No("tmux caller does not match the recorded server")
-    session, found = existing(cfg, here)
+    session, found, returned = existing(cfg, here)
     running = supervised()
     if running and not launch.records():
         raise No("this team already has a loop outside aem start")
@@ -115,12 +121,16 @@ def prepare(cfg, pin):
     if LOOP in found and not running:
         raise No("the loop window is still closing, try again shortly")
     if LOOP not in found:
-        missing[LOOP] = launch.interpreter() + ([str(Path(__file__).resolve())] if running else
-                                                [launch.PROGRAM, "run", "--dir", folder()])
+        missing[LOOP] = launch.shell.loop_command(folder(), running)
     missing.update({who: launch.command(cfg, who) for who in meta["lead"] if who not in found})
     initial = launch.session_record(cfg, here) if here else None
     for who, args in missing.items():
-        found[who] = launch._spawn(cfg, who, session, args, initial)
+        if who in returned:
+            state = launch.records()
+            _, line = launch._program(cfg, who, args)
+            found[who] = launch._run(cfg, state, who, returned[who], line, state["panes"][who]["shell"])
+        else:
+            found[who] = launch._spawn(cfg, who, session, args, initial)
         if not session:
             session = launch.records()["session"][2]
     for who in members:
