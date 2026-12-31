@@ -63,6 +63,15 @@ normal decisions to resume. A member can also register a newly written handoff
 with `aem save --file` after the pause. This allows a new verified clear
 attempt with the fresh file, including on a transport with no session ID.
 
+For a managed Codex member clearing from a completed report, the loop can
+verify a delayed reset even after the one-minute alert. It keeps the original
+report and never resends an uncertain clear. Verification requires the
+same pane, the same process when known, and a fresh idle thread with
+no intervening work. If the old thread ID was unavailable, the new thread
+also needs a start time after the attempt. The native observer can date a
+verified blank startup view using the timestamp in a version 7 thread UUID.
+A newly visible ID or an empty context meter alone leaves prompts paused.
+
 The loop retains the save request, reset attempt, and prompt pause across
 engine restarts. A send prepared before a reset is rechecked against that
 state before delivery. The native line guard and external adapter keep

@@ -6,11 +6,10 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import ready_assignment, wait_compact
+from . import codex_reset, ready_assignment, wait_compact
 from .member_context import (checkpoint_wanted, direct_clear_report, file_fresh, file_identity, repeated_save,
                              retire_checkpoint, wait_holds)
 from .session_activity import fresh
-
 
 IDLE = 300
 VERIFY = 60
@@ -222,17 +221,19 @@ def source(db, who, s, now, allowed, settle):
 
 def claim(db, cfg, who, s, now, key, info):
     item = entry(db, who)
-    identity = s.get("_model_identity")
+    identity = s.get("_model_identity") or s.get("_rotation_process")
     _, end = window(db, cfg, who, s, item, now)
     attempt = {**item, "phase": "clearing" if info else "saving", "at": now,
                "session": s.get("session"), "pane": cfg["members"][who].get("pane"),
-               "process": identity[:4] if identity else None,
-               "deadline": end, "key": key}
+               "process": identity[:4] if identity else None, "deadline": end, "key": key}
+    attempt.pop("claimed", None)
     if info:
         stamp = file_identity(info[1])
         if not stamp:
             return None
         attempt.update(info=list(info), file_identity=stamp)
+        if info[0] == "report" and cfg["members"][who].get("agent") == "codex":
+            codex_reset.original(db, who, item, attempt)
     return remember(db, who, attempt)
 
 
@@ -244,33 +245,37 @@ def verified(db, who, item, s, now, n, clear, team):
     """Record a verified reset and publish its handoff in the same transaction."""
     kind, path = item["info"]
     if file_identity(path) != item["file_identity"]:
-        return blocked(db, who, item, "the handoff changed or disappeared during the reset", now)
+        why = "the handoff changed or disappeared during the reset"
+        return item if item.get("phase") == "blocked" else blocked(db, who, item, why, now)
     n["typed"] = now
     loop_notices.mark_typed(db, n["id"], now)
-    clear.finish(db, n, team, (kind, path), None, rotation_at=item["at"])
-    retire_checkpoint(db, who, item["key"][len(CLEAR):], item["at"])
+    at = item.get("claimed", item["at"])
+    clear.finish(db, n, team, (kind, path), None, rotation_at=at)
+    retire_checkpoint(db, who, item["key"][len(CLEAR):], at)
     return remember(db, who, {"phase": "cleared", "at": now, "epoch": now, "key": item["key"],
                               "session": s.get("session"), "pane": item.get("pane")})
 
 
 def observe(db, cfg, who, s, now, clear, team):
     item = entry(db, who)
-    phase = item.get("phase")
-    if phase == "clearing":
-        process = s.get("_rotation_process")
-        same_process = not item.get("process") or (process and process[:4] == item["process"])
-        target_matches = item.get("pane") == cfg["members"][who].get("pane")
-        if target_matches and same_process and new_session(item, s) and screen_idle(s) and fresh(db, who, s) is True:
+    m, phase = cfg["members"][who], item.get("phase")
+    delayed = codex_reset.pending(item, m.get("agent"))
+    if phase == "clearing" or delayed:
+        same_process = not item.get("process") or (s.get("_rotation_process") or [])[:4] == item["process"]
+        target_matches = item.get("pane") == m.get("pane")
+        changed = codex_reset.eligible(db, who, item, s, now) if delayed else new_session(item, s)
+        if target_matches and same_process and changed and screen_idle(s) and fresh(db, who, s) is True:
             n = dict(loop_notices.by_key(db, item["key"]))
             return verified(db, who, item, s, now, n, clear, team)
-        if not target_matches or now >= item["at"] + VERIFY:
-            return blocked(db, who, {**item, "session": s.get("session") or item.get("session")},
-                           "the context reset could not be verified", now)
-    elif new_session(item, s):
-        return remember(db, who, {"session": s["session"], "epoch": min(now, s.get("since") or now)})
-    elif not item and s.get("session"):
-        return remember(db, who, {"session": s["session"]})
-    return item
+        if phase == "clearing" and (not target_matches or now >= item["at"] + VERIFY):
+            old = item if delayed else {**item, "session": s.get("session") or item.get("session")}
+            return blocked(db, who, old, "the context reset could not be verified", now)
+        return item
+    seen = {"session": s["session"]} if not item and s.get("session") else item
+    if new_session(item, s):
+        seen = dict(session=s["session"], epoch=min(now, s.get("since") or now))
+    seen = codex_reset.observed(m, s, seen)
+    return remember(db, who, seen) if seen != item else item
 
 
 def review(member, flow):

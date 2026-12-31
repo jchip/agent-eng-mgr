@@ -3,6 +3,7 @@
 from itertools import product
 import re
 import subprocess
+from uuid import UUID
 
 from agents import terminal_read
 from agents.codex_startup import empty_header
@@ -212,11 +213,19 @@ def _identity(frame, state):
     footer = frame and frame.footer()
     if not footer:
         return {}
+    seen = {"session": footer.thread_id} if footer.thread_id else {}
+    if isinstance(frame.process, list):
+        seen["_model_identity"] = frame.process
     if frame.idle():
         state = "idle"
+        if footer.thread_id and frame.fresh():
+            # Only a verified startup view can date an otherwise anonymous reset.
+            thread = UUID(footer.thread_id)
+            if thread.version == 7:
+                seen["_codex_start"] = (thread.int >> 80) / 1000
     elif state == "idle" and not footer.ready:
         state = "busy"
-    return {"state": state, **({"session": footer.thread_id} if footer.thread_id else {})}
+    return {"state": state, **seen}
 
 
 def _clean_composer(rows, y, x):

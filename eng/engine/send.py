@@ -232,7 +232,9 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
     if (endpoint(cfg), cfg["members"].get(who)) != (server, member):
         return False
     fresh = look(member, None) or {}
+    process = fresh.get("_model_identity") or fresh.get("_rotation_process")
     if (not idle_rotation.screen_idle(fresh) or fresh.get("session") not in (None, observed.get("session"))
+            or (process and observed.get("_rotation_process") not in (None, process[:4]))
             or fresh.get("since") not in (None, observed.get("since"))):
         return False
     state = {**observed, **{k: v for k, v in fresh.items() if v is not None}}
@@ -316,6 +318,8 @@ def _finish_rotation(db, job, n, flow, ok, typed_acts):
     if idle_rotation.entry(db, who) != attempt:
         return
     if not ok:
+        if job["managed"][1].get("agent") == "codex" and attempt["info"][0] == "report":
+            return  # Keep the claim fenced while the loop looks for a verified replacement.
         idle_rotation.blocked(db, who, attempt, "the reset command did not verify a context reset", time.time())
         return
     state = {**job["managed"][2], "session": None}      # seen before the reset, so its session is over

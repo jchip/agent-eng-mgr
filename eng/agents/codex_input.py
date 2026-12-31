@@ -60,6 +60,7 @@ class Frame(NamedTuple):
     lead: bool = False
     layout: Optional[tuple] = None
     native_placeholder: bool = False
+    process: Optional[list] = None
 
     def footer(self):
         """Read known status fields immediately below the composer."""

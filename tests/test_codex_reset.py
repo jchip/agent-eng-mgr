@@ -1,0 +1,220 @@
+"""Managed report clears with missing or late footer evidence, in a private simulated team."""
+import os
+from unittest.mock import patch
+
+import test_idle_rotation
+from test_eng import eng
+from store import loop_notices
+import loop
+
+
+class DelayedReset(test_idle_rotation.Rotation):
+    locals().update(dict.fromkeys(n for n in dir(test_idle_rotation.Rotation) if n.startswith("test_")))
+
+    def attempt(self, **before):
+        self.native_external("codex", context_left=47, **before)
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.round()
+        self.now += 1
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", task)
+        self.screen.clear()
+        self.screen.update(state="idle", context_left=47)
+        sender = patch("loop.invoke_send", return_value=(False, "unverified"))
+        self.send = sender.start()
+        self.addCleanup(sender.stop)
+        self.round(3600)
+        self.send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+        self.send.return_value = (True, "verified")
+        self.item = self.stored("idle_rotation")["ada"]
+        self.assertEqual(self.item["info"], ["report", self.file])
+
+    def check_paused(self):
+        self.assertIn(self.phase(), ("clearing", "blocked"))
+        self.assertEqual(self.inbox(), [])
+        self.send.assert_called_once()
+        with eng.data() as db:
+            self.assertFalse(loop_notices.was_typed(db, self.item["key"]))
+
+    def check_verified(self):
+        self.assertEqual(self.phase(), "cleared")
+        self.assertEqual(self.inbox(), [f"Your context was cleared. Your last report: {self.file}"])
+        with eng.data() as db:
+            self.assertEqual(loop_notices.typed_at(db, self.item["key"]), self.now)
+        self.round(301)
+        self.assertEqual(self.phase(), "cleared")
+        self.assertEqual(len(self.inbox()), 1)
+        self.send.assert_called_once()
+
+    def test_missing_footer_at_claim_preserves_original_identity(self):
+        process = [10, [1, 0]]
+        self.attempt(session="before", _rotation_process=process)
+        self.assertEqual(self.item["phase"], "clearing")
+        self.assertEqual(self.item["session"], "before")
+        self.assertEqual(self.item["process"], process)
+        self.screen.update(session="after", _rotation_process=process, context_left=100)
+        self.round(1)
+        self.check_paused()
+        self.screen.update(user_prompt=False, context_left=23)
+        self.round(1)
+        self.check_verified()
+
+    def test_first_id_and_empty_meter_wait_for_positive_evidence_after_timeout(self):
+        self.attempt()
+        self.screen.update(session="after", context_left=100)
+        self.round(61)
+        self.round(1)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(len(self.alerts()), 1)
+        self.check_paused()
+        self.screen.update(user_prompt=False, session_started_at=self.item["at"] + 1)
+        self.round(1)
+        self.check_verified()
+
+    def test_report_returns_once_before_the_next_task(self):
+        self.attempt(session="before")
+        task = self.add(only=["ada"])
+        self.screen.update(session="after")
+        self.round(65)
+        self.check_paused()
+        self.screen.update(user_prompt=False)
+        self.round(1)
+        self.round(1)
+        self.assertEqual([call.args[1] for call in self.send.call_args_list], ["/clear", loop.line(loop.NEXT, "ada")])
+        result = eng.next_task("ada")
+        self.assertIn(f"Your last report: {self.file}", result)
+        self.assertIn(f"Task {task} ", result)
+
+    def test_mismatched_or_missing_process_and_old_session_stay_paused(self):
+        self.attempt(session="before", _rotation_process=[1, [2, 0]])
+        self.screen.update(session="before", user_prompt=False, _rotation_process=[1, [2, 0]])
+        self.round(61)
+        self.check_paused()
+        self.screen.update(session="after", _rotation_process=[2, [2, 0]])
+        self.round(1)
+        self.check_paused()
+        self.screen.pop("_rotation_process")
+        self.round(1)
+        self.check_paused()
+
+    def test_changed_report_stays_paused_across_later_session_changes(self):
+        self.attempt(session="before")
+        with open(self.file, "a") as report:
+            report.write("changed")
+        for session in ("after", "another"):
+            self.screen.update(session=session, user_prompt=False)
+            self.round(65)
+            self.check_paused()
+
+    def test_used_thread_never_confirms_a_clear(self):
+        self.attempt()
+        self.screen.update(session="after", user_prompt=True, session_started_at=self.now + 1)
+        self.round(2)
+        self.screen["user_prompt"] = False
+        self.round(61)
+        self.check_paused()
+
+    def test_legacy_blocked_report_requires_a_verified_blank_start_after_the_claim(self):
+        from agents import codex
+        from test_codex_identity import BLANK, frame, ready
+        self.attempt()
+        legacy = {k: v for k, v in self.item.items() if k not in ("claimed", "agent")}
+        legacy.update(phase="blocked", why="the reset command did not verify a context reset")
+        self.store(idle_rotation={"ada": legacy})
+
+        def thread(at):
+            stamp = f"{int(at * 1000):012x}"
+            return f"{stamp[:8]}-{stamp[8:]}-7000-8000-000000000001"
+
+        after = thread(self.now + 1)
+        self.screen.update(codex._identity(frame(ready(after)), "idle"))
+        self.round(2)
+        self.check_paused()
+        self.screen.update(codex._identity(frame(ready(after), history=BLANK), "idle"))
+        self.round(1)
+        self.check_verified()
+
+    def test_old_or_future_start_and_uncertain_history_stay_paused(self):
+        self.attempt()
+        self.screen.update(session="first", user_prompt=False)
+        self.round(1)
+        self.check_paused()
+        for started in (self.item["at"] - 1, self.now + 100):
+            self.screen.update(session_started_at=started)
+            self.round(1)
+            self.check_paused()
+
+    def test_draft_dialog_timer_and_changed_pane_do_not_release_prompts(self):
+        self.attempt(session="before")
+        self.screen.update(session="after", user_prompt=False)
+        for hazard in (dict(draft="text"), dict(dialog="choice"), dict(timer_end=self.now + 300)):
+            with self.subTest(hazard=hazard), patch.dict(self.screen, hazard):
+                self.round(1)
+                self.check_paused()
+        self.store(idle_rotation={"ada": dict(self.item, pane="%99")})
+        self.round(1)
+        self.check_paused()
+
+    def test_busy_activity_after_a_claim_cannot_be_discarded(self):
+        self.attempt(session="before")
+        self.screen.update(state="busy")
+        self.round(1)
+        self.screen.update(state="idle", session="after", user_prompt=False)
+        self.round(61)
+        self.check_paused()
+
+    def test_no_recovery_with_a_missing_or_consumed_notice(self):
+        self.attempt(session="before")
+        self.screen.update(session="after", user_prompt=False)
+        self.store(idle_rotation={"ada": dict(self.item, key=self.item["key"] + "missing")})
+        self.round(1)
+        self.check_paused()
+        self.store(idle_rotation={"ada": self.item})
+        with eng.data() as db:
+            n = loop_notices.by_key(db, self.item["key"])
+            loop_notices.mark_typed(db, n["id"], self.now)
+        self.round(61)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(self.inbox(), [])
+        self.send.assert_called_once()
+
+    def test_foreground_identity_must_survive_the_styled_capture(self):
+        from agents import codex, codex_layout
+        from test_codex_identity import frame, ready
+        shown = frame(ready())
+        plain = "\n".join(shown.rows)
+        styled = plain.replace("› ", "› \x1b[2m") + "\x1b[0m"
+        with patch("agents.terminal_read.pane_process", return_value=(3, "tty")), \
+                patch("agents.codex_input.process_table"), patch("agents.codex_input.foreground", return_value=(10, (10,))), \
+                patch("agents.codex_layout.declared", return_value=shown.layout), \
+                patch("agents.terminal_read.capture", return_value=styled), \
+                patch("agents.codex_layout.process_started", side_effect=[[1, 0], [1, 0], [1, 0], [2, 0]]):
+            args = (None, {}, "%1", plain, shown.y, shown.x, shown.width)
+            seen = codex._identity(codex_layout.observed_frame(*args), "idle")
+            self.assertEqual(seen["_model_identity"], [10, [1, 0]])
+            self.assertIsNone(codex_layout.observed_frame(*args))
+
+    def test_new_work_prevents_verifying_an_older_report(self):
+        self.attempt(session="before")
+        self.now += 1
+        self.gets("ada", self.add(only=["ada"]))
+        self.screen.update(session="after", user_prompt=False, session_started_at=self.now + 1)
+        self.round(61)
+        self.check_paused()
+
+    def test_process_change_between_observation_and_claim_cancels_delivery(self):
+        self.native_external("codex", context_left=40, session="old", _model_identity=[10, [1, 0]])
+        task = self.add(only=["ada"])
+        self.gets("ada", task)
+        self.round()
+        self.now += 1
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", task)
+        with patch("loop.run_send") as prepared:
+            self.round(3600)
+        self.screen["_model_identity"] = [11, [2, 0]]
+        with patch("loop.invoke_send", return_value=(False, "unverified")) as send:
+            loop.run_send(*prepared.call_args.args)
+            send.assert_not_called()
+        self.assertIsNone(self.phase())

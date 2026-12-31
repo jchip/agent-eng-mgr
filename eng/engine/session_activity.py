@@ -6,6 +6,7 @@ from domain.session import Reading, SessionEvidence
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices
 from store.state import value
+from . import codex_reset
 
 KEY = "session_work"
 
@@ -23,7 +24,14 @@ def _evaluate(db, saved, who, s, now):
     if rotation.get("phase") == "cleared" and rotation.get("key"):
         reset = max(reset, rotation["epoch"])
     sent = loop_notices.latest_typed(db, who, Action.CLEAR, Action.RESTART)
-    if rotation.get("phase") == "clearing":
+    if codex_reset.pending(rotation, reading.agent):
+        sent = max(sent, rotation.get("claimed", rotation["at"]))
+        if s.get("_codex_start") and reading.prompt is not True:
+            reading = Reading(now, reading.session, reading.agent, s["_codex_start"], False)
+        # Don't attach old anonymous work to a first, as yet undated, footer.
+        if not item.session and reading.started is None and reading.prompt is not True:
+            reading = Reading(now, agent=reading.agent, prompt=reading.prompt)
+    elif rotation.get("phase") == "clearing":
         sent = max(sent, rotation["at"])
     return item.observe(reading, latest=loop_activity.latest_member_work(db, who),
                         reset=reset, sent=sent, worked=saved["worked"])

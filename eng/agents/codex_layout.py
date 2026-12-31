@@ -9,6 +9,7 @@ import sys
 from typing import NamedTuple
 
 from agents import codex, codex_input, codex_provider, terminal_read
+from agents.claude_probe import process_started
 from agents.codex_input import Footer, THREAD_ID
 from agents.codex_startup import AGENTS_HINT, LOCAL_MODE
 from domain.model_roles import MODEL_ID, blocked
@@ -244,10 +245,14 @@ def observed_frame(tmux, cfg, pane, text, y, x, width):
         table = codex_input.process_table(
             lambda *words: subprocess.run(words, capture_output=True, text=True, check=True, timeout=10).stdout)
         found = codex_input.foreground(int(root), tty.replace("/dev/", "", 1), table)
+        birth = found and process_started(found[0])
         frame = found and verified_frame(codex_input.Frame(rows, y, x, width, 0), lambda: declared(found[0], os.environ))
         styled = frame and frame.layout and terminal_read.capture(tmux, cfg, pane, styled=True)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
         return None
     if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
         return None
-    return frame._replace(native_placeholder=dim_placeholder(rows[y], styled.split("\n")[y].rstrip(" \r")))
+    if birth and process_started(found[0]) != birth:
+        return None
+    process = [found[0], birth] if birth else None
+    return frame._replace(process=process, native_placeholder=dim_placeholder(rows[y], styled.split("\n")[y].rstrip(" \r")))
