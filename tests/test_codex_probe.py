@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_eng
-from agents import adapters, codex, codex_layout
+from agents import adapters, codex, codex_hook, codex_layout
 
 
 class CodexProbe(unittest.TestCase):
@@ -17,12 +17,13 @@ class CodexProbe(unittest.TestCase):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 imports.update(alias.name.split(".")[-1] for alias in node.names)
                 imports.add((getattr(node, "module", "") or "").split(".")[-1])
-        self.assertFalse(imports & {"codex_layout", "codex_input", "adapters"}, imports)
+        self.assertFalse(imports & {"codex_layout", "codex_input", "codex_hook", "adapters"}, imports)
 
     def test_adapter_supplies_the_layout_observer(self):
         probe = adapters.adapter("codex").probe
         self.assertIs(probe.keywords.get("observe_frame"), codex_layout.observed_frame)
         self.assertIs(probe.keywords.get("native_prompt"), codex_layout.native_prompt)
+        self.assertIs(probe.keywords.get("hook_observer"), codex_hook.observed)
 
     def test_supplied_frame_controls_identity_and_readiness(self):
         cfg, pane, text = {}, "%1", "›\n\n  Context 42% left"

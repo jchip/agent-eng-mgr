@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from private_tmux import PrivateTmux
-from agents import codex, codex_hook, codex_layout, lifecycle
+from agents import codex, codex_hook, codex_layout, lifecycle, member_probe
 from engine.team_observation import display_reading
 import window
 
@@ -75,7 +75,8 @@ class Project(unittest.TestCase):
     def saved(self):
         return json.loads(self.file.read_text())
 
-    def observe(self, screen=SCREEN, y=0, x=2, mode=0, *, changed=None, identity=SPOT, frame=None, metrics=None):
+    def screen(self, screen=SCREEN, y=0, x=2, mode=0, changed=None):
+        """A stand-in pane. `changed` is what every capture after the first shows."""
         reads = 0
 
         def tmux(cfg, command, *args):
@@ -86,8 +87,25 @@ class Project(unittest.TestCase):
             reads += 1
             return changed if reads > 1 and changed is not None else screen
 
+        return tmux
+
+    def observe(self, screen=SCREEN, y=0, x=2, mode=0, *, changed=None, identity=SPOT, frame=None, metrics=None):
+        tmux = self.screen(screen, y, x, mode, changed)
         with patch.object(codex_hook, "_foreground", return_value=identity):
-            return codex.codex_state(tmux, {}, "%1", folder=lambda: self.team, observe_frame=lambda *args: frame, metrics=metrics)
+            return codex.codex_state(tmux, {}, "%1", folder=lambda: self.team, observe_frame=lambda *args: frame,
+                                     metrics=metrics, hook_observer=codex_hook.observed)
+
+    def test_member_and_lead_reads_get_the_hook_from_the_registered_adapter(self):
+        self.signal("UserPromptSubmit")
+        with patch.object(codex_hook, "_foreground", return_value=SPOT):
+            def read(screen=SCREEN, **folder):
+                return member_probe.codex_state(self.screen(screen), {"meta": {}}, "%1", **folder)
+
+            self.assertEqual(read(folder=self.team)["hook_state"], "busy")          # members, and the loop's reads of a lead
+            self.assertNotIn("hook_state", read())                                  # a lead wake names no folder
+            self.assertNotIn("hook_state", read(SCREEN.replace("›", "› draft"), folder=self.team))
+            self.assertNotIn("hook_state", codex.codex_state(self.screen(), {"meta": {}}, "%1", folder=self.team,
+                                                             observe_frame=lambda *args: None))
 
     def test_latest_start_and_prompt_fence_late_events(self):
         self.signal("SessionStart")
@@ -207,7 +225,7 @@ class Project(unittest.TestCase):
         self.assertFalse(any(entry.startswith((b"ENG_DIR=", b"ENG_MEMBER=")) for entry in entries))
         saved = self.team / "status" / codex_hook._filename(pid)
         self.assertEqual(json.loads(saved.read_text())["birth"], birth)
-        seen = codex.codex_state(window.tmux, cfg, pane, observe_frame=lambda *args: None, folder=self.team)
+        seen = member_probe.codex_state(window.tmux, cfg, pane, folder=self.team)
         self.assertEqual((seen["state"], seen["hook_state"], display_reading(seen)["state"]), ("idle", "busy", "busy"))
         self.assertNotIn("session", seen)
 

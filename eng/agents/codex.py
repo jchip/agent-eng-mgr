@@ -246,9 +246,7 @@ def _clean_composer(rows, y, x):
     return marker != "!" and not draft and x == input_x and (not input_text or input_text == _PLACEHOLDER)
 
 
-def _hook_activity(tmux, cfg, pane, folder, text, y, x, where, width):
-    from agents import codex_hook
-
+def _hook_activity(observer, tmux, cfg, pane, folder, text, y, x, where, width):
     rows = separated([row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")], y, width)
     if any(_CONFIRM.search(row) or _CHOICE.match(row) for row in rows[y:]):
         return {}
@@ -260,10 +258,11 @@ def _hook_activity(tmux, cfg, pane, folder, text, y, x, where, width):
         cur = terminal_read.codex_pane(tmux, cfg, pane, _PANE_FIELDS)
         return cur is not None and cur[0] == where and terminal_read.capture(tmux, cfg, pane) == text
 
-    return codex_hook.observed(tmux, cfg, pane, folder, "\n".join(rows[y + 1:]), allow_stop=allow_stop, same_screen=same_screen)
+    return observer(tmux, cfg, pane, folder, "\n".join(rows[y + 1:]), allow_stop=allow_stop, same_screen=same_screen)
 
 
-def codex_state(tmux, /, cfg, pane, *, observe_frame, native_prompt=None, activity=None, metrics=None, folder=None):
+def codex_state(tmux, /, cfg, pane, *, observe_frame, native_prompt=None, activity=None, metrics=None,
+                hook_observer=None, folder=None):
     """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
     if not pane:
         return dict(state="gone")
@@ -301,9 +300,9 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, native_prompt=None, activi
         if metrics_added:
             seen.update(metrics_added)
             seen = {key: item for key, item in seen.items() if item is not None}
-        if (folder and screen_state in ("idle", "busy") and seen["state"] in ("idle", "busy")
+        if (folder and hook_observer and screen_state in ("idle", "busy") and seen["state"] in ("idle", "busy")
                 and not (mode or seen.get("session") or metrics_added or seen.get("draft") or seen.get("dialog"))):
-            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, x, where, width))
+            seen.update(_hook_activity(hook_observer, tmux, cfg, pane, folder, text, y, x, where, width))
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")

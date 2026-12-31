@@ -11,6 +11,7 @@ from typing import Callable, Mapping, Optional
 from agents import agy_lead, resume, terminal_read, tool_calls
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
+from agents.codex_hook import observed as hook_observer
 from agents.codex_layout import LAUNCH_OPTIONS, native_prompt, observed_frame
 from agents.codex_snapshot import observed_metrics
 from agents.codex_provider import provider_overrides
@@ -199,7 +200,8 @@ ADAPTERS = {
                       resume=resume.claude_args, unsaved=resume.claude_unsaved,
                       launch=partial(_interactive, executable="claude", named=True)),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, native_prompt=native_prompt,
-                                                  activity=_pane_activity, metrics=observed_metrics),
+                                                  activity=_pane_activity, metrics=observed_metrics,
+                                                  hook_observer=hook_observer),
                      lambda screen, width: not codex_empty(screen, width), pending_call=tool_calls.codex,
                      resume=resume.codex_args, unsaved=resume.codex_unsaved,
                      launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
