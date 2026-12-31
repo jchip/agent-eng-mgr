@@ -2,6 +2,7 @@
 from domain import assistants
 from domain.machine import holder_label
 from domain.model_roles import UNKNOWN
+from .context import context_metrics
 from .timed import terminal_text
 
 
@@ -10,14 +11,20 @@ def _model_effort(seen):
                     for key in ("model", "effort") if seen.get(key))
 
 
-def _member_context(seen, role):
+def _member_context(seen, role, *, lead=False):
     used = None if seen.get("context_unknown") else seen.get("used")
     agent = assistants.member(seen)
+    remaining, size = context_metrics(seen, agent)
     if agent.percent:
-        remaining = seen.get("context_left")
         context = f"{remaining}% left" if remaining is not None else "-"
     elif agent.token_adapter:
-        items = [f"{used // 1000:>4}k" if used else "-", agent.label]
+        metric = f"{used // 1000:>4}k" if used else "-"
+        if remaining is not None:
+            metric = f"{remaining}% context left" if lead else f"{remaining}% left"
+        items = [metric]
+        if size:
+            items.append(f"context window {size:,} tokens")
+        items.append(agent.label)
         items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
         if (quota := seen.get("quota")) is not None:
             items.append(f"quota {quota:g}%")
@@ -37,13 +44,17 @@ def members(s, title, hm):
     out = []
     for name, pane in s.get("leads", {}).items():
         lead = s.get("lead_context", {}).get(name, {})
-        left = lead.get("context_left")
-        context = f"  {left}% context left" if left is not None else ""
+        agent = assistants.member(lead)
+        if agent.token_adapter:
+            context = "  " + _member_context(lead, None, lead=True)
+        else:
+            left = lead.get("context_left")
+            context = f"  {left}% context left" if left is not None else ""
         if lead.get("state") == "shell":
             context += "  idle (background command running)"
             if not lead.get("context_unknown") and (used := lead.get("used")) is not None:
                 context += f"  {used // 1000}k context"
-        if not assistants.member(lead).external and lead.get("model"):
+        if not agent.external and lead.get("model"):
             context += "  " + _model_effort(lead)
         unavailable = s["lead_wake"].get("cache_unavailable", {}).get(name)
         if unavailable:

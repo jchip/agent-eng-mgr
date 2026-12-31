@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .cells import cells, clean, cut
+from .context import context_metrics
 from .navigation import Row
 
 
@@ -58,10 +59,11 @@ def cap_label(name, role, limit):
 
 
 def context_value(seen, agent):
-    used, left = seen.get("used"), seen.get("context_left")
+    used = seen.get("used")
+    left, _ = context_metrics(seen, agent)
     if seen.get("context_unknown") or (not used and agent.external):
         used = None
-    if agent.percent and left is not None:
+    if left is not None:
         return used, f"{left}% left"
     return used, f"{used // 1000:>4}k" if used is not None and not agent.percent else "   -"
 
@@ -140,9 +142,11 @@ def render_row(spec, cols):
         row.append(segment)
     seen, agent = spec.seen, spec.agent
     model, effort = seen.get("model"), seen.get("effort")
+    left, size = context_metrics(seen, agent)
     return Row(row + metrics + tail, spec.key, spec.title, *spec.details,
                f"Agent   {agent.label}" if agent.label else "",
                f"Context   {spec.used:,} tokens" if spec.used is not None else "",
-               f"Context remaining   {seen['context_left']}%" if agent.percent and seen.get("context_left") is not None else "",
+               f"Context remaining   {left}%" if left is not None else "",
+               f"Context window   {size:,} tokens" if size else "",
                f"Quota   {spec.quota}%" if spec.quota is not None else "", model,
                f"Effort   {clean(effort)}" if effort and (agent.token_adapter or model) else "", seen.get("why"))

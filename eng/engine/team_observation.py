@@ -4,7 +4,7 @@ import os
 import subprocess
 
 from agents.adapters import ProbeIO, adapter, codex_empty
-from domain.assistants import LEGACY_PERCENT
+from domain.assistants import LEGACY_PERCENT, profile
 from domain.errors import ValidationError
 from domain.values import FixedLine
 
@@ -57,11 +57,13 @@ def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
         state = seen.get("state") if seen else None
         if state in ("idle", "busy", "waiting") or (state == "shell" and not selected.profile.external):
             fields = ("state", "since", "model", "effort", "quota", "context_unknown")
+            if selected.profile.external:
+                fields += ("context_left",)
+            if selected.profile.token_adapter:
+                fields += ("context_window_size",)
             reading = {key: seen[key] for key in fields if seen.get(key) is not None}
             if seen.get("used"):  # Probes also use zero for missing token counts.
                 reading["used"] = seen["used"]
-            if selected.profile.percent and seen.get("context_left") is not None:
-                reading["context_left"] = seen["context_left"]
             readings[name] = dict(reading, pane=pane, agent=selected.profile.name, configured=configured)
     return {"server": server, "panes": readings} if readings else {}
 
@@ -80,7 +82,7 @@ def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=
             continue
         if agent and agent != reading.get("agent", LEGACY_PERCENT):
             continue
-        if detailed:
+        if detailed or (agent and profile(agent).token_adapter):
             visible[name] = {k: v for k, v in reading.items() if k not in ("pane", "configured")}
         elif reading.get("state") == "shell":
             visible[name] = {key: reading[key] for key in ("state", "model", "effort", "used", "context_unknown") if key in reading}
