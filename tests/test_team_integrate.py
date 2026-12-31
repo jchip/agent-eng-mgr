@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case, eng
+from agents.codex_provider import builtin_overrides
 from engine import integration
 from store.state import read
 
@@ -22,7 +23,7 @@ class Integrate(Case):
         self.unowned, self.calls, self.restarts = set(), [], []
         self.states = dict.fromkeys(("claude", "agy", "codex"), "ready")
         self.answers, self.broken, self.since = {}, {}, []
-        self.custom, self.relayed = [], True
+        self.overrides, self.relayed = [], True
 
     def configure(self, agent, apply, restore):
         self.calls.append((agent, apply, restore))
@@ -55,7 +56,7 @@ class Integrate(Case):
         io = integration.IntegrationIO(
             eng.team, eng.data, eng.folder, lambda cfg: cfg, lambda: {"panes": dict(self.panes)},
             lambda cfg, i, pane: i not in self.unowned and self.panes.get(i, {}).get("pane") == pane, self.restart,
-            self.configure, self.summary, lambda file: self.custom, lambda pid: self.relayed)
+            self.configure, self.summary, lambda file: self.overrides, lambda pid: self.relayed)
         return integration.run(io, who, *a)
 
     def pending(self):
@@ -131,7 +132,7 @@ class Integrate(Case):
 
     def test_restore(self):
         self.states = dict(claude="change", agy="absent", codex="absent")
-        self.custom, self.relayed = ["-c", "x"], False
+        self.overrides, self.relayed = ["-c", "x"], False
         self.assertIn("claude: would change", self.run_it(False, True))
         text = self.run_it(True, True)
         self.assertIn(("claude", True, True), self.calls)
@@ -149,20 +150,41 @@ class Integrate(Case):
         self.assertEqual(self.restarts, ["three"])
 
     def test_codex_provider(self):
-        self.relayed = False                                    # no relay needed for the built-in status line
+        self.relayed = False                                    # unsupported configurations have no overrides
         text = self.run_it(True)
         self.assertEqual(self.restarts, [])
         self.assertIn("Codex's own setting is kept", text)
         self.assertIn("Codex may ask to trust the hooks. Decide that yourself", text)
-        self.custom = ["-c", "x"]
+
+    def test_custom_codex_provider(self):
+        self.overrides = ["-c", "x"]
+        self.check_relay("custom provider selected, AEM relays it")
+
+    def test_builtin_codex_provider(self):
+        self.overrides = builtin_overrides(self.file)
+        self.check_relay("AEM built-in provider selected")
+
+    def check_relay(self, provider):
         for self.relayed in (True, None):                       # None: ps could not tell
-            self.assertIn("custom provider selected", self.run_it(True))
-        self.assertEqual(self.restarts, [])
+            self.assertIn("  status line: " + provider, self.run_it(True).splitlines())
         self.relayed = False
         self.assertIn("three-name (three): would restart", self.run_it())
         self.assertEqual(self.restarts, [])
+        self.unowned = {"three"}
+        self.assertIn("three-name (three): manual", self.run_it(True))
+        self.assertEqual(self.restarts, [])
+        self.unowned.clear()
         self.assertIn("three-name (three): restarted", self.run_it(True))
         self.assertEqual(self.restarts, ["three"])
+
+    def test_codex_lead_without_codex_members(self):
+        cfg = eng.team()
+        cfg["meta"]["lead_agents"]["lead"] = "codex"
+        del cfg["members"]["three"]
+        eng.write(cfg)
+        self.overrides, self.relayed = builtin_overrides(self.file), False
+        self.assertIn("status line: AEM built-in provider", self.run_it(True))
+        self.assertEqual(self.restarts, [])
 
     def test_signals_are_of_the_project_since_the_change(self):
         self.states["agy"] = "change"

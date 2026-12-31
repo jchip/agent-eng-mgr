@@ -165,7 +165,7 @@ class Integration:
         try:
             state, since = self.io.configure(agent, False, self.restore)
             affected = dict(running) if state == "change" else {}
-            provider, unwrapped = self.provider(running) if agent == "codex" else ([], {})
+            provider, unwrapped = self.provider(mine, running) if agent == "codex" else ([], {})
             affected.update(unwrapped)
             if self.apply:
                 self.pending.update(affected)
@@ -185,13 +185,18 @@ class Integration:
             lines.append("  Codex may ask to trust the hooks. Decide that yourself in Codex, AEM never approves it")
         return lines
 
-    def provider(self, running):
-        """A custom status provider needs AEM's relay, which only a launch can add."""
+    def provider(self, mine, running):
+        """Both built-in and custom status providers need AEM's relay at launch."""
+        from agents.codex_provider import BUILTIN_PROVIDER
         if self.restore:
             return [], {}
-        wrapped = [i for i in self.members if assistant(self.members[i]).name == "codex"
-                   and self.io.overrides(os.path.join(self.io.folder(), "status", i + ".json"))]
-        text = "custom provider selected, AEM relays it" if wrapped else "Codex's own setting is kept"
+        seats = mine or [who for who, kind in self.leads().items() if kind == "codex"]
+        wrapped = {i: args for i in seats
+                   if (args := self.io.overrides(os.path.join(self.io.folder(), "status", i + ".json")))}
+        if any(BUILTIN_PROVIDER in args for args in wrapped.values()):
+            text = "AEM built-in provider selected"
+        else:
+            text = "custom provider selected, AEM relays it" if wrapped else "Codex's own setting is kept"
         return [f"  status line: {text}"], {i: r for i, r in running.items() if i in wrapped and self.io.relayed(r["pid"]) is False}
 
     def signals(self, agent, since):
