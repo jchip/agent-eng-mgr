@@ -22,6 +22,14 @@ def verified(launch, cfg, state, who, pane, rows):
             and launch.same_session(cfg, state, matches[0]) and launch.identity(matches[0]) == record)
 
 
+def returned_shell(launch, cfg, state, who, pane):
+    parent = state.get("panes", {}).get(who, {}).get("shell")
+    row = launch._slot(cfg, state, who, pane)
+    if (row and parent and launch.identity(row) == parent
+            and launch.shell.foreground(parent["pid"], alone=True) == parent["pid"]):
+        return row
+
+
 def ancestry(root, team, terminal):
     """The caller really descends from the pane process and its lineage has no other identity."""
     pid, path = os.getpid(), []

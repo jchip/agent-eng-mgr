@@ -75,10 +75,7 @@ def existing(cfg, here, *, state, stale=False, claims=None):
         saved = state.get("panes", {}).get(who, {}).get("pane")
         for target in {None if stale else pane, saved, borrowed.get(who, {}).get("pane")} & current:
             if not _verified(cfg, state, who, target, rows):
-                record = state.get("panes", {}).get(who, {})
-                row = launch._slot(cfg, state, who, target)
-                if (row and record.get("shell") and launch.identity(row) == record["shell"]
-                        and launch.shell.foreground(record["shell"]["pid"], alone=True) == record["shell"]["pid"]):
+                if row := start_adoption.returned_shell(launch, cfg, state, who, target):
                     returned[who] = row
                     continue
                 raise No(f"cannot verify ownership of {who} in {target}")

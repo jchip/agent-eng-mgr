@@ -20,7 +20,6 @@ from store.state import SERVER_PIN, read, value
 from store.timed import TimedRepo
 
 import loop, shuffle, team_launch, team_windows, window
-
 RECORD = "team_set"         # {before, undo, target}. The target is there until the change is finished
 FAILURES = (No, OSError, subprocess.SubprocessError)
 
@@ -58,9 +57,12 @@ class Change:
         return self.rows[self.cfg["meta"]["loop_pane"]][2]
 
 
+def restart_io():
+    return integration_restart.RestartIO(team_launch, window, loop.look, loop.read_timer, _alone, _work, _forget)
+
+
 def restart_integration(who) -> str:
-    io = integration_restart.RestartIO(team_launch, window, loop.look, loop.read_timer, _alone, _work, _forget)
-    return integration_restart.restart(io, shuffle._configured, who)
+    return integration_restart.restart(restart_io(), shuffle._configured, who)
 
 
 def team_set(who, count, model, agent=None, do=False):

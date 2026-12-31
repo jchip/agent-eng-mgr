@@ -148,10 +148,13 @@ def prompt(send, row, shell, typed=""):
     screen = send("capture-pane", "-pJ", "-t", pane, "-S", str(start))
     if not screen:
         return None
-    text = "".join(screen.splitlines()).rstrip()
+    # -J preserves spaces, including a draft to the right of a cursor moved home.
+    text = "".join(screen.splitlines())
     if typed:
         if x != len(typed) % width or text != typed:
             return None
-    elif x != len(text) + 1 or not re.fullmatch(r"❯|[^❯%$#>]*[%$#>]", text):
-        return None
+    else:
+        text = text.removesuffix(" ")
+        if x != len(text) + 1 or not re.fullmatch(r" *❯|[^❯%$#>]*[%$#>]", text):
+            return None
     return text if typed else text + " ", list(zip(FIELDS, fields))

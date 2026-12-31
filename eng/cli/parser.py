@@ -141,7 +141,7 @@ def management_commands(add):
     run_mode.add_argument("--rounds", type=int)
     run_mode.add_argument("--stop", action="store_true")
     c = add("team")
-    c.add_argument("what", choices=("plan", "apply", "back", "set", "reshuffle", "add", "integrate"))
+    c.add_argument("what", choices=("plan", "apply", "back", "set", "reshuffle", "add", "integrate", "recover"))
     c.add_argument("file", nargs="?", metavar="FILE|MEMBER")
     c.add_argument("--count", type=whole)
     c.add_argument("--model")

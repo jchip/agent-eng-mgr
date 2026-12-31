@@ -285,17 +285,20 @@ def _interactive(row):
     raise No("cannot verify interactive shell")
 
 
-def _run(cfg, state, who, row, line, parent=None):
+def _run(cfg, state, who, row, line, parent=None, *, preview=False):
     expected = state["panes"][who]["prompt"] if parent else None
     parent = parent or _interactive(row)
     driver = lifecycle(cfg, window)
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     driver.verify_shell(row[4], repo)
     frame = _prompt(cfg, state, row, parent, driver, initial=not expected or who in state.get("relaunch", {}))
-    if expected and frame[0] != expected:
+    # A termination notice can leave the original prompt indented. Check the entire echo with its padding.
+    if expected and not re.fullmatch(" *" + re.escape(expected), frame[0]):
         raise No("shell prompt changed before launch")
+    if preview:
+        return
     _type(cfg, state, row, parent, driver, line, frame)
-    return _finish(cfg, state, who, row, parent, driver, line, frame[0])
+    return _finish(cfg, state, who, row, parent, driver, line, frame[0], expected=expected)
 
 
 def _type(cfg, state, row, parent, driver, line, frame):
@@ -305,7 +308,7 @@ def _type(cfg, state, row, parent, driver, line, frame):
         raise No("shell changed during launch")
 
 
-def _finish(cfg, state, who, row, parent, driver, line, prompt, *, addition=False):
+def _finish(cfg, state, who, row, parent, driver, line, prompt, *, addition=False, expected=None):
     _, checked = _prompt(cfg, state, row, parent, driver, prompt + line)
     if not driver.submit(row[4], line, checked, True):
         raise No("shell changed during launch")
@@ -318,7 +321,7 @@ def _finish(cfg, state, who, row, parent, driver, line, prompt, *, addition=Fals
         time.sleep(.15)
     else:
         raise No(f"{who} did not start")
-    record["prompt"] = prompt
+    record["prompt"] = expected or prompt
     if addition:
         state["additions"][who].pop("waiting")
         state["additions"][who]["pending"] = record

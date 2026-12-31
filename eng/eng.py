@@ -28,7 +28,7 @@ from store.queue import last_task, running, side_running
 from store.reports import message
 
 import dash, lead_wake, loop, shuffle, team_launch, team_resize, team_start
-from engine import workspace
+from engine import integration_restart, workspace
 from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
@@ -212,6 +212,7 @@ _dispatch = DispatchBindings(
     notice_session=lambda who: lead_wake.notice_session(who),
     read_notices=lambda *a, **kw: lead_wake.LeadWake.read_notices(*a, **kw), mark_read=lambda *a, **kw: lead_wake.LeadWake.mark_read(*a, **kw),
     placed=lambda *a, **kw: loop.placed(*a, **kw), team_back=lambda *a, **kw: team_resize.back(*a, **kw),
+    team_recover=lambda *a: integration_restart.recover(team_resize.restart_io(), shuffle._configured, *a),
     team_set=lambda *a, **kw: team_resize.team_set(*a, **kw), team_add=lambda *a, **kw: team_start.add_member(team, data, write, *a, **kw),
     team_plan=lambda *a, **kw: shuffle.plan(*a, **kw), team_apply=lambda *a, **kw: shuffle.apply(*a, **kw),
     team_reshuffle=lambda *a, **kw: shuffle.reshuffle(*a, **kw), task_owner=lambda *a, **kw: task_store.owner(*a, **kw),

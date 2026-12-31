@@ -65,6 +65,7 @@ The lead:
                                   a team that aem start made: N members, all on this model. Without --apply: only the plan
   aem team add MEMBER --agent ASSISTANT --model MODEL [--apply] [--lead-pane %N --from LEAD]
                                   add one assistant using a pinned lead pane. Without --apply: only the plan
+  aem team recover MEMBER [--apply]  check one owned member's original empty shell. Only --apply launches the assistant
   aem team back                   the team before the last apply or set
   aem team reshuffle [--apply] [--loop-pane %N]  the team's windows first: leads, loop, members. Without --apply: only the plan
   aem team integrate [--apply] [--restore]  sets up the team's assistants, restarts idle members that need it. Without --apply: only the plan

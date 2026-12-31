@@ -62,6 +62,15 @@ A detached lead command can use `--from LEAD --lead-pane %N` with its configured
 
 ## Recovery
 
+To recover one member that AEM launched and whose assistant has exited, use the member ID and your lead ID.
+
+```sh
+aem team recover MEMBER --from LEAD
+aem team recover MEMBER --apply --from LEAD
+```
+
+The first command checks the original shell without typing. The second starts a fresh assistant there using the configured model. This works alongside manually attached assistants. It leaves other windows and the team configuration alone. AEM must verify the original server, pane, shell process, directory and empty prompt. A termination notice can leave the prompt indented. Keep any draft safe before retrying. A running assistant, conflicting identity, pending work or reset blocks recovery. For a recorded integration retry, repeat the original `aem team integrate --apply` command instead.
+
 Repeat `aem start` to check the team and restore missing panes. The command keeps verified running assistants, including their conversations, and restores just the dashboard if the supervisor survived. A newly launched assistant starts a fresh session. A change of model takes effect on the next launch.
 
 The command writes member `pane`, `meta.lead_panes` and `meta.loop_pane` in `team.json`. Keep `launch.json` with that folder. It records each launch separately so a retry after partial startup can find its work. AEM checks the server, session, window and pane. It records the PID, birth time and executable separately for the shell and the foreground program. An explicit start can reuse a verified empty shell in the original directory. A manually relaunched program stays under your control. AEM keeps borrowed lead panes separate from programs it owns. Before retrying after a refusal, inspect any conflicting session, moved window, replacement shell or unverifiable process. A manually managed team can keep using `aem run`.

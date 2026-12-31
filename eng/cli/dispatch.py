@@ -96,6 +96,10 @@ def work(b, cmd, who, a):
             return b.team_integrate(who, a["apply"], a["restore"])
         if a.get("restore"):
             raise No("--restore is only for aem team integrate")
+        if a["what"] == "recover":
+            if not a["file"] or any(a.get(k) is not None for k in ("count", "model", "agent", "loop_pane")):
+                raise No("aem team recover needs MEMBER [--apply]")
+            return b.team_recover(who, a["file"], a["apply"])
         if a["what"] == "add":
             if not a["file"] or not a["agent"] or not a["model"] or a["count"] is not None or a["loop_pane"] is not None:
                 raise No("aem team add needs MEMBER --agent ASSISTANT --model MODEL [--apply]")

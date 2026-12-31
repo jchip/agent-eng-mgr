@@ -1,5 +1,6 @@
 """Reapply settings to one verified idle member selected by the lead's command."""
 from dataclasses import dataclass
+import os
 import subprocess
 import time
 from types import ModuleType
@@ -7,11 +8,12 @@ from typing import Callable
 
 from domain.assistants import member as assistant
 from domain.errors import No
+from domain.team import lead_only
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices
 from store.db import DatabaseError
 from store.state import SERVER_PIN, read
-from . import idle_rotation, lead_cache, member_context, session_activity
+from . import idle_rotation, lead_cache, member_context, session_activity, start_adoption
 from .integration import PENDING
 
 
@@ -26,6 +28,53 @@ class RestartIO:
     forget: Callable
 
 
+def _target(io, db, cfg, pin, who):
+    m, meta = cfg["members"].get(who, {}), cfg["meta"]
+    pane = m.get("pane")
+    if (not pane or m.get("out") or who in meta["lead"] or pane == meta.get("loop_pane")
+            or pane in meta.get("lead_panes", {}).values() or not pin or pin != io.window.server(cfg)):
+        raise No("no pinned member pane")
+    if wrong := io.work(db, cfg, who, True):
+        raise No(wrong[0])
+    launch = io.launch.records()
+    if launch.get("session", [])[:2] != pin:
+        raise No("cannot verify ownership")
+    return pane, launch
+
+
+def recover(io, configured, lead, who, apply):
+    """A lead can launch one absent member. There is no stop or pane creation here."""
+    source = configured()
+    try:
+        with io.alone(), source.data() as db:
+            cfg, pin = source.team(), read(db, SERVER_PIN)
+            lead_only(cfg, lead, "recover a member")
+            if os.environ.get("ENG_MEMBER"):
+                raise No("a member cannot recover a member")
+            lead_cache.require_unfenced(db)
+            pane, launch = _target(io, db, cfg, pin, who)
+            record = launch["panes"].get(who, {})
+            if who in launch.get("relaunch", {}):
+                raise No("retry the pending aem team integrate --apply instead")
+            if (not record.get("prompt") or not record.get("birth") or not record.get("image")
+                    or io.launch.process_started(record["pid"]) == record["birth"]):
+                raise No("no verified exited assistant in this pane")
+            _check_return(io, source, db, cfg, who, pane)
+            row = start_adoption.returned_shell(io.launch, cfg, launch, who, pane)
+            if not row or source.team() != cfg or io.window.server(cfg) != pin or io.launch.records() != launch:
+                raise No("cannot verify the original member shell")
+            _, line = io.launch._program(cfg, who, io.launch.command(cfg, who))
+            io.launch._run(cfg, launch, who, row, line, record["shell"], preview=not apply)
+            if not apply:
+                return f"PLAN: recover {who} in {pane}. Use --apply to launch"
+            if not io.launch.owned(cfg, who, pane) or io.launch.records()["panes"][who] == record:
+                raise No("cannot verify recovered member")
+            io.forget(db, who)
+            return f"recovered {who} in {pane}"
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError):
+        raise No("cannot verify member recovery") from None
+
+
 def restart(io, configured, who):
     """Hold both locks through replacement. The launcher makes the final idle and ownership checks."""
     try:
@@ -33,16 +82,8 @@ def restart(io, configured, who):
         with io.alone(), source.data() as db:
             lead_cache.require_unfenced(db)
             cfg, pin = source.team(), read(db, SERVER_PIN)
-            m, meta = cfg["members"].get(who, {}), cfg["meta"]
-            pane = m.get("pane")
-            if (not pane or m.get("out") or who in meta["lead"] or pane == meta.get("loop_pane")
-                    or pane in meta.get("lead_panes", {}).values() or not pin or pin != io.window.server(cfg)):
-                raise No("no pinned member pane")
-            if wrong := io.work(db, cfg, who, True):
-                raise No(wrong[0])
-            launch = io.launch.records()
-            if launch.get("session", [])[:2] != pin:
-                raise No("cannot verify ownership")
+            pane, launch = _target(io, db, cfg, pin, who)
+            m = cfg["members"][who]
             record = launch["panes"][who]
             if who in launch.get("relaunch", {}):
                 if (read(db, PENDING) or {}).get(who) != record:

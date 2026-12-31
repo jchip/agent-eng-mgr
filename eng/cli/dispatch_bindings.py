@@ -61,6 +61,7 @@ class DispatchBindings:
     team_back: Callable
     team_set: Callable
     team_add: Callable
+    team_recover: Callable
     team_plan: Callable
     team_apply: Callable
     team_reshuffle: Callable
