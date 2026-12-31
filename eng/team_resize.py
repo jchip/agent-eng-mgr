@@ -12,7 +12,7 @@ from domain.errors import No
 from domain.model_roles import assign_roles
 from domain.team import called, lead_only
 from domain.team_size import describe, require_managed, resized, restored, runs, strays
-from engine import lead_cache
+from engine import integration_restart, lead_cache
 from store import shuffle as roster_store
 from store.db import folder
 from store.state import read, value
@@ -56,6 +56,11 @@ class Change:
     @property
     def session(self):
         return self.rows[self.cfg["meta"]["loop_pane"]][2]
+
+
+def restart_integration(who) -> str:
+    io = integration_restart.RestartIO(team_launch, window, loop.look, loop.read_timer, _alone, _work, _forget)
+    return integration_restart.restart(io, shuffle._configured, who)
 
 
 def team_set(who, count, model, agent=None, do=False):

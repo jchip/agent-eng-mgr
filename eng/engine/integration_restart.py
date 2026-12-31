@@ -1,0 +1,115 @@
+"""Reapply settings to one verified idle member selected by the lead's command."""
+from dataclasses import dataclass
+import subprocess
+import time
+from types import ModuleType
+from typing import Callable
+
+from domain.assistants import member as assistant
+from domain.errors import No
+from domain.values import ActionKind as Action
+from store import loop_activity, loop_notices
+from store.db import DatabaseError
+from store.state import read
+from . import idle_rotation, lead_cache, member_context, session_activity
+
+
+@dataclass(frozen=True)
+class RestartIO:
+    launch: ModuleType
+    window: ModuleType
+    look: Callable
+    read_timer: Callable
+    alone: Callable
+    work: Callable
+    forget: Callable
+
+
+def restart(io, configured, who):
+    """Hold both locks through replacement. The launcher makes the final idle and ownership checks."""
+    try:
+        source = configured()
+        with io.alone(), source.data() as db:
+            lead_cache.require_unfenced(db)
+            cfg, pin = source.team(), read(db, "tmux")
+            m, meta = cfg["members"].get(who, {}), cfg["meta"]
+            pane = m.get("pane")
+            if (not pane or m.get("out") or who in meta["lead"] or pane == meta.get("loop_pane")
+                    or pane in meta.get("lead_panes", {}).values() or not pin or pin != io.window.server(cfg)):
+                raise No("no pinned member pane")
+            if wrong := io.work(db, cfg, who, True):
+                raise No(wrong[0])
+            launch = io.launch.records()
+            if (launch.get("session", [])[:2] != pin
+                    or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
+                raise No("cannot verify ownership")
+            record = launch["panes"][who]
+            seen = _observe(io, source, db, cfg, who, record)
+            _require_unused(db, who, m, seen)
+            if (_observe(io, source, db, cfg, who, record) != seen or source.team() != cfg
+                    or io.window.server(cfg) != pin or io.launch.records() != launch
+                    or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
+                raise No("member changed during restart checks")
+            if (io.launch.restart_owned(cfg, who, pane, cfg) != pane or not io.launch.owned(cfg, who, pane)
+                    or io.launch.records()["panes"][who] == record):
+                raise No("cannot verify replacement")
+            io.forget(db, who)
+        return "restarted"
+    except No as e:
+        return f"deferred: {e}"
+    except (OSError, subprocess.SubprocessError, DatabaseError, ValueError, LookupError, TypeError, AttributeError):
+        return "deferred: cannot verify member or restart"
+
+
+def _observe(io, source, db, cfg, who, record):
+    placed, pane = source.placed(cfg, db), record["pane"]
+    m = placed["members"][who]
+    if who in placed["numbered"] or m.get("pane") != pane:
+        raise No("cannot confirm member identity")
+    s = dict(io.look(m, io.window.seats(cfg)) or {})
+    if not idle_rotation.screen_idle(s) or io.read_timer(cfg, m, s, time.time()) != (None, None):
+        raise No("member is not idle or has a timer")
+    tool = assistant(m)
+    if s.get("agent", tool.name) != tool.name:
+        raise No("assistant changed")
+    if tool.external:
+        s["agent"] = tool.name
+    elif (s.get("_continuation") or (s.get("_model_identity") or [])[:2] != [record["pid"], record["birth"]]
+          or io.window.input_line(cfg, pane) != ""):
+        raise No("cannot verify session and empty input")
+    return s
+
+
+def _require_unused(db, who, m, s):
+    old = (read(db, "states") or {}).get(who, s)
+    item = idle_rotation.entry(db, who)
+    clear = (read(db, "clear_contexts") or {}).get(who, {})
+    if (item.get("phase") not in (None, "cleared") or clear.get("typed", 0) > clear.get("confirmed", 0)
+            or member_context.checkpoint_wanted(db, who, old) or idle_rotation.waiting_on_log(db, who)
+            or any(who in (read(db, k) or {}) for k in ("ready_assignments", "timed_wakes"))):
+        raise No("pending work or reset")
+    identity = (s.get("_model_identity") or [])[:4]
+    agent = assistant(m).name
+    if (old.get("agent", agent) != agent or old.get("_rotation_process", identity) != identity
+            or old.get("session") != s.get("session") or not idle_rotation.screen_idle(old)
+            or any(state.get("user_prompt") or state.get("timer_end") or state.get("last_timer_end") for state in (old, s))):
+        raise No("member has activity or changed sessions")
+    history = session_activity.fresh(db, who, s)
+    if history is False or history is None and item.get("phase") != "cleared":
+        raise No("cannot verify unused session")
+    if item.get("phase") == "cleared":
+        _require_current_clear(db, who, m, item, old, s)
+
+
+def _require_current_clear(db, who, m, item, old, s):
+    """A verified external clear may have no session ID or readable prompt history."""
+    at = item.get("epoch", 0)
+    if (not m.get("manage_context") or not item.get("key", "").startswith(idle_rotation.CLEAR + who + " ")
+            or not 0 < at <= time.time() or item.get("at") != at or item.get("pane") != m["pane"]
+            or item.get("session") and item["session"] != s.get("session")):
+        raise No("cannot verify a current clear")
+    saved = (read(db, "saved") or {}).get(who, {})
+    if (saved.get("at", 0) > at or any(idle_rotation.activity(db, who, state, item) for state in (old, s))
+            or loop_activity.latest_member_work(db, who) >= at
+            or loop_notices.latest_typed(db, who, Action.NEXT, *idle_rotation.RESET_ACTIONS) > at):
+        raise No("member has activity after the clear")
