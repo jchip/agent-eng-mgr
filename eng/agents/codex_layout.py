@@ -35,6 +35,10 @@ _SCOPE = ("HOME", "CODEX_HOME", "CODEX_SQLITE_HOME")
 _CONFIG_LIMIT = 1 << 20
 
 
+class PlaceholderRedraw(codex_input.Refused):
+    """The composer changed during the styled placeholder capture."""
+
+
 class Layout(NamedTuple):
     fields: tuple
 
@@ -234,7 +238,7 @@ def captured_frame(screen, geometry, lead, declaration, recheck):
     if frame.layout and frame._empty_composer() and frame.rows[y] == codex_input._PLACEHOLDER:
         current, styled = recheck(y)
         if current != frame:
-            raise codex_input.Refused("Codex composer changed before the placeholder could be verified", 2)
+            raise PlaceholderRedraw("Codex composer changed before the placeholder could be verified", 2)
         return frame._replace(native_placeholder=dim_placeholder(frame.rows[y], styled))
     return frame
 

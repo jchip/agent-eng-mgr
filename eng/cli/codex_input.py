@@ -277,13 +277,16 @@ class Delivery:
         check = (lambda frame: frame.cleared(clearing)) if clearing else codex_input.Frame.submitted
         until = self.deadline if clearing else min(self.deadline, time.monotonic() + _SUBMISSION_WAIT)
         while until - time.monotonic() > 0.12:
-            if check(shown := self.capture(target)):
-                if not clearing:
-                    return
-                self.recheck(target, "after /clear")
-                if check(again := self.capture(target)) and again.footer().thread_id == shown.footer().thread_id:
-                    return
-                break
+            try:
+                if check(shown := self.capture(target)):
+                    if not clearing:
+                        return
+                    self.recheck(target, "after /clear")
+                    if check(again := self.capture(target)) and again.footer().thread_id == shown.footer().thread_id:
+                        return
+                    break
+            except codex_layout.PlaceholderRedraw:
+                pass  # Observe again from the start of the check. Enter was already sent.
             time.sleep(0.08)
         if clearing:
             raise Refused("a new blank Codex chat could not be verified")

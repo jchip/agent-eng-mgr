@@ -258,6 +258,97 @@ class QueueDelivery(unittest.TestCase):
             with self.assertRaises(cli.Refused):
                 self.delivery.capture(self.target)
 
+    def placeholder_redraw(self):
+        sample = frame(draft="Ask Codex to do anything")
+        with self.assertRaisesRegex(cli.Refused, "changed before the placeholder") as caught:
+            codex_layout.captured_frame("\n".join(sample.rows), (sample.y, sample.x, sample.width, sample.height),
+                                        False, lambda: LAYOUT, lambda y: (sample._replace(x=3), ""))
+        return caught.exception
+
+    def test_only_post_enter_placeholder_redraws_are_recaptured(self):
+        redraw = self.placeholder_redraw()
+        line = FixedLine(ActionKind.NEXT, "member", program=cli._PROGRAM, folder=self.folder)
+        idle = frame(history=WELCOME, draft="Ask Codex to do anything")._replace(native_placeholder=True)
+        echo = frame(history=WELCOME, draft=str(line))._replace(x=2 + len(line))
+        sent = Mock()
+        self.delivery.send = sent
+        before_enter = [idle, idle, echo, echo]
+        with patch.object(cli.time, "sleep"), patch.object(cli.time, "monotonic", return_value=0):
+            for index in range(len(before_enter)):
+                with self.subTest(capture=index):
+                    sent.reset_mock()
+                    self.delivery.capture.reset_mock()
+                    self.delivery.capture.side_effect = [*before_enter[:index], redraw, *before_enter[index:]]
+                    with self.assertRaises(cli.Refused) as caught:
+                        self.delivery.deliver(line, self.target)
+                    self.assertIs(caught.exception, redraw)
+                    self.assertEqual(self.delivery.capture.call_count, index + 1)
+                    self.assertEqual(sent.call_args_list, [call(self.target, idle, line)] if index >= 2 else [])
+
+            sent.reset_mock()
+            self.delivery.capture.side_effect = [*before_enter, redraw, frame()]
+            self.assertFalse(self.delivery.deliver(line, self.target))
+            self.assertEqual(sent.call_args_list, [call(self.target, idle, line), call(self.target, echo)])
+
+    def test_clear_restarts_the_two_frame_check_after_a_placeholder_redraw(self):
+        redraw = self.placeholder_redraw()
+        line = FixedLine(ActionKind.CLEAR, "member")
+        idle = frame()
+        echo = frame(history=("• Prior answer", "", "› /clear  clear the terminal and start a new chat"),
+                     draft=str(line))._replace(x=2 + len(line))
+        new = frame(f"{FOOTER} · {OTHER} · Ready", history=WELCOME,
+                    draft="Ask Codex to do anything")._replace(native_placeholder=True)
+        self.delivery.capture.side_effect = [idle, idle, echo, echo, redraw, new, redraw, new, new]
+        self.delivery.send = Mock()
+        with patch.object(cli.time, "sleep"), patch.object(cli.time, "monotonic", return_value=0):
+            self.assertFalse(self.delivery.deliver(line, self.target))
+        self.assertEqual(self.delivery.capture.call_count, 9)
+        self.assertEqual(self.delivery.send.call_args_list, [call(self.target, idle, line), call(self.target, echo)])
+        self.assertEqual(self.delivery.resolve.call_args_list, [call(self.target)] * 4)
+
+        self.delivery.capture.reset_mock()
+        changed = frame(f"{FOOTER} · {QUEUED} · Ready", history=WELCOME,
+                        draft="Ask Codex to do anything")._replace(native_placeholder=True)
+        self.delivery.capture.side_effect = [new, changed]
+        with patch.object(cli.time, "monotonic", return_value=0):
+            with self.assertRaisesRegex(cli.Refused, "new blank Codex chat"):
+                self.delivery.verify_submission(self.target, clearing=idle)
+        self.assertEqual(self.delivery.capture.call_count, 2)
+
+    def test_submission_redraws_expire_and_other_capture_errors_escape(self):
+        redraw = self.placeholder_redraw()
+        other_error = cli.Refused(str(redraw), redraw.code)
+        for clearing, deadline, message in ((False, 9, "empty composer after Enter"),
+                                            (frame(), 0.4, "new blank Codex chat")):
+            with self.subTest(clearing=bool(clearing)):
+                now = 0.0
+                captures = []
+                self.delivery.deadline = deadline
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def capture(_):
+                    captures.append(now)
+                    raise redraw
+
+                self.delivery.capture.side_effect = capture
+                with patch.object(cli.time, "sleep", side_effect=sleep), patch.object(cli.time, "monotonic", side_effect=lambda: now):
+                    with self.assertRaisesRegex(cli.Refused, message):
+                        self.delivery.verify_submission(self.target, clearing=clearing)
+                    self.assertGreater(len(captures), 1)
+                    self.assertLess(captures[-1], min(deadline, cli._SUBMISSION_WAIT))
+                    self.assertGreaterEqual(now + 0.12, min(deadline, cli._SUBMISSION_WAIT))
+                    now = 0.0
+                    self.delivery.capture.reset_mock()
+                    self.delivery.capture.side_effect = [other_error, frame()]
+                    with self.assertRaises(cli.Refused) as caught:
+                        self.delivery.verify_submission(self.target, clearing=clearing)
+                    self.assertIs(caught.exception, other_error)
+                    self.delivery.capture.assert_called_once_with(self.target)
+        self.delivery.send.assert_not_called()
+
     def test_missing_id_and_uuid_in_history_or_branch_use_the_guarded_route(self):
         frames = (
             frame(FOOTER, history=(THREAD, f"• Thread ID: {OTHER}"), status=False),
