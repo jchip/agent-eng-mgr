@@ -15,29 +15,62 @@ _FAMILIES = {
 }
 VENDORS = tuple(_FAMILIES)
 _VERSION = r"[0-9]+(?:[.-][0-9]+)*"
-_EFFORT = r"(?:low|medium|high|xhigh)"                     # agy: gemini-4-neon-high, Gemini Neon (High)
-_FAMILY = re.compile(rf"(?:({'|'.join(VENDORS)})-(?:{_VERSION}-)?)?({FAMILY_NAME.pattern})"
-                     rf"(?:-{_VERSION})?(?:-(?:latest|preview|thinking))?"
-                     rf"(?:-(?:{_EFFORT}|\({_EFFORT}\)))?")
+_EFFORT = r"(?:low|medium|high|xhigh|max)"                 # agy: gemini-4-neon-high, Gemini Neon (High)
+_FAMILY = re.compile(rf"(?:(?P<vendor>{'|'.join(VENDORS)})-(?:(?P<leading>{_VERSION})-)?)?"
+                     rf"(?P<family>{FAMILY_NAME.pattern})(?:-(?P<trailing>{_VERSION}))?"
+                     rf"(?:-(?P<variant>latest|preview|thinking))?(?:-(?P<effort>{_EFFORT}|\({_EFFORT}\)))?")
 
 
 def blocked(model):
     return model.strip().casefold() == BLOCKED
 
 
-def model_rank(model, overrides=None):
-    """Identify a family across versions, requiring a vendor for ambiguous names."""
+def _ranked_model(model, overrides):
     label = "-".join(model.casefold().split())
     match = _FAMILY.fullmatch(label)
     if not match:
-        return UNKNOWN
-    vendor, family = match.groups()
+        return None
+    vendor, family = match["vendor"], match["family"]
     if vendor is None and family == "reserve":
-        return UNKNOWN
+        return None
     overrides = overrides or {}
-    ranks = [rank for v in ((vendor,) if vendor else VENDORS)
+    ranks = [(v, rank) for v in ((vendor,) if vendor else VENDORS)
              if (rank := overrides.get(v, {}).get(family, _FAMILIES[v].get(family)))]
-    return ranks[0] if len(ranks) == 1 else UNKNOWN
+    return (*ranks[0], match) if len(ranks) == 1 else None
+
+
+def model_rank(model, overrides=None):
+    """Identify a family across versions, requiring a vendor for ambiguous names."""
+    ranked = _ranked_model(model, overrides)
+    return ranked[1] if ranked else UNKNOWN
+
+
+def agy_model_disagrees(expected, observed, effort, overrides=None):
+    """Return None when the model or configured effort cannot be compared."""
+    if not isinstance(observed, str) or not (actual := _ranked_model(observed, overrides)):
+        return None
+    if not (target := _ranked_model(expected, overrides)):
+        return None
+
+    def parts(ranked):
+        vendor, _, match = ranked
+        versions = {v.replace("-", ".") for v in (match["leading"], match["trailing"]) if v}
+        return (vendor, match["family"]), versions, match["variant"], (match["effort"] or "").strip("()")
+
+    intended, versions, variant, level = parts(target)
+    seen, seen_versions, seen_variant, seen_level = parts(actual)
+    if len(versions) > 1 or len(seen_versions) > 1:
+        return None
+    if isinstance(effort, str) and re.fullmatch(_EFFORT, effort.casefold()):
+        if seen_level and effort.casefold() != seen_level:
+            return None
+        seen_level = effort.casefold()
+    if (intended != seen or (versions and seen_versions and versions != seen_versions)
+            or (variant and seen_variant and variant != seen_variant)):
+        return True
+    if level and not seen_level:
+        return None
+    return bool(level and level != seen_level)
 
 
 def configured_model(cfg, who):

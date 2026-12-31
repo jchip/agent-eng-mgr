@@ -77,7 +77,7 @@ class AgyMembers(Case):
 
 
 class AgyTmux(__import__("test_window").Windows):
-    def create_agy(self, draft="", env=False, menu=False):
+    def create_agy(self, draft="", env=False, menu=False, model="Example Model · medium"):
         import os
         import shutil
         import subprocess
@@ -89,7 +89,7 @@ class AgyTmux(__import__("test_window").Windows):
         out = Path(self.dir, "received")
         program = Path(self.dir, "fixture.c")
         rule = "─" * 60
-        frame = rule + "\r\n> " + draft + "\r\n" + rule + "\r\n? for shortcuts    Example Model · medium"
+        frame = rule + "\r\n> " + draft + "\r\n" + rule + "\r\n? for shortcuts    " + model
         if menu:
             frame += "\r\n1. Yes\r\n2. No\r\nPress Enter to confirm or Esc to cancel"
         program.write_text('#include <stdio.h>\nint main(int n,char **v){char line[8192];'
@@ -134,6 +134,24 @@ class AgyTmux(__import__("test_window").Windows):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.until(output.exists)
         self.assertEqual(output.read_text().strip(), str(loop.line(loop.NEXT, "ben")))
+
+    def test_native_model_mismatch_warns_once_on_a_private_server(self):
+        from store import notices
+        pane, output = self.create_agy(model="Gemini Neon · low")
+        self.configure_agy(pane)
+        self.settings(lambda c: c["meta"].update(model_defaults={"agy": "gemini-4-neon-high"}))
+        settings = eng.team()
+        loop.one_round()
+        loop.one_round()
+        with eng.data() as db:
+            warnings = [n for n in notices.unread(db, True) if n["key"].startswith("agy model ")]
+        self.assertEqual(len(warnings), 1)
+        warning = warnings[0]
+        self.assertEqual((warning["member"], warning["helper"], warning["types"]), ("ben", "lead", None))
+        self.assertIn("Gemini Neon · low", warning["text"])
+        self.assertIn("gemini-4-neon-high", warning["text"])
+        self.assertEqual(eng.team(), settings)
+        self.assertFalse(output.exists())
 
     def test_draft_and_copy_mode_refuse_delivery(self):
         import os

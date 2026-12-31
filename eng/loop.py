@@ -4,7 +4,7 @@ import ctypes, glob, json, os, re, signal, subprocess, sys, threading, time, uui
 from datetime import datetime
 from functools import partial
 
-from agents import adapters, claude_probe, claude_transcript, member_probe
+from agents import adapters, agy_model, claude_probe, claude_transcript, member_probe
 from agents.claude_probe import ProcessInfo, pin, process_started, sessions
 from agents.claude_transcript import _is_compact_user
 from agents.member_probe import asked, external, is_agy
@@ -254,7 +254,8 @@ def _dispatcher():
 def one_round():
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
-        observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer),
+        observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer,
+                                     partial(agy_model.reading, _tmux)),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=_dispatcher(),

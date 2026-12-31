@@ -46,6 +46,7 @@ class Observation:
     now: float
     timers: dict
     waits: dict
+    agy_models: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ class Observer:
     look: Callable
     lead_context: Callable
     timer: Callable
+    agy_model: Optional[Callable] = None
 
     def observe(self, configured, baseline):
         pinned = any(self.numbered(m) or _needs_pin(m) for m in configured["members"].values())
@@ -74,12 +76,14 @@ class Observer:
         cfg = self.placed(configured)
         seat = self.seats(cfg)
         states = self._states(cfg, seat, not baseline.server or server != baseline.server)
+        read_models = self.agy_model and server and server == baseline.server
+        agy_models = model_roles.read_agy(self.agy_model, cfg, server) if read_models else {}
         lead_context = self.lead_context(configured, baseline.server, seat)
         now = time.time()
         timers = {who: self.timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
         waits = {key: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor")))
                  for key, u in baseline.untils.items()}
-        return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits)
+        return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits, agy_models)
 
     def _states(self, cfg, seat, unpinned):
         lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
@@ -278,11 +282,12 @@ class Planner:
         self._warn_free_ok(db, cfg, now)
         restarted = self.panes.restarted(db, seen)
         found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
+        model_warnings = model_roles.agy_notices(db, seen, self.panes.team())
         actions = rules.batch(db, found + self.panes.notices(seen, restarted) + model_roles.unknown_notices(cfg), now)
         for n in actions:
             update_handout_key(db, n)
         checkin, decision = rules.checkin(db, cfg, states, now)
-        self.keep(db, actions + ([checkin] if checkin else []), now)
+        self.keep(db, actions + model_warnings + ([checkin] if checkin else []), now)
         value(db, "beat", now)
         return Plan(restarted, actions, decision, checkin)
 

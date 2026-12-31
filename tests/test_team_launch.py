@@ -1,5 +1,6 @@
 """Launch only stand-in CLIs in a temporary project on its own tmux socket."""
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -126,6 +127,29 @@ class Startup(Case):
         self.assertEqual(len(self.calls()), 3)
         self.assertTrue(team_launch.stop_owned(cfg, "one", pane))
         self.assertFalse(team_launch.panes(cfg))
+
+    def test_owned_agy_launch_and_restart_use_the_configured_model(self):
+        self.cfg["meta"]["model_defaults"] = {"agy": "gemini-4-neon-low"}
+        self.cfg["members"]["one"].update(agent="agy", model="gemini-4-neon-high")
+        self.file.write_text(json.dumps(self.cfg))
+        cfg = eng.team()
+        neighbor = team_launch._spawn(cfg, "two", None, team_launch.command(cfg, "two"))
+        self.ready(1, neighbor)
+        pane = team_launch.launch(cfg, "one", team_launch.records()["session"][2])
+        cfg["members"]["one"]["pane"] = pane
+        self.ready(2, pane)
+        self.assertEqual(self.calls()[1][3], [str(self.root / "agy"), "--model", "gemini-4-neon-high"])
+        tool = replace(team_launch.adapter("agy"), probe=lambda *_: {"state": "idle"})
+        for count, model in ((3, "gemini-4-neon-high"), (4, "gemini-4-neon-low")):
+            new = deepcopy(cfg)
+            if count == 4:
+                new["members"]["one"].pop("model")
+            with patch("team_launch.adapter", return_value=tool):
+                self.assertEqual(team_launch.restart_owned(cfg, "one", pane, new), pane)
+            self.ready(count, pane)
+            self.assertEqual(self.calls()[-1][3], [str(self.root / "agy"), "--model", model])
+            self.assertTrue(team_launch.owned(new, "one", pane))
+            cfg = new
 
     def test_restart_switches_program_and_leaves_neighbor_alone(self):
         cfg, pane, new = self.worker()
