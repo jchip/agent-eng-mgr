@@ -2,11 +2,14 @@
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import time
 
 from test_eng import Case, ROOT, eng
+from private_processes import born
+from private_supervisor import PrivateSupervisor
 from engine import supervisor
 import loop
 
@@ -38,13 +41,30 @@ else:
     window.tmux = lambda cfg, *words: None
     loop.look = lambda m, seat: dict(state="idle", since={since!r}, used=0, session=m["pane"])
     lead_wake.deliver_line = deliver
-    note("engine", os.getpid())
+    note("engine", os.getpid(), os.getppid())
     os.environ["ENG_DIR"] = where
     loop.engine_child(int(lock), int(rest[0]), json.loads(rest[1]))
 '''
 
 
+# A runner that starts this fixture, names its front, supervisor and engine, and then waits to be killed.
+RUNNER = """
+import json, sys
+from test_supervisor_progress import SlowRound, born
+case = SlowRound()
+case.setUp()
+case.start()
+print(json.dumps([case.team, case.processes()]), flush=True)
+sys.stdin.readline()
+"""
+
+
 class SlowRound(Case):
+    def setUp(self):
+        super().setUp()
+        self.supervision = PrivateSupervisor(self.team)         # ends the supervisor if this runner is killed
+        self.addCleanup(self.supervision.close)
+
     def start(self, hangs=None):
         """A live team where every member is idle and has a task of its own, so one round types to all of them."""
         self.seen = Path(self.dir, "seen")
@@ -63,9 +83,9 @@ class SlowRound(Case):
         code = ("import sys; from contextlib import nullcontext; from engine import supervisor; "
                 "supervisor.run(sys.argv[1], sys.argv[2], nullcontext, "
                 f"supervisor.Timing(stall={STALL}, poll=.05, grace=.15, retry=.1, max_retry=.2))")
-        front = subprocess.Popen([sys.executable, "-c", code, self.team, str(program)], stdin=subprocess.DEVNULL,
+        self.front = front = subprocess.Popen([sys.executable, "-c", code, self.team, str(program)], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 env={**os.environ, "HOME": self.dir, "PYTHONPATH": str(Path(ROOT, "eng"))})
+                                 env={**self.supervision.env(), "HOME": self.dir})
         self.addCleanup(front.wait, timeout=8)
         self.addCleanup(supervisor.request_stop, self.team)
 
@@ -73,6 +93,12 @@ class SlowRound(Case):
         """What the engines wrote down. A file, because a delivery holds the store's lock."""
         rows = map(str.split, self.seen.read_text().splitlines()) if self.seen.exists() else ()
         return [list(map(float, row[1:])) for row in rows if row[0] == what]
+
+    def processes(self):
+        """[[pid, birth]] of the front, the supervisor and the engine."""
+        self.until(lambda: self.rows("engine"), 10)
+        engine, supervisor_pid = map(int, self.rows("engine")[0])
+        return [[pid, born(pid)] for pid in (self.front.pid, supervisor_pid, engine)]
 
     def until(self, read, seconds):
         deadline = time.monotonic() + seconds
@@ -83,6 +109,25 @@ class SlowRound(Case):
     def notices(self):
         with eng.data() as db:
             return eng.col(db, "SELECT text FROM notice WHERE key LIKE 'engine restart %'")
+
+    def test_a_killed_runner_leaves_no_supervisor_and_spares_the_other_fixture(self):
+        self.start()
+        foreign = self.processes()
+        runner = subprocess.Popen([sys.executable, "-c", RUNNER], cwd=Path(__file__).parent,
+                                  env=dict(os.environ, TMPDIR=self.dir),     # its folders go with this test's folder
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        for close in (runner.stdin.close, runner.stdout.close, runner.wait, runner.kill):
+            self.addCleanup(close)
+        self.assertTrue(select.select([runner.stdout], [], [], 15)[0], "the runner did not start")
+        team, owned = json.loads(runner.stdout.readline())
+        gone = lambda: all(born(pid) != birth for pid, birth in owned)
+        self.addCleanup(self.until, gone, 10)
+        self.addCleanup(supervisor.request_stop, team)          # if the fixture failed to end them
+        self.assertTrue(all(born(pid) == birth for pid, birth in owned))
+        runner.kill()
+        runner.wait(timeout=5)
+        self.until(gone, 8)
+        self.assertTrue(all(born(pid) == birth for pid, birth in foreign))
 
     def test_a_round_of_slow_deliveries_keeps_the_engine(self):
         self.start()
