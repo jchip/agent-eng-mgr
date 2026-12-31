@@ -104,20 +104,36 @@ def save_for_project(project, name, data):
             return
 
 
+def save_owner(project, session):
+    """Map the agy process that ran this command to its conversation. An empty ID means that it has none."""
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from agents.agy_owner import owner
+    if found := owner():
+        pid, birth = found
+        data = json.dumps({"conversation_id": session, "birth": birth}).encode()
+        save_for_project(project, f"agy-{pid}.owner.json", data)
+
+
 def capture(assistant, data):
     payload = decode_payload(data)
-    session = payload[SESSION_KEYS[assistant]]
-    if not isinstance(session, str) or not SAFE_ID.fullmatch(session):
-        return
     project = project_path(payload["workspace"]["project_dir"])
-    save_for_project(project, f"{assistant}-{session}.json", data)
+    session = payload.get(SESSION_KEYS[assistant])
+    if not isinstance(session, str) or not SAFE_ID.fullmatch(session):
+        session = ""
+    try:
+        if session:
+            save_for_project(project, f"{assistant}-{session}.json", data)
+    finally:
+        if assistant == "agy":
+            save_owner(project, session)
 
 
 def main(args):
     if not 1 <= len(args) <= 2 or args[0] not in SESSION_KEYS:
         return 2
     data = sys.stdin.buffer.read()
-    with suppress(OSError, ValueError, TypeError, KeyError, RecursionError):
+    with suppress(OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
         capture(args[0], data)
     if len(args) == 1:
         return 0
