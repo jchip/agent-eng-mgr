@@ -213,8 +213,12 @@ def claude(sessions, model_process, last_step, /, pane, seat, *, started=None, f
     if not s:
         return dict(state="unknown", since=None, used=0)
     updated = s.get("statusUpdatedAt")
-    since = updated / 1000 if type(updated) in (int, float) and 0 < updated < float("inf") else None
+    # Milliseconds. Absent, null and 0 mean no time. A huge integer can't be divided, so the bound is a float's.
+    timed = type(updated) in (int, float) and 0 <= updated <= sys.float_info.max
+    since = updated / 1000 if timed and updated else None
     state = s.get("status") if isinstance(s.get("status"), str) and s.get("status") else "unknown"
+    if state == "idle" and updated is not None and not timed:
+        state = "unreadable"        # an idle claim from a damaged record is not proof of an idle session
     name = s.get("name") if isinstance(s.get("name"), str) else None
     out = dict(state=state, since=since, used=0, session=s["sessionId"], name=name)
     if s.get("_continuation"):
