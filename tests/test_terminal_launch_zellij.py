@@ -8,7 +8,9 @@ import threading
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -16,6 +18,8 @@ from unittest.mock import patch
 import uuid
 
 from test_eng import Case, eng, ROOT
+from private_processes import Ledger
+from private_tmux import _reap
 from agents import shell, zellij
 from agents.terminal_launch import COLUMNS
 from domain.errors import No
@@ -48,6 +52,74 @@ Path("result.tmp").replace("result")
 """
 
 
+def start_client(case, command, root):
+    master, slave = pty.openpty()
+    case.addCleanup(os.close, master)
+    stop = threading.Event()
+
+    # On macOS close(master) can block behind a reader while any slave is open.
+    def drain():
+        while not stop.is_set():
+            try:
+                if not os.read(master, 8192):
+                    return
+            except BlockingIOError:
+                stop.wait(.02)
+            except OSError:
+                return
+
+    def finish():
+        try:
+            client.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            _reap(client)
+        finally:
+            stop.set()
+            if reader.ident is not None:
+                reader.join(timeout=1)
+                case.assertFalse(reader.is_alive(), "terminal reader still running")
+
+    reader = threading.Thread(target=drain, daemon=True)
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        os.set_blocking(master, False)
+        client = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, cwd=root)
+        case.addCleanup(finish)
+    finally:
+        os.close(slave)
+    reader.start()
+    return client
+
+
+class Cleanup(unittest.TestCase):
+    def test_stuck_client_and_another_open_slave(self):
+        with tempfile.TemporaryDirectory() as root:
+            master, slave = pty.openpty()
+            other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(9)"], stdin=slave)
+            self.addCleanup(_reap, other)
+            case = unittest.TestCase()
+            self.addCleanup(case.doCleanups)
+            code = ("import signal, time, pathlib; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "pathlib.Path('ready').touch(); time.sleep(9)")
+            with patch.object(pty, "openpty", return_value=(master, slave)):
+                client = start_client(case, [sys.executable, "-c", code], root)
+            end = time.monotonic() + 4
+            while not Path(root, "ready").exists():
+                self.assertLess(time.monotonic(), end)
+                time.sleep(.02)
+            self.assertTrue(case.doCleanups())
+            self.assertEqual(client.returncode, -signal.SIGKILL)
+            self.assertIsNone(other.poll())
+
+    def test_replacement_session_is_left_alone(self):
+        case = Native("test_interactive_launch")
+        case.name, case.pin, case.server, case.root = "sample", ["11", "12"], None, None
+        with patch.object(zellij, "_processes", return_value={}), \
+                patch.object(zellij, "_server", return_value=["11", "13"]), patch("subprocess.run") as cli:
+            case.stop_session()
+            cli.assert_not_called()
+
+
 @unittest.skipUnless(shutil.which("zellij") and Path("/bin/zsh").is_file(), "requires zellij and zsh")
 class Native(Case):
     def setUp(self):
@@ -65,22 +137,22 @@ class Native(Case):
         isolated = patch.dict(os.environ, env, clear=True)
         isolated.start()
         self.addCleanup(isolated.stop)
-        master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-        client = subprocess.Popen(["zellij", "--session", self.name], stdin=slave, stdout=slave, stderr=slave, cwd=self.root)
-        os.close(slave)
-        self.addCleanup(os.close, master)
-        self.addCleanup(client.wait, 5)
-        self.addCleanup(self.cli, "kill-session", self.name)
-        def drain():
-            try:
-                while os.read(master, 8192):
-                    pass
-            except OSError:
-                pass
-        threading.Thread(target=drain, daemon=True).start()
+        records = tempfile.TemporaryFile(dir=self.root)
+        self.addCleanup(records.close)
         self.session = zellij.Zellij(self.name)
+        self.pin = self.server = None
+        start_client(self, ["zellij", "--session", self.name], self.root)
+        self.addCleanup(self.stop_session)
         until = time.monotonic() + 10
+        while not (pin := zellij._server(self.name, zellij._processes())):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(.1)
+        self.pin = pin
+        server = Ledger(records.fileno())
+        server.add(int(pin[0]), "private Zellij server")
+        self.assertEqual(zellij._server(self.name, zellij._processes()), pin)
+        self.assertTrue(server.alive())
+        self.server = server
         while not self.session.panes():
             self.assertLess(time.monotonic(), until)
             time.sleep(.1)
@@ -88,10 +160,23 @@ class Native(Case):
         self.cfg["meta"].update(repo=str(self.root), terminal={"adapter": "zellij", "session": self.name})
         self.cfg["members"] = {"one": dict(name="worker", group="group", levels=self.cfg["levels"], agent="codex", model="sample")}
 
-    def cli(self, *args):
-        result = subprocess.run(["zellij", *args], capture_output=True, text=True, cwd=self.root, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
+    def stop_session(self):
+        try:
+            current = zellij._server(self.name, zellij._processes())
+            if current and (not self.pin or current == self.pin):
+                subprocess.run(["zellij", "kill-session", self.name], cwd=self.root, timeout=3,
+                               capture_output=True, check=True)
+        finally:
+            # The socket can disappear before the server exits.
+            if self.server:
+                self.server.end()
+                self.assertFalse(self.server.alive())
+
+    def test_cleanup_after_socket_loss(self):
+        socket, = (path for path in self.root.glob("*/" + self.name) if path.is_socket())
+        socket.unlink()
+        self.stop_session()
+        self.assertFalse(self.server.alive())
 
     def standins(self):
         for name in ("codex", "claude", "monitor"):
