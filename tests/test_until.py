@@ -1,6 +1,7 @@
 """942: eng until -- a member says what local log text it waits for, and eng types next when it happens or times out.
 Tests with the fake member (Claude Code and external with answer_send) for every point."""
 import glob, json, os, subprocess, sys, time, unittest
+from unittest import mock
 
 from test_eng import ROOT, eng
 import test_send
@@ -13,6 +14,14 @@ ENG = os.path.join(ROOT, "eng", "eng.py")
 class UntilTest(test_send.SendStandIn):
     test_external_standin_full_lifecycle_ready_start_done_next = None
     test_send_runs_concurrently_without_blocking_other_members_or_db = None
+
+    def setUp(self):
+        super().setUp()
+        self.later = 0
+        real = time.time
+        p = mock.patch("time.time", lambda: real() + self.later)
+        p.start()
+        self.addCleanup(p.stop)
 
     def got(self, who="ada"):
         p = os.path.join(self.dir, f"{who}.got")
@@ -214,7 +223,6 @@ class UntilTest(test_send.SendStandIn):
         a = self.add("watch ext", only=["ada"])
         loop.mode("lead", "live")
         self.round()
-        self.round(130)
         line = loop.line("next", "ada")
         self.until(lambda: self.got().count(line) == 1, "first handout did not arrive")
         self.until(lambda: self.task(a)["state"] == "RUNNING", "task not started")

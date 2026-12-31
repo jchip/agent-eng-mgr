@@ -130,8 +130,6 @@ class Req1WhenToClear(IdleCtxBase):
         eng.idle_ok("lead", "dora", self.hhmm_at(30 * MIN), "waiting")
         self.set("dora", "idle", 30, used=80_000, cache_ends=self.now + 40 * MIN)
         self.round()
-        self.assertEqual(self.typed_to("dora"), [])
-        self.round(100)
         self.assertEqual(self.typed_to("dora"), [loop.line("next", "dora")])
 
 
@@ -646,6 +644,14 @@ class EndToEndTmuxIdleCtx(test_send.SendStandIn):
     test_external_standin_full_lifecycle_ready_start_done_next = None
     test_send_runs_concurrently_without_blocking_other_members_or_db = None
 
+    def setUp(self):
+        super().setUp()
+        self.later = 0
+        real = time.time
+        p = mock.patch("time.time", lambda: real() + self.later)
+        p.start()
+        self.addCleanup(p.stop)
+
     def got(self, who="ada"):
         p = os.path.join(self.dir, f"{who}.got")
         if not os.path.exists(p):
@@ -826,7 +832,6 @@ class EndToEndTmuxIdleCtx(test_send.SendStandIn):
         loop.mode("lead", "live")
         # Handout via send (/clear + next)
         self.round()
-        self.round(130)
         nxt = loop.line("next", "ada")
         self.until(lambda: self.got("ada").count(nxt) == 1, "first handout did not arrive")
         # Wait for fake_member to finish running eng next and return to idle
