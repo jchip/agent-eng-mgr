@@ -26,7 +26,12 @@ MENU = "> /clear  Clear conversation"
 COMPACT = "> /compact  Summarize conversation"
 CONFIRM = "Press Enter to confirm or Esc to cancel"
 AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
-AUTO_FOOTER = "? for shortcuts    auto · Example Model · high"
+LABEL = "auto · Example Model · high"
+AUTO_FOOTER = "? for shortcuts    " + LABEL
+IDLE = "? for shortcuts".ljust(len(RULE) - len(LABEL)) + LABEL
+CLEAR = ("> /clear  Clear conversation and start a new one\n\n"
+         "  ↑/↓ Navigate · enter Select · tab Complete\n"
+         + "esc to cancel".ljust(len(RULE) - len(LABEL)) + LABEL)
 SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
 SURVEY_FOOTER = FOOTER + "\r\n" + SURVEY
 
@@ -112,6 +117,33 @@ class Proof(unittest.TestCase):
                         self.frame("/clear", MENU, "esc to interrupt"), self.frame("/cle ar", MENU)):
             with self.assertRaises(ValueError):
                 changed.check_echo(idle, "/clear")
+
+    def test_clear_completion_requires_exact_rows_and_same_right_aligned_label(self):
+        idle = self.frame(footer=IDLE)
+        echo = self.frame("/clear", CLEAR)
+        echo.check_echo(idle, "/clear")
+        for footer in (CLEAR.split("\n")[0], CLEAR.replace("\n\n", "\n"), CLEAR.replace("\n\n", "\n \n"),
+                       CLEAR.replace("\n\n", "\n" + COMPACT + "\n"), CLEAR + "\n" + CONFIRM,
+                       CLEAR.replace("/clear", "/compact"), CLEAR.replace("new one", "new chat"),
+                       CLEAR.replace("enter Select", "enter Confirm"), CLEAR.replace("cancel", "accept"),
+                       CLEAR.replace("Example", "Another"), CLEAR.replace("high", "xhigh"),
+                       CLEAR.replace("auto · ", " " * 7), CLEAR.replace("cancel ", "cancel")):
+            with self.subTest(footer=footer), self.assertRaises(ValueError):
+                self.frame("/clear", footer).check_echo(idle, "/clear")
+        for changed in (replace(echo, x=7), replace(echo, identity=("other",)),
+                        self.frame("/clear", CLEAR, "other"), self.frame("/clear", CLEAR, divider=RULE[:-8] + " ctx 20%"),
+                        replace(echo, y=3, x=5, screen=echo.screen.replace("> /clear\n", "> /cl\n  ear\n"))):
+            with self.assertRaises(ValueError):
+                changed.check_echo(idle, "/clear")
+        with self.assertRaises(ValueError):
+            self.frame("/compact", CLEAR).check_echo(idle, "/compact")
+        with self.assertRaises(ValueError):
+            replace(echo, width=241).check_echo(replace(idle, width=241), "/clear")
+        with self.assertRaises(ValueError):
+            echo.check_echo(self.frame(footer=IDLE + "\nModel: Other"), "/clear")
+        with self.assertRaises(ValueError):
+            self.frame("/clear", CLEAR.replace("  " + LABEL, " " + LABEL + " ")).check_echo(
+                self.frame(footer=IDLE.replace("  " + LABEL, " " + LABEL + " ")), "/clear")
 
     def test_fresh_requires_changed_empty_chat_and_stable_pane(self):
         idle, fresh = self.frame(), self.frame(history="New chat")
@@ -343,6 +375,15 @@ class Adapter(test_window.Windows):
     def test_clear_needs_a_new_empty_chat(self):
         self.launch(echo=MENU, after=screen("New chat"))
         self.delivered("/clear", manage=True)
+
+    def test_clear_completion_submits_once_and_checks_for_new_chat(self):
+        self.launch(first=auto_screen(footer=IDLE), echo=CLEAR, after=screen("New chat", footer=IDLE))
+        self.delivered("/clear", manage=True)
+
+    def test_clear_completion_with_changed_model_blocks_enter(self):
+        self.launch(first=auto_screen(footer=IDLE), echo=CLEAR.replace("Example", "Another"))
+        self.blocked("/clear", manage=True)
+        self.assertIn("> /clear", self.capture())
 
     def test_same_screen_after_enter_is_not_clear_proof(self):
         self.launch(echo=MENU)

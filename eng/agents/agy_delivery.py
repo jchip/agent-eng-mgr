@@ -84,6 +84,13 @@ class Capture:
             raise ValueError("agy surroundings changed")
         expected = old[original.y + 2:]
         if line in _LABELS:
+            if (line == "/clear" and draft == ["> /clear"] and len(expected) == 1
+                    and agy.cells(expected[0]) == self.width and not expected[0].endswith(" ")
+                    and (hint := _HINT.match(expected[0]))):
+                cancel = "esc to cancel".ljust(hint.end()) + expected[0][hint.end():]
+                if footer == ["> /clear  Clear conversation and start a new one", "",
+                              "  ↑/↓ Navigate · enter Select · tab Complete", cancel]:
+                    return
             selected = _SELECTED.fullmatch(footer[0]) if footer else None
             if (not selected or selected[1] != line
                     or (selected[2] and selected[2].lower() not in _LABELS[line])
