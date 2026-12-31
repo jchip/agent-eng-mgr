@@ -1,16 +1,14 @@
 """Checkpoint an opted-in member's context and fence delivery during reset."""
 
-import os
-import stat
-
 from domain import assistants
-from domain.idle_cache import WARNING_SECONDS, deadline
+from domain.idle_cache import WAIT_COMPACT, WARNING_SECONDS, deadline
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import ready_assignment
-from .member_context import checkpoint_wanted, direct_clear_report, repeated_save, retire_checkpoint
+from . import ready_assignment, wait_compact
+from .member_context import (checkpoint_wanted, direct_clear_report, file_fresh, file_identity, repeated_save,
+                             retire_checkpoint, wait_holds)
 from .session_activity import fresh
 
 
@@ -69,7 +67,7 @@ def activity(db, who, s, item):
     return reported if reported > after else 0
 
 
-def window(db, cfg, who, s, item):
+def window(db, cfg, who, s, item, now=None):
     """Return the checkpoint time and earliest usable cache deadline."""
     since = s.get("since")
     pending_end = item.get("deadline")
@@ -90,14 +88,22 @@ def window(db, cfg, who, s, item):
     begin = since + min(IDLE, (end - since) / 2 if end is not None else IDLE)
     if end is not None and not running(db, who) and not side_running(db, who):
         begin = max(begin, end - WARNING_SECONDS)
+    # After a wait, a reset would delay the work that ended it, or come after the cache.
+    if (now is not None and item.get("waited", -1) >= s["since"] and not checkpoint_wanted(db, who, s)
+            and (end is not None and now >= end or running(db, who) or side_running(db, who))):
+        return None, pending_end
     return since if checkpoint_wanted(db, who, s) else begin, end
 
 
 def pause_for_checkpoint(db, cfg, who, s, now):
     item = entry(db, who)
-    if item.get("phase") in ("saving", "clearing", "blocked"):
+    if item.get("phase") in ("clearing", "blocked"):
         return True
-    begin, _ = window(db, cfg, who, s, item)
+    if wait_holds(db, cfg, who, s, now):
+        return False
+    if item.get("phase") == "saving":
+        return True
+    begin, _ = window(db, cfg, who, s, item, now)
     return s.get("state") == "idle" and begin is not None and now >= begin
 
 
@@ -139,10 +145,13 @@ def permits(db, cfg, who, s, now, what, key):
     """Guard both planned and in-flight actions against stale observations."""
     m = cfg["members"][who]
     rotation = key.startswith((SAVE, CLEAR, RESUME))
+    if key.startswith(WAIT_COMPACT):
+        return (not m.get("out") and screen_idle(s) and entry(db, who).get("phase") not in ("clearing", "blocked")
+                and wait_compact.permits(db, cfg, who, s, now, key))
+    if what in RESET_ACTIONS and wait_holds(db, cfg, who, s, now):
+        return False
     if not m.get("manage_context"):
-        if what in RESET_ACTIONS and fresh(db, who, s):
-            return False
-        return not rotation
+        return not (what in RESET_ACTIONS and fresh(db, who, s)) and not rotation
     if m.get("out") or not screen_idle(s):
         return False
     item = entry(db, who)
@@ -158,7 +167,7 @@ def permits(db, cfg, who, s, now, what, key):
                 and not s.get("timer_end") and fresh(db, who, s) is False)
     if phase == "clearing":
         return False
-    begin, end = window(db, cfg, who, s, item)
+    begin, end = window(db, cfg, who, s, item, now)
     due = begin is not None and now >= begin
     if what == Action.CLEAR and key.startswith(CLEAR):
         expected = item["key"][len(SAVE):] if phase == "saving" else episode(who, s)
@@ -182,24 +191,7 @@ def permits(db, cfg, who, s, now, what, key):
             return False
     if what == Action.NEXT and key.startswith(("next ", "remind ", "side ", "side-wait ", RESUME)) and waiting_on_log(db, who):
         return False
-    return not due
-
-
-def file_fresh(path, since=0):
-    try:
-        st = os.stat(path)
-        return stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_mtime >= since
-    except OSError:
-        return False
-
-
-def file_identity(path):
-    try:
-        st = os.stat(path)
-        if stat.S_ISREG(st.st_mode) and st.st_size > 0:
-            return [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size]
-    except OSError:
-        return None
+    return not due or wait_holds(db, cfg, who, s, now)
 
 
 def source(db, who, s, now, allowed, settle):
@@ -231,7 +223,7 @@ def source(db, who, s, now, allowed, settle):
 def claim(db, cfg, who, s, now, key, info):
     item = entry(db, who)
     identity = s.get("_model_identity")
-    _, end = window(db, cfg, who, s, item)
+    _, end = window(db, cfg, who, s, item, now)
     attempt = {**item, "phase": "clearing" if info else "saving", "at": now,
                "session": s.get("session"), "pane": cfg["members"][who].get("pane"),
                "process": identity[:4] if identity else None,
@@ -288,6 +280,9 @@ def review(member, flow):
     phase = item.get("phase")
     if phase == "clearing":
         return True
+    if phase != "blocked" and wait_holds(db, cfg, who, s, now):   # permits refuses a blocked member's clear
+        kept = {k: v for k, v in item.items() if phase != "saving" or k in ("session", "epoch")}
+        return resume(member, remember(db, who, {"session": s.get("session"), **kept, "waited": s["since"]}))
     if phase == "blocked":
         return recover(member, flow, item)
     if (phase == "saving" and item.get("epoch") and not item.get("session")
@@ -298,7 +293,7 @@ def review(member, flow):
             return True
         if restored is not item:
             item, phase = remember(db, who, restored), restored["phase"]
-    begin, end = window(db, cfg, who, s, item)
+    begin, end = window(db, cfg, who, s, item, now)
     if not (phase == "saving" or (screen_idle(s) and begin is not None and now >= begin)):
         return resume(member, item)
     if phase == "saving" and screen_idle(s) and (begin is None or (item.get("session") and not s.get("session"))):

@@ -39,18 +39,18 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `members.<id>.agent` | no | The assistant of this member: the ID of a registered [adapter](assistants.md), such as `claude`, `codex` or `agy`. Default: `claude`, and writing it out changes nothing. An external assistant gets its own pane reader. Codex uses its pane reader when no `state` command is configured. See below for discovery, external state, and delivery. |
 | `members.<id>.state` | no | For a tool other than Claude Code, a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT [MODEL]`. The three fields in `idle 120000 45.5` are enough. Any remaining text is the model name, as in `idle 120000 45.5 Example Model (High)`. States are idle, busy, waiting and gone. `?` means unknown. `{pane}` in this and the next three commands is the member's pane, filled in by AEM |
 | `members.<id>.send` | no | Optional command as a list to hand a job to this member. AEM passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
-| `members.<id>.answer_send` | no | Needs `send`. A command as a list, called like `send` with a fixed line on stdin (`next`, `save`, `/clear`, `stop`, `later`, `end-wait`), without clearing first on `next`. AEM uses it for answers, ended `until` waits, 2-minute reminders with a running task, timed-task stops, timer prompts, and context saves/clears. `eng/type_line.py --dir D --from ID [--prompt P]` is one: it types only those fixed lines into the member's pane, which it looks up itself, and not into a menu or a half-typed line. Without it the lead gets a NOW notice on answers and ended waits, and types the line by hand |
+| `members.<id>.answer_send` | no | A command as an argument list. Needs `send`. AEM passes one fixed line on stdin for answers, ended log waits, 2-minute reminders on running tasks, timed stops, timer prompts or context maintenance. Accept `next` without clearing first, plus `save`, `/clear`, `stop`, `later` and `end-wait` as supported by the assistant. Managed Codex and agy senders must also accept bare `/compact`. Without `answer_send` the lead gets a NOW notice for answers and ended waits. |
 | `members.<id>.restart` | no | Optional command as a list to restart an external member (exit, then start again) when its context must be cleared while a timer or background command is still active. Default off |
 | `members.<id>.context` | no | Token limit for context maintenance during work and before an unrelated handoff |
-| `members.<id>.manage_context` | no | Set to `true` to checkpoint idle work and verify a reset before resuming. External members need `send` and a reset-verifying `answer_send`. See [Idle context rotation](idle-rotation.md). |
-| `members.<id>.waits_ok` | no | true: mostly waiting with a running task is expected (for example driving long device tests); only log it |
+| `members.<id>.manage_context` | no | Set to `true` to checkpoint idle work and verify a reset before resuming. External members need `send` and a reset-verifying `answer_send`. See [idle context rotation](idle-rotation.md) and [compaction during a task wait](#compaction-during-a-task-wait). |
+| `members.<id>.waits_ok` | no | Set to `true` to log frequent waits on a running task without alerting the lead. Compaction still applies. |
 | `limits.free_wait_minutes` | no | Minutes a free member waits before the first notice to the lead (default 5) |
 | `limits.open_again_minutes` | no | Minutes between reminders to the lead about open decisions when otherwise quiet (default 30, minimum 1) |
 | `limits.free_again_minutes` | no | Minutes between repeat notices while a member stays free (default 20) |
 | `limits.prepare_minutes` | no | Minutes before a timed task (`--not-before`) to reserve a fitting member (2 to 5, default 5) |
 | `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). Switches off immediate "half team free" alerts |
 | `limits.nogo_now` | no | List of case-insensitive phrases whose match in a `NO GO` line or task title wakes the lead at once |
-| `limits.cache_minutes.<group>` | no | Estimated cache lifetime in minutes from idle start. Only Codex defaults to 30 minutes. Groups under 10 minutes start clearing in the first free round |
+| `limits.cache_minutes.<group>` | no | Estimated cache lifetime in whole minutes. See [task wait estimates](#compaction-during-a-task-wait). For free-member cleanup, only Codex has a default (30 minutes). Groups under 10 minutes can start cleanup in the first free round. |
 | `limits.idle_context.<group>` | no | Measured token threshold for context maintenance, and for idle warnings without `limits.idle_warning` (default 50000) |
 | `limits.idle_warning.<group>` | no | Measured token threshold for [idle warnings](reference.md#large-idle-contexts) and the CACHE! badge only (default `limits.idle_context.<group>`). Does not change context maintenance |
 | `limits.idle_context_percent.<group>` | no | Percentage used that qualifies for [idle warnings](reference.md#large-idle-contexts), independent of measured tokens (integer 1–100, default 30) |
@@ -62,6 +62,29 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `checks` | no | List of project checks. Each needs a `name` and a `run` argument list. Optional `every` and `timeout` values are in seconds and default to `60` and `10`. `enabled` defaults to `true`. See [Project checks](#project-checks) |
 
 New settings can't drop anything that open work needs: the member of any open task, a name in `--only` or `--never`, a machine, a kind, a level. `aem team apply` may drop a member named only in `--never` of open tasks (the name is removed there). `machines_db` can't change while a machine is in use.
+
+## Compaction during a task wait
+
+In live mode, AEM can send `/compact` once per continuous task wait. Being idle on a running task is ordinary work and starts no wait. These do:
+
+- **The member waits for the lead:** a `QUESTION`, or a `RED` without `--keep`. A `RED` verdict on a second look does not count. A task that the lead sets to `WAITS` counts too.
+- **A timed or log wait:** `QUESTION "WAIT HH:MM ..."` or `until`.
+- **`idle-ok` on a running task**, until its end time.
+- **The screen waited:** AEM saw the member in the `waiting` state on a running task, for example at an approval prompt. The safe idle time after it belongs to the same wait until work goes on.
+
+Native Claude Code members qualify automatically, unless they have their own `state` or `send` command. Codex and agy members need `"manage_context": true`, `send` and `answer_send`. This rule never sends `/compact` to a lead or a free member awaiting new work. The older [large-context rule](reference.md#automatic-context-maintenance) for native Claude Code still applies to ordinary idle work.
+
+| Assistant | Estimated cache lifetime | Earliest attempt after continuous waiting |
+|---|---:|---:|
+| Claude Code | 60 min | 45 min |
+| Codex | 30 min | 22 min 30 s |
+| agy | 5 min | 3 min |
+
+These defaults estimate how long the cache stays warm. Providers may expire it earlier. Set `limits.cache_minutes.<group>` to override the estimate. AEM caps agy at 5 minutes even in a shared group. An earlier observed cache deadline takes precedence. AEM uses 75% of the resulting interval except for the 5-minute agy interval shown above.
+
+Time in the `waiting` state counts toward the threshold. Before the cache deadline, AEM checks that the same wait is active and the session is idle with prior work and an empty input line. Busy panes, drafts, copy mode and approval dialogs block input. Answers, wake-ups and assignments take priority.
+
+Members can [skip compaction for one wait](assistant-setup.md#when-a-member-waits-on-a-task). Automatic saves and clears stay deferred during that wait even with `--no-compact`. A handoff with `later` and [free-member cleanup](idle-rotation.md) follow their usual rules.
 
 ## Choosing a member
 
@@ -155,7 +178,7 @@ AEM looks it up each round. It never keeps the number.
 
 Start Codex with `ENG_MEMBER` set to its fixed member ID. In `aem status --json`, the member's entry under `states` includes `agent` set to `codex`. When visible, the footer supplies `model` and `context_left` (a percentage from 0 to 100). The percentage supplies neither a token count nor a quota. An explicit `state` command retains its existing status, token and quota reporting.
 
-Configure `send` for new work and `answer_send` for answers and reminders. The loop checks identity and an idle composer again before delivery. Drafts, approval prompts, copy mode, busy or unreadable screens block delivery. Without a matching command the loop leaves delivery to the lead. It never types directly into Codex, renames its session or clears its context.
+Configure `send` for new work and `answer_send` for answers and reminders. The loop checks identity and an idle composer again before delivery. Drafts, approval prompts, copy mode, busy or unreadable screens block delivery. Without a matching command the loop leaves delivery to the lead. Only the configured sender delivers input. AEM never renames the session and leaves context management to Codex unless `manage_context` is enabled.
 
 ### agy members
 
@@ -165,4 +188,4 @@ AEM reads the model and, when available, reasoning effort from agy's default foo
 
 An optional external `state` command uses the same format as other external members. Its model takes precedence over the footer. If the command omits the model or reports `?`, AEM uses the footer model. AEM shows the footer's effort only for a matching model. Both the command and the pane must report idle before delivery.
 
-For guarded delivery, `send` and `answer_send` can both use `python3 eng/type_line.py --dir TEAM_DIR --from m1 --prompt '>'` as an argument list. Use the actual team directory and member ID. The commands accept fixed lines and check the pinned pane identity and empty prompt. Use `send` for new work and `answer_send` for follow-ups. Without the matching sender, delivery stays manual. The member manages its own session and context.
+For guarded delivery, `send` and `answer_send` can both use `python3 eng/type_line.py --dir TEAM_DIR --from m1 --prompt '>'` as an argument list. Use the actual team directory and member ID. The commands accept fixed lines and check the pinned pane identity and empty prompt. Use `send` for new work and `answer_send` for follow-ups. Without the matching sender, delivery stays manual. The member manages its own context unless `manage_context` is enabled.

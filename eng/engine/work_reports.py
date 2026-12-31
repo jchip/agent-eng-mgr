@@ -15,7 +15,7 @@ from store.db import get, insert, note, put
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import value
-from . import idle_rotation
+from . import idle_rotation, wait_preference
 from .session_activity import fresh
 
 RED_KEEP_LABEL = "RED (going on)"
@@ -70,8 +70,8 @@ class WorkReports:
         """The line and the file of a report or an answer."""
         return report_text(line), self.file_path(file)
 
-    def report(self, who, no, state, line, file="", keep=False, escalate=False):
-        submitted = Report.submitted(state, line, file, keep, escalate)
+    def report(self, who, no, state, line, file="", keep=False, escalate=False, no_compact=False):
+        submitted = Report.submitted(state, line, file, keep, escalate, no_compact)
         line, file = submitted.line, self.file_path(file)
         with self.data() as db:
             cfg = self.team()
@@ -111,6 +111,8 @@ class WorkReports:
                 out += [f"{m} stays yours. When nothing of yours runs there: aem free {m}" for m in self.held(db, no)]
             elif outcome.target is not None:
                 out += self.settle_report(db, cfg, t, state, line, file, outcome.target.value)
+            if no_compact:
+                out.append(wait_preference.record(db, who, no, report=rid))
             big = more and (rotation or self.context_limit(db, cfg, who))
             out += [self.give(db, cfg, who)] if more and not big else self.messages(db, who)
             out += [big] if big else []

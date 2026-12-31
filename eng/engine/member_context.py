@@ -1,5 +1,6 @@
 """Member context, saved handoffs and evidence that a clear completed."""
 import os
+import stat
 
 from domain.clock import mins
 from domain.idle_cache import cache_left, group_cache_ttl, group_idle_limit
@@ -10,7 +11,7 @@ from store.db import note, put
 from store.machines import MachineRepo
 from store.queue import last_task
 from store.state import value
-from . import ready_assignment
+from . import ready_assignment, wait_compact
 from .session_activity import fresh
 
 CHECKPOINTS = "checkpoints"     # {member: the idle episode that the lead asked to save}
@@ -32,6 +33,31 @@ def retire_checkpoint(db, who, episode, at):
     if request and request["at"] <= at and request["episode"] == episode:
         del requests[who]
         value(db, CHECKPOINTS, requests)
+
+
+def wait_holds(db, cfg, who, s, now):
+    """An active wait keeps its context. A checkpoint that the lead asked for still goes through."""
+    asked = (value(db, CHECKPOINTS) or {}).get(who)
+    if asked and (checkpoint_wanted(db, who, s) or (value(db, "saved") or {}).get(who, {}).get("at", 0) >= asked["at"]):
+        return False
+    return wait_compact.protected(db, cfg, who, s, now)
+
+
+def file_fresh(path, since=0):
+    try:
+        st = os.stat(path)
+        return stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_mtime >= since
+    except OSError:
+        return False
+
+
+def file_identity(path):
+    try:
+        st = os.stat(path)
+        if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+            return [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size]
+    except OSError:
+        return None
 
 
 def repeated_save(member, flow, item, episode, clear_key):
@@ -255,8 +281,7 @@ def manage_context(member, has_task, mine_u, until_ended):
     if fresh(db, who, s):
         return False
     state, used, idle, m = s["state"], s["used"], now - s["since"], cfg["members"][who]
-    episode, types = member.episode, member.types
-    clearing = compacting = False
+    episode, types, clearing = member.episode, member.types, False
     limit, grp_limit = m.get("context"), member.context.idle_limit(cfg, who)
     ends = cache_left(cfg, who, s, now)
     saved = (value(db, "saved") or {}).get(who)
@@ -287,8 +312,9 @@ def manage_context(member, has_task, mine_u, until_ended):
     elif member.context.allowed(saved, s, now, db, who):
         clearing = member.context.emit(db, cfg, who, s, episode, f"after save: handoff saved {saved['file']}", False, tell, types)
     elif not m.get("state") and has_task and used >= member.timing.worth and ends is not None and 0 < ends <= member.timing.cache_ends:
-        if not m.get("send") and not until_ended and not loop_notices.was_typed(db, ckey):
-            compacting = types(Action.COMPACT.value, ckey, has_task["id"], f"its cache ends in {mins(ends)} with {used // 1000}k context")
+        unread = (answer := loop_activity.answer_for(db, has_task["id"], who)) and not answer["read"]     # it goes first
+        if not (m.get("send") or until_ended or unread or loop_notices.was_typed(db, ckey)):
+            clearing = types(Action.COMPACT.value, ckey, has_task["id"], f"its cache ends in {mins(ends)} with {used // 1000}k context")
     elif has_task and not mine_u and over_limit and idle >= member.timing.remind:
         clearing = clear_or_save(f"idle with {used // 1000}k context, its limit is {limit // 1000}k", force_save=True)
     elif ready:
@@ -299,7 +325,7 @@ def manage_context(member, has_task, mine_u, until_ended):
         clearing = _idle_context(member, idle, ends, clear_or_save)
     elif not m.get("state") and not has_task and state == "shell" and used >= member.timing.worth and ends is not None and 0 < ends <= member.timing.cache_ends:
         clearing = types(Action.SAVE.value, f"save {episode}", None, f"its cache ends in {mins(ends)} with {used // 1000}k context (save first)")
-    return clearing or compacting
+    return clearing
 
 
 def _checkpoint_due(member, saved, ends):

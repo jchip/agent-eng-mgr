@@ -3,19 +3,20 @@
 Members:
   aem next [--task N]             starts your next task, or shows the one you have again.
                                   --task: exactly this task, if you may have it now, else an error that says why not
-  aem report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep] [--escalate]
+  aem report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep] [--escalate] [--no-compact]
         GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
         RED --keep: reports RED to the lead at once, and keeps the task and its machines.
         QUESTION "WAIT HH:MM ...": AEM sets not-before itself without waking the lead.
         A look task takes GO or NOGO, not DONE. --escalate wakes the lead at once on NOGO.
         DONE, GO, NOGO and QUESTION answer with your next task.
+        --no-compact: AEM sends no /compact during this wait. For QUESTION, also with WAIT, and RED without --keep.
   aem save [--file F]             your handoff, before your context is cleared. Without the file: says how
   aem stop                        shows how to stop safely for a hold or a timed task
   aem later [TASK HH:MM|now --file F]
                                   saves your state for later. On a lead's hold, now confirms the stop and leaves TASK held.
   aem take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
-  aem until TASK --file LOG --match TEXT --by HH:MM
-                                  wait for plain text in a local log (one or more --match), until HH:MM
+  aem until TASK --file LOG --match TEXT --by HH:MM [--no-compact]
+                                  wait for plain text in a local log (one or more --match), until HH:MM. --no-compact: as in report
   aem schedule add --name NAME [--in 5m] [--message TEXT]
   aem monitor add --every 30s --log FILE --match TEXT
   aem monitor add --every 30s -- COMMAND [ARG ...]

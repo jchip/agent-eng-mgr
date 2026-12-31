@@ -12,7 +12,7 @@ from store.db import get
 from store.machines import MachineRepo
 from store.queue import running, side_running
 from store.state import value
-from . import idle_rotation
+from . import idle_rotation, wait_compact
 
 
 def in_quiet_time(cfg, now):
@@ -40,6 +40,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
     for who, s in states.items():
         m, key = cfg["members"][who], wakes.get(who)
         if s["state"] == "waiting" and s.get("dialog") and not m.get("out"):
+            wait_compact.observe(db, cfg, who, s, now)      # its wait counts, but nothing goes into a dialog
             tell("NOW", f"dialog {who} {s['since']}", who, None, f"Open dialog — {s['dialog']}")
             continue
         first = len(out)

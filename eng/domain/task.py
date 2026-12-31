@@ -36,13 +36,15 @@ class Report:
     escalate: bool = False
 
     @classmethod
-    def submitted(cls, state, text, file, keep, escalate):
+    def submitted(cls, state, text, file, keep, escalate, no_compact=False):
         if state not in REPORTS:
             raise No(f"the state is one of {', '.join(REPORTS)}")
         if keep and state != "RED":
             raise No("--keep is only for RED")
         if escalate and state != "NOGO":
             raise No("--escalate is only for NOGO")
+        if no_compact and (keep or state not in ("QUESTION", "RED")):
+            raise No("--no-compact is only for a wait: QUESTION, or RED without --keep")
         return cls(ReportKind(state), report_text(text), file, keep, escalate)
 
 

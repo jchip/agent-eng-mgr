@@ -84,7 +84,7 @@ def work(b, cmd, who, a):
     if cmd == "next":
         return b.next_task(who, a["task"])
     if cmd == "report":
-        return b.report(who, a["task"], a["state"], a["line"], a["file"], a["keep"], a["escalate"])
+        return b.report(who, a["task"], a["state"], a["line"], a["file"], a["keep"], a["escalate"], a["no_compact"])
     if cmd == "answer":
         return b.answer(who, a["task"], a["line"], a["file"], to=a["to"])
     if cmd == "team":
@@ -124,7 +124,7 @@ def resource(b, cmd, who, a):
     if cmd == "take":
         return b.take(who, a["machine"], a["task"], a["until"])
     if cmd == "until":
-        return b.until(who, a["task"], a["file"], a["match"], a["by"])
+        return b.until(who, a["task"], a["file"], a["match"], a["by"], a["no_compact"])
     if cmd == "open":
         return b.open_task(who, a["task"])
     if cmd == "free":

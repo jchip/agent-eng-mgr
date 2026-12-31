@@ -10,8 +10,8 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import eligibility, idle_rotation, ready_assignment, side_wait
-from .member_context import manage_context
+from . import eligibility, idle_rotation, ready_assignment, side_wait, wait_compact
+from .member_context import manage_context, wait_holds
 from .session_activity import fresh
 
 
@@ -169,6 +169,9 @@ class Member:
         managed = self.cfg["members"][who].get("manage_context")
         if state in ("idle", "shell", "busy"):
             self.health()
+        # A held task's stop goes first, whatever the wait needs.
+        if wait_compact.review(self) and not self.pending_stop(db, who)[0]:
+            return
         if managed and self.context.rotate(self):
             return
         if state not in ("idle", "shell", "busy"):
@@ -194,7 +197,8 @@ class Member:
         self.timer(mine)
         clearing = False
         if self.context.can_type(self.cfg["members"][who]):
-            clearing = not managed and manage_context(self, mine or side or waits, mine_u, ended)
+            clearing = (not managed and not wait_holds(db, self.cfg, who, self.s, now)
+                        and manage_context(self, mine or side or waits, mine_u, ended))
             self.rename()
         for u in ended:
             self.wait_ended(u)

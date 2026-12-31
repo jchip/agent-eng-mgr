@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from domain.assistants import member
+from domain.idle_cache import WAIT_COMPACT
 from domain.terminal import endpoint
 from store import loop_notices
 from store.state import value
@@ -67,12 +68,13 @@ class Dispatcher:
 
 
 def by_member(cfg, actions):
-    """{member: its actions}. For a managed member a stop comes first, then its context rotation."""
+    """{member: its actions}. Compacting a wait comes last. For a managed member a stop comes first, then its context rotation."""
     found = {}
     for n in actions:
         if n["types"]:
             found.setdefault(n["member"], []).append(n)
     for who, notices in found.items():
+        notices.sort(key=lambda n: n["key"].startswith(WAIT_COMPACT))
         if cfg["members"].get(who, {}).get("manage_context"):
             notices.sort(key=lambda n: (n["types"] != "stop", not n["key"].startswith("hold-stop "),
                                         not n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR))))

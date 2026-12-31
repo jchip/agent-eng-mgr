@@ -31,6 +31,22 @@ If a team exists, check `aem status` and its roster. Preserve running sessions a
 
 Before launching assistants, make sure their project instructions include the [member commands](reference.md#tell-the-members) and [team chat](chat-plan.md) (`aem inbox` and `aem chat`). Preserve existing rules, add missing instructions once and keep permissions unchanged. A lead receiving the fixed `eng.py notices` command should run it, read its handoff if present, and follow up on the team's work.
 
+## When a member waits on a task
+
+Tell members that AEM may send `/compact` once during a [long task wait](team-json.md#compaction-during-a-task-wait). Being idle on a running task is not a wait. This summarizes the conversation and leaves the task and its wake-up in place. Never type into a draft or an approval prompt.
+
+If the next step needs the exact conversation, add `--no-compact` to the command that starts **that wait only**. Choose the matching example and substitute the actual task, member and wait details.
+
+```sh
+"$AEM/aem" report 7 QUESTION "Which format should I use?" --no-compact --dir "$TEAM" --from m1
+"$AEM/aem" report 7 QUESTION "WAIT 14:30 retry later" --no-compact --dir "$TEAM" --from m1
+"$AEM/aem" until 7 --file run.log --match "DONE" --by 14:30 --no-compact --dir "$TEAM" --from m1
+```
+
+A `RED` report also accepts the flag if it leaves the task waiting for the lead. Omit it with `RED --keep`, which continues the task. `idle-ok` has no such flag.
+
+The choice survives a loop restart and ends with this wait. It does not carry over to a new assignee or a later wait on the same task. Leave the flag off by default and keep the member's `manage_context` setting unchanged.
+
 ## Choose the lead
 
 Use tmux unless the owner asks for Zellij. For Zellij, follow [Use Zellij](#use-zellij). If you are outside tmux, follow [Start a new lead](#start-a-new-lead). Inside tmux, identify your own pane and the team's server. Check the process tree and working directory as well as the environment, especially if your tool runs in a detached shell.

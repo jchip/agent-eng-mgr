@@ -63,6 +63,15 @@ class Rotation(FakeLive):
         with eng.data() as db:
             return messages(db, "ada")
 
+    def store(self, **values):
+        with eng.data() as db:
+            for name, new in values.items():
+                loop.value(db, name, new)
+
+    def stored(self, name):
+        with eng.data() as db:
+            return loop.value(db, name)
+
     def alerts(self):
         return [line for line in self.log().splitlines()
                 if " NOW ada " in line and "Automatic prompts are paused" in line]
@@ -310,37 +319,54 @@ class Rotation(FakeLive):
         send.assert_called_once_with(["answer"], loop.line(loop.SAVE, "ada"), retry_busy=False)
 
     def test_cold_opaque_wait_preserves_timed_result_and_wait_until_reset(self):
-        self.native_external("agy")
+        self.native_external("agy", context_input_tokens=1200)
         task = self.add(only=["ada"])
         self.gets("ada", task)
         log = os.path.join(self.team, "activity.log")
         with open(log, "w") as f:
             f.write("waiting\n")
-        with eng.data() as db:
-            loop.value(db, "untils", {str(task): dict(id=1, task=task, member="ada", file=log,
-                       matches=["matched"], at=self.now, by=self.now + 1000, pos=os.path.getsize(log))})
-            loop.value(db, "timed_wakes", {"ada": "timed wake warm"})
+        wake = lambda name: self.store(timed_wakes={"ada": "timed wake " + name})
+        self.store(untils={str(task): dict(id=1, task=task, member="ada", file=log, matches=["matched"],
+                                           at=self.now, by=self.now + 1000, pos=os.path.getsize(log))})
+        next_line, save_line = loop.line(loop.NEXT, "ada"), loop.line(loop.SAVE, "ada")
         with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            sent = lambda: [str(call.args[1]) for call in send.call_args_list]
+            wake("warm")
             self.round(1)
-            send.assert_called_once_with(["answer"], loop.line(loop.NEXT, "ada"), retry_busy=True)
-            with eng.data() as db:
-                loop.value(db, "timed_wakes", {"ada": "timed wake pending"})
-            self.round(150)
-            with eng.data() as db:
-                self.assertEqual(loop.value(db, "timed_wakes")["ada"], "timed wake pending")
+            send.assert_called_once_with(["answer"], next_line, retry_busy=True)
+            self.round(1)                                   # sees the prompt, the wait's clock starts again
+            self.round(179)                                 # past the time of an ordinary save
+            self.assertEqual(sent(), [next_line])
+            wake("due")
+            self.round(1)                                   # the compact is due in this round too
+            self.assertEqual(sent(), [next_line] * 2)
+            self.round(1)
+            self.round(179)
+            self.assertEqual(sent(), [next_line] * 2)
+            self.round(1)
+            self.assertEqual(sent(), [next_line] * 2 + ["/compact"])
+
+            self.screen["state"] = "busy"                   # the compact runs
+            self.round(5)
+            self.screen.update(state="idle", cache_ends=self.now + 600)      # a checkpoint needs a known end
+            self.round(5)
+            self.assertIn("checkpoint requested", loop.checkpoint(eng.whose, "lead", "ada"))
+            self.round(1)
+            self.assertEqual(sent()[3:], [save_line])
+            wake("pending")
+            self.round(1)
+            self.assertEqual(self.stored("timed_wakes")["ada"], "timed wake pending")
             self.now += 1
             self.save()
             self.round()
             self.round(1)
-            with eng.data() as db:
-                self.assertFalse(loop.value(db, "untils")[str(task)].get("ended"))
-                self.assertIsNone(loop.value(db, "timed_wakes")["ada"])
+            self.assertEqual(sent()[3:], [save_line, "/clear", next_line])
+            self.assertFalse(self.stored("untils")[str(task)].get("ended"))
+            self.assertIsNone(self.stored("timed_wakes")["ada"])
             with open(log, "a") as f:
                 f.write("matched\n")
             self.round(1)
-        self.assertEqual([str(call.args[1]) for call in send.call_args_list],
-                         [loop.line(loop.NEXT, "ada"), loop.line(loop.SAVE, "ada"), "/clear",
-                          loop.line(loop.NEXT, "ada"), loop.line(loop.NEXT, "ada")])
+        self.assertEqual(sent()[3:], [save_line, "/clear", next_line, next_line])
         self.assertIn("WAIT ENDED", eng.next_task("ada"))
 
     def test_codex_percentage_checkpoint_and_interrupted_reset(self):
@@ -492,16 +518,23 @@ class Rotation(FakeLive):
         task = self.add(machines=["bench"], minutes=30)
         self.gets("ada", task)
         before = self.task(task)
-        os.utime(self.file, (self.now, self.now))
-        with eng.data() as db:
-            loop.value(db, "untils", {str(task): dict(id=1, task=task, member="ada", file=self.file,
-                       matches=["ready marker"], at=self.now, by=self.now + 1000, pos=os.path.getsize(self.file))})
+        by = time.strftime("%H:%M", time.localtime(self.now + 1000))
+        eng.until("ada", task, self.file, ["ready marker"], by)
         side = self.add(side=True, only=["ada"])
-        self.set("ada", used=800, asked=self.now - 1)
-        self.round(200)
+        cache_ends = self.now + 800
+        self.set("ada", used=800, user_prompt=True, cache_ends=cache_ends)
+        self.round(599)
         self.assertEqual(self.typed_to(), [])
-        self.round(100)
-        os.utime(self.file, (self.now, self.now))
+        self.round(1)
+        self.assertEqual(self.typed_to(), ["/compact"])
+        self.round(1)
+        self.assertEqual(self.typed_to(), ["/compact"])
+
+        self.set("ada", used=300, user_prompt=True, asked=self.now - 1, cache_ends=cache_ends)
+        self.round()
+        self.assertIn("checkpoint requested", loop.checkpoint(eng.whose, "lead", "ada"))
+        self.round()
+        self.assertEqual(self.typed_to(), ["/compact", loop.line(loop.SAVE, "ada")])
         handoff = os.path.join(self.team, "handoff.md")
         with open(handoff, "w") as f:
             f.write("Waiting for the marker")
@@ -512,13 +545,14 @@ class Rotation(FakeLive):
         self.round(1)
         self.assertEqual(self.task(task), before)
         self.assertEqual(self.task(side)["state"], "READY")
-        self.assertEqual(self.typed_to(), [loop.line(loop.SAVE, "ada"), "/clear"])
+        self.assertEqual(self.used(), {"bench": task})
+        self.assertEqual(self.typed_to(), ["/compact", loop.line(loop.SAVE, "ada"), "/clear"])
         with open(self.file, "a") as f:
             f.write("\nready marker\n")
         self.round(1)
-        self.assertEqual(self.typed_to()[-1], loop.line(loop.NEXT, "ada"))
+        self.assertEqual(self.typed_to(), ["/compact", loop.line(loop.SAVE, "ada"), "/clear", loop.line(loop.NEXT, "ada")])
         out = eng.next_task("ada")
-        self.assertIn("WAIT ENDED", out)
+        self.assertIn(f"WAIT ENDED: task {task} matched 'ready marker'", out)
         self.assertIn(handoff, out)
 
     def test_busy_dialog_draft_out_and_hold_take_precedence(self):

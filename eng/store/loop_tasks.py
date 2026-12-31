@@ -100,6 +100,12 @@ def waiting_for_member(db, who, *, skip_questions=False):
                       (who, skip_questions)).fetchone()
 
 
+def waits_with(db, task, who):
+    """Whether this task waits for an answer with this member."""
+    return db.execute(f"SELECT 1 FROM task WHERE id = ? AND member = ? AND {WAITING}",
+                      (task, who)).fetchone() is not None
+
+
 def member_has_waiting_work(db, who):
     return db.execute(f"SELECT 1 FROM task WHERE member = ? AND {WAITING} LIMIT 1", (who,)).fetchone() is not None
 

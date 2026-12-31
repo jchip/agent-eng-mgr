@@ -10,6 +10,7 @@ from store.db import get, note, put
 from store.machines import MachineRepo
 from store.queue import running, side_running
 from store.state import value
+from . import wait_preference
 
 
 def drop_until(db, no):
@@ -128,7 +129,7 @@ class WorkDeferral:
             "Cancel any timer and wait for or stop your background command, then end your turn."
         )
 
-    def until(self, who, no, file, matches, by):
+    def until(self, who, no, file, matches, by, no_compact=False):
         """Records a local log wait for a running task. The loop watches only new bytes at the end."""
         cfg = self.team()
         if who not in cfg["members"]:
@@ -147,8 +148,12 @@ class WorkDeferral:
                 raise No(f"task {no} does not run with you")
             now = time.time()
             untils = dict(value(db, "untils") or {})
-            untils[str(no)] = dict(id=int(now * 1000), task=no, member=who, file=path, matches=list(matches),
+            old = untils.get(str(no), {}).get("id", 0)
+            # Milliseconds, but never an ID again: what was kept for one wait must not reach the next.
+            wait_id = value(db, "until_last_id", max(int(now * 1000), old + 1, (value(db, "until_last_id") or 0) + 1))
+            untils[str(no)] = dict(id=wait_id, task=no, member=who, file=path, matches=list(matches),
                                    by=end, pos=pos, anchor=anchor, at=now, ended=None, ended_at=None, matched=None, line=None)
             value(db, "untils", untils)
             note(db, who, no, f"waits for {path} until {self.hm(end)}")
-        return f"watching {path} for {', '.join(matches)} until {self.hm(end)}"
+            choice = "\n" + wait_preference.record(db, who, no, until=untils[str(no)]["id"]) if no_compact else ""
+        return f"watching {path} for {', '.join(matches)} until {self.hm(end)}{choice}"

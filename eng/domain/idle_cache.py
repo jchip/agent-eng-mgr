@@ -5,6 +5,7 @@ from .values import ActionKind as Action
 
 DEFAULT_TOKENS = 50_000
 WARNING_SECONDS = 600
+WAIT_COMPACT = "wait-compact "
 
 
 def group_idle_limit(cfg, who, default=DEFAULT_TOKENS):
@@ -56,6 +57,9 @@ def large_context(cfg, who, state, limit=group_idle_limit):
 
 def request_deadline(cfg, who, state, what, key):
     """Limit automatic maintenance and idle reminders. Real assignments and results keep their own guards."""
+    if what == Action.COMPACT and key.startswith(WAIT_COMPACT) and state.get("idle_since_estimated"):
+        # The wait policy checks its own start time. The idle estimate may predate the wait.
+        return state.get("cache_ends")
     if what in (Action.SAVE, Action.COMPACT) or (key.startswith("remind ") and large_context(cfg, who, state)):
         return deadline(cfg, who, state)[0]
 

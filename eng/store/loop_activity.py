@@ -96,6 +96,11 @@ def latest_report(db, task):
     return db.execute("SELECT state, at, line FROM report WHERE task = ? ORDER BY id DESC LIMIT 1", (task,)).fetchone()
 
 
+def latest_outcome(db, task):
+    """The latest report or answer. GREEN changes nothing, so it does not count."""
+    return db.execute("SELECT id, state FROM report WHERE task = ? AND state <> 'GREEN' ORDER BY id DESC LIMIT 1", (task,)).fetchone()
+
+
 def runs_with(db, task, who):
     return db.execute("SELECT 1 FROM task WHERE id = ? AND member = ? AND state = 'RUNNING' AND hold = ''",
                       (task, who)).fetchone() is not None

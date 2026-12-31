@@ -5,6 +5,7 @@ from agents import terminal_observe
 from agents.adapters import adapter
 from domain.assistants import member as assistant
 from domain.errors import No
+from domain.idle_cache import WAIT_COMPACT as WAIT_COMPACT
 from domain.terminal import endpoint
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_tasks
@@ -31,9 +32,9 @@ def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pendin
     may clear the context first. An answer line never clears. /compact never starts or continues work.
     With a target that runs with this member, its other paused tasks don't block. An unconfirmed stop still does."""
     member = team()["members"].get(who, {}) if what else {}
-    if member.get("manage_context") and what in (Action.SAVE, Action.CLEAR):
+    if member.get("manage_context") and what in (Action.SAVE, Action.CLEAR, Action.COMPACT):
         if state != "idle" or member.get("out") or pending_stop(db, who)[0] or loop_tasks.member_stopped(db, who):
-            return "the member is unavailable for context rotation"
+            return "the member is unavailable for context maintenance"
         return None
     if what == Action.COMPACT.value:
         return None
@@ -72,7 +73,9 @@ def uses_send(m, what):
         return False
     if what == Action.RESTART.value:
         return bool(m.get("restart"))
-    return bool(m.get("send") and (what == Action.NEXT.value or (m.get("answer_send") and what in (Action.SAVE.value, Action.CLEAR.value, Action.STOP.value, Action.LATER_CMD.value, Action.END_WAIT.value))))
+    if what == Action.COMPACT.value and not m.get("manage_context"):
+        return False
+    return bool(m.get("send") and (what == Action.NEXT.value or (m.get("answer_send") and what in (Action.SAVE.value, Action.CLEAR.value, Action.COMPACT.value, Action.STOP.value, Action.LATER_CMD.value, Action.END_WAIT.value))))
 
 
 def external_send_allowed(db, cfg, who, member, state):

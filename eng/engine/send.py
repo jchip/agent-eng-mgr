@@ -37,7 +37,7 @@ def prepare_send(db, cfg, s, key, flow):
         text = f"{why}. It should get \"{cmd_desc}\": {n['text']}"
         return None, [notice("NOW", tkey or f"not typed {key}", who, n["task"], text, "lead")]
     if n["typed"]:
-        if n["key"].startswith(("answer ", "remind ", side_wait.PREFIX, idle_rotation.RESUME)):
+        if what == Action.COMPACT or n["key"].startswith(("answer ", "remind ", side_wait.PREFIX, idle_rotation.RESUME)):
             return None, []
         if now - n["typed"] < flow.tell or (what == Action.CLEAR and flow.clear.progressed(db, n)):
             return None, []
@@ -48,7 +48,7 @@ def prepare_send(db, cfg, s, key, flow):
         return trouble("AEM types only to Claude Code")
     if not external_send_allowed(db, cfg, who, m, s):
         return None, []
-    before = None if waiting_side or key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR, Action.RESTART)
+    before = None if waiting_side or what == Action.COMPACT or key.startswith((idle_rotation.SAVE, idle_rotation.CLEAR, idle_rotation.RESUME)) else previous(db, n, Action.CLEAR, Action.RESTART)
     stop_key = key if what == Action.STOP and key.startswith("hold-stop ") else None
     if before and not timed and not stop_key:
         tkey = f"not typed save {who} {int(before)}" if what == Action.SAVE else None
@@ -259,6 +259,10 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
                 return False
             job["rotation"] = idle_rotation.claim(db, cfg, who, state, now, key, info)
             return bool(job["rotation"])
+        if what == Action.COMPACT:
+            if "cache_deadline" in job and now >= job["cache_deadline"]:
+                return False
+            loop_notices.mark_typed(db, n["id"], now)   # before sending, so a restart cannot send it again
     return True
 
 
@@ -279,10 +283,12 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     who, key = job["who"], job["key"]
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
-    ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side)
+    ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side or n["types"] == Action.COMPACT)
     with data() as db:
         if ok is None and waiting_side:
             side_wait.release(db, key)
+        elif ok is None and n["types"] == Action.COMPACT:
+            loop_notices.mark_typed(db, n["id"], None)
         elif ok is None:
             wakes = value(db, "timed_wakes") or {}
             if who in wakes and wakes[who] is None:

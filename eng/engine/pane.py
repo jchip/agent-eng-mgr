@@ -5,7 +5,7 @@ from typing import Callable
 
 from agents.session_delivery import CHANGED, UNCERTAIN, Changed
 from agents.terminal_observe import name as terminal_name
-from domain.idle_cache import request_deadline
+from domain.idle_cache import WAIT_COMPACT, request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action, FixedLine
 from store import loop_activity, loop_notices, loop_tasks
@@ -111,7 +111,7 @@ def _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble):
                 else flow.clear.source(db, who, again, now, key.startswith("clear-direct ")))
         if not info:
             return []
-    if what == Action.COMPACT and not (again["used"] >= pane.worth and 0 < again.get("cache_ends", 0) - now <= pane.cache_ends):
+    if what == Action.COMPACT and not key.startswith(WAIT_COMPACT) and not (again["used"] >= pane.worth and 0 < again.get("cache_ends", 0) - now <= pane.cache_ends):
         return []
     if what in (Action.NEXT, Action.STOP, Action.LATER_CMD) and n["task"] and not stop_key:
         t = loop_tasks.dispatch_target(db, n["task"])

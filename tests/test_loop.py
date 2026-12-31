@@ -78,12 +78,14 @@ class Rules(Loop):
 
     def test_nothing_is_typed_to_a_member_that_waits(self):
         cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg))
-        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?"); self.add(); self.set("ada", ago=130, used=900000)
-        got = self.round()
-        self.assertEqual(sorted(n[0] for n in got), ["ACT", "NOW"], got)         # the next line yes, the save never
-        self.assertTrue(any(f"AEM types no save: task {a} waits for the lead's answer" in n[3] for n in got), got)
-        self.assertFalse(any("Run: eng save" in n[3] and n[0] == "ACT" for n in got), got)
-        self.assertIn("WOULD type to ada", self.log()); self.assertNotIn("eng.py save", self.log().replace("AEM types no save", ""))
+        a = self.add(); self.gets("ada", a); eng.report("ada", a, "QUESTION", "red or blue?")
+        self.set("ada", session="sample", user_prompt=True, used=900000, cache_ends=self.now + 12 * 60)
+        self.assertFalse(any(n[0] == "ACT" for n in self.round(9 * 60 - 1)))
+        b = self.add(only=["ada"])
+        self.one([n for n in self.round(1) if n[0] == "ACT"], "ACT", "ada", b, "Run: eng next")
+        self.assertEqual((self.task(a)["state"], self.task(b)["state"]), ("WAITS", "READY"))
+        self.assertIn(f'WOULD type to ada task {b}: "{loop.line("next", "ada")}"', self.log())
+        self.assertNotIn("eng.py save", self.log())
 
     def test_red_look_does_not_block_loop_typing_to_reviewer(self):
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])
