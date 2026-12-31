@@ -22,17 +22,25 @@ def cycle(reset, source, cfg, readings, now, window):
     """Run one refresh or an ordinary reset. A refresh can reconcile even with no readable pane."""
     from agents import lead_input
 
-    leads = {who: lead_input.reset_observation(window.run, cfg, seen, reset.folder())
-             for who, seen in (readings or {}).items()}
+    driver = None
     if source.refresh_launch:
         launch, alone = source.refresh_launch()
         io = lead_relaunch.RelaunchIO(launch, window, reset.data, reset.team, reset.observe)
-        if who := Driver(reset, io, assistant_refresh, alone, source.log).step(cfg, leads, now):
-            return who
+        driver = Driver(reset, io, assistant_refresh, alone, source.log)
     with source.data() as db:
-        active = {who for who, item in (read(db, state.STATE) or {}).items()
-                  if item.get("phase") in ("saved", *state.RECOVERY)}
+        records = read(db, state.STATE) or {}
+    active = {who for who, item in records.items() if item.get("phase") in ("saved", *state.RECOVERY)}
     active.update(cfg.get("limits", {}).get("lead_clear_tokens", {}))
+    leads = {}
+    for who, seen in (readings or {}).items():
+        record = records.get(who, {})
+        # An adapter's own probe runs only for a lead that has something to reconcile or is due.
+        if (who in active or record.get("refresh") and record.get("phase") == "requested"
+                or driver and driver.candidate(cfg, who, record, now)):
+            seen = lead_input.reset_observation(window.run, cfg, seen, reset.folder())
+        leads[who] = seen
+    if driver and (who := driver.step(cfg, leads, now)):
+        return who
     for who, seen in leads.items():
         if who in active and reset.step(who, seen, time.time):
             return who
@@ -135,6 +143,20 @@ class Driver:
                     and _same_process(record, process) and self.io.launch.verified(cfg, launch, who, pane,
                                                                                  self.io.launch.panes(cfg))
                     and lead_relaunch._below(seen["_model_identity"][0], process[0]))
+
+    def candidate(self, cfg, who, record, now):
+        """An owned lead that is old enough for a new refresh. Launch records and the pane say so."""
+        try:
+            pane, process = lead_pane(cfg, who), self.process(who)
+            if (not pane or not process or self.claims.age(process, now) < self.claims.MAX_AGE
+                    or record.get("phase") == "cancelled" and record.get("refresh") == process):
+                return False
+            with self.reset.data() as db:
+                if self.claims.failure(db, who, process):
+                    return False
+            return self.io.launch.verified(cfg, self.io.launch.records(), who, pane, self.io.launch.panes(cfg))
+        except (No, OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError):
+            return False
 
     def claimed(self, db, who, process):
         item = self.claims.holder(db) or {}

@@ -141,6 +141,47 @@ class LeadRefresh(Case):
         self.assertIn("the old lead still runs", self.item()["problem"])
         self.assertEqual(self.item()["phase"], "clearing")
 
+    def probed(self, record=None, **cfg):
+        """Which leads one cycle reads through their adapter's probe."""
+        with eng.data() as db:
+            value(db, state.STATE, {"lead": record} if record else {})
+        source = SimpleNamespace(data=eng.data, log=lambda *args: None,
+                                 refresh_launch=lambda: (self.refresh.io.launch, nullcontext))
+        looked = []
+        with patch("agents.lead_input.reset_observation", side_effect=lambda *args: looked.append(1) or args[2]), \
+             patch.object(lead_refresh.Driver, "step", return_value=None), \
+             patch.object(type(self.refresh.reset), "step", return_value=False), \
+             patch.object(assistant_refresh, "process_started_at", side_effect=lambda birth: birth[0]):
+            lead_refresh.cycle(self.refresh.reset, source, dict(self.cfg, **cfg), {"lead": self.seen}, self.now,
+                               self.refresh.io.window)
+        return bool(looked)
+
+    def test_the_adapter_probe_needs_something_to_reconcile_or_a_due_owned_lead(self):
+        owned, restored = self.launches, dict(phase="restored", at=1)
+        self.assertTrue(self.probed(restored))
+        with patch.object(self.refresh.io.launch, "verified", return_value=False):
+            self.assertFalse(self.probed(restored))                                    # borrowed or replaced
+        with patch.object(self.refresh.io.launch, "verified", side_effect=OSError("pane")):
+            self.assertFalse(self.probed(restored))
+        with patch.object(self.refresh.io.launch, "records", side_effect=No("launch.json")):
+            self.assertFalse(self.probed(restored))
+        self.launches = {"panes": {}}
+        self.assertFalse(self.probed(restored))
+        self.assertFalse(self.probed(dict(phase="requested", at=1)))
+        for record in (dict(phase="saved"), dict(phase="clearing"), dict(phase="restoring"),
+                       dict(phase="requested", refresh=self.old)):
+            self.assertTrue(self.probed(dict(record, at=1)), record)
+        self.assertTrue(self.probed(limits={"lead_clear_tokens": {"lead": 100}}))
+        self.launches = owned
+        self.now = self.old[1][0] + assistant_refresh.MAX_AGE - 1
+        self.assertFalse(self.probed(restored))                                        # young
+        self.now += 1
+        self.assertTrue(self.probed(restored))
+        self.assertFalse(self.probed(dict(phase="cancelled", at=1, refresh=self.old)))
+        with eng.data() as db:
+            assistant_refresh.fail(db, "lead", self.old, "example", self.now)
+        self.assertFalse(self.probed(restored))
+
     def test_young_busy_guarded_recent_or_unowned_lead_is_not_saved(self):
         original = dict(self.seen)
         real_age = self.refresh.claims.age
