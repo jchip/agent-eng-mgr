@@ -236,7 +236,6 @@ class AgyObservation(unittest.TestCase):
             capture = Capture((), y, 2, len(RULE), text)
             with self.assertRaises(ValueError):
                 capture.idle()
-            self.assertIsNone(capture.input_text(capture))
 
     def test_active_auto_cancel_requires_a_complete_empty_frame_and_valid_label(self):
         text, y = screen(footer=ACTIVE)
@@ -357,7 +356,6 @@ class AgyObservation(unittest.TestCase):
                 capture = Capture((), y, 99, len(RULE), text)
                 with self.assertRaises(ValueError):
                     capture.idle()
-                self.assertIsNone(capture.input_text(capture))
 
     def test_command_with_needs_you_wraps_a_word_at_column_zero(self):
         argument = "tests/test_more_arguments_and_options.py"

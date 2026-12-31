@@ -1,4 +1,4 @@
-"""Guard the fixed agy echo on a synthetic private tmux screen."""
+"""Submit a fixed agy line however its private tmux screen draws the text."""
 import contextlib
 import io
 import runpy
@@ -116,7 +116,7 @@ class AgyEcho(Windows):
 
             def repin(cfg, *args):
                 result = tmux(cfg, *args)
-                if args[0] == "send-keys" and "-l" in args:
+                if args[0] == "if-shell" and " -l -- " in args[-2]:
                     with eng.data() as db:
                         loop.value(db, "tmux", ["0", "0"])
                 return result
@@ -131,29 +131,27 @@ class AgyEcho(Windows):
                                     timeout=15)
         return result, received, line, pane
 
-    def test_disappearing_hint_allows_the_exact_fixed_echo(self):
+    def test_the_drawing_of_the_text_never_holds_enter_back(self):
         for mode, fixed in (("hidden", loop.NEXT), ("normal", loop.NEXT), ("no-effort", loop.NEXT), ("auto", loop.NEXT),
-                            ("wrapped", loop.STOP)):
+                            ("wrapped", loop.STOP), ("changed-model", loop.NEXT), ("changed-effort", loop.NEXT), ("shifted", loop.NEXT),
+                            ("extra-space", loop.NEXT), ("cursor-home", loop.NEXT), ("busy", loop.NEXT)):
             with self.subTest(mode=mode):
                 result, received, line, _ = self.dispatch(mode, fixed)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.until(received.exists)
                 self.assertEqual(received.read_text(), line)
 
-    def test_changes_in_the_echo_footer_or_surroundings_never_press_enter(self):
-        for mode in ("changed-model", "changed-model-normal", "changed-effort", "shifted", "misaligned",
-                     "extra-space", "extra-space-normal", "cursor-home", "busy", "menu"):
-            with self.subTest(mode=mode):
-                result, received, _, pane = self.dispatch(mode)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertFalse(received.exists())
-                self.assertIn("Run: python3", self.tmux("capture-pane", "-p", "-t", pane))
+    def test_a_confirmation_after_typing_never_gets_enter(self):
+        result, received, _, pane = self.dispatch("menu")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse(received.exists())
+        self.assertIn("Run: python3", self.tmux("capture-pane", "-p", "-t", pane))
 
     def test_pin_is_checked_after_the_draft_appears(self):
         result, received, _, pane = self.dispatch("hidden", late_pin=True)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.until(lambda: "Run: python3" in self.tmux("capture-pane", "-p", "-t", pane))
         self.assertFalse(received.exists())
-        self.assertIn("Run: python3", self.tmux("capture-pane", "-p", "-t", pane))
 
     def test_initial_bare_footer_copy_mode_and_wrong_pin_never_type(self):
         for mode, options in (("bare", {}), ("hidden", {"copy_mode": True}), ("hidden", {"pin": False})):

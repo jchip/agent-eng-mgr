@@ -1,6 +1,6 @@
 """Deliver one fixed member line or an explicit agy lead command from stdin.
 Exit 2 means blocked, 3 no quota, 4 no target, 5 unconfirmed clear, 6 invalid line.
-A blocked echo can leave a draft. An unconfirmed clear has already received Enter.
+A block after typing leaves a draft. An unconfirmed clear has already received Enter.
 """
 import argparse
 import os
@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eng, loop, window
-from agents.agy_delivery import Capture, cleared, dismiss_survey
+from agents.agy_delivery import Capture, cleared, dismiss_survey, settle
 from agents.guard import InputLineGuard
 from domain.errors import No
 from domain.values import ActionKind, FixedLine
@@ -86,25 +86,28 @@ def deliver_agy(args, cfg, member, pane, text):
     verify(idle=True)
     original = dismiss_survey(read(), read, lambda: verify(idle=True), lambda *args: window.tmux(cfg, *args))
 
-    def before_literal():
-        check_state(cfg, member, pane, text, args.who)
-        verify(idle=True)
-        current = read()
-        current.check_target(original)
-        current.idle()
-        if (current.y, current.x) != (original.y, original.x):
-            raise ValueError("agy composer moved before typing")
+    def send(line, fields):
+        return InputLineGuard.send_if(pane, line, fields, lambda *words: window.tmux(cfg, *words))
 
-    def before_enter():
-        check_state(cfg, member, pane, text, args.who)
-        verify()
-        read().check_echo(original, text)
-
-    why = InputLineGuard.type_safely(
-        pane, text, lambda: read().input_text(original), lambda *words: window.tmux(cfg, *words), before_enter,
-        before_literal=before_literal)
-    if why:
-        stop(2, why)
+    check_state(cfg, member, pane, text, args.who)
+    verify(idle=True)
+    current = read()
+    current.check_target(original)
+    current.idle()
+    if (current.y, current.x) != (original.y, original.x):
+        raise ValueError("agy composer moved before typing")
+    if not send(text, original.gate()):
+        stop(2, "could not type the line")
+    settle(read)
+    # The screen may draw the text and its menu in any way. Only the target and an approval count.
+    check_state(cfg, member, pane, text, args.who)
+    verify()
+    current = read()
+    current.check_target(original)
+    if current.approval(original):
+        stop(2, "an approval opened after typing")
+    if not send(None, original.gate(cursor=False)):
+        stop(2, "could not send Enter")
     if text == "/clear":
         try:
             if cleared(read, original, verify):

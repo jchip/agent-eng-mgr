@@ -177,13 +177,13 @@ def _draft_status(footer, width, draft):
     return result if result and "effort" in result else None
 
 
-def _frame(rows, cursor_y, cursor_x, *, pane_width=None):
+def _frame(rows, cursor_y, cursor_x):
     top = next((y for y in range(cursor_y - 1, -1, -1) if _RULE.fullmatch(rows[y])), -1)
     bottom = next((y for y in range(cursor_y + 1, len(rows)) if _DIVIDER.fullmatch(rows[y])), -1)
     if top < 0 or bottom < 0:
         return None
     width = len(rows[top])
-    if len(rows[bottom]) != width or not 2 <= cursor_x < (width if pane_width is None else pane_width):
+    if len(rows[bottom]) != width or not 2 <= cursor_x < width:
         return None
     draft = rows[top + 1:bottom]
     if not _PROMPT.fullmatch(draft[0]) or any(row and not row.startswith("  ") for row in draft[1:]):

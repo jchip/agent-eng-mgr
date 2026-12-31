@@ -12,11 +12,9 @@ _FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id"
            "pane_width", "pane_in_mode", "pane_dead", "pane_current_command")
 POSITION = " ".join(f"#{{{field}}}" for field in _FIELDS)
 _HINT = re.compile(r" *\? for shortcuts {2,}(?=\S)", re.I)
-_SELECTED = re.compile(r" *[>❯›] (/clear|/compact)(?: +([A-Za-z ]+)\.?)?")
-_LABELS = {
-    "/clear": {"clear conversation", "clear chat", "reset chat", "start a new chat", "clear conversation history"},
-    "/compact": {"compact conversation", "compact chat", "summarize conversation", "summarize chat"},
-}
+_APPROVAL = re.compile(r"requesting permission for:.*|run this command\?|grant requested permission\?|"
+                       r"press enter to confirm or esc to cancel", re.I)
+_PAUSE = 0.25
 
 
 @dataclass(frozen=True)
@@ -50,60 +48,19 @@ class Capture:
             raise ValueError("no default idle agy prompt")
         return status
 
-    def input_text(self, original):
-        self.check_target(original)
-        try:
-            self.idle()
-        except ValueError:
-            frame = agy._frame(self.screen.split("\n"), self.y, self.x, pane_width=self.width)
-            if frame is None:
-                return None
-            draft = "".join(frame[2])[1:]
-            return "".join(draft.split()) or None
-        return ""
-
     def check_target(self, original):
         if (self.identity, self.width) != (original.identity, original.width):
             raise ValueError("agy target changed")
 
-    def check_echo(self, original, line):
-        self.check_target(original)
-        rows = self.screen.split("\n")
-        # The drawn rules can be narrower than the pane after a resize.
-        # Check the echo cursor against the pane itself and the complete draft.
-        frame = agy._frame(rows, self.y, self.x, pane_width=self.width)
-        if not frame:
-            raise ValueError("agy input frame missing")
-        top, _, draft, footer = frame
-        if (self.y != top + len(draft) or self.x != agy.cells(rows[self.y])
-                or not draft[0].startswith("> ") or any(not row.startswith("  ") for row in draft[1:])
-                or "".join(row[2:] for row in draft) != line):
-            raise ValueError("agy draft changed")
-        old = original.screen.split("\n")
-        if (rows[top] != old[original.y - 1] or rows[self.y + 1] != old[original.y + 1]
-                or rows[:top] != old[max(0, original.y - 1 - top):original.y - 1]):
-            raise ValueError("agy surroundings changed")
-        expected = old[original.y + 2:]
-        if line in _LABELS:
-            if (line == "/clear" and draft == ["> /clear"] and len(expected) == 1
-                    and agy.cells(expected[0]) == self.width and not expected[0].endswith(" ")
-                    and (hint := _HINT.match(expected[0]))):
-                cancel = "esc to cancel".ljust(hint.end()) + expected[0][hint.end():]
-                if footer == ["> /clear  Clear conversation and start a new one", "",
-                              "  ↑/↓ Navigate · enter Select · tab Complete", cancel]:
-                    return
-            selected = _SELECTED.fullmatch(footer[0]) if footer else None
-            if (not selected or selected[1] != line
-                    or (selected[2] and selected[2].lower() not in _LABELS[line])
-                    or footer[1:] not in ([], expected)):
-                raise ValueError("no unique matching slash command")
-            return
-        hint = _HINT.match(expected[0])
-        bare = " " * hint.end() + expected[0][hint.end():]
-        if self.width == agy.cells(expected[0]) and footer == [bare, *expected[1:]]:
-            return
-        if footer != expected:
-            raise ValueError("agy footer changed")
+    def gate(self, *, cursor=True):
+        """What tmux itself must still see when it sends a key. Typed text moves the cursor."""
+        values = (*self.identity, str(self.y), str(self.x), str(self.width), "0", "0", "agy")
+        return [(key, value) for key, value in zip(_FIELDS, values) if cursor or key not in ("cursor_y", "cursor_x")]
+
+    def approval(self, original):
+        """An approval opened since the original screen. Enter would answer it. An old one in the history does not count."""
+        old, new = (sum(bool(_APPROVAL.fullmatch(row.strip())) for row in capture.screen.split("\n")) for capture in (original, self))
+        return new > old or "dialog" in agy.observe(self.screen, self.y, self.x, 0)
 
     def welcome(self):
         """Recognize only the native startup screen, without a prior capture."""
@@ -145,8 +102,7 @@ def dismiss_survey(original, read, verify, send):
     if not original.survey():
         return original
     verify()
-    fields = (*original.identity, str(original.y), str(original.x), str(original.width), "0", "0", "agy")
-    if read() != original or not InputLineGuard.skip_agy_survey(original.identity[2], zip(_FIELDS, fields), send):
+    if read() != original or not InputLineGuard.skip_agy_survey(original.identity[2], original.gate(), send):
         raise ValueError("agy survey target changed")
     until = time.monotonic() + 3
     while time.monotonic() < until:
@@ -158,6 +114,17 @@ def dismiss_survey(original, read, verify, send):
             return current
         current.idle(allow_survey=True)
     raise ValueError("agy survey did not close")
+
+
+def settle(read):
+    """Wait until agy has drawn the text, whatever it draws: two equal reads, or three seconds on a moving screen.
+    An Enter in the same burst as the text would count as a pasted line break."""
+    until, last = time.monotonic() + 3, None
+    while time.monotonic() < until:
+        time.sleep(_PAUSE)
+        if (current := read()) == last:
+            return
+        last = current
 
 
 def cleared(read, original, verify):

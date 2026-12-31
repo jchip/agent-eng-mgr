@@ -9,15 +9,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from test_eng import ROOT, eng
+import test_agy as agy
+import test_agy_question as question
 import test_window
-from agents.agy_delivery import Capture, cleared
-from agents.guard import InputLineGuard
+from agents.agy_delivery import Capture, cleared, settle
 from domain.values import ActionKind, FixedLine
 import loop
+import type_line
 import window
 
 SCRIPT = str(Path(ROOT, "eng", "type_line.py"))
@@ -38,6 +42,7 @@ WELCOME = ("\n      ▄▀▀▄        Antigravity CLI 2.3.4\n"
 CLEAR = ("> /clear  Clear conversation and start a new one\n\n"
          "  ↑/↓ Navigate · enter Select · tab Complete\n"
          + "esc to cancel".ljust(len(RULE) - len(LABEL)) + LABEL)
+LOWER = CLEAR.replace("Navigate", "navigate").replace("Select", "select").replace("Complete", "complete")
 SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
 SURVEY_FOOTER = FOOTER + "\r\n" + SURVEY
 
@@ -113,44 +118,44 @@ class Proof(unittest.TestCase):
         with self.assertRaises(ValueError):
             near.idle(allow_survey=True)
 
-    def test_slash_requires_one_selected_exact_command_and_unchanged_target(self):
-        idle, echo = self.frame(), self.frame("/clear", MENU)
-        echo.check_echo(idle, "/clear")
-        for footer in ("", FOOTER, "  /clear", MENU + "\n" + COMPACT, "> /clearance", "> /clear  Approve",
-                       "> 1. Yes", "> /compact", MENU + "\n" + CONFIRM):
-            with self.subTest(footer=footer), self.assertRaises(ValueError):
-                self.frame("/clear", footer).check_echo(idle, "/clear")
-        for changed in (replace(echo, identity=("other",)), replace(echo, width=260), replace(echo, x=2),
-                        self.frame("/clear", MENU, "esc to interrupt"), self.frame("/cle ar", MENU)):
-            with self.assertRaises(ValueError):
-                changed.check_echo(idle, "/clear")
-
-    def test_clear_completion_requires_exact_rows_and_same_right_aligned_label(self):
+    def test_only_a_new_approval_counts(self):
         idle = self.frame(footer=IDLE)
-        echo = self.frame("/clear", CLEAR)
-        echo.check_echo(idle, "/clear")
-        for footer in (CLEAR.split("\n")[0], CLEAR.replace("\n\n", "\n"), CLEAR.replace("\n\n", "\n \n"),
-                       CLEAR.replace("\n\n", "\n" + COMPACT + "\n"), CLEAR + "\n" + CONFIRM,
-                       CLEAR.replace("/clear", "/compact"), CLEAR.replace("new one", "new chat"),
-                       CLEAR.replace("enter Select", "enter Confirm"), CLEAR.replace("cancel", "accept"),
-                       CLEAR.replace("Example", "Another"), CLEAR.replace("high", "xhigh"),
-                       CLEAR.replace("auto · ", " " * 7), CLEAR.replace("cancel ", "cancel")):
-            with self.subTest(footer=footer), self.assertRaises(ValueError):
-                self.frame("/clear", footer).check_echo(idle, "/clear")
-        for changed in (replace(echo, x=7), replace(echo, identity=("other",)),
-                        self.frame("/clear", CLEAR, "other"), self.frame("/clear", CLEAR, divider=RULE[:-8] + " ctx 20%"),
-                        replace(echo, y=3, x=5, screen=echo.screen.replace("> /clear\n", "> /cl\n  ear\n"))):
-            with self.assertRaises(ValueError):
-                changed.check_echo(idle, "/clear")
-        with self.assertRaises(ValueError):
-            self.frame("/compact", CLEAR).check_echo(idle, "/compact")
-        with self.assertRaises(ValueError):
-            replace(echo, width=241).check_echo(replace(idle, width=241), "/clear")
-        with self.assertRaises(ValueError):
-            echo.check_echo(self.frame(footer=IDLE + "\nModel: Other"), "/clear")
-        with self.assertRaises(ValueError):
-            self.frame("/clear", CLEAR.replace("  " + LABEL, " " + LABEL + " ")).check_echo(
-                self.frame(footer=IDLE.replace("  " + LABEL, " " + LABEL + " ")), "/clear")
+        for footer in (CLEAR, LOWER, MENU, "", "Any other row", "  1. Yes", CLEAR.replace("Example", "Another")):
+            with self.subTest(footer=footer):
+                self.assertFalse(self.frame("/clear", footer).approval(idle))
+        asks = (CONFIRM, "  Requesting permission for: sample", "Run this command?", " Grant requested permission? ")
+        for ask in asks:
+            with self.subTest(ask=ask):
+                self.assertTrue(self.frame("/clear", IDLE + "\n" + ask).approval(idle))
+                old = self.frame(footer=IDLE, history=ask + "\nreply")
+                self.assertFalse(self.frame("/clear", LOWER, history=ask + "\nreply").approval(old))
+                self.assertTrue(self.frame("/clear", IDLE + "\n" + ask, history=ask + "\nreply").approval(old))
+        for screen_text in (agy.GRANT, agy.SPACED, agy.COMMAND, agy.PANEL, question.MENU):
+            self.assertTrue(replace(idle, screen=screen_text, y=screen_text.count("\n")).approval(idle))
+
+    def test_the_gate_names_the_whole_target_and_the_cursor_only_for_the_text(self):
+        gate = dict(self.frame().gate())
+        self.assertEqual(gate, {"pid": "12", "start_time": "34", "pane_id": "%9", "pane_pid": "56", "session_id": "$0",
+                                "window_id": "@1", "cursor_y": "2", "cursor_x": "2", "pane_width": "240", "pane_in_mode": "0",
+                                "pane_dead": "0", "pane_current_command": "agy"})
+        self.assertEqual(gate.keys() - dict(self.frame().gate(cursor=False)).keys(), {"cursor_y", "cursor_x"})
+
+    def test_a_draft_between_the_two_looks_gets_no_typing(self):
+        idle = self.frame()
+        for draft in (replace(self.frame("draft"), x=2), self.frame("draft"), replace(idle, width=239), replace(idle, y=3)):
+            with self.subTest(draft=draft), patch.object(Capture, "read", side_effect=[idle, draft]), \
+                    patch("type_line.server_pin", return_value=["12", "34"]), patch("window.server", return_value=["12", "34"]), \
+                    patch("type_line.check_lead"), patch("window.tmux", side_effect=AssertionError("typed")):
+                with self.assertRaises((ValueError, IndexError)):
+                    type_line.deliver_agy(SimpleNamespace(lead=True, who="lead", prompt=">"), {}, {}, "%9", FixedLine(ActionKind.COMPACT, "lead"))
+
+    def test_settling_waits_for_an_unchanged_screen_but_not_forever(self):
+        for frames, reads in (("aa", 2), ("abcc", 4), ("abababababababababab", 12)):
+            now, seen = [0.0], iter(frames)
+            with self.subTest(frames=frames), patch("time.monotonic", lambda: now[0]), \
+                    patch("time.sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)):
+                settle(lambda: next(seen))
+                self.assertEqual(len(frames) - len(list(seen)), reads)
 
     def test_welcome_requires_a_changed_history_and_the_same_target_and_model(self):
         old = self.frame(footer=IDLE)
@@ -206,33 +211,23 @@ class Proof(unittest.TestCase):
 
 
 class Appearing(unittest.TestCase):
-    """The hint appears after the first check, before the guard reads the composer."""
-    def attempt(self, style, x=2, footer=AUTO_FOOTER):
-        def capture(text, painted, x=2):
-            rows = ["old conversation", RULE, "> " + text, RULE, footer]
-            styled = "\n".join([*rows[:2], "\033[94m>\033[39m " + painted, *rows[3:]])
-            return Capture(("12", "34", "%9", "56", "$0", "@1"), 2, x, 240, "\n".join(rows), styled)
+    """Only agy's own hint may stand in the composer when the text is typed."""
+    def idle(self, style, x=2):
+        rows = ["old conversation", RULE, "> " + AUTO_TEXT, RULE, AUTO_FOOTER]
+        styled = "\n".join([*rows[:2], f"\033[94m>\033[39m \033[{style}m{AUTO_TEXT}\033[0m", *rows[3:]])
+        try:
+            return bool(Capture(("12", "34", "%9", "56", "$0", "@1"), 2, x, 240, "\n".join(rows), styled).idle())
+        except ValueError:
+            return False
 
-        original, sent = capture("", ""), []
-        original.idle()
-        hint = capture(AUTO_TEXT, f"\033[{style}m{AUTO_TEXT}\033[0m", x)
-
-        def send(*words):
-            sent.append(words)  # Stop at the literal text. The private tmux tests cover the echo.
-
-        line = FixedLine(ActionKind.NEXT, "ben", program="/sample/eng.py", folder="/sample")
-        why = InputLineGuard.type_safely("%9", line, lambda: hint.input_text(original), send)
-        return why, len(sent)
-
-    def test_guarded_next_types_over_the_hint_but_never_over_text(self):
+    def test_the_hint_is_idle_but_text_never_is(self):
         for style in (90, 2, "2;90", "38;5;244", "38;2;128;128;128"):
             with self.subTest(style=style):
-                self.assertEqual(self.attempt(style), ("could not type the line", 1))
-        blocked = ("a text stands in its input line", 0)
+                self.assertTrue(self.idle(style))
         for style in (0, 1, 37, 34, 7, "2;34", "2;7", "90;4", "90;41", "38;5;252", "38;5;12", "38;2;128;40;40", "38"):
             with self.subTest(style=style):
-                self.assertEqual(self.attempt(style), blocked)
-        self.assertEqual(self.attempt(90, x=3), blocked)
+                self.assertFalse(self.idle(style))
+        self.assertFalse(self.idle(90, x=3))
 
 
 class Adapter(test_window.Windows):
@@ -272,13 +267,14 @@ class Adapter(test_window.Windows):
     def capture(self):
         return self.tmux("capture-pane", "-p", "-t", self.target)
 
-    def run_cli(self, line, *, lead=False, who=None, manage=None, prompt=">", change=None, before_skip=None, after_skip=None):
+    def run_cli(self, line, *, lead=False, who=None, manage=None, prompt=">", change=None, before_enter=None,
+                before_skip=None, after_skip=None):
         who = who or ("lead" if lead else "ben")
         cmd = [SCRIPT, "--dir", self.team, "--from", who, "--prompt", prompt] + (["--lead"] if lead else [])
-        if manage is None and change is None and before_skip is None and after_skip is None:
+        if manage is None and not (change or before_enter or before_skip or after_skip):
             result = subprocess.run([sys.executable, "-B", *cmd], input=line, capture_output=True, text=True, timeout=15)
             return result.returncode, result.stdout + result.stderr
-        team, tmux = eng.team, window.tmux
+        team, tmux, self.keys = eng.team, window.tmux, []
 
         def configured():
             cfg = team()
@@ -287,12 +283,17 @@ class Adapter(test_window.Windows):
             return cfg
 
         def observe(cfg, *args):
-            if before_skip and args[0] == "if-shell":
+            keys = args[-2].split("; display-message")[0].split(maxsplit=3)[-1] if args[0] == "if-shell" else ""
+            if keys:
+                self.keys.append((keys, time.monotonic()))
+            if before_skip and keys == "0":
                 before_skip()
+            if before_enter and keys == "Enter":
+                before_enter()
             result = tmux(cfg, *args)
-            if change and args[0] == "send-keys" and "-l" in args:
+            if change and keys.startswith("-l "):
                 change()
-            if after_skip and args[0] == "if-shell" and (result or "").strip() == "sent":
+            if after_skip and keys == "0" and (result or "").strip() == "sent":
                 after_skip()
             return result
 
@@ -344,7 +345,7 @@ class Adapter(test_window.Windows):
         self.assertNotIn("Run:", self.capture())
         self.delivered(good, lead=True)
 
-    def test_auto_mode_sends_a_fixed_member_line_with_exact_echo(self):
+    def test_auto_mode_sends_a_fixed_member_line(self):
         self.launch(first=auto_screen(), echo=AUTO_FOOTER)
         self.assertEqual(loop.agy_state(eng.team(), self.target),
                          {"state": "idle", "model": "Example Model", "effort": "high"})
@@ -353,11 +354,6 @@ class Adapter(test_window.Windows):
     def test_auto_mode_sends_the_fixed_lead_notices_line(self):
         self.launch(lead=True, first=auto_screen(), echo=AUTO_FOOTER)
         self.delivered(self.notices(), lead=True)
-
-    def test_auto_mode_rechecks_the_footer_before_enter(self):
-        self.launch(first=auto_screen(), echo=AUTO_FOOTER.replace("auto ·", "other ·"))
-        self.blocked(loop.line(loop.NEXT, "ben"))
-        self.assertIn("Run: python3", self.capture())
 
     def test_auto_mode_near_matches_and_dialogs_never_receive_literal_input(self):
         for first in (auto_screen(color=0), auto_screen(color=37), auto_screen(color="2;7"), auto_screen(prompt=AUTO_TEXT + " draft"),
@@ -465,19 +461,52 @@ class Adapter(test_window.Windows):
         self.launch(echo=MENU, after=screen("New chat"))
         self.delivered("/clear", manage=True)
 
-    def test_clear_completion_submits_once_and_checks_for_new_chat(self):
-        self.launch(first=auto_screen(footer=IDLE), echo=CLEAR, after=screen("New chat", footer=IDLE))
-        self.delivered("/clear", manage=True)
+    def test_enter_comes_once_however_the_clear_menu_is_drawn(self):
+        for name, menu in {"capitalized": CLEAR, "lowercase": LOWER, "mixed": LOWER.replace("select", "Select"), "short": MENU,
+                           "none": IDLE, "blank": "", "other model": CLEAR.replace("Example", "Another"),
+                           "more rows": LOWER + "\n  /other  Sample"}.items():
+            with self.subTest(name):
+                self.launch(first=auto_screen(footer=IDLE), echo=menu, after=screen("New chat", footer=IDLE))
+                self.received.unlink(missing_ok=True)
+                self.delivered("/clear", manage=True)
+                self.assertEqual([keys for keys, _ in self.keys], ["-l -- '/clear'", "Enter"])
+                self.assertGreaterEqual(self.keys[1][1] - self.keys[0][1], 0.5)
+
+    def test_an_approval_after_typing_never_gets_enter(self):
+        for name, ask in {"confirm": LOWER + "\n" + CONFIRM, "grant": agy.GRANT, "command": agy.COMMAND}.items():
+            with self.subTest(name):
+                self.launch(first=auto_screen(footer=IDLE), echo=ask)
+                self.blocked("/clear", manage=True)
+                self.assertEqual(len(self.keys), 1)
+                self.assertIn("> /clear", self.capture())
+
+    def test_a_draft_gets_no_typing(self):
+        self.launch(first=screen(prompt="my draft", footer=IDLE), echo=LOWER)
+        self.blocked("/clear", manage=True)
+        self.assertEqual(self.keys, [])
+
+    def test_another_target_after_typing_never_gets_enter(self):
+        def repin():
+            with eng.data() as db:
+                loop.value(db, "tmux", ["0", "0"])
+        changes = {"pin": repin, "copy mode": lambda: self.tmux("copy-mode", "-t", self.target),
+                   "width": lambda: self.tmux("resize-window", "-t", self.target, "-x", "239", "-y", "30"),
+                   "process": lambda: self.tmux("respawn-pane", "-k", "-t", self.target, "sleep 60")}
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.launch(first=auto_screen(footer=IDLE), echo=LOWER)
+                self.blocked("/clear", manage=True, change=change)
+                self.assertEqual(len(self.keys), 1)
+            if name != "pin":       # after the last look only tmux itself can still refuse
+                with self.subTest(name, late=True):
+                    self.launch(first=auto_screen(footer=IDLE), echo=LOWER)
+                    self.blocked("/clear", manage=True, before_enter=change)
+                    self.assertEqual([keys for keys, _ in self.keys][1:], ["Enter"])
 
     def test_clear_submits_once_and_accepts_the_native_welcome(self):
         after = screen(WELCOME.replace("\n", "\r\n"), footer=IDLE)
         self.launch(first=auto_screen(footer=IDLE), echo=CLEAR, after=after)
         self.delivered("/clear", manage=True)
-
-    def test_clear_completion_with_changed_model_blocks_enter(self):
-        self.launch(first=auto_screen(footer=IDLE), echo=CLEAR.replace("Example", "Another"))
-        self.blocked("/clear", manage=True)
-        self.assertIn("> /clear", self.capture())
 
     def test_same_screen_after_enter_is_not_clear_proof(self):
         self.launch(echo=MENU)
@@ -485,12 +514,7 @@ class Adapter(test_window.Windows):
         self.assertEqual(code, 5, output)
         self.assertEqual(self.received.read_text().splitlines(), ["/clear"])
 
-    def test_wrong_selection_blocks_enter(self):
-        self.launch(lead=True, echo=MENU)
-        self.blocked("/compact", lead=True)
-        self.assertIn("> /compact", self.capture())
-
-    def test_extra_menu_and_confirmation_block_enter(self):
+    def test_a_confirmation_below_the_menu_blocks_enter(self):
         self.launch(lead=True, echo=COMPACT + "\n" + CONFIRM)
         self.blocked("/compact", lead=True)
         self.assertIn("> /compact", self.capture())
@@ -500,10 +524,9 @@ class Adapter(test_window.Windows):
         self.blocked("/compact", lead=True)
         self.assertNotIn("/compact", self.capture())
 
-    def test_wrong_echo_spacing_prevents_enter(self):
-        self.launch(prefix=" ")
-        self.blocked(loop.line(loop.SAVE, "ben"), manage=True)
-        self.assertIn("Run:", self.capture())
+    def test_the_lead_line_needs_no_exact_echo(self):
+        self.launch(lead=True, prefix=" ", echo="Any other row")
+        self.delivered(self.notices(), lead=True)
 
     def test_member_identity_in_lead_pane_prevents_even_literal_input(self):
         self.launch(lead=True, env=("-e", "ENG_MEMBER=ben"))

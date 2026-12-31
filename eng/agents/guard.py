@@ -7,7 +7,7 @@ from domain.values import FixedLine, PANE
 
 class InputLineGuard:
     @staticmethod
-    def type_safely(pane, line, read, send, before_enter=None, *, before_literal=None):
+    def type_safely(pane, line, read, send, before_enter=None):
         if not isinstance(line, FixedLine):
             raise TypeError("expected a fixed line")
         if not PANE.fullmatch(pane):
@@ -17,8 +17,6 @@ class InputLineGuard:
             return "no input line is to be seen"
         if before:
             return "a text stands in its input line"
-        if before_literal:
-            before_literal()
         if send("send-keys", "-t", pane, "-l", "--", line) is None:
             return "could not type the line"
         for _ in range(30):

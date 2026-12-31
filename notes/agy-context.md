@@ -19,12 +19,24 @@ For an AEM command, the caller supplies the complete `FixedLine` for that action
 
 The adapter compares the stored server pin with the target server. It checks member placement or the lead mapping and rejects conflicting member identities. The target must have agy in the foreground, a live pane outside copy mode, an empty active `>` composer, and the default idle shortcut hint and model. A configured member state must also be idle with no known quota exhaustion. Existing timer guards apply.
 
-The fixed-line guard types the literal and waits for the echo. Before Enter, the adapter rechecks identity and pin, server process and start time, session, window, pane, pane process, foreground and width. The cursor must end the exact echoed draft, including spaces across wrapped lines. The dividers must match. For AEM commands the original footer must remain, except that the shortcuts hint may disappear in place on a full-width footer.
+tmux types the text only if the server, session, window, pane, process, width and cursor are still the ones that were checked.
 
-For slash commands the row immediately below the composer divider must be the sole selected command, marked by `>`, `❯` or `›` and matching the entire requested command. The short menu allows only recognized descriptions and the optional unchanged footer. The four-row `/clear` completion menu requires `> /clear  Clear conversation and start a new one`, a blank row, the exact navigation, selection and completion hints, then `esc to cancel` with the original right-aligned model label. Additional choices, confirmation text and unfamiliar layouts block Enter. The adapter never navigates a menu, approves a request or presses Enter a second time.
+## One Enter
+
+agy can interpret Enter during a paste as a line break. AEM waits for two identical screen readings a quarter second apart, up to three seconds. It then sends one Enter. The submission does not depend on a match against the rendered command, footer or menu labels.
+
+### When AEM withholds Enter
+
+- The member, lead mapping, server pin or configured state changed.
+- The pane has another process or width, is in copy mode or no longer runs agy. tmux checks this again in the same step that sends Enter.
+- An approval opened after the text was typed. Enter would answer it.
+
+The adapter knows approvals by the rows `Requesting permission for:`, `Run this command?`, `Grant requested permission?` and `Press Enter to confirm or Esc to cancel`, and by the dialogs that the observer reads. An approval with other words is not recognized. If somebody types in the pane during the wait, that text is submitted too.
+
+The adapter never navigates a menu, approves a request or presses Enter a second time.
 
 ## Completion and recovery
 
 Exit 0 means the adapter submitted the line. For `/clear` it also requires two fresh observations of the same pinned, idle pane with the original model and effort. The history must have changed and the composer must be empty. The adapter accepts `New chat` or `New conversation` alone with a plain divider or zero context indicator. It also accepts the native startup banner alone with full-width plain dividers and a matching model and effort in the default auto footer. An unchanged welcome screen or a cleared draft alone is insufficient. For `/compact`, submission does not prove summarization has finished.
 
-Exit 2 indicates a blocked delivery, 3 depleted quota, 4 an unavailable target and 6 invalid input. An interrupted echo may leave a draft. Exit 5 means Enter was sent for `/clear` but the new chat could not be confirmed. Inspect the pane before retrying. These screen checks use simulated private tmux fixtures. An unrecognized UI requires manual handling.
+Exit 2 indicates a blocked delivery, 3 depleted quota, 4 an unavailable target and 6 invalid input. A block after typing leaves a draft. Exit 5 means Enter was sent for `/clear` but the new chat could not be confirmed. Inspect the pane before retrying. These screen checks use simulated private tmux fixtures. An unrecognized UI requires manual handling.
