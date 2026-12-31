@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from agents import codex, codex_input, codex_provider, terminal_read
 from agents.claude_probe import process_started
@@ -43,6 +43,7 @@ class PlaceholderRedraw(codex_input.Refused):
 
 class Layout(NamedTuple):
     fields: tuple
+    resume_thread: Optional[str] = None  # Only for recognizing art-free startup.
 
     def read(self, tail):
         """Read the status row below the composer. Every shown field must stand in its declared place."""
@@ -174,16 +175,20 @@ def declared(pid, env):
     if not found:
         return None
     args, scope, home = found
+    resume_thread = None
     ours = builtin(args)
     if ours:                        # its footer has the launch layout, so the launch options must follow
         args = args[6:]
     if ours or len(args) > 2:
         if tuple(args[:2]) != LAUNCH_OPTIONS or not _launch_tail(args[2:], scope, env):
             return None
+        if args[2:3] == ["resume"]:
+            resume_thread = args[-1]
         args = args[:2]
     if len(args) == 2 and args[0] in ("-c", "--config"):
         option = re.fullmatch(rf"\s*tui\.status_line\s*=\s*{_ARRAY}", args[1].rstrip())
-        return _layout(option[1]) if option else None
+        layout = _layout(option[1]) if option else None
+        return layout._replace(resume_thread=resume_thread) if layout and resume_thread else layout
     if args:
         return None
     file = Path(home, "config.toml")

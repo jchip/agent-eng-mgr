@@ -23,19 +23,22 @@ def without_art(rows, width, *, allow_no_local=False):
     if not isinstance(width, int) or width < 1:
         return None
     occupied = [i for i, row in enumerate(rows) if row.strip()]
+    header_end = 2
+    if allow_no_local and tips_welcome([rows[i] for i in occupied[:8]] + [""]):
+        header_end = 8
     lengths = _LENGTHS
-    if len(occupied) == len(_LENGTHS) + 3:
+    if len(occupied) == len(_LENGTHS) + header_end + 1:
         mode = rows[occupied.pop()].strip()
         if not mode.lower().startswith("local  ") or mode[5:].lstrip(" ") != "⌃x b cycle":
             return None
-    elif allow_no_local and len(occupied) == len(_NO_LOCAL_LENGTHS) + 2:
+    elif allow_no_local and len(occupied) == len(_NO_LOCAL_LENGTHS) + header_end:
         lengths = _NO_LOCAL_LENGTHS
-    elif not allow_no_local or len(occupied) != len(_LENGTHS) + 2:
+    elif not allow_no_local or len(occupied) != len(_LENGTHS) + header_end:
         return None
     banner, location = (rows[i].strip() for i in occupied[:2])
     if not banner.startswith(">_ ") or not (location == "~" or location.startswith(("~/", "/"))):
         return None
-    art = occupied[2:]
+    art = occupied[header_end:]
     if art != list(range(art[0], art[0] + len(lengths))):
         return None
     spans = []
@@ -87,16 +90,22 @@ def fresh(frame, separated, footer, *, allow_no_local):
     if rows is None:
         return False
     has_art = len(rows) != frame.y
-    if has_art and not any(AGENTS_HINT in row.strip().split(" · ") for row in frame.rows[frame.y + 1:]):
+    agents_hint = any(AGENTS_HINT in row.strip().split(" · ") for row in frame.rows[frame.y + 1:])
+    if has_art and not agents_hint:
         return False
     header = [r.strip() for r in rows if r.strip()]
-    if has_art and len(header) == 2:
+    native_header = has_art and (len(header) == 2 or tips_welcome(rows))
+    resumed = frame.layout and frame.layout.resume_thread if not has_art and len(header) == 2 else None
+    if native_header or resumed:
         # A declared layout without a state field also defaults to ready.
-        return bool(footer.thread_id and "state" in frame.layout.fields and footer.shortcuts
+        return bool(frame.layout and frame.native_placeholder and footer.thread_id and "state" in frame.layout.fields
+                    and (not resumed or footer.thread_id == resumed)
+                    and footer.shortcuts and agents_hint
                     and separated[frame.y - 1] != frame.rows[frame.y - 1]
                     and separated[frame.y + 1] != frame.rows[frame.y + 1]
                     and (banner := _BANNER.fullmatch(header[0])) and banner[1] == "0.180.0"
-                    and header[1].startswith("/") and (not footer.location or header[1] == footer.location[0]))
+                    and LOCATION.fullmatch(header[1])
+                    and (not footer.location or header[1] == footer.location[0]))
     if footer.location or (frame.layout and len(header) == 3 and LOCATION.fullmatch(header[1])):
         return (len(header) == 3 and bool(_BANNER.fullmatch(header[0]))
                 and (not footer.location or header[1] == footer.location[0]) and bool(LOCAL_MODE.fullmatch(header[2])))

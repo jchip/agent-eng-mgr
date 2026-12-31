@@ -112,6 +112,53 @@ class LeadReset(Case):
                                                    codex._history_message, {"1", "2"})
                 self.assertEqual(seen.get("lead_checkpoint_prompt"), prompt if styled and not suffix else None)
 
+    def test_native_codex_restore_holds_notices_until_the_verified_handoff_is_read(self):
+        from agents import codex
+        from domain.notice import notice
+        from store import loop_notices
+        from test_codex_reset import thread
+        from test_codex_startup_art import ready_frame
+        import loop
+
+        for view in ("cleared", "fresh", "resumed"):
+            with self.subTest(view=view):
+                self.configure("codex")
+                self.seen["session"] = thread(self.t - 60)
+                with eng.data() as db:
+                    value(db, lead_reset.STATE, {})
+                    loop_notices.insert(db, self.t, notice("NOW", view, None, None, "example notice", "lead"))
+                path = self.save()
+                self.seen["state"] = "idle"
+                self.assertTrue(self.step())
+                record, saved = self.item(), path.read_bytes()
+                frame = ready_frame(thread(self.t + 1), tips=view == "fresh", art=view != "resumed")
+                frame = frame._replace(process=record["identity"][2] if view == "cleared" else [31, [2, 3]])
+                if view == "cleared":
+                    frame = frame._replace(layout=frame.layout._replace(resume_thread=record["identity"][-1]))
+                sent = list(self.sent)
+                pane = {k: self.seen[k] for k in ("agent", "pane", "pin")}
+                for fault in ("old context", "dialog", "wrong thread", "draft"):
+                    with self.subTest(fault=fault):
+                        rows = list(frame.rows)
+                        changes = {"old context": (31, "earlier reply"), "draft": (frame.y, "› example draft"),
+                                   "dialog": (42, "Press Enter to confirm or Esc to cancel"),
+                                   "wrong thread": (41, rows[41].replace(frame.footer().thread_id, thread(record["clear_at"] - 20)))}
+                        row, text = changes[fault]
+                        rows[row] = text
+                        wrong = frame._replace(rows=tuple(rows))
+                        self.seen = {**pane, "state": "idle", "nonempty": True, **codex._identity(wrong, "idle", 0)}
+                        self.assertFalse(self.step())
+                        self.assertEqual(self.item(), record)
+                        self.assertEqual(path.read_bytes(), saved)
+                        self.assertEqual(self.sent, sent)
+                self.seen = dict(pane, nonempty=True, **codex._identity(frame, "idle", 0))
+                self.assertEqual(bool(self.step()), view == "cleared")
+                self.assertEqual(self.item()["phase"], "restoring" if view == "cleared" else "clearing")
+                self.no("after aem lead-restore", loop.wait, "lead", hours=0)
+                self.assertIn(f"Read your lead handoff at {path}", self.cli("lead-restore"))
+                self.assertEqual(self.item()["phase"], "restored")
+                self.assertIn(view, [n["key"] for n in loop.wait("lead", hours=0)])
+
     def test_restore_turn_alone_cannot_trigger_another_checkpoint(self):
         self.configure("codex")
         self.save()

@@ -14,6 +14,8 @@ from engine.team_observation import codex_empty, lead_agent
 LENGTHS = (8, 20, 23, 27, 29, 30, 32, 32, 33, 30, 30, 28, 24, 20, 11)
 ALT_LENGTHS = (5, 17, 22, 23, 28, 29, 31, 32, 32, 33, 30, 30, 29, 25, 22, 18, 8)
 WIDTH = 190
+TIPS = ["To get started, describe a task or try one of these commands:",
+        "/init - example", "/status - example", "/permissions - example", "/model - example", "/review - example"]
 
 
 def screen(width=WIDTH, lengths=LENGTHS):
@@ -33,7 +35,35 @@ def fresh(rows):
         return Frame(tuple(rows), 39, 2, WIDTH, 43).fresh()
 
 
+def ready_frame(thread, *, tips=False, art=True):
+    rows = screen(lengths=ALT_LENGTHS)
+    rows[1], rows[2], rows[36] = ">_ OpenAI Codex (v0.180.0)", "/sample", ""
+    if tips:
+        rows[4:10] = TIPS
+    if not art:
+        rows[14:31] = [""] * 17
+    rows[38] = rows[40] = "─" * WIDTH
+    rows[41] = f"  {queue.FOOTER} · {thread} · Ready"
+    layout = queue.LAYOUT if art else queue.LAYOUT._replace(resume_thread=thread)
+    return Frame(tuple(rows), 39, 2, WIDTH, 43, layout=layout, native_placeholder=True, process=[30, [1, 2]])
+
+
 class StartupArt(unittest.TestCase):
+    def test_native_fresh_clear_and_resume_headers_need_an_idle_verified_frame(self):
+        from agents.codex import _identity
+        for tips, art in ((True, True), (False, True), (False, False)):
+            with self.subTest(tips=tips, art=art):
+                frame = ready_frame(queue.OTHER, tips=tips, art=art)
+                self.assertFalse(codex_empty("\n".join(frame.rows), WIDTH))
+                self.assertTrue(_identity(frame, "idle", 0)["reset_blank"])
+                self.assertFalse(_identity(frame, "idle", 1)["reset_blank"])
+                self.assertNotIn("reset_blank", _identity(frame._replace(process=None), "idle", 0))
+                for changes in ({31: "earlier reply"}, {38: ""}, {39: "› example draft"},
+                                {42: "Press Enter to confirm or Esc to cancel"}):
+                    rows = tuple(changes.get(i, row) for i, row in enumerate(frame.rows))
+                    self.assertFalse(_identity(frame._replace(rows=rows), "idle", 0).get("reset_blank"))
+                self.assertFalse(_identity(frame._replace(native_placeholder=False), "idle", 0)["reset_blank"])
+
     def test_verified_ruled_reset_with_art_and_no_local_mode(self):
         for lengths in (LENGTHS, ALT_LENGTHS):
             with self.subTest(lengths=lengths):
@@ -67,8 +97,9 @@ class StartupArt(unittest.TestCase):
         self.assertFalse(shown(layout=None).fresh())
         self.assertFalse(shown({41: rows[41].removesuffix(" · Ready")},
                                codex_layout.Layout(("model", "context", "thread"))).fresh())
+        self.assertTrue(shown({2: "~/sample"}).fresh())
         for changes in ({1: ">_ OpenAI Codex (v0.1.0)"}, {1: ">_ OpenAI Codex (v0.180.0-sample)"},
-                        {2: "~/sample"}, {20: ""}, {20: rows[20][:-1]},
+                        {2: "sample"}, {20: ""}, {20: rows[20][:-1]},
                         {20: rows[20][:-1] + "x"}, {13: rows[14], 14: ""},
                         {i: " " * 5 + rows[i] for i in art},
                         {i: "" for i in art}, {31: "earlier reply"}, {38: "", 40: ""},

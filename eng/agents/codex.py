@@ -208,19 +208,22 @@ def _history_start(rows, width):
     return None
 
 
-def _identity(frame, state):
+def _identity(frame, state, history_size=None):
     """The thread and run state from a footer whose layout the foreground process declares."""
     footer = frame and frame.footer()
     if not footer:
         return {}
     seen = {"session": footer.thread_id} if footer.thread_id else {}
+    fresh = bool(footer.thread_id and frame.fresh())
     if isinstance(frame.process, list):
         seen["_model_identity"] = frame.process
+        if footer.thread_id:
+            seen["reset_blank"] = history_size == 0 and fresh
     if frame.active_job():
         seen["background"] = True
     if frame.idle():
         state = "idle"
-        if footer.thread_id and frame.fresh():
+        if fresh:
             # Only a verified startup view can date an otherwise anonymous reset.
             thread = UUID(footer.thread_id)
             if thread.version == 7:
@@ -306,7 +309,7 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
         seen = observe(text, y, x, mode, width=width)
         if seen["state"] in ("idle", "busy", "waiting"):
             frame = observe_frame(tmux, cfg, pane, text, y, x, width)
-            seen.update(_identity(frame, seen["state"]))
+            seen.update(_identity(frame, seen["state"], history_size))
             if seen["state"] != "waiting":
                 seen.pop("draft", None)
         if activity and seen["state"] in ("idle", "busy", "waiting"):

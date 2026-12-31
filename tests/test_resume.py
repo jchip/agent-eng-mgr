@@ -105,6 +105,35 @@ class Resume(unittest.TestCase):
         self.assertTrue(codex_layout._launch_tail([line], lead, {}))
         self.assertFalse(codex_layout._launch_tail(["resume", "-C", str(self.repo), line, NEW], lead, {}))
 
+    def test_codex_resume_binds_only_the_art_free_startup_to_the_launch_thread(self):
+        from agents import codex
+        from test_codex_startup_art import ready_frame
+
+        self.cfg["meta"]["lead_models"] = {"lead": "gpt-0.1-sample"}
+        self.rollout()
+        args = self.ran("lead", self.plan("lead"))
+        self.assertTrue(codex_layout.builtin(args))
+        self.assertEqual(args[-6:], ["resume", "-C", str(self.repo), "--model", "gpt-0.1-sample", NEW])
+        env = {"HOME": str(self.home), "CODEX_HOME": os.environ["CODEX_HOME"]}
+        entries = [os.fsencode(f"{key}={val}") for key, val in env.items()]
+        entries += [os.fsencode(f"ENG_DIR={self.folder}"), b"ENG_MEMBER="]
+        with patch.object(codex_layout, "_invocation", return_value=(list(map(os.fsencode, ["codex", *args])), entries)):
+            def shown(thread, *, art=False):
+                frame = ready_frame(thread, art=art)._replace(layout=None)
+                return codex_layout.verified_frame(frame, lambda: codex_layout.declared(1, env))
+
+            resumed = shown(NEW)
+            self.assertEqual(resumed.idle().thread_id, NEW)
+            self.assertTrue(codex._identity(resumed, "idle", 0)["reset_blank"])
+            other = "33333333-3333-3333-3333-333333333333"
+            mismatch = shown(other)
+            self.assertEqual(mismatch.idle().thread_id, other)
+            self.assertFalse(codex._identity(mismatch, "idle", 0)["reset_blank"])
+            cleared = shown(other, art=True)
+            self.assertEqual(cleared.idle().thread_id, other)
+            self.assertTrue(cleared.cleared(resumed))
+            self.assertTrue(codex._identity(cleared, "idle", 0)["reset_blank"])
+
     def test_agy_needs_a_verified_conversation_of_its_own_process(self):
         refused = lambda: self.assertEqual(self.plan("agy").reason, "agy: the cleared conversation is not verified")
         refused()
