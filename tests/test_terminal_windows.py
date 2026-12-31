@@ -12,10 +12,13 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
+from private_tmux import PrivateTmux
 from test_eng import eng
 from agents import terminal
 from domain.values import FixedLine
+from engine.round_delivery import Gate
 import dash
+import loop
 import team_windows
 import window
 
@@ -24,6 +27,48 @@ def team(session="example"):
     return {"meta": {"terminal": {"adapter": "zellij", "session": session}, "lead": ["lead"],
                      "lead_panes": {"lead": "%3"}, "loop_pane": "%4"},
             "members": {"member": {"name": "worker", "pane": "%5"}}}
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux"), "requires macOS ps and tmux")
+class CarrierPlacement(unittest.TestCase):
+    def test_nested_terminal_is_ignored_but_a_conflict_on_the_pane_blocks_delivery(self):
+        fixture = """
+import os, pty, sys
+read_end, write_end = os.pipe()
+nested, ready = sys.argv[1:]
+pid = pty.fork()[0] if nested == 'yes' else os.fork()
+if pid == 0:
+    os.close(write_end)
+    os.set_inheritable(read_end, True)
+    child = 'import os, sys; open(sys.argv[1], "w").close(); os.read(int(sys.argv[2]), 1)'
+    os.execve(sys.executable, [sys.executable, '-c', child, ready, str(read_end)],
+              dict(os.environ, ENG_MEMBER='fixture'))
+os.close(read_end)
+os.waitpid(pid, 0)
+"""
+        for nested in ("yes", "no"):
+            with self.subTest(nested=nested), tempfile.TemporaryDirectory() as folder, PrivateTmux() as server:
+                ready = Path(folder, "ready")
+                pane = server.run("new-session", "-dP", "-F", "#{pane_id}", "-e", "ENG_MEMBER=worker",
+                                  sys.executable, "-c", fixture, nested, str(ready)).strip()
+                end = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < end:
+                    time.sleep(.02)
+                self.assertTrue(ready.exists())
+                cfg = {"meta": {"tmux": server.socket}, "members": {"worker": {"name": "worker", "agent": "codex"}}}
+                with patch("loop.tops", return_value={}):
+                    signs = loop.signs(cfg)
+                with patch("engine.round_delivery.value", return_value="live"), patch("engine.member_placement.value") as value:
+                    value.return_value = None
+                    gate = Gate(lambda: nullcontext(object()), lambda: cfg, None, loop.placed)
+                    observed = {"members": {"worker": {"pane": pane}}}
+                    with gate.recheck(observed, "worker", signs) as (_, deliverable):
+                        if nested == "yes":
+                            self.assertEqual(signs[1], {pane: {"worker"}})
+                            self.assertEqual(deliverable["members"]["worker"]["pane"], pane)
+                        else:
+                            self.assertEqual(signs[1], {pane: {"worker", "fixture"}})
+                            self.assertIsNone(deliverable)
 
 
 class Adapter(unittest.TestCase):

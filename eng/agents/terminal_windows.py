@@ -2,6 +2,7 @@
 from functools import partial
 import re
 import subprocess
+import sys
 
 from domain.terminal import selection
 from domain.values import PANE
@@ -56,21 +57,29 @@ def dashboard_title(cfg, tty, legacy):
 def seats(pairs):
     panes = {pid: pane for pane, pid in pairs
              if PANE.fullmatch(pane) and re.fullmatch(r"[1-9][0-9]*", pid)}
-    ps = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10, check=True).stdout
-    parent = dict(line.split() for line in ps.splitlines())
+    # On macOS the device number avoids a terminal name lookup for each process.
+    terminal = "tdev" if sys.platform == "darwin" else "tty"
+    ps = subprocess.run(["ps", "-axo", f"pid=,ppid=,{terminal}="],
+                        capture_output=True, text=True, timeout=10, check=True).stdout
+    processes = {pid: (parent, tty) for pid, parent, tty in map(str.split, ps.splitlines())}
 
-    def seat(pid):
+    def seat(pid, *, same_terminal=False):
         pid, steps = str(pid), 0
-        while pid in parent and steps < 50:
+        tty = processes.get(pid, (None, None))[1]
+        while pid in processes and steps < 50:
+            parent, current = processes[pid]
+            if same_terminal and (tty in ("?", "??") or current != tty):
+                break
             if pid in panes:
                 return panes[pid], steps
-            pid, steps = parent[pid], steps + 1
+            pid, steps = parent, steps + 1
         return None, 0
     return seat
 
 
 def carriers(seat):
-    """{pane: ids} of the programs that carry ENG_MEMBER=<id>. macOS: ps -E puts a program's variables behind its command.
+    """{pane: ids} of the programs on the pane's terminal that carry ENG_MEMBER=<id>.
+    macOS: ps -E puts a program's variables behind its command.
     The plain ps gives the command alone, so that a command that only names the variable doesn't count. ps hides the
     variables of Apple's own programs, such as the shell, but the member's tool below it shows them.
     Both look at all processes: on macOS a list of IDs takes ps several times longer."""
@@ -80,7 +89,7 @@ def carriers(seat):
     full = {pid: row for pid, row in ps("-ax", "-E").items() if "ENG_MEMBER=" in row}
     bare, out = ps("-ax") if full else {}, {}
     for pid, row in full.items():
-        pane = seat(pid)[0]
+        pane = seat(pid, same_terminal=True)[0]
         if pane and pid in bare and row.startswith(bare[pid].rstrip()):
             for who in re.findall(r"(?<!\S)ENG_MEMBER=(\S+)", row[len(bare[pid].rstrip()):]):
                 out.setdefault(pane, set()).add(who)

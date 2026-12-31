@@ -12,7 +12,7 @@ class PaneListing(TestCase):
     def test_skips_missing_and_malformed_entries(self):
         listing = ("%1 101\n%2 \n\n102\ninvalid 101\n%3 0\n%4 103 extra\n"
                    "%5 unknown\n%6 -104\n%7 105\n")
-        ps = SimpleNamespace(stdout="101 1\n110 101\n102 0\n0 0\n103 1\n104 1\n105 1\n")
+        ps = SimpleNamespace(stdout="101 1 t1\n110 101 t1\n102 0 t2\n0 0 ??\n103 1 t3\n104 1 t4\n105 1 t5\n")
         with patch("window.tmux", return_value=listing), patch("window.subprocess.run", return_value=ps):
             seat = window.seats({})
 
