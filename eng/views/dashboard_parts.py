@@ -6,6 +6,7 @@ from domain import assistants
 from domain.machine import holder_label
 from domain.pane_wait import unsent
 from domain.task import is_dependency_reason
+from .agy_quota import quota_rows
 from .cells import ago, cells, clean
 from .dashboard_layout import share
 from .member_columns import RowSpec, cap_label, columns, context_value, name_cap, render_row
@@ -160,7 +161,11 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows, frame=False):
     cols = columns([*leads, *members], width, frame=frame)
     rows = lead_rows(s, cols.name, now=now, width=width, quota=quota, wide=cols.base, layout=cols)
     rows.extend(render_row(spec, cols) for spec in members)
-    return "👥", "Members", "blue", "", rows
+    seen = [*((("lead", name), name, s.get("lead_context", {}).get(name, {})) for name in s.get("leads", {})),
+            *((who, s["names"][who], s["states"].get(who) or {}) for who in s["members"])]
+    limits, warns = quota_rows(seen, now, width)
+    rows = [shown for row in rows for shown in (row, limits.get(row.key)) if shown is not None]
+    return "👥", "Members", "blue", "🚨 weekly limit" if warns else "", rows
 
 
 def tasks_part(s, now, width, *, group=group, share=share):
