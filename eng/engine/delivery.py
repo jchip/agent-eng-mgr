@@ -12,16 +12,19 @@ from store.state import value
 from . import idle_rotation
 
 
-def previous(db, n, *clears):
+def previous(db, n, *clears, failed_handout=False):
     who, what = n["member"], n["types"]
     cleared = loop_notices.latest_typed(db, who, *clears)
     answered = loop_activity.latest_answer(db, n["task"]) if n["task"] else 0
     returned = loop_activity.latest_return(db, n["task"]) if n["task"] else 0
     u = (value(db, "untils") or {}).get(str(n["task"])) if n["task"] else None
     until_at = u["ended_at"] if (n["key"].startswith("until ") and u and u.get("ended_at")) else 0
-    return loop_notices.last_task_delivery(db, who, what, n["task"], max(cleared, answered, returned, until_at),
-                                            skip_next=n["key"].startswith("remind "),
-                                            after_notice=reopen_boundary(db, n))
+    after = max(cleared, answered, returned, until_at)
+    cutoff = reopen_boundary(db, n)
+    if failed_handout:
+        return loop_notices.failed_handout(db, who, n["task"], after, cutoff)
+    return loop_notices.last_task_delivery(db, who, what, n["task"], after,
+                                            skip_next=n["key"].startswith("remind "), after_notice=cutoff)
 
 
 def reopen_boundary(db, n):

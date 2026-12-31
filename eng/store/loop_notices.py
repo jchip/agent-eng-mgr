@@ -80,6 +80,14 @@ def last_task_delivery(db, who, kind, task, after, *, skip_next, after_notice=0)
                       (who, kind, task, after, after_notice)).fetchone()[0]
 
 
+def failed_handout(db, who, task, after, after_notice):
+    """A sender failure without proof that it pressed no Enter fences the handout."""
+    return db.execute("""SELECT 1 FROM notice n JOIN notice failure ON failure.key = 'not typed ' || n.key
+                         WHERE n.member = ? AND n.task = ? AND n.typed IS NULL AND n.id > ? AND failure.at >= ?
+                         AND (n.key LIKE 'next %' OR n.key LIKE 'side %') LIMIT 1""",
+                      (who, task, after_notice, after)).fetchone() is not None
+
+
 def delivery_counts(db, since):
     return db.execute("SELECT types, count(*) FROM notice WHERE typed > ? AND types IS NOT NULL GROUP BY types ORDER BY types",
                       (since,)).fetchall()

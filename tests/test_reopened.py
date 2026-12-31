@@ -1,10 +1,14 @@
 """A deliberate READY transition gives a finished task a new delivery."""
 import json
+from pathlib import Path
+import subprocess
+import time
 from unittest.mock import patch
 
+from test_eng import ROOT, eng
 from agents.session_delivery import UNCERTAIN
+from engine import ready_assignment
 from store import loop_notices
-from test_eng import eng
 import loop
 import test_loop
 import test_window
@@ -123,6 +127,55 @@ class PrivateTmux(test_window.Windows):
         self.done("ada", other)
         self.edit(no, state="READY")
         self.round(200)
+        self.assertEqual(self.got(), [self.line("next")] * 2)
+        self.round(400)
+        self.assertEqual(self.got(), [self.line("next")] * 2)
+
+    def start_wait(self):
+        self.settings(lambda cfg: cfg["members"]["ada"].update(
+            pane=self.window("ada", "-e", "CLAUDE_TOKENS=0")))
+        self.live()
+        no = self.add(only=["ada"])
+        self.round(200)
+        self.assertEqual(self.got(), [self.line("next")])
+        self.gets("ada", no)
+        deadline = time.strftime("%H:%M", time.localtime(time.time() + 900))
+        self.assertIn("is READY, not before", eng.report("ada", no, "QUESTION", f"WAIT {deadline}"))
+        return no
+
+    def test_lifting_timed_wait_delivers_one_next(self):
+        no = self.start_wait()
+        self.round(100)
+        self.assertGreater(self.task(no)["not_before"], time.time())
+        self.assertEqual(self.got(), [self.line("next")])
+        edit = [str(Path(ROOT, "aem")), "edit", str(no), "--dir", self.team, "--from", "lead"]
+        subprocess.run([*edit, "--not-before", ""], check=True, capture_output=True, text=True)
+        self.assertFalse(self.task(no)["not_before"])
+        with eng.data() as db:
+            self.assertEqual(ready_assignment.delivered(db, "ada", {"task": no}), 0)
+        before = time.time()
+        self.round()
+        self.assertEqual(self.got(), [self.line("next")] * 2)
+        with eng.data() as db:
+            item = loop.value(db, ready_assignment.KEY)["ada"]
+            entered = ready_assignment.delivered(db, "ada", item)
+            self.assertTrue(ready_assignment.in_progress(db, "ada", item, time.time(), eng.picker.assignment_grace))
+        self.assertLessEqual(before, entered)
+        self.assertLessEqual(entered, time.time())
+        subprocess.run([*edit, "--not-before", "", "--title", "Same handout"], check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            [edit[0], "run", "--rounds", "1", "--dir", self.team, "--from", "lead"],
+            check=True, capture_output=True, text=True, timeout=20)
+        self.assertNotIn("the round failed", result.stdout)
+        self.round(400)
+        self.assertEqual(self.got(), [self.line("next")] * 2)
+
+    def test_timed_wait_delivers_one_next_at_its_deadline(self):
+        no = self.start_wait()
+        until = self.task(no)["not_before"]
+        self.round(until - time.time() - 5)
+        self.assertEqual(self.got(), [self.line("next")])
+        self.round(10)
         self.assertEqual(self.got(), [self.line("next")] * 2)
         self.round(400)
         self.assertEqual(self.got(), [self.line("next")] * 2)

@@ -5,7 +5,7 @@ from domain import agy_quota
 from domain.assistants import member as assistant
 from domain.machine import Machine
 from domain.member import rank_order
-from store import assignment, loop_notices, loop_tasks, queue, tasks as task_store
+from store import assignment, loop_activity, loop_notices, loop_tasks, queue, tasks as task_store
 from store.machines import MachineRepo
 from store.state import SERVER_PIN, value
 
@@ -91,7 +91,9 @@ def available(s):
 
 
 def delivered(db, who, item):
-    return loop_notices.last_task_delivery(db, who, "next", item["task"], 0, skip_next=False) or 0
+    task = item["task"]
+    cutoff = loop_activity.reopened_after(db, task)
+    return loop_notices.last_task_delivery(db, who, "next", task, 0, skip_next=False, after_notice=cutoff) or 0
 
 
 def in_progress(db, who, item, now, grace):

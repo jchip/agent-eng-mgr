@@ -131,6 +131,27 @@ class Inbox(Case):
         loop.one_round()
         self.assertEqual(self.outcomes(), {"worker1": "sent", "worker2": "sent", "lead": "sent"})
 
+    def test_busy_member_keeps_unread_dm_until_its_inbox_wake_can_arrive(self):
+        who = "worker2"
+        self.post(who)
+        self.codex.side_effect = lambda cfg, pane: dict(self.idle(pane), state="busy")
+        loop.one_round()
+        self.send.assert_not_called()
+        self.assertEqual(self.outcomes(), {})
+        with eng.data() as db:
+            convo, = chat.run(db, self.cfg, who, "inbox")["conversations"]
+            self.assertEqual(convo["unread"], 1)
+
+        self.codex.side_effect = lambda cfg, pane: self.idle(pane)
+        loop.one_round()
+        self.assertEqual(self.outcomes(), {who: "sent"})
+        self.assertEqual(self.send.call_args.args[:2], (["answer", who, "%8"], self.fixed(who) + "\n"))
+        with eng.data() as db:
+            conversation, = chat.run(db, self.cfg, who, "inbox")["conversations"]
+            self.assertEqual(conversation["unread"], 1)
+        loop.one_round()
+        self.assertEqual(self.send.call_count, 1)
+
     def test_only_proven_preinput_failures_allow_retry(self):
         self.post(*self.cfg["members"], "lead")
         self.typed.side_effect = None

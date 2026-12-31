@@ -7,7 +7,7 @@ import time
 from domain.notice import notice
 from domain.team import called
 from domain.values import ActionKind as Action, NO_ENTER
-from store import loop_notices, loop_tasks
+from store import loop_activity, loop_notices, loop_tasks
 from store.state import read
 from views.status import undelivered_line
 from . import idle_rotation, side_wait
@@ -49,7 +49,7 @@ def _current(db, n, state):
         return True
     t = loop_tasks.dispatch_target(db, n["task"])
     if n["types"] == Action.NEXT and key.startswith(("next ", "side ")):
-        return bool(t and t["state"] == "READY")
+        return bool(t and t["state"] == "READY" and n["id"] > loop_activity.reopened_after(db, n["task"]))
     return bool(t and t["state"] == "RUNNING" and t["member"] == who)
 
 

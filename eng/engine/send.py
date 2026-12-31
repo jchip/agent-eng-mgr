@@ -54,6 +54,8 @@ def prepare_send(db, cfg, s, key, flow):
     if before and not timed and not stop_key:
         tkey = f"not typed save {who} {int(before)}" if what == Action.SAVE else None
         return trouble(f"not sent again, it came at {flow.hm(before)}", tkey=tkey)
+    if key.startswith(("next ", "side ")) and previous(db, n, Action.CLEAR, Action.RESTART, failed_handout=True):
+        return None, []
     if "remote" not in m and what != Action.RESTART and not flow.safe_path():
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (Action.LATER_CMD, Action.END_WAIT, Action.RESTART))

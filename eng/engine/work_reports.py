@@ -12,6 +12,7 @@ from domain.team import called
 from engine.work_handoff import stopped
 from store import assignment, chains, reports, tasks as task_store
 from store.db import get, insert, note, put
+from store.loop_activity import record_reopen
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import value
@@ -88,8 +89,7 @@ class WorkReports:
                 value(db, "escalated_reports", esc)
             out = [f"stored: task {no} {'RED (going on)' if keep else stored_state}"]
             more = outcome.offer_next and who in cfg["members"]
-            ended = not task.state.is_open()
-            if ended:                                   # an addition, or the same report again
+            if not task.state.is_open():                 # an addition, or the same report again
                 out[0] += f". It stays {t['state']}"
             elif t["hold"]:                             # only the lead ends a stop
                 if state != "GREEN":
@@ -104,6 +104,7 @@ class WorkReports:
                 at = self.clock(wait_hm)
                 self.drop_until(db, no)
                 put(db, no, state="READY", not_before=at, due=None, note=line)
+                record_reopen(db, who, no)
                 if file:
                     deferred = dict(value(db, "deferred") or {})
                     deferred[str(no)] = {"file": file, "prefer": who, "at": time.time()}

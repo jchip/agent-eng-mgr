@@ -132,6 +132,9 @@ def write_task(db, cfg, who, no, edit):
         if people.get("look_by"):
             for n in task_store.look_ids(db, no):
                 raise No(f"task {n} is its look: aem edit {n} --only")
+        if (t["state"] == opts.get("state", t["state"]) == "READY" and "not_before" in opts
+                and (opts["not_before"] or None) != (t["not_before"] or None)):
+            record_reopen(db, who, no)
         if opts:
             put(db, no, **opts)
     return no, t, act

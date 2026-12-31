@@ -258,7 +258,7 @@ class SendLoop(Case):
         self.assertFalse(os.path.exists(hit))
         self.assertTrue(any(n["mark"] == "NOW" and "idle for 5 min with a task, and no report" in n["text"] for n in got), got)
 
-    def test_send_nonzero_exits_raise_now_and_retry_on_new_episode(self):
+    def test_send_nonzero_exits_raise_now_without_repeat(self):
         cases = ((2, "busy"), (3, "no quota"), (4, "pane gone"), (5, "not cleared"))
         for rc, msg in cases:
             self.new_team(f"rc{rc}")
@@ -283,23 +283,37 @@ class SendLoop(Case):
         got = self.round()
         self.assertTrue(any(n["mark"] == "NOW" and "send failed" in n["text"] for n in got), got)
 
-        # After a failed send (busy), a new episode retries and succeeds.
-        self.new_team("retry")
+    def test_ambiguous_handout_stays_fenced_until_a_real_reschedule(self):
+        hit = os.path.join(self.dir, "hit")
         flag = os.path.join(self.dir, "ok")
-        snd = self.script("retry.sh", f"if [ -f {flag} ]; then echo started; exit 0; fi; echo busy; exit 2")
-        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
-        self.add(only=["ada"])
+        idle = self.state_cmd("idle 0 90.0")
+        snd = self.script("retry.sh", f"cat >> {hit}; [ -f {flag} ] || exit 2")
+        self.set_member("ada", state=idle, send=[snd])
+        no = self.add(only=["ada"])
         loop.mode("lead", "live")
-        got = self.round()
-        self.assertTrue(any(n["mark"] == "NOW" and "busy" in n["text"] for n in got))
-        with open(flag, "w") as f:
-            f.write("1")
-        self.set_member("ada", state=self.state_cmd("busy 0 90.0"), send=[snd])
+        self.round()
+        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
+        self.assertEqual(len(eng.status()["undelivered"]), 1)
+        open(flag, "w").close()
+
+        self.edit(no, not_before="", title="Same handout")
+        self.set_member("ada", state=self.state_cmd("busy 0 90.0"))
         self.round(10)
-        self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
-        self.assertNotIn("SENT to ada", self.log())
+        self.set_member("ada", state=idle)
         self.round(10)
-        self.assertIn("SENT to ada task 1:", self.log())
+        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
+
+        deadline = time.strftime("%H:%M", time.localtime(self.now + 900))
+        self.edit(no, not_before=deadline)
+        self.round(10)
+        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
+        self.edit(no, not_before="")
+        self.round()
+        self.assertEqual(len(self.read_text(hit).splitlines()), 2)
+        self.assertNotIn("undelivered", eng.status())
+        self.edit(no, not_before="")
+        self.round(400)
+        self.assertEqual(len(self.read_text(hit).splitlines()), 2)
 
     def test_send_timeout_bounds_call_and_kills_children(self):
         marker = os.path.join(self.dir, "survived")
