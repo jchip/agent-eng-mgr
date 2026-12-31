@@ -41,7 +41,7 @@ def waiting_on_log(db, who):
 
 def measurement(m, s):
     """True for measured use, False for measured empty, None without a reading."""
-    left = None if assistants.member(m).token_adapter else s.get("context_left")
+    left = s.get("context_left") if assistants.member(m).percent else None
     tokens = None if s.get("context_unknown") else s.get("used")
     if tokens is not None and tokens > 0:
         return True

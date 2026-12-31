@@ -46,7 +46,7 @@ def cache_left(cfg, who, s, now):
 def large_context(cfg, who, state, limit=group_idle_limit):
     tokens = None if state.get("context_unknown") else state.get("used") or None
     agent = profile(state.get("agent") or cfg["members"][who].get("agent"))
-    left = None if agent.token_adapter else state.get("context_left")       # its percentage is for display
+    left = state.get("context_left") if agent.percent else None
     percent = 100 - left if type(left) is int and 0 <= left <= 100 else None
     group = cfg["members"][who]["group"]
     threshold = cfg.get("limits", {}).get("idle_context_percent", {}).get(group, 30)

@@ -10,6 +10,7 @@ from unittest.mock import patch
 from test_eng import Case, eng
 from test_ctx import FakeLive
 from domain.idle_cache import assess
+from engine.idle_rotation import measurement
 import dash
 import loop
 
@@ -20,17 +21,37 @@ class CacheRisk(unittest.TestCase):
         return assess(cfg, "m", {"state": "idle", "since": 100, **fields}, 100 + seconds)
 
     def test_thresholds_are_inclusive_independent_and_group_specific(self):
-        self.assertIsNone(self.assess(600, used=49999, context_left=71))
+        self.assertIsNone(self.assess(600, "codex", used=49999, context_left=71))
         self.assertEqual(self.assess(600, used=50000)["tokens"], 50000)
         limits = dict(idle_context={"g": 80000}, idle_context_percent={"g": 45})
-        self.assertIsNone(self.assess(600, limits=limits, used=79999, context_left=56))
+        self.assertIsNone(self.assess(600, "codex", limits=limits, used=79999, context_left=56))
         self.assertTrue(self.assess(600, limits=limits, used=80000)["warn"])
-        self.assertEqual(self.assess(600, limits=limits, context_left=55)["percent_used"], 45)
-        self.assertEqual(self.assess(600, context_left=0)["percent_used"], 100)
+        self.assertEqual(self.assess(600, "codex", limits=limits, context_left=55)["percent_used"], 45)
+        self.assertEqual(self.assess(600, "codex", context_left=0)["percent_used"], 100)
         self.assertIsNone(self.assess(700, used=49000, limits={"idle_context": {"other": 10000}}))
         self.assertIsNone(assess({"members": {}}, "m", None, 600))
         self.assertIsNone(assess({"members": {"m": {"out": "away"}}}, "m",
                                  dict(state="idle", since=0, used=50000), 700))
+
+    def test_display_fields_do_not_trigger_token_warnings(self):
+        fields = dict(context_left=5, context_input_tokens=100000, context_output_tokens=5000)
+        for agent in (None, "claude", "agy"):
+            self.assertIsNone(self.assess(600, agent, used=10000, **fields))
+            risk = self.assess(600, agent, used=50000, **fields)
+            self.assertEqual((risk["tokens"], risk["percent_used"]), (50000, None))
+            self.assertIsNone(self.assess(600, agent, used=50000, context_unknown=True, **fields))
+        risk = self.assess(600, "codex", used=10000, **fields)
+        self.assertIsNotNone(risk)
+        self.assertEqual(risk["percent_used"], 95)
+
+    def test_rotation_uses_the_assistants_measurement(self):
+        for agent, empty in ((None, False), ("claude", False), ("agy", None)):
+            member = {"agent": agent}
+            self.assertIs(measurement(member, dict(used=0, context_left=5)), empty)
+            self.assertIsNone(measurement(member, dict(used=1, context_unknown=True, context_left=100)))
+            self.assertIs(measurement(member, dict(used=1, context_left=100)), True)
+        for left in (5, 100):
+            self.assertIs(measurement({"agent": "codex"}, dict(used=0, context_left=left)), left < 100)
 
     def test_only_measured_idle_states(self):
         for state in ("busy", "waiting", "draft", "shell", "gone", "unreadable"):
