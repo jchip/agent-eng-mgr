@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,16 +12,21 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
-from agents import adapters, agy, agy_snapshot, member_probe
+from agents import adapters, agy, agy_owner, agy_snapshot, codex_input, member_probe
 from agents.claude_probe import process_started
+from agents.codex_snapshot import _started_at
 from domain.idle_cache import large_context
 from engine import team_observation
 from engine.idle_rotation import measurement
 import lead_wake
 import loop
+import window
 
 
 PID = 4242
+SHELL = 4300
+TTY = "pts/9"
+process_identity = agy_owner.process
 CONTEXT = {"context_window_size": 1048576, "remaining_percentage": 81.9435546875, "used_percentage": 18.0564453125,
            "current_usage": {"input_tokens": 9}}
 FOUND = {"context_left": 82, "context_window_size": 1048576}
@@ -28,11 +34,16 @@ FOUND = {"context_left": 82, "context_window_size": 1048576}
 RESTARTED = """
 import json, sys, time
 sys.path.insert(0, sys.argv[1])
-from agents import agy_snapshot
+from agents import agy_owner, agy_snapshot
+process = agy_owner.process
+def fixture(pid):
+    name, parent = process(pid)
+    return ("agy" if name == "sleep" else name), parent
+agy_owner.process = fixture
 now = time.time() + 86400
 time.time = lambda: now
 seen = json.loads(sys.argv[4])
-print(json.dumps(agy_snapshot.with_context(lambda *args: seen, lambda *args: sys.argv[3] + " 0 agy", {}, "%1", lambda: sys.argv[2])))
+print(json.dumps(agy_snapshot.with_context(lambda *args: seen, lambda *args: sys.argv[3] + " 0 agy /dev/pts/9", {}, "%1", lambda: sys.argv[2])))
 """
 
 
@@ -68,9 +79,11 @@ class Paired(unittest.TestCase):
         self.project, self.team = self.make_team("sample project")
         self.birth = [int(time.time()) - 60, 0]
         self.births = {PID: self.birth}
-        self.pane = f"{PID} 0 agy"
+        self.processes = {PID: ("agy", 1), 7: ("agy", 1)}
+        self.pane = f"{PID} 0 agy /dev/{TTY}"
         self.state = {"state": "busy", "model": "Example", "effort": "high"}
         for target, name, new in ((agy_snapshot, "process_started", lambda pid: self.births.get(pid)),
+                                  (agy_owner, "process", self.processes.__getitem__),
                                   (agy_snapshot, "_started_at", lambda birth: birth[0])):
             patcher = patch.object(target, name, new)
             patcher.start()
@@ -166,7 +179,7 @@ class Paired(unittest.TestCase):
         self.save("agy-7.owner.json", {"conversation_id": "two", "birth": self.births[7]})
         self.save("agy-two.json", {**self.payload("two"), "context_window": {"remaining_percentage": 3}}, age=0)
         self.assertEqual(self.seen()["context_left"], 82)
-        self.pane = "7 0 agy"
+        self.pane = f"7 0 agy /dev/{TTY}"
         self.assertEqual(self.seen()["context_left"], 3)
 
     def test_a_conversation_of_two_live_processes_is_ambiguous(self):
@@ -196,11 +209,12 @@ class Paired(unittest.TestCase):
             self.rejected()
 
     def test_a_pane_that_is_replaced_or_not_agy_itself_gives_nothing(self):
-        for pane in (f"{PID} 0 sh", f"{PID} 1 agy", "9 0 agy", "", None):
-            self.pane = pane
+        pane = f"{PID} 0 agy /dev/{TTY}"
+        for other in (pane.replace("agy", "sh"), pane.replace(" 0 ", " 1 "), pane.replace(str(PID), "9"), "", None):
+            self.pane = other
             self.rejected()
-        for later in ("9 0 agy", f"{PID} 1 agy", ""):
-            answers = iter((f"{PID} 0 agy", later))
+        for later in (pane.replace(str(PID), "9"), pane.replace(" 0 ", " 1 "), ""):
+            answers = iter((pane, later))
             with patch.object(self, "tmux", lambda *args: next(answers)):
                 self.rejected()
 
@@ -212,6 +226,123 @@ class Paired(unittest.TestCase):
     def test_an_owner_that_changes_during_the_read_gives_nothing(self):
         with patch.object(agy_snapshot, "_owner", side_effect=("one", "two")):
             self.rejected()
+
+    def shell_job(self):
+        self.pane = f"{SHELL} 0 sh /dev/{TTY}"
+        self.births[SHELL] = [self.birth[0] - 60, 0]
+        self.processes.update({SHELL: ("sh", 1), PID: ("agy", SHELL)})
+        table = {SHELL: (1, SHELL, PID, TTY), PID: (SHELL, PID, PID, TTY)}
+        lookup = patch.object(codex_input, "process_table", return_value=table)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+        return table
+
+    def test_shell_uses_the_foreground_agy_even_with_a_wrapper_helper_and_background_agy(self):
+        table = self.shell_job()
+        wrapper, helper, background = 23, 24, 25
+        self.processes.update({wrapper: ("wrapper", SHELL), PID: ("agy", wrapper),
+                               helper: ("reader", PID), background: ("agy", SHELL)})
+        table.update({wrapper: (SHELL, wrapper, wrapper, TTY), PID: (wrapper, wrapper, wrapper, TTY),
+                      SHELL: (1, SHELL, wrapper, TTY), helper: (PID, wrapper, wrapper, TTY),
+                      background: (SHELL, background, wrapper, TTY)})
+        self.births[background] = self.birth
+        self.save(f"agy-{background}.owner.json", {"conversation_id": "two", "birth": self.birth}, age=0)
+        self.save("agy-two.json", {**self.payload("two"), "context_window": {"remaining_percentage": 3}}, age=0)
+        self.assertEqual(self.seen(), {**self.state, **FOUND})
+        self.pane = self.pane.replace(" sh ", " agy ")
+        self.assertEqual(self.seen(), {**self.state, **FOUND})
+
+    def test_shell_rejects_missing_wrong_or_ambiguous_foreground_jobs(self):
+        table = self.shell_job()
+        self.assertEqual(self.seen(), {**self.state, **FOUND})
+        self.processes.update({9000: ("agy", PID), 9: ("other", SHELL)})
+        for rows in ({PID: None}, {SHELL: (1, SHELL, SHELL, TTY)}, {PID: (SHELL, 21, PID, TTY)},
+                     {PID: (SHELL, PID, 21, TTY)}, {PID: (SHELL, PID, PID, "pts/8")},
+                     {SHELL: (1, SHELL, PID, "pts/8")}, {9000: (PID, PID, PID, TTY)}, {9: (SHELL, PID, PID, TTY)}):
+            with self.subTest(rows=rows), patch.dict(table, rows):
+                if table[PID] is None:
+                    del table[PID]
+                self.rejected()
+        with patch.dict(table, {PID: (1, PID, PID, TTY)}), patch.dict(self.processes, {PID: ("agy", 1)}):
+            self.rejected()
+        self.processes[PID] = ("other", SHELL)
+        self.rejected()
+        self.processes[PID] = ("agy", 1)
+        self.rejected()
+
+    def test_shell_owner_and_snapshot_are_required_and_must_be_current(self):
+        self.shell_job()
+        self.assertEqual(self.seen(), {**self.state, **FOUND})
+        self.owner.unlink()
+        shell_owner = self.save(f"agy-{SHELL}.owner.json", {"conversation_id": "one", "birth": self.births[SHELL]})
+        self.rejected()
+        shell_owner.unlink()
+        self.save(self.owner.name, {"conversation_id": "one", "birth": self.births[SHELL]})
+        self.rejected()
+        self.save(self.owner.name, {"conversation_id": "one", "birth": self.birth})
+        self.save(self.file.name, self.payload(), age=70)
+        self.rejected()
+        self.file.unlink()
+        self.rejected()
+
+    def test_shell_rechecks_the_pane_job_ancestry_and_both_births(self):
+        table = self.shell_job()
+        self.assertEqual(self.seen(), {**self.state, **FOUND})
+
+        def new_group():
+            table[SHELL] = (1, SHELL, 23, TTY)
+            table[PID] = (SHELL, 23, 23, TTY)
+
+        def new_ancestry():
+            self.processes[PID] = ("agy", 23)
+            table[23] = (SHELL, SHELL, PID, TTY)
+            table[PID] = (23, PID, PID, TTY)
+
+        def change(mutate):
+            mutate()
+            return self.team
+
+        for mutate in (new_group, new_ancestry, lambda: self.births.update({PID: [self.birth[0], 1]}),
+                       lambda: self.births.update({SHELL: [self.birth[0], 1]})):
+            with self.subTest(mutate=mutate), patch.dict(table), patch.dict(self.processes), patch.dict(self.births):
+                self.assertEqual(self.seen(folder=lambda: change(mutate)), self.state)
+
+    @unittest.skipUnless(shutil.which("tmux"), "tmux is required for terminal fixtures")
+    def test_an_interactive_shell_in_private_tmux_pairs_its_actual_foreground_process(self):
+        socket = self.root / "socket"
+        cfg = {"meta": {"tmux": str(socket)}}
+
+        def tmux(*words):
+            return window.tmux(cfg, *words)
+
+        self.addCleanup(tmux, "kill-server")
+        pane = tmux("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}",
+                    "-e", "ENV=/dev/null", "/bin/sh", "-i").strip()
+        root = tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip()
+        tmux("send-keys", "-t", pane, "sleep 60", "Enter")
+        deadline = time.monotonic() + 5
+        while True:
+            ps = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,comm="], capture_output=True, text=True,
+                                check=True, timeout=5)
+            children = [int(pid) for pid, ppid, name in (row.split(None, 2) for row in ps.stdout.splitlines())
+                        if ppid == root and os.path.basename(name) == "sleep"]
+            if children:
+                break
+            self.assertLess(time.monotonic(), deadline, "the shell did not start the fixture")
+            time.sleep(0.02)
+        [pid] = children
+        self.save(f"agy-{pid}.owner.json", {"conversation_id": "one", "birth": process_started(pid)})
+        self.save(self.file.name, self.payload(), age=-2 if sys.platform.startswith("linux") else 0)
+
+        def fixture(other):
+            # Only the stand-in's name is synthetic. Its birth, parent and foreground job come from the OS.
+            name, parent = process_identity(other)
+            return ("agy" if other == pid and name == "sleep" else name), parent
+
+        with patch.object(agy_owner, "process", fixture), patch.object(agy_snapshot, "process_started", process_started), \
+                patch.object(agy_snapshot, "_started_at", _started_at), patch("time.time", return_value=time.time() + 3):
+            self.assertEqual(agy_snapshot.with_context(lambda *args: self.state, window.tmux, cfg, pane, lambda: self.team),
+                             {**self.state, **FOUND})
 
     def test_unsafe_files_are_ignored(self):
         for path in (self.owner, self.file):

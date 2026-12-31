@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from agents import integration_check, statusline
+from agents import agy_owner, codex_input, integration_check, statusline
 from agents.claude_probe import process_started
 from agents.codex_snapshot import _started_at
 from domain.assistants import PROFILES
@@ -18,13 +18,38 @@ _BAD = (*integration_check._BAD, No, OverflowError, StopIteration, subprocess.Su
 
 
 def _process(tmux, cfg, pane):
-    """The PID and birth token of the live agy that the pane started itself."""
-    pid, dead, command = tmux(cfg, "display-message", "-p", "-t", pane,
-                              "#{pane_pid} #{pane_dead} #{pane_current_command}").split()
-    birth = process_started(int(pid))
-    if dead != "0" or os.path.basename(command) != PROFILES["agy"].foreground or not birth:
+    """The live agy and the pane or foreground job that identifies it."""
+    root, dead, command, device = tmux(cfg, "display-message", "-p", "-t", pane,
+                                      "#{pane_pid} #{pane_dead} #{pane_current_command} #{pane_tty}").split()
+    root = int(root)
+    if dead != "0" or root <= 0 or not device.startswith("/dev/") or not (root_birth := process_started(root)):
         raise ValueError("no live agy process")
-    return int(pid), birth
+    agy = PROFILES["agy"].foreground
+    name, _ = agy_owner.process(root)
+    if name == agy and os.path.basename(command) == agy:
+        return (root, root_birth), (device,)
+    if name not in agy_owner.SHELLS:
+        raise ValueError("pane process is not an interactive shell")
+
+    table = codex_input.process_table(
+        lambda *words: subprocess.run(words, capture_output=True, text=True, check=True, timeout=10).stdout)
+    tty = device.removeprefix("/dev/")
+    _, group, foreground, at = table[root]
+    # Without a separate job, a shell's background processes may share its foreground group.
+    if at != tty or min(group, foreground) <= 0 or group == foreground:
+        raise ValueError("no separate foreground job on this pane")
+    job = {pid for pid, (_, pgid, _, at) in table.items() if pgid == foreground and at == tty}
+    if any(table[pid][2] != foreground for pid in job):
+        raise ValueError("foreground job changed")
+    identities = {pid: agy_owner.process(pid) for pid in job}
+    [(pid, parent)] = [(pid, parent) for pid, (name, parent) in identities.items() if name == agy]
+    chain = tuple(codex_input._ancestors(pid, table))
+    chain = chain[:chain.index(root) + 1]
+    if (parent != table[pid][0] or any(table[step][2:] != (foreground, tty) for step in chain)
+            or any(pid not in codex_input._ancestors(other, table) for other in job.difference(chain))
+            or not (birth := process_started(pid))):
+        raise ValueError("unverified foreground agy")
+    return (pid, birth), (device, root_birth, foreground, chain)
 
 
 def _owner(status, pid, birth):
@@ -88,7 +113,7 @@ def with_context(probe, tmux, cfg, pane, folder):
     process = attempt(lambda: _process(tmux, cfg, pane)) if pane else None
     seen = probe(tmux, cfg, pane)
     if process and seen["state"] != "gone":
-        found = attempt(lambda: _saved(folder(), *process))
+        found = attempt(lambda: _saved(folder(), *process[0]))
         if found and attempt(lambda: _process(tmux, cfg, pane)) == process:
             return {**seen, **found}
     return seen
