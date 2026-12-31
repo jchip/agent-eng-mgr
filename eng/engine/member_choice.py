@@ -1,9 +1,11 @@
 """Member eligibility, rest periods and preference among available peers."""
+from contextvars import ContextVar
 import time
 
 from domain.member import Member, rank_order
 from domain.team import called
 from store import assignment, queue, reports, tasks as task_store
+from . import ready_assignment
 
 
 def not_for(names, /, db, cfg, t, who, *, ignore_only=False):
@@ -13,11 +15,16 @@ def not_for(names, /, db, cfg, t, who, *, ignore_only=False):
     return member.not_for(t["level"], only, names(db, t["id"], "never"), assignment.minimum(db, t["id"]))
 
 
+def recent_beat(value, dead, db):
+    beat = value(db, "beat")
+    if beat and 0 <= time.time() - beat <= dead and value(db, "mode") != "off":
+        return beat
+
+
 def observed_busy(value, dead, /, db, who, seconds=0):
     """Only a recent loop observation can justify delaying or redirecting a return."""
-    now = time.time()
-    beat = value(db, "beat")
-    if not beat or not 0 <= now - beat <= dead or value(db, "mode") == "off":
+    beat = recent_beat(value, dead, db)
+    if not beat:
         return False
     state = (value(db, "states") or {}).get(who, {})
     since = state.get("since")
@@ -25,9 +32,29 @@ def observed_busy(value, dead, /, db, who, seconds=0):
             and beat - max(since, value(db, "awake") or 0) >= seconds)
 
 
-def open_return(observed_busy, timeout, held, /, db, t):
+_checking = ContextVar("checking_handouts", default=())
+
+
+def occupied(picker, db, cfg, t):
+    """A running task occupies its own slot. A live handout takes the next claim."""
+    owner = t["member"]
+    if (queue.side_running if t["side"] else queue.running)(db, owner):
+        return True
+    # Two handouts of returned work cannot justify each other after the running task ends.
+    if owner in _checking.get():
+        return False
+    token = _checking.set((*_checking.get(), owner))
+    try:
+        choice = ready_assignment.current(picker, db, cfg, only=owner).get(owner)
+        return choice is not None and choice["id"] != t["id"]
+    finally:
+        _checking.reset(token)
+
+
+def open_return(picker, dead, timeout, held, /, db, cfg, t):
     return (t["state"] == "READY" and assignment.returning(db, t["id"], t["member"])
-            and observed_busy(db, t["member"], timeout) and not held(db, t["id"]))
+            and recent_beat(picker.value, dead, db) and not held(db, t["id"])
+            and (occupied(picker, db, cfg, t) or observed_busy(picker.value, dead, db, t["member"], timeout)))
 
 
 def misfit(open_return, member_free, value, not_for, /, db, cfg, t, who, *, ignore_only=False):
@@ -39,8 +66,8 @@ def misfit(open_return, member_free, value, not_for, /, db, cfg, t, who, *, igno
     if queue.reviewed_task(db, t["id"], who):
         return "you looked at it"
     if t["member"] not in (None, who):
-        if not open_return(db, t) or not member_free(db, cfg, who, t, value(db, "states"),
-                                                    value(db, "reservations") or {}):
+        if not open_return(db, cfg, t) or not member_free(
+                db, cfg, who, t, value(db, "states") or {}, value(db, "reservations") or {}):
             return f"it belongs to {called(cfg, t['member'])}"
     return not_for(db, cfg, t, who, ignore_only=ignore_only)
 

@@ -281,6 +281,7 @@ class Planner:
         cfg, states, now, rules = seen.cfg, seen.states, seen.now, self.rules
         self._warn_free_ok(db, cfg, now)
         restarted = self.panes.restarted(db, seen)
+        value(db, "beat", now)  # Eligibility uses the observations recorded in this transaction.
         found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
         model_warnings = model_roles.agy_notices(db, seen, self.panes.team())
         actions = rules.batch(db, found + self.panes.notices(seen, restarted) + model_roles.unknown_notices(cfg), now)
@@ -288,7 +289,6 @@ class Planner:
             update_handout_key(db, n)
         checkin, decision = rules.checkin(db, cfg, states, now)
         self.keep(db, actions + model_warnings + ([checkin] if checkin else []), now)
-        value(db, "beat", now)
         return Plan(restarted, actions, decision, checkin)
 
     def _warn_free_ok(self, db, cfg, now):

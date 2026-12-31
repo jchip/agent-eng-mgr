@@ -14,8 +14,10 @@ MARKER = " choice "
 JAM_SIDE = 0
 
 
-def current(picker, db, cfg, *, tasks=None, states=None, now=None):
+def current(picker, db, cfg, *, tasks=None, states=None, now=None, only=None):
     saved = value(db, KEY) if value(db, "mode") == "live" else None
+    if only is not None and saved:
+        saved = {only: saved[only]} if only in saved else {}
     if not saved:
         return {}
     tasks = {t["id"]: t for t in (queue.ready(db) if tasks is None else tasks)}

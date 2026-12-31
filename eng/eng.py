@@ -164,7 +164,7 @@ def blocked(db, cfg, t): return task_blocking.blocked(db, cfg, t, no_machine, hm
 def not_for(db, cfg, t, who, *, ignore_only=False):
     return member_choice.not_for(names, db, cfg, t, who, ignore_only=ignore_only)
 def observed_busy(db, who, seconds=0): return member_choice.observed_busy(loop.value, loop.DEAD, db, who, seconds)
-def open_return(db, t): return member_choice.open_return(observed_busy, RETURN_TIMEOUT, held, db, t)
+def open_return(db, cfg, t): return member_choice.open_return(picker, loop.DEAD, RETURN_TIMEOUT, held, db, cfg, t)
 def misfit(db, cfg, t, who, *, ignore_only=False):
     return member_choice.misfit(open_return, member_free, loop.value, not_for, db, cfg, t, who, ignore_only=ignore_only)
 
@@ -226,8 +226,8 @@ def free_task(who, no, why):
 
 _answers = task_answer.TaskAnswers(
     team=_admin_team, data=_admin_data, checked=checked, start=start,
-    routing=task_answer.AnswerRouting(misfit=misfit, blocked=blocked, member_free=member_free,
-                                      not_for=not_for, observed_busy=observed_busy))
+    routing=task_answer.AnswerRouting(partial(member_choice.occupied, picker), misfit=misfit, blocked=blocked,
+                                      member_free=member_free, not_for=not_for, observed_busy=observed_busy))
 answer = _answers.answer
 
 change = task_edit.TaskEditor(
@@ -239,7 +239,7 @@ show = partial(admin_read.show, _admin_team, _admin_data, lambda db, t: describe
 
 def status(source=None):
     return team_status.status(
-        team, data, partial(team_status.task_rows, blocked, open_return, misfit, member_free, preferred_free),
+        team, data, partial(team_status.task_rows, blocked, misfit, member_free, preferred_free),
         lambda db: loop.dead(db),
         lambda *args: team_status.member_rows(loop.idle_ok_state, rest_until, loop.member_status, *args),
         lambda *args: team_status.machine_details(loop.busy_resources, loop.machine_holds_state, *args),

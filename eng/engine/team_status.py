@@ -52,7 +52,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
             "machines": machine_rows(cfg, leases, use, busy, observations, plugins_enabled, held)}
 
 
-def task_rows(blocked, open_return, misfit, member_free, preferred_free, /, db, cfg, states, reservations):
+def task_rows(blocked, misfit, member_free, preferred_free, /, db, cfg, states, reservations):
     tasks = []
     for t in task_store.open_tasks(db, ordered=True):
         why = t["hold"] or t["note"]
@@ -60,7 +60,8 @@ def task_rows(blocked, open_return, misfit, member_free, preferred_free, /, db, 
             why = blocked(db, cfg, t)
             if not why and t["member"]:
                 owner = called(cfg, t["member"])
-                why = f"{owner} is busy, open to another member" if open_return(db, t) else f"goes back to {owner}"
+                available = any(w != t["member"] and misfit(db, cfg, t, w) is None for w in cfg["members"])
+                why = f"{owner} is busy, open to another member" if available else f"goes back to {owner}"
             why = why or ""
             if not why:
                 for w in cfg["members"]:

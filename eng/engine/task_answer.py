@@ -6,7 +6,6 @@ from domain.errors import No
 from domain.team import called, lead_only
 from store import assignment, reports
 from store.db import get, note, put
-from store.queue import running, side_running
 from store.state import value
 from .lease_admin import free_hint
 from .member_choice import answered_own_task
@@ -17,6 +16,7 @@ from .work_reports import store
 
 @dataclass(frozen=True)
 class AnswerRouting:
+    occupied: Callable
     misfit: Callable
     blocked: Callable
     member_free: Callable
@@ -47,8 +47,7 @@ class AnswerRouting:
                 raise No(f"{why}. To free its machines: {free_hint(who, machines)}")
             put(db, no, member=None)
             return f"stored. Task {no} is READY for another member: {why}"
-        busy = side_running if t["side"] else running
-        if (cfg["members"][target].get("out") or busy(db, target) or self.blocked(db, cfg, t)
+        if (cfg["members"][target].get("out") or self.occupied(db, cfg, t) or self.blocked(db, cfg, t)
                 or self.observed_busy(db, target)):
             assignment.mark_return(db, no, target)
             return f"stored. Task {no} comes first at {called(cfg, target)}'s next: aem next"
