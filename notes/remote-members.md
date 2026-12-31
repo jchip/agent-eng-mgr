@@ -59,6 +59,8 @@ restrict,command="python3 /path/to/eng/eng.py remote-serve box --dir /path/to/te
 
 **Start:** run `aem remote-connect HOME_FOLDER` on the second machine. It stays in the foreground. Ctrl-C ends it.
 
+Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. The dashboard shows local members, connection status, the age of central contact, and pending or uncertain delivery. Use the arrow keys to select a member and Enter to jump when the local adapter can verify the target. Press `q` to close the dashboard. With redirected output, the command prints one plain snapshot.
+
 | What happens | What the connector does |
 | --- | --- |
 | The connection is lost, or the central end fails | connects again after 1 second, then 2, 5, 10, 30 and at most 60 |

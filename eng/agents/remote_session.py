@@ -9,7 +9,7 @@ import stat
 import time
 import uuid
 
-from agents import claude_probe as probe, claude_socket, claude_transcript, remote_ssh
+from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_ssh
 from agents.adapters import adapter, ProbeIO
 from agents.remote_connector import Connector, Stream
 from domain import remote
@@ -104,6 +104,8 @@ class Session:
             result["used"] = seen["used"]
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}", seen.get("model") or ""):
             result["model"] = seen["model"]
+        if seen.get("effort"):
+            result["effort"] = seen["effort"]
         return result
 
     def act(self, action, args):
@@ -172,6 +174,18 @@ def bound(root):
 
 def talk(connector, stream, welcomed=lambda: None, deadline=lambda: None):
     """One connection until its end."""
+    if connector.dashboard:
+        connector.dashboard.state = "connecting"
+    try:
+        _talk(connector, stream, welcomed, deadline)
+    finally:
+        if connector.dashboard:
+            connector.send = None
+            connector.dashboard.state = "disconnected"
+            connector.publish()
+
+
+def _talk(connector, stream, welcomed, deadline):
     connector.connect(stream.send)
     while (messages := stream.read(.1)) is not None:
         for message in messages:
@@ -201,10 +215,22 @@ def dial(root):
     root = Path(root).resolve()
     private(root)
     cfg = remote_ssh.settings(root)
-    connector = Connector(root / "journal.json", bound(root), f"{cfg['team']}/{cfg['connector']}")
+    dashboard = remote_display.Snapshot(cfg, partial(write, root / remote_display.FILE), remote_display.read(root))
+    connector = Connector(root / "journal.json", bound(root), f"{cfg['team']}/{cfg['connector']}", dashboard=dashboard)
     try:
-        remote_ssh.dial(cfg, partial(talk, connector))
+        connector.beat()
+        remote_ssh.dial(cfg, partial(talk, connector), partial(_wait, connector))
     except KeyboardInterrupt:
         raise SystemExit(130)
     finally:
+        dashboard.state = "stopped"
+        connector.publish()
         connector.close()
+
+
+def _wait(connector, delay):
+    """During reconnect backoff, refresh local readings without a wire."""
+    end = time.monotonic() + delay
+    while (left := end - time.monotonic()) > 0:
+        connector.beat()
+        time.sleep(min(left, 2))

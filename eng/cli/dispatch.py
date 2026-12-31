@@ -197,6 +197,8 @@ def member(b, cmd, who, a):
 
 
 def do(b, cmd, who, a):
+    if cmd == "remote-dash":
+        return b.watch(a["connector_folder"])
     folder = os.environ.get("ENG_DIR")
     if folder and os.path.isfile(os.path.join(folder, remote.remote_session.CLAIM)) and not os.path.isfile(os.path.join(folder, "team.json")):
         return remote.worker(folder, who, cmd, a)

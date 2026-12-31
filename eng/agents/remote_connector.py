@@ -60,7 +60,7 @@ class Stream:
 class Connector:
     """One process, one journal, one thread. The lock is held until the process ends, and each write checks that it still counts."""
 
-    def __init__(self, journal, drivers, to=None):
+    def __init__(self, journal, drivers, to=None, dashboard=None):
         self.file, self.drivers, self.run, self.dial, self.mark = Path(journal), drivers, uuid.uuid4().hex, 0, None
         self.lock = open(self.file.with_suffix(".lock"), "a", opener=_private)
         try:
@@ -81,6 +81,7 @@ class Connector:
         self.workers = {secrets.token_hex(16): who for who in drivers}      # each assistant gets only its own
         self.shown, self.send = {}, None
         self.to = {"to": to} if to else {}        # the team that this journal is for. Another one refuses it
+        self.dashboard = dashboard
 
     def close(self):
         self.lock.close()
@@ -119,8 +120,10 @@ class Connector:
             seen = dict(self.drivers[who].look())
         except (No, OSError, ValueError):
             seen = dict(state="unreadable", session="")
+        if self.dashboard:
+            self.dashboard.observe(who, self.drivers[who], seen)
         mark = sha256(f"{self.journal['id']} {who} {seen['session']}".encode()).hexdigest()[:32]
-        return {**seen, "session": mark}
+        return {**{key: seen[key] for key in ("state", "used", "quota", "model") if key in seen}, "session": mark}
 
     def connect(self, send):
         """Say hello on a new connection and ask again for what got no answer."""
@@ -139,12 +142,21 @@ class Connector:
         for who in self.drivers:
             seen = self._look(who)
             last, at = self.shown.get(who, (None, 0))
-            if seen != last or now - at >= BEAT:
+            if self.send and (seen != last or now - at >= BEAT):
                 self.send(dict(type="status", who=who, **seen))
                 self.shown[who] = seen, now
+        self.publish()
+
+    def publish(self, delivering=None):
+        if self.dashboard:
+            self.dashboard.publish(self.journal["members"], delivering)
 
     def receive(self, raw):
         kind, body = remote.message(raw, remote.TO_CONNECTOR)
+        if self.dashboard:
+            self.dashboard.contact = time.time()
+            if kind == "welcome":
+                self.dashboard.state = "connected"
         if kind == "refuse":
             raise No(body["reason"])
         if kind == "reply":
@@ -179,7 +191,7 @@ class Connector:
                else f"it is {seen['state']}" if seen["state"] != "idle" else None)
         if why:
             return self._note(who, id, seq, remote.REFUSED, why)
-        self._note(who, id, seq, remote.UNCERTAIN, "the connector stopped during the delivery")
+        self._note(who, id, seq, remote.UNCERTAIN, "the connector stopped during the delivery", delivering=who)
         try:
             result = driver.act(action, args)
         except Exception as error:      # of another program, in any shape. It may have typed
@@ -188,11 +200,12 @@ class Connector:
             return self._note(who, id, seq, remote.DELIVERED, "")
         return self._note(who, id, seq, *((remote.REFUSED, result) if isinstance(result, str) else (remote.UNCERTAIN, why or "not confirmed")))
 
-    def _note(self, who, id, seq, result, reason):
+    def _note(self, who, id, seq, result, reason, *, delivering=None):
         mine = self._of(who)
         mine["last"] = max(mine["last"], seq)
         mine["actions"] = dict(list({**mine["actions"], id: [result, reason]}.items())[-KEEP:])
         self._save()
+        self.publish(delivering)
         return result, reason
 
     def ask(self, token, op, args):

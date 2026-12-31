@@ -229,21 +229,26 @@ class Screen:
         return ([line([(f"💥 the dashboard: {fault}", "alarm")], width)] + out[1:])[:height] if fault else out
 
 
-def watch():
+def watch(connector=None):
     """`aem dash`: until q. Beside a loop its input is a pipe, and it ends when the loop does."""
+    if connector is not None:
+        from cli.remote_dashboard import watch as watch_connector
+        return watch_connector(connector, watch_screen)
     os.environ["ENG_DIR"] = folder()
     cfg = _configured().team()
     if not sys.stdout.isatty():
         return plain(picture(snapshot(), *shutil.get_terminal_size(), time.time()))
     own = sys.stdin.isatty()
     screen = Screen(logs=not own)
-    # The embedded dashboard also watches stdin for EOF when the loop exits.
     keys = sys.stdin.fileno() if own else int(os.environ.pop("ENG_DASH_KEYS", "-1"))
+    return watch_screen(screen, window.team_dashboard_title(cfg, sys.stdout), own, keys)
+
+def watch_screen(screen, title, own, keys):
     inputs = [sys.stdin.fileno()] if keys < 0 or own else [sys.stdin.fileno(), keys]
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
     try:
-        with window.team_dashboard_title(cfg, sys.stdout), keys_quiet(sys.stdin if own else sys.stdout):
+        with title, keys_quiet(sys.stdin if own else sys.stdout):
             sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
             last_size = last_second = None
             previous, next_draw = (), 0
@@ -268,7 +273,6 @@ def watch():
     except (KeyboardInterrupt, OSError):            # OSError: the window is closed
         return None
     finally:
-        # Restore keyboard input before handing the screen back.
         try:
             sys.stdout.write(("\x1b[?2004l" if screen.marks else "") + "\x1b[?7h\x1b[?25h\x1b[?1049l")
             sys.stdout.flush()

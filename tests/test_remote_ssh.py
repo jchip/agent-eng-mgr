@@ -1,19 +1,24 @@
 """Remote members over ssh: the real client and a private sshd for one connection, or a stand-in for the failures of a network."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from unittest.mock import patch
 
 from test_eng import eng
-from agents import remote_ssh
+from agents import remote_display, remote_ssh
 from engine import chat, remote_hub, remote_members
 import test_remote_members
 
@@ -96,6 +101,57 @@ class Remote(test_remote_members.Members):
 
 
 class Network(Remote):
+    def dashboard_quits(self):
+        master, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+            with subprocess.Popen([sys.executable, eng.__file__, "remote-dash", str(self.root)],
+                                  stdin=slave, stdout=slave, stderr=slave,
+                                  env=dict(PATH=os.defpath, HOME=str(self.root))) as dashboard:
+                try:
+                    output = b""
+                    deadline = time.monotonic() + 5
+                    while b"central.example" not in output:
+                        self.assertLess(time.monotonic(), deadline)
+                        if select.select([master], [], [], .1)[0]:
+                            output += os.read(master, 4096)
+                    os.write(master, b"q")
+                    self.assertEqual(dashboard.wait(timeout=5), 0)
+                finally:
+                    if dashboard.poll() is None:
+                        dashboard.terminate()
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    def test_the_local_dashboard_keeps_observing_while_disconnected(self):
+        self.start()
+
+        def snapshot():
+            return remote_display.read(self.root)
+
+        self.until(lambda: snapshot().get("state") == "connected")
+        contact = snapshot()["contact"]
+        self.script("exit 255")
+        count = self.lose()
+        self.until(lambda: snapshot().get("state") == "disconnected")
+        local = json.loads(self.registration.read_text())
+        self.registration.write_text(json.dumps(dict(local, status="busy")))
+        self.until(lambda: snapshot().get("members", {}).get("ada", {}).get("state") == "busy")
+        self.assertEqual(snapshot()["contact"], contact)
+        screen = subprocess.check_output(
+            [sys.executable, eng.__file__, "remote-dash", str(self.root)],
+            env=dict(PATH=os.defpath, HOME=str(self.root), ENG_DIR=str(self.worker)), text=True)
+        for shown in ("central.example", "central contact", "ada", "claude", "sample", "busy", "1,234 tokens"):
+            self.assertIn(shown, screen)
+        self.assertNotIn(str(self.root), screen)
+        self.assertNotIn(local["sessionId"], screen)
+        self.ssh()
+        self.until(lambda: len(self.dialed()) > count and snapshot().get("state") == "connected")
+        self.assertGreater(snapshot()["contact"], contact)
+        self.dashboard_quits()
+        self.assertIsNone(self.central.poll())
+
     def test_a_lost_connection_comes_back_and_nothing_is_lost_or_doubled(self):
         self.start()
         first = self.status()["session"]
