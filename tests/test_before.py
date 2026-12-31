@@ -198,6 +198,22 @@ class Handout(LoopCase):
         self.add(before=a, hold="later")
         self.assertEqual(self.chosen(), {"ada": a})
 
+    def test_reordering_keeps_deferred_prefer_and_timed_reservation(self):
+        self.one_free()
+        a = self.add()
+        self.gets("ada", a)
+        eng.later("ada", a, "23:59", self.file)
+        at = self.task(a)["not_before"]
+        with eng.data() as db:
+            res = {str(a): dict(member="ada", not_before=at, at=1.0, warned_late=False)}
+            loop.value(db, "reservations", res)
+            loop.value(db, ready_assignment.KEY, {"ada": dict(task=a, at=1.0, wait=None)})
+        self.add(before=a)
+        self.assertEqual(self.chosen(), {})
+        with eng.data() as db:
+            self.assertEqual(loop.value(db, "deferred")[str(a)]["prefer"], "ada")
+            self.assertEqual(loop.value(db, "reservations"), res)
+
 
 for name in dir(LoopCase):          # the inherited tests run in their own file
     if name.startswith("test_"):

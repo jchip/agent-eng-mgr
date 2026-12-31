@@ -22,6 +22,7 @@ class DispatchBindings:
     until: Callable
     free_hint: Callable
     free_task: Callable
+    open_task: Callable
     data: Callable
     held: Callable
     free: Callable

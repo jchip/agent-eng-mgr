@@ -70,6 +70,7 @@ def management_commands(add):
     c = add("free", "what")
     c.add_argument("why", nargs="?")
     c.add_argument("--force", action="store_true")
+    add("open", "task")
     add("config").add_argument("file", nargs="?")
     add("start")
     run_mode = add("run").add_mutually_exclusive_group()

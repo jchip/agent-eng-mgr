@@ -171,8 +171,21 @@ def chosen(db, task):
     return any(item["task"] == task for item in (value(db, KEY) or {}).values())
 
 
-def release(db, task):
+def invalidate(db, task):
+    """Drop any stale handout for the task without clearing timed reservations."""
     choices = value(db, KEY) or {}
     remaining = {w: item for w, item in choices.items() if item["task"] != task}
     if remaining != choices:
         value(db, KEY, remaining)
+
+
+def release(db, task):
+    """Drop the task's handout, timed reservation and preferred member. Its state file stays."""
+    invalidate(db, task)
+    reservations = dict(value(db, "reservations") or {})
+    if reservations.pop(str(task), None) is not None:
+        value(db, "reservations", reservations)
+    deferred = dict(value(db, "deferred") or {})
+    if (deferred.get(str(task)) or {}).get("prefer"):
+        deferred[str(task)] = {**deferred[str(task)], "prefer": None}
+        value(db, "deferred", deferred)

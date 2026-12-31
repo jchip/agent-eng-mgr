@@ -130,6 +130,7 @@ aem next --from ada                           # starts the task
 aem next --task 7 --from ada                  # exactly task 7, if ada may have it now, else an error that says why not
 aem report 1 QUESTION "Keep the old format?" --from ada
 aem answer 1 "Yes, for one release" --from lead
+aem open 1 --from lead                        # a READY task reserved for one member goes to any eligible member. Its rules, time and state file stay
 aem until 1 --file run.log --match "DONE" --by 14:00 --from ada  # wait for plain text in a local log, AEM types next when it happens
 aem later 1 00:41 --file state.md --from ada   # saves state, clears context, AEM keeps the clock and hands task 1 back at 00:41
 aem free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada

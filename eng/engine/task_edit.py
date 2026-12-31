@@ -171,7 +171,7 @@ def move_before(db, no, other):
     # A choice made in the old order must not go out. If this task has a member already, nothing is stale.
     if t["state"] == "READY" and not ready_assignment.chosen(db, no):
         for n in assignment.later(db, no):
-            ready_assignment.release(db, n)
+            ready_assignment.invalidate(db, n)
 
 
 def check_assignees(db, cfg, who, no, edit):

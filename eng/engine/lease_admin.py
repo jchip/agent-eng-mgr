@@ -1,4 +1,4 @@
-"""Lease administration and release of running assignments."""
+"""Lease administration and release of assignments."""
 
 import shlex
 import time
@@ -6,10 +6,12 @@ import time
 from domain.errors import No
 from domain.task import report_text
 from domain.team import called, lead_only
-from store import reports, tasks as task_store
+from store import assignment, reports, tasks as task_store
 from store.db import get, note, put
 from store.machines import MachineRepo
 from store.reports import message
+from store.state import value
+from . import ready_assignment
 
 
 def take(team, data, clock, hold, hm, /, who, machine, no, until):
@@ -77,3 +79,25 @@ def free_task(team, data, held, free_hint, drop_until, record_rest, keep, notice
         lid = reports.log_action(db, at, who, no, f"handed back: {why}")
         keep(db, [notice("NOW", f"freed {lid}", who, no, f"handed back: {why}", "lead")], at)
     return f"task {no} is READY again, never for {called(cfg, who)}"
+
+
+def open_task(team, data, held, /, who, no):
+    """Ends a READY task's reservation for one member. The task's own rules still decide who may have it."""
+    cfg = team()
+    lead_only(cfg, who, "open a task")
+    with data() as db:
+        t = get(db, no)
+        if t["state"] != "READY":
+            raise No(f"task {no} is {t['state']}, not READY")
+        owner = t["member"] or ((value(db, "deferred") or {}).get(str(no)) or {}).get("prefer")
+        if not owner:
+            raise No(f"task {no} is not reserved for a member")
+        if machines := held(db, no):
+            raise No(f"it still holds {', '.join(machines)}: {free_hint(who, machines)}")
+        if t["member"]:
+            put(db, no, member=None)
+            message(db, owner, f"task {no} is open to other members now. Don't go on with it unless aem next gives it to you")
+        assignment.mark_return(db, no, None)
+        ready_assignment.release(db, no)
+        note(db, who, no, f"opened: no longer reserved for {called(cfg, owner)}")
+    return f"task {no} is open to eligible members, no longer reserved for {called(cfg, owner)}"

@@ -142,6 +142,7 @@ later, stop_msg, end_wait_msg, until = _work_deferral.later, _work_deferral.stop
 
 _admin_team, _admin_data = lambda: team(), lambda: data()
 free = partial(lease_admin.free, _admin_team, _admin_data, lambda db, cfg: loop.machine_holds_state(db, cfg))
+open_task = partial(lease_admin.open_task, _admin_team, _admin_data, lambda db, no: held(db, no))
 pending_red_keep = task_answer.pending_red_keep
 
 def take(who, machine, no, until):
@@ -189,7 +190,7 @@ _dispatch = DispatchBindings(
     next_task=lambda *a, **kw: next_task(*a, **kw), report=lambda *a, **kw: report(*a, **kw),
     answer=lambda *a, **kw: answer(*a, **kw), take=lambda *a, **kw: take(*a, **kw),
     until=lambda *a, **kw: until(*a, **kw), free_hint=lambda *a, **kw: free_hint(*a, **kw),
-    free_task=lambda *a, **kw: free_task(*a, **kw), data=lambda *a, **kw: data(*a, **kw),
+    free_task=lambda *a, **kw: free_task(*a, **kw), open_task=lambda *a, **kw: open_task(*a, **kw), data=lambda *a, **kw: data(*a, **kw),
     held=lambda *a, **kw: held(*a, **kw), free=lambda *a, **kw: free(*a, **kw),
     out=lambda *a, **kw: out(*a, **kw), idle_ok=lambda *a, **kw: idle_ok(*a, **kw),
     hold_machine=lambda *a, **kw: hold_machine(*a, **kw), later=lambda *a, **kw: later(*a, **kw),

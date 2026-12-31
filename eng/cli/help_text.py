@@ -35,6 +35,7 @@ The lead:
   aem answer TASK "TEXT" [--file F] [--to MEMBER]
                                   the member goes on with the task, or hand it to a free fitting member
                                   after RED --keep, the member can read the answer with aem next
+  aem open TASK                   lets any eligible member have a READY task that is reserved for one member
   aem out MEMBER ["WHY"] [--keep-context]
                                   stops everything new for one member, at once. Without WHY: it is back
   aem idle-ok MEMBER --until HH:MM "WHY"

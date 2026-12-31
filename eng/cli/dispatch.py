@@ -120,6 +120,8 @@ def resource(b, cmd, who, a):
         return b.take(who, a["machine"], a["task"], a["until"])
     if cmd == "until":
         return b.until(who, a["task"], a["file"], a["match"], a["by"])
+    if cmd == "open":
+        return b.open_task(who, a["task"])
     if cmd == "free":
         if a["why"] is not None:
             if a["force"]:
@@ -191,7 +193,7 @@ def do(b, cmd, who, a):
     who = b.me(who)
     if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):
         return work(b, cmd, who, a)
-    if cmd in ("take", "until", "free"):
+    if cmd in ("take", "until", "free", "open"):
         return resource(b, cmd, who, a)
     if cmd in ("out", "idle-ok", "hold-machine", "compact", "checkpoint", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
         return member(b, cmd, who, a)

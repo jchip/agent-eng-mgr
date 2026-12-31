@@ -68,13 +68,6 @@ class WorkHandoff:
         self.hold(db, cfg, t["id"], task_store.linked(db, t["id"], "machines"), due)
         ready_assignment.release(db, t["id"])
         self.clear_idle_ok(db, who)
-        res = dict(value(db, "reservations") or {})
-        if res.pop(str(t["id"]), None) is not None:
-            value(db, "reservations", res)
-        deferred = dict(value(db, "deferred") or {})
-        if str(t["id"]) in deferred and deferred[str(t["id"])].get("prefer"):
-            deferred[str(t["id"])] = {**deferred[str(t["id"])], "prefer": None}
-            value(db, "deferred", deferred)
         note(db, who, t["id"], "started")
 
     def messages(self, db, who):
