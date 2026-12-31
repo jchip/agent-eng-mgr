@@ -2,8 +2,8 @@
 import itertools, json, os, subprocess, sys, unittest
 from unittest import mock
 
-from test_eng import ROOT, Case, eng
-from test_window import Windows
+from test_eng import ROOT, eng
+from test_window import TmuxCase, Windows
 import loop, shuffle, team_windows, window
 
 
@@ -25,10 +25,8 @@ class Steps(unittest.TestCase):
 class Fixture(Windows):
     """Windows 1 loop, 2 ben, 3 lead, 4 ada, 7 cleo, others 5 and 8. dora is out and has none."""
     def setUp(self):
-        Case.setUp(self)
-        p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop); os.environ.pop("TMUX_PANE", None)
-        self.addCleanup(self.tmux, "kill-server")
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        TmuxCase.setUp(self)
+        os.environ.pop("TMUX_PANE", None)
         self.tmux("set", "-g", "base-index", "1"); self.tmux("set", "-g", "automatic-rename", "off"); self.tmux("move-window", "-s", "t:0", "-t", "t:1")
         self.tmux("rename-window", "-t", "t:1", "loop")
         self.p = {"loop": self.tmux("display-message", "-p", "-t", "t:1", "#{pane_id}")}

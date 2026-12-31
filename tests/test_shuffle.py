@@ -150,7 +150,7 @@ class Moves(Windows):
     """Real windows, of the test's own tmux server."""
     def setUp(self):
         super().setUp(); self.settings(lambda c: c["members"]["ada"].pop("pane")); self.tmux("kill-window", "-t", "t:1")
-        cfg = ids(self); cfg["meta"]["tmux"] = os.path.join(self.dir, "own"); self.panes = {}
+        cfg = ids(self); cfg["meta"]["tmux"] = self.server.socket; self.panes = {}
         for i, name in (("m1", "ada"), ("m2", "ben"), ("m3", "cleo")): cfg["members"][i]["pane"] = self.window(name)
         os.remove(os.path.join(self.team, "team.json")); eng.config(None, json.dumps(cfg)); self.live()
 
@@ -207,10 +207,9 @@ class Moves(Windows):
         loop.one_round(); self.assertEqual(self.got("ada"), ["/rename zoe", "/rename zoe"])
 
     def test_a_member_moves_to_a_new_socket(self):
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat", server="srv2")
-        self.addCleanup(self.tmux, "kill-server", server="srv2")
-        p1 = self.window("ada2", server="srv2")
-        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "srv2")
+        second = self.new_server()
+        p1 = self.window("ada2", server=second)
+        cfg = eng.team(); cfg["meta"]["tmux"] = second.socket
         for i in ("m2", "m3"): cfg["members"][i].pop("pane", None)
         cfg["members"]["m1"]["pane"] = p1; cfg["members"]["m1"]["name"] = "zoe"
         self.apply(cfg); loop.one_round()

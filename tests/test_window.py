@@ -2,34 +2,54 @@
 import json, os, subprocess, sys, time, unittest
 from unittest import mock
 
+from private_tmux import PrivateTmux
 from test_eng import Case, eng
 import loop, window
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_member.py")
 
 
-class Windows(Case):
+class TmuxCase(Case):
     def setUp(self):
         super().setUp()
         p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
+        self.server = self.new_server()
+
+    def new_server(self, name="t", *, socket=None):
+        # Launched panes read the same temporary home as the test.
+        server = PrivateTmux(socket=socket, env={"HOME": self.dir, "ZDOTDIR": self.dir})
+        self.addCleanup(server.close)
+        self.start_session(server, name)
+        return server
+
+    def start_session(self, server, name):
+        server.run("new-session", "-d", "-s", name, "-x", "90", "-y", "30", "cat")
+
+    def restart_tmux(self):
+        self.server.restart()
+        self.start_session(self.server, "t")
+
+    def tmux(self, *args, server=None):
+        try:
+            return (server or self.server).run(*args).strip()
+        except subprocess.CalledProcessError as error:
+            return error.stdout.strip()  # Some tests probe panes that are gone.
+
+
+class Windows(TmuxCase):
+    def setUp(self):
+        super().setUp()
         self.later = 0; real = time.time
         p = mock.patch("time.time", lambda: real() + self.later); p.start(); self.addCleanup(p.stop)
-        self.addCleanup(self.tmux, "kill-server"); self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat", check=True)
         self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])          # they could be a test's own numbers
         self.settings(lambda c: c["members"]["ada"].update(pane=self.window("ada")))
 
-    def tmux(self, *a, server="own", check=False):
-        r = subprocess.run(["tmux", "-S", os.path.join(self.dir, server), *a], capture_output=True, text=True, timeout=20)
-        if check and r.returncode:              # else each test waits 20 seconds for a window that never comes
-            self.fail(f"tmux gives no private server: {r.stderr.strip()}")
-        return r.stdout.strip()
-
-    def window(self, name, *env, server="own"):
+    def window(self, name, *env, server=None):
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, "-e", f"HOME={self.dir}", sys.executable, FAKE, name, server=server)
         self.until(lambda: "status" in self.tmux("capture-pane", "-p", "-t", pane, server=server)); return pane
 
     def settings(self, change):
-        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "own"); change(cfg); eng.config("lead", json.dumps(cfg))
+        cfg = eng.team(); cfg["meta"]["tmux"] = self.server.socket; change(cfg); eng.config("lead", json.dumps(cfg))
 
     def until(self, f):
         end = time.monotonic() + 20
@@ -379,8 +399,7 @@ class Live(Windows):
     def test_tmux_restart_stops_typing_until_confirmed(self):
         self.settings(lambda c: c["members"]["ben"].update(pane=self.window("ben")))
         self.add(only=["ada"]); self.live()
-        self.tmux("kill-server"); time.sleep(0.3)
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        self.restart_tmux()
         nb, na = self.window("ben", "-e", "CLAUDE_TOKENS=1000"), self.window("ada")
         self.tmux("send-keys", "-t", nb, "bens work", "Enter")
         self.until(lambda: os.path.exists(os.path.join(self.dir, "ben.got")) and loop.look({"pane": nb}, window.seats(eng.team()))["state"] == "idle")
@@ -405,8 +424,7 @@ class Live(Windows):
         self.add(only=["ada"]); self.live(); real = loop.judge
         def judge(*a):
             out = real(*a)
-            self.tmux("kill-server"); time.sleep(0.3)
-            self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+            self.restart_tmux()
             self.window("ben")
             return out
         with mock.patch("loop.judge", judge):
@@ -500,9 +518,9 @@ class SessionFiles(Case):
 
 class Seats(Windows):
     def test_the_same_pane_number_on_another_server(self):
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat", server="other"); self.addCleanup(self.tmux, "kill-server", server="other")
-        while (other := self.window("ben", server="other")) != self.pane(): self.assertLess(int(other[1:]), int(self.pane()[1:]))
-        self.add(); self.live(); os.environ["TMUX"] = os.path.join(self.dir, "other") + ",1,0"; self.addCleanup(os.environ.pop, "TMUX")
+        second = self.new_server()
+        while (other := self.window("ben", server=second)) != self.pane(): self.assertLess(int(other[1:]), int(self.pane()[1:]))
+        self.add(); self.live(); os.environ["TMUX"] = second.socket + ",1,0"; self.addCleanup(os.environ.pop, "TMUX")
         self.round(200); self.assertEqual(self.got(), [self.line("next")]); self.assertFalse(os.path.exists(os.path.join(self.dir, "ben.got")))
         self.tmux("kill-window", "-t", self.pane()); self.assertEqual(loop.look({"pane": other}, window.seats(eng.team()))["state"], "gone")
 
@@ -513,10 +531,12 @@ class Seats(Windows):
         self.assertEqual(loop.claude("%7", lambda pid: at.get(pid, (None, 0)))["session"], "s11")
 
     def test_the_server_of_the_window_that_eng_runs_in_does_not_count(self):
-        new = ("-f", "/dev/null", "new-session", "-d", "-s"); self.tmux(*new, "wrong", "cat", server="other"); self.addCleanup(self.tmux, "kill-server", server="other")
-        self.settings(lambda c: c["members"]["ada"].pop("pane")); cfg = eng.team(); del cfg["meta"]["tmux"]       # the default server, in the test's own folder
-        window.tmux(cfg, *new, "right", "cat"); self.addCleanup(window.tmux, cfg, "kill-server")
-        with mock.patch.dict(os.environ, TMUX=os.path.join(self.dir, "other") + ",1,0"): self.assertEqual(window.tmux(cfg, "list-sessions", "-F", "#S"), "right\n")
+        second = self.new_server("wrong")
+        self.settings(lambda c: c["members"]["ada"].pop("pane")); cfg = eng.team(); del cfg["meta"]["tmux"]
+        folder = os.path.join(self.dir, f"tmux-{os.getuid()}")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        self.new_server("right", socket=os.path.join(folder, "default"))
+        with mock.patch.dict(os.environ, TMUX=second.socket + ",1,0"): self.assertEqual(window.tmux(cfg, "list-sessions", "-F", "#S"), "right\n")
 
     def test_no_tmux(self):
         self.settings(lambda c: c["meta"].update(tmux="/no/such/server"))

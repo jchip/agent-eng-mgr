@@ -81,8 +81,8 @@ class Claude(Names):
         self.tmux("kill-pane", "-t", second); self.round(200); self.round(200); self.assertIn(self.line("next"), self.got_file())
 
     def test_a_tmux_restart_stops_only_who_is_found_by_number(self):
-        self.settings(lambda c: c["members"]["ada"].update(pane=self.first)); self.add(only=["ada"]); self.live(); self.tmux("kill-server"); time.sleep(0.3)
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        self.settings(lambda c: c["members"]["ada"].update(pane=self.first)); self.add(only=["ada"]); self.live()
+        self.restart_tmux()
         while (new := self.window("ada")) != self.first: pass
         self.assertIn("tmux restarted, the panes of ada may", str(self.round(200))); self.round(200); self.assertEqual(self.got_file(), [])
         self.call("ada", new); self.round(200); self.round(200); self.assertEqual(self.got_file(), [self.line("next")])

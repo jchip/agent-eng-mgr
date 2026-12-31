@@ -1,11 +1,10 @@
 """Tests for optional member send commands, dry-mode wording, job-file first line, bounds, and stand-in lifecycle."""
-import json, os, stat, subprocess, sys, time, unittest
+import json, os, stat, sys, time, unittest
 from unittest import mock
 
 from test_eng import Case, eng
+from test_window import FAKE, TmuxCase
 import loop, window
-
-FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_member.py")
 
 
 class SendConfigAndNext(Case):
@@ -318,20 +317,13 @@ class SendLoop(Case):
         self.assertFalse(os.path.exists(marker))
 
 
-class SendStandIn(Case):
+class SendStandIn(TmuxCase):
     def setUp(self):
         super().setUp()
-        p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
-        self.addCleanup(self.tmux, "kill-server")
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
         self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])
 
-    def tmux(self, *a):
-        r = subprocess.run(["tmux", "-S", os.path.join(self.dir, "own"), *a], capture_output=True, text=True, timeout=20)
-        return r.stdout.strip()
-
     def settings(self, change):
-        cfg = eng.team(); cfg["meta"]["tmux"] = os.path.join(self.dir, "own"); change(cfg)
+        cfg = eng.team(); cfg["meta"]["tmux"] = self.server.socket; change(cfg)
         for who, m in cfg["members"].items():             # who has no window in a test isn't expected
             if who != "ada" and not m.get("pane") and not m.get("state"): m["out"] = "no window"
             elif m.get("out") == "no window": del m["out"]
@@ -354,13 +346,13 @@ class SendStandIn(Case):
         return pane
 
     def make_ext_scripts(self, name, pane):
-        sock = os.path.join(self.dir, "own")
+        sock = self.server.socket
         st_file = os.path.join(self.dir, name + ".state")
         st = os.path.join(self.dir, f"state-{name}.py")
         with open(st, "w") as f:
             f.write(
                 f"import os, subprocess\n"
-                f"r = subprocess.run(['tmux', '-S', {sock!r}, 'display-message', '-p', '-t', {pane!r}, '#{{pane_id}}'], capture_output=True, text=True)\n"
+                f"r = subprocess.run(['tmux', '-N', '-S', {sock!r}, 'display-message', '-p', '-t', {pane!r}, '#{{pane_id}}'], capture_output=True, text=True)\n"
                 f"if r.returncode != 0 or not os.path.exists({st_file!r}): print('gone 0 ?')\n"
                 f"else: print(open({st_file!r}).read().strip())\n"
             )
@@ -374,7 +366,7 @@ class SendStandIn(Case):
                 f"if not w or w[0] == 'gone': print('pane gone'); sys.exit(4)\n"
                 f"if w[2] != '?' and float(w[2]) < 1: print('no quota'); sys.exit(3)\n"
                 f"if w[0] != 'idle': print('busy'); sys.exit(2)\n"
-                f"tmux = lambda *a: subprocess.run(['tmux', '-S', {sock!r}, *a], capture_output=True, text=True)\n"
+                f"tmux = lambda *a: subprocess.run(['tmux', '-N', '-S', {sock!r}, *a], capture_output=True, text=True)\n"
                 f"tmux('send-keys', '-t', {pane!r}, '-l', '/clear'); time.sleep(0.05); tmux('send-keys', '-t', {pane!r}, 'Enter')\n"
                 f"for _ in range(40):\n"
                 f"    time.sleep(0.05)\n"
