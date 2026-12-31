@@ -97,7 +97,7 @@ Changing a script file after scheduling runs the current version through the wra
 
 ### Ticket monitor example
 
-Copy [`examples/ticket_poll.py`](../examples/ticket_poll.py) to a local directory such as `/path/to/poller`. Keep the directory, wrapper, configuration, log, Python interpreter, and ticket CLI trusted and protected from untrusted writes. The wrapper accepts exactly `poll-tickets` from its own directory with Python `-I`. It prints a reason and exits 126 on refusal.
+Copy [`examples/ticket_poll.py`](../examples/ticket_poll.py) to a local directory such as `/path/to/poller`. Keep the directory, wrapper, configuration, state, Python interpreter, and ticket CLI trusted and protected from untrusted writes. The wrapper accepts exactly `poll-tickets` from its own directory with Python `-I`. It prints a fixed `Ticket poll` refusal and exits 126 if the invocation fails these checks.
 
 Put `ticket_config.json` beside the wrapper and fill in the absolute CLI path, project ID, and ticket prefix.
 
@@ -105,21 +105,19 @@ Put `ticket_config.json` beside the wrapper and fill in the absolute CLI path, p
 {"cli": "/path/to/ticket-cli", "project": "sample", "prefix": "EX"}
 ```
 
-The wrapper calls `CLI call tasks tm --cmd=list --type=issue --proj=sample --limit=1000`. Each entry in the JSON `issues` list needs `id`, `project_id` and an ISO timestamp in `updated_at`, such as `2025-01-01T00:00:00Z`. Times without an offset are treated as UTC. The wrapper rejects errors, malformed results, truncated lists and lists that reach the 1,000-issue limit.
+The wrapper calls `CLI call tasks tm --cmd=list --type=issue --proj=sample --limit=1000` once per poll with a ten-second timeout. Each entry in the JSON `issues` list needs `id`, `project_id`, `status`, and an ISO timestamp in `updated_at`, such as `2025-01-01T00:00:00Z`. Times without an offset are treated as UTC. The wrapper rejects errors, malformed results, truncated lists and lists that reach the 1,000-issue limit.
 
-For a new installation, seed `tickets.log` beside the wrapper with one newline-terminated line such as `Baseline EX-1 EX-2`, or `Baseline` if there are no known IDs. **On upgrade, keep the existing log.** The first successful observation of a known ID records its timestamp silently. A previously unseen ID appears on a `New tickets` line. A later timestamp for a known ID produces a separate `Updated tickets` line. Both lines contain only IDs, in numeric order.
+The poll prints one line such as `Ticket poll EX-1 EX-2` for new, edited, or reopened issues that are currently non-closed. The IDs appear in numeric order. Unchanged issues and changes to closed issues are quiet. Failed polls print `Ticket poll failed` and exit nonzero.
 
-Keep `tickets.state.json` beside the log and protect both files. The poller creates this file automatically to remember the latest timestamps and finish an interrupted append on the next successful poll. Missing IDs retain their history. Older observations cannot roll timestamps back. If the state file is lost, the poller learns timestamps again and cannot detect edits made before that first observation.
+The poller writes `tickets.state.json` beside the wrapper. It tracks the newest timestamp for each ID, including closed issues, and keeps timestamps for IDs absent from a list. An edit or reopening must advance the issue's timestamp to produce a notice. A fresh state reports all non-closed issues on the first successful poll. When upgrading, keep the state file. The first successful poll keeps its saved timestamps and drops the old append data without replaying it.
 
-Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `aem config`. Register two log monitors before starting the poller. Each monitor reports the first match in a scan, so separate monitors let the lead see both lines from the same poll. On upgrade, add only the update monitor if the other two are already registered. Allow time for the poller's ten-second CLI timeout.
+Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `aem config`. When upgrading, find the previous three monitors with `aem monitor list`, retire them with `aem monitor cancel ID`, and wait for any previous poll to exit. Register one command monitor so matching output wakes the lead for changes and failures.
 
 ```sh
-aem monitor add --name ticket-notices --every 10s --cwd /path/to/poller --log tickets.log --match 'New tickets'
-aem monitor add --name ticket-updates --every 10s --cwd /path/to/poller --log tickets.log --match 'Updated tickets'
-aem monitor add --name ticket-poll --every 15s --cwd /path/to/poller --timeout 12s --wake fail -- poll-tickets
+aem monitor add --name ticket-poll --every 15s --cwd /path/to/poller --timeout 12s --wake-match 'Ticket poll' -- poll-tickets
 ```
 
-Use `aem monitor list` to find all three IDs. Use `aem monitor pause ID` to suspend each monitor and `aem monitor resume ID` to resume it. To remove the setup, cancel all three with `aem monitor cancel ID` and remove `meta.shell_gate` from the local settings. Apply that change with `aem config` before switching to an older version that lacks the field.
+Use `aem monitor pause ID` to suspend the monitor and `aem monitor resume ID` to resume it. To remove the setup, use `aem monitor cancel ID`, then remove `meta.shell_gate` from the local settings and apply the change with `aem config`.
 
 ## Which pane is whose
 AEM looks it up each round. It never keeps the number.

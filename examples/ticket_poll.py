@@ -1,4 +1,4 @@
-"""Append new and updated issue IDs to a preseeded monitor log."""
+"""Signal a command monitor when non-closed issues change."""
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 STATE = Path("tickets.state.json")
-NEW, UPDATED = "New tickets ", "Updated tickets "
+MARKER = "Ticket poll"
 
 
 def timestamp(text):
@@ -23,67 +23,42 @@ def timestamp(text):
     return at.replace(tzinfo=None).isoformat() + "." + (match[2] or "").ljust(9, "0") + "Z"
 
 
-def known_ids(text, pattern):
-    if not text.endswith("\n"):
-        raise ValueError
-    seen = set()
-    for index, line in enumerate(text.splitlines()):
-        if not index and line == "Baseline":
-            continue
-        headers = (NEW, UPDATED) if index else ("Baseline ",)
-        header = next((h for h in headers if line.startswith(h)), None)
-        if not header:
-            raise ValueError
-        ids = line[len(header):].split()
-        if not ids or not all(map(pattern.fullmatch, ids)) or (header == UPDATED and not seen.issuperset(ids)):
-            raise ValueError
-        seen.update(ids)
-    return seen
-
-
-def restore(text):
-    """Recover only the missing suffix if the last append was interrupted."""
+def restore(pattern):
     try:
         saved = json.loads(STATE.read_text(encoding="ascii"))
     except FileNotFoundError:
-        return {}, ""
-    times, start, batch = saved["updated"], saved["offset"], saved["append"]
-    if (not isinstance(times, dict) or type(start) is not int or not 0 <= start <= len(text)
-            or not isinstance(batch, str) or not batch.startswith(text[start:])):
+        return {}, False
+    if not isinstance(saved, dict) or saved.keys() not in ({"updated"}, {"updated", "offset", "append"}):
         raise ValueError
-    return times, batch[len(text) - start:]
+    legacy = "offset" in saved
+    if legacy and (type(saved["offset"]) is not int or saved["offset"] < 0 or not isinstance(saved["append"], str)):
+        raise ValueError
+    times = saved["updated"]
+    if not isinstance(times, dict) or any(not pattern.fullmatch(key) or timestamp(at) != at for key, at in times.items()):
+        raise ValueError
+    return times, legacy
 
 
 def record(current, pattern):
-    # The log inode stays fixed. Hold its lock across both files and flush before unlocking.
-    with open(os.open("tickets.log", os.O_RDWR | os.O_APPEND), "r+b") as log:
-        fcntl.flock(log, fcntl.LOCK_EX)
-        text = log.read().decode("ascii")
-        times, pending = restore(text)
-        seen = known_ids(text + pending, pattern)
-        if not seen.issuperset(times) or any(timestamp(t) != t for t in times.values()):
-            raise ValueError
-        new, edits = [], []
-        changed = False
-        for key in sorted(current, key=lambda k: int(pattern.fullmatch(k)[1])):
-            if key in times and current[key] <= times[key]:
+    # Lock a stable inode because the state file itself is replaced.
+    with STATE.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        times, save = restore(pattern)
+        changed = []
+        for key in sorted(current, key=lambda k: (int(pattern.fullmatch(k)[1]), k)):
+            at, status = current[key]
+            if key in times and at <= times[key]:
                 continue
-            if key not in seen:
-                new.append(key)
-            elif key in times:
-                edits.append(key)
-            times[key] = current[key]
-            changed = True
-        if changed:
-            for header, ids in ((NEW, new), (UPDATED, edits)):
-                if ids:
-                    pending += header + " ".join(ids) + "\n"
+            times[key] = at
+            save = True
+            if status != "closed":
+                changed.append(key)
+        if save:
             temp = STATE.with_suffix(".tmp")
-            temp.write_text(json.dumps(dict(updated=times, offset=len(text), append=pending)), encoding="ascii")
+            temp.write_text(json.dumps({"updated": times}), encoding="ascii")
             temp.replace(STATE)
-        if pending:
-            log.write(pending.encode("ascii"))
-            log.flush()
+        if changed:
+            print(MARKER, *changed, flush=True)
 
 
 def poll():
@@ -96,24 +71,31 @@ def poll():
     pattern = re.compile(re.escape(prefix.removesuffix("-")) + r"-([0-9]+)")
     result = subprocess.run([cli, "call", "tasks", "tm", "--cmd=list", "--type=issue",
                              "--proj=" + project, "--limit=1000"],
-                            capture_output=True, timeout=10, check=True)
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True)
     data = json.loads(result.stdout)
     issues = data["issues"]
-    if (not isinstance(issues, list) or len(issues) >= 1000 or data.get("error") or data.get("errors")
+    if not isinstance(issues, list) or len(issues) >= 1000:
+        raise ValueError
+    total = data.get("total", len(issues))
+    if (data.get("error") or data.get("errors") or type(total) is not int or total != len(issues)
             or data.get("ok", True) is not True or data.get("truncated", False) is not False
-            or data.get("has_more", False) is not False or data.get("total", len(issues)) != len(issues)):
+            or data.get("has_more", False) is not False):
         raise ValueError
     current = {}
     for issue in issues:
         key, at = issue["id"], timestamp(issue["updated_at"])
-        if not pattern.fullmatch(key) or issue["project_id"] != project or current.get(key, at) != at:
+        status = issue["status"]
+        if not isinstance(status, str) or not status.strip():
             raise ValueError
-        current[key] = at
+        row = at, status.strip().lower()
+        if not pattern.fullmatch(key) or issue["project_id"] != project or current.get(key, row) != row:
+            raise ValueError
+        current[key] = row
     record(current, pattern)
 
 
 def refuse(reason):
-    print(f"Ticket poll refused: {reason}", file=sys.stderr)
+    print(f"{MARKER} refused ({reason})")
     sys.exit(126)
 
 
@@ -126,5 +108,6 @@ if __name__ == "__main__":
         refuse("run from the wrapper directory")
     try:
         poll()
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, OverflowError):
-        sys.exit("Ticket poll failed")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        print(f"{MARKER} failed")
+        sys.exit(1)
