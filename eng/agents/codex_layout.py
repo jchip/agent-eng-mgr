@@ -39,8 +39,7 @@ class Layout(NamedTuple):
 
     def read(self, tail):
         """Read the status row below the composer. Every shown field must stand in its declared place."""
-        plain = codex.below_composer(tail)
-        rows = [row.strip() for row in plain if row.strip()]
+        rows = [row.strip() for row in codex.below_composer(tail) if row.strip()]
         hint = [part.lower() for row in rows[1:] for part in row.split(" · ")]
         if not rows or hint not in ([], [codex._SHORTCUTS], [codex_input._AGENTS_HINT, codex._SHORTCUTS]):
             return None
@@ -66,9 +65,8 @@ class Layout(NamedTuple):
                 return None
         context = _FIELDS["context"].fullmatch(found.get("context", ""))
         location = tuple(found[key] for key in ("dir", "branch") if key in found)
-        ready = found.get("state", "Ready") == "Ready"
-        shortcuts = bool(hint) and (ready or plain[-1] in tail)     # beside a warning count, only Ready is idle
-        return Footer(name[1], int(context[1]) if context else None, location, shortcuts, found.get("thread"), ready)
+        return Footer(name[1], int(context[1]) if context else None, location, bool(hint), found.get("thread"),
+                      found.get("state", "Ready") == "Ready")
 
 
 def _layout(array):

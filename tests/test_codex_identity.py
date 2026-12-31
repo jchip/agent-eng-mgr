@@ -61,6 +61,33 @@ class Layouts(unittest.TestCase):
         self.assertIsNone(frame(ready(state="Working")).idle())
         self.assertIsNone(frame(ready(), proven=False).idle())
 
+    def test_shortcuts_never_override_a_declared_state(self):
+        before = frame(ready(A))
+        for hint in ("? for shortcuts", "← for agents · ? for shortcuts"):
+            for thread in (f" · {B}", ""):
+                def shown(state, history=BLANK, **more):
+                    seen = frame(ready(B, state).replace(f" · {B}", thread), history=history, **more)
+                    return seen._replace(rows=(*seen.rows, "  " + hint))
+                for state in ("Working", "Waiting", "Starting", "Not Ready"):
+                    with self.subTest(hint=hint, thread=thread, state=state):
+                        seen = shown(state)
+                        self.assertEqual((seen.footer().ready, seen.footer().shortcuts), (False, True))
+                        self.assertIsNone(seen.idle())
+                        self.assertIsNone(shown(state, prompt="").idle())
+                        self.assertFalse(seen.fresh())
+                        self.assertFalse(seen.cleared(before))
+                        running = shown(state, history=("• Working (2s • esc to interrupt)",))
+                        self.assertIsNone(running.idle())
+                        self.assertTrue(running.submitted())
+                with self.subTest(hint=hint, thread=thread, state="Ready"):
+                    self.assertIsNotNone(shown("Ready").idle())
+                    self.assertTrue(shown("Ready").fresh())
+                    self.assertEqual(shown("Ready").cleared(before), bool(thread))
+                    self.assertIsNone(shown("Ready", proven=False).idle())
+            legacy = codex_input.Frame(("", "› " + PLACEHOLDER, "", f"  {MODEL} · Context 37% left · {hint}"), 1, 2, 240, 24)
+            with self.subTest(hint=hint, layout=None):
+                self.assertIsNotNone(legacy.idle())
+
     def test_a_uuid_in_any_other_place_is_no_thread(self):
         for items, footer in ((REGULAR, f"{MODEL} · ~/sample · {A} · Context 37% left"),
                               (REGULAR, f"{MODEL} · ~/sample · {A} · Context 37% left · {B}"),

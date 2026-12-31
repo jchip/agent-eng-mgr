@@ -54,7 +54,7 @@ class Footer(NamedTuple):
     location: tuple
     shortcuts: bool
     thread_id: Optional[str] = None     # only from a layout that the process declares
-    ready: bool = False
+    ready: Optional[bool] = None        # None if no layout declares it: only then can shortcuts prove idle
     unverified: Optional[str] = None    # a UUID of unknown meaning
 
 
@@ -116,7 +116,7 @@ class Frame(NamedTuple):
 
     def idle(self):
         footer = self.footer()
-        if not footer or not (footer.shortcuts or footer.ready) or not self._empty_composer():
+        if not footer or not (footer.ready or footer.shortcuts and footer.ready is None) or not self._empty_composer():
             return None
         if footer.ready and self.rows[self.y] == _PLACEHOLDER and not self.native_placeholder:
             return None
