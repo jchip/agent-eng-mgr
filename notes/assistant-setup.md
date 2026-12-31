@@ -29,7 +29,7 @@ If a team exists, check `aem status` and its roster. Preserve running sessions a
 "$AEM/aem" init --dir "$TEAM"
 ```
 
-Before launching assistants, make sure their project instructions include the [member commands](reference.md#tell-the-members). Preserve existing rules, add missing instructions once and keep permissions unchanged. A lead receiving the fixed `eng.py notices` command should run it, read its handoff if present, and follow up on the team's work.
+Before launching assistants, make sure their project instructions include the [member commands](reference.md#tell-the-members) and [team chat](chat-plan.md) (`aem inbox` and `aem chat`). Preserve existing rules, add missing instructions once and keep permissions unchanged. A lead receiving the fixed `eng.py notices` command should run it, read its handoff if present, and follow up on the team's work.
 
 ## Choose the lead
 

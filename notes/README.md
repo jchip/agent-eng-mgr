@@ -11,4 +11,4 @@ The rewrite is in progress. See the [implementation review](rewrite-review.md) f
 
 See [assistant adapters](assistants.md) for the extension points, [Claude socket delivery](claude-socket.md) and [Codex delivery](codex-context.md) for transport checks, and [idle context rotation](idle-rotation.md) for how the engine uses session evidence.
 
-The [team chat proposal](chat-plan.md) covers direct messages, private groups and rooms. It is a design for review.
+The [team chat guide](chat-plan.md) covers direct messages, private groups, rooms, CLI discovery, fixed `inbox` wakes, and dashboard controls.
