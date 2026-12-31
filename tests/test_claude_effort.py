@@ -1,6 +1,7 @@
 """Claude effort from synthetic transcript records and private panes."""
 from contextlib import redirect_stdout
 import io
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -86,10 +87,11 @@ class ClaudeEffortViews(test_window.Windows):
 
     def show_rows(self, data):
         with patch("dash.snapshot", return_value=data), patch("dash.member_window", return_value=None):
-            for width in (40, 80, 140):
-                with self.subTest(width=width):
+            for (layout, keys), width in product((("A", b"LL"), ("C", b"")), (40, 80, 140)):
+                with self.subTest(layout=layout, width=width):
                     screen = dash.Screen(False)
-                    screen.keys(b"L")
+                    screen.keys(keys)
+                    self.assertEqual(screen.nav.layout, layout)
                     for key, label, level in ((("lead", "lead"), "sample-lead", "xhigh"), ("ada", "sample-member", "low")):
                         line = selected_row(screen.lines(width, 24))
                         self.assertLessEqual(cells(line), width)
