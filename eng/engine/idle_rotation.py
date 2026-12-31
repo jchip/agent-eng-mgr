@@ -5,7 +5,7 @@ from domain.idle_cache import WAIT_COMPACT, WARNING_SECONDS, deadline
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
-from store.state import value
+from store.state import REFRESH_CLAIM, read, value
 from . import codex_reset, ready_assignment, wait_compact
 from .member_context import (checkpoint_wanted, direct_clear_report, file_fresh, file_identity, repeated_save,
                              retire_checkpoint, wait_holds)
@@ -143,19 +143,19 @@ def urgent_stop(db, who, key):
 def permits(db, cfg, who, s, now, what, key):
     """Guard both planned and in-flight actions against stale observations."""
     m = cfg["members"][who]
+    away = m.get("out") or (read(db, REFRESH_CLAIM) or {}).get("who") == who    # during a refresh all of it waits
     rotation = key.startswith((SAVE, CLEAR, RESUME))
     if key.startswith(WAIT_COMPACT):
-        return (not m.get("out") and screen_idle(s) and entry(db, who).get("phase") not in ("clearing", "blocked")
+        return (not away and screen_idle(s) and entry(db, who).get("phase") not in ("clearing", "blocked")
                 and wait_compact.permits(db, cfg, who, s, now, key))
     if what in RESET_ACTIONS and wait_holds(db, cfg, who, s, now):
         return False
     if not m.get("manage_context"):
         return not (what in RESET_ACTIONS and fresh(db, who, s)) and not rotation
-    if m.get("out") or not screen_idle(s):
+    if away or not screen_idle(s):
         return False
     item = entry(db, who)
-    phase = item.get("phase")
-    wait = loop_tasks.waiting_for_member(db, who)
+    phase, wait = item.get("phase"), loop_tasks.waiting_for_member(db, who)
     held = wait and wait["hold"]
     if what == Action.STOP:
         return phase != "clearing" and urgent_stop(db, who, key)
@@ -253,7 +253,7 @@ def verified(db, who, item, s, now, n, clear, team):
     clear.finish(db, n, team, (kind, path), None, rotation_at=at)
     retire_checkpoint(db, who, item["key"][len(CLEAR):], at)
     return remember(db, who, {"phase": "cleared", "at": now, "epoch": now, "key": item["key"],
-                              "session": s.get("session"), "pane": item.get("pane")})
+                              "session": s.get("session"), "before": item.get("session"), "pane": item.get("pane")})
 
 
 def observe(db, cfg, who, s, now, clear, team):

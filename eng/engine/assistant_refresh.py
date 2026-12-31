@@ -146,6 +146,8 @@ def judge(db, cfg, who, found, now):
         if s.get("user_prompt") or old.get("user_prompt"):
             return "waiting for clear: a prompt came after it"
         integration_restart._require_current_clear(db, who, cfg["members"][who], item, old, s)
+        if not item.get("before"):      # a record of an older version. The next clear has it
+            return "waiting for the next clear: the last one has no record of the session before it"
     except No as e:
         return str(e)
     except (DatabaseError, ValueError, LookupError, TypeError, AttributeError):
@@ -185,7 +187,9 @@ def report(io, source):
     out, now, cfg = {}, time.time(), source.team()
     with _copy(cfg) as db:
         for who in cfg["members"]:
-            if found := member(io, source, db, cfg, who, now):
+            if (holder(db) or {}).get("who") == who:
+                out[who] = "being refreshed"
+            elif found := member(io, source, db, cfg, who, now):
                 state = "eligible" if found["eligible"] else found["blocked"]
                 out[who] = f"due for refresh ({int(age(found['process'], now) // 3600)}h old), {state}"
     return out

@@ -265,7 +265,7 @@ def _build_round():
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,
-        wake_lead=inbox.wake, log=log_round)
+        wake_lead=lambda *seen: (inbox.wake(*seen), _source.refresh_member()), log=log_round)
 
 
 def one_round():

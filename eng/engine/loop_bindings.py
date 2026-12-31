@@ -26,3 +26,4 @@ class LoopBindings:
     write: Callable
     program: Callable
     integration: Callable
+    refresh_member: Callable

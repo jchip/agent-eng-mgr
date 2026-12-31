@@ -26,7 +26,7 @@ class Refresh(harness.IntegrationRestart):
         """A verified clear of m1, as the loop records it."""
         self.look.return_value = dict(self.look.return_value, session="after")
         self.look.return_value.pop("user_prompt", None)
-        item = dict(phase="cleared", at=100, epoch=100, key="idle-clear m1 90 ", pane="%1", session="after")
+        item = dict(phase="cleared", at=100, epoch=100, key="idle-clear m1 90 ", pane="%1", session="after", before="earlier")
         self.set_state("idle_rotation", {"m1": {**item, **changes}})
 
     def claim_live(self):
@@ -65,6 +65,7 @@ class Refresh(harness.IntegrationRestart):
     def test_only_a_verified_current_clear_counts(self):
         seen = self.look.return_value
         for changes, why in ((dict(session="before"), "waiting for clear"), (dict(session=None), "waiting for clear"),
+                             (dict(before=None), "waiting for the next clear: the last one has no record of the session before it"),
                              (dict(phase="saving"), "pending work or reset"), (dict(phase="blocked"), "pending work or reset"),
                              (dict(pane="%9"), "cannot verify a current clear"), (dict(epoch=0), "cannot verify a current clear"),
                              (dict(key="idle-rotate m1 90 "), "cannot verify a current clear")):

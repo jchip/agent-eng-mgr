@@ -7,6 +7,7 @@ from domain.clock import ClockTime
 from domain.member import Member, rank_order
 from store import assignment
 from domain.machine import Machine, holder_label
+from domain.notice import notice
 from store.machines import MachineRepo
 from domain.queue import TaskQueue
 from domain.task import Task, report_text
@@ -33,7 +34,7 @@ from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
-from engine import admin_read, assistant_refresh, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
+from engine import admin_read, assistant_refresh, integration, lease_admin, member_refresh, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
 from engine.lease_admin import free_hint
 from cli import dispatch, remote
 from cli.dispatch_bindings import DispatchBindings
@@ -248,6 +249,10 @@ def as_json(x): return json.dumps(x, indent=1, ensure_ascii=False)
 
 main = partial(dispatch.main, _dispatch)
 
+def _tell_refresh(db, who, text):
+    now = time.time()
+    loop.keep(db, [notice("NOW", f"refresh {who} {now}", who, None, text, "lead")], now)
+
 def _bind_entry_points():
     loop.bind(LoopBindings(
         team=lambda: team(), data=lambda: data(), folder=lambda: folder(), program=lambda: __file__, write=lambda cfg: write(cfg),
@@ -256,6 +261,7 @@ def _bind_entry_points():
         member_free=lambda *a, **k: member_free(*a, **k), pending_stop=lambda *a, **k: pending_stop(*a, **k),
         continues_work=lambda *a, **k: continues_work(*a, **k), drop_until=lambda *a, **k: drop_until(*a, **k),
         command=lambda *a, **k: command(*a, **k), checked=lambda *a, **k: checked(*a, **k), picker=picker, integration=lambda: _integration(),
+        refresh_member=lambda: member_refresh.step(team_resize.restart_io(), shuffle._configured(), _tell_refresh, lambda text: loop.log(time.time(), text)),
     ))
     dash.bind(dash.DashboardSource(
         team=lambda: team(), status=lambda source: status(source),
