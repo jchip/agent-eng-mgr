@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -448,6 +449,30 @@ class Panes(base.PlainCodex):
         self.assertEqual(self.seen(), before)
         self.save(age=30)
         self.assertEqual(self.seen(), before)
+
+    def test_ready_snapshot_keeps_the_draft_and_reports_exact_metrics(self):
+        self.launch(f"{MODEL} · tab to queue message", prompt="unsent")
+        data = snapshot()
+        data["thread"]["agent"]["state"] = "ready"
+        self.save(data)
+        seen = self.seen()
+        self.assertEqual({key: seen.get(key) for key in FOUND}, FOUND)
+        self.assertEqual((seen["state"], seen.get("draft")), ("waiting", "text"))
+
+    def test_stop_cannot_clear_a_running_threads_draft_or_authorize_delivery(self):
+        self.declare(None)
+        self.start(base.ready(), launched=True, history=("• Working (7s • esc to interrupt)",), prompt="unsent")
+        status = Path(self.team, "status")
+        status.mkdir(exist_ok=True)
+        (status / f"codex-{A}.event.json").write_text(json.dumps({"session_id": A, "event": "Stop", "at": int(time.time())}))
+        seen = self.seen()
+        self.assertEqual(seen.get("session"), A)
+        args = eng.team()["members"]["ben"]["send"]
+        sent = subprocess.run(args, input=f"Run: {eng.command('next', 'ben')}", text=True, capture_output=True, timeout=20)
+        self.assertEqual(sent.returncode, 2, sent.stderr)
+        self.assertFalse(self.queued())
+        self.assertFalse(self.queued("typed"))
+        self.assertEqual((seen["state"], seen.get("draft")), ("waiting", "text"))
 
     def test_an_event_of_the_verified_thread_wins_on_a_live_pane(self):
         self.declare(None)

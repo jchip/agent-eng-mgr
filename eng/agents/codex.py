@@ -165,7 +165,11 @@ def observe(text, cursor_y, cursor_x, in_mode):
         return {"state": "unreadable"}
     placeholder = input_text == _PLACEHOLDER and _SHORTCUTS in hints
     has_draft = marker == "!" or draft or cursor_x > input_x or (input_text and not placeholder)
-    if hints & _BUSY_HINTS or _running_above(rows, y, not has_draft):
+    busy = hints & _BUSY_HINTS or _running_above(rows, y, not has_draft)
+    # The built-in hint can sit above a blank separator and an unrecognized custom footer.
+    hint_only = (marker != "!" and cursor_y == y and cursor_x == input_x and input_text == _PLACEHOLDER
+                 and (not draft or (footer == len(rows) and not draft[0])))
+    if busy and (not has_draft or hint_only):
         result["state"] = "busy"
     elif has_draft:
         if result or hints:                 # without a known footer this may be a menu

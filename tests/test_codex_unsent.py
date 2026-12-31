@@ -61,8 +61,23 @@ class UnsentText(unittest.TestCase):
             self.assertEqual(kind(draft, footer="  enter to select"), ("waiting", None))
         self.assertEqual(kind("Ask Codex to do anything"), ("waiting", None))
 
+    def test_busy_hints_do_not_hide_unsent_commands_or_text(self):
+        for hint in ("esc to interrupt", "tab to queue message"):
+            footer = FOOTER + " · " + hint
+            with self.subTest(hint=hint):
+                self.assertEqual(kind("", footer=footer), ("busy", None))
+                self.assertEqual(kind(RUN, footer=footer), ("waiting", "command"))
+                self.assertEqual(kind("", "  continued", footer=footer), ("waiting", "text"))
+                self.assertEqual(kind("", marker="!", footer=footer), ("waiting", "text"))
+
+    def test_running_hint_at_the_empty_prompt_does_not_hide_a_continuation(self):
+        text = "• Working (7s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  custom footer"
+        self.assertEqual(observe(text, 2, 2, 0)["state"], "busy")
+        self.assertEqual(observe(text, 2, 26, 0)["state"], "waiting")
+        self.assertEqual(observe(text, 4, 2, 0)["state"], "waiting")
+        self.assertEqual(observe(text.replace("› Ask Codex to do anything", "› draft"), 2, 2, 0)["state"], "waiting")
+
     def test_busy_and_idle_have_no_draft_kind(self):
-        self.assertEqual(kind(RUN, footer=FOOTER + " · esc to interrupt"), ("busy", None))
         text, y = screen("")
         self.assertEqual(observe(text, y, 2, 0).get("draft"), None)
 
