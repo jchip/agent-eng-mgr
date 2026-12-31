@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -19,9 +20,11 @@ SCRIPT = ENG / "agents" / "codex_input.py"
 sys.path.insert(0, str(ENG))
 
 from agents import codex, codex_input as process
+from agents.claude_probe import process_started
 from agents.codex_input import Frame, _NATIVE
 from cli import codex_checkpoint, codex_input as adapter
 from domain.values import FixedLine
+from private_tmux import PrivateTmux
 from store import state
 from test_codex_startup_art import screen as startup_screen
 
@@ -277,11 +280,14 @@ class TmuxDelivery(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name).resolve()
-        self.socket = self.path / "socket"
-        self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "ENG_MEMBER")}
-        self.env["PYTHONDONTWRITEBYTECODE"] = "1"
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "example", "-x", "240", "-y", "24", "cat")
-        self.addCleanup(self.tmux, "kill-server", check=False)
+        self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "ENG_MEMBER", "CODEX_SQLITE_HOME")}
+        # No settings of a local Codex installation reach the fixture.
+        self.env.update(PYTHONDONTWRITEBYTECODE="1", HOME=str(self.path), CODEX_HOME=str(self.path / "codex"))
+        with patch.dict(os.environ, self.env, clear=True):     # the server and its panes start with this
+            self.server = PrivateTmux()
+        self.addCleanup(self.server.close)
+        self.socket = Path(self.server.socket)
+        self.tmux("new-session", "-d", "-s", "example", "-x", "240", "-y", "24", "cat")
         self.cfg = {"meta": {"project": "example", "lead": ["owner"], "tmux": str(self.socket)},
                     "levels": ["low"], "kinds": {"look": {"level": "low", "helper": "owner"}},
                     "members": {k: {"name": k, "group": "example", "levels": ["low"]}
@@ -298,7 +304,7 @@ class TmuxDelivery(unittest.TestCase):
         self.pin(self.tmux("display-message", "-p", "#{pid} #{start_time}").split())
 
     def tmux(self, *args, check=True):
-        return subprocess.run(["tmux", "-S", str(self.socket), *args], env=self.env, check=check,
+        return subprocess.run(["tmux", "-N", "-S", str(self.socket), *args], env=self.env, check=check,
                               capture_output=True, text=True, timeout=5).stdout.strip()
 
     def pin(self, pin):
@@ -320,7 +326,8 @@ class TmuxDelivery(unittest.TestCase):
         if wrapper:
             command.insert(0, str(self.wrapper))
         env = ("-e", "ENG_MEMBER=" + marker) if marker else ("-e", "SAMPLE=ENG_MEMBER=worker")
-        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, *command)
+        # The adapter compares a pane's HOME with its own. The server has another one.
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, "-e", f"HOME={self.path}", *command)
         self.tmux("resize-window", "-t", pane, "-x", str(width), "-y", "24")
         until = time.monotonic() + 3
         while PLACEHOLDER not in self.tmux("capture-pane", "-p", "-t", pane):
@@ -1153,6 +1160,37 @@ a.Delivery.send = expire
         self.assertEqual(self.send("/clear").returncode, 4)
         self.assertEqual(target.read_bytes(), b"fixture purpose")
         self.assertEqual(self.received(), [])
+
+
+@unittest.skipUnless(shutil.which("tmux"), "tmux is required for terminal fixtures")
+class TmuxRunnerLoss(unittest.TestCase):
+    def test_a_killed_runner_leaves_no_server_watcher_or_pane(self):
+        program = """
+import json, select, sys
+from test_codex_input import TmuxDelivery
+case = TmuxDelivery("test_existing_draft_is_left_alone")
+case.setUp()
+pane = case.tmux("display-message", "-p", "-t", case.pane(), "#{pane_pid}")
+print(json.dumps([str(case.path), case.server.socket, case.server.pid, case.server._watch.pid, int(pane)]), flush=True)
+select.select([sys.stdin], [], [], 12)
+"""
+        with subprocess.Popen([sys.executable, "-c", program], cwd=ROOT / "tests",
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as runner:
+            try:
+                self.assertTrue(select.select([runner.stdout], [], [], 10)[0])
+                folder, socket, *pids = json.loads(runner.stdout.readline())
+                self.addCleanup(shutil.rmtree, folder, ignore_errors=True)     # its owner can't any more
+                births = [(pid, process_started(pid)) for pid in pids]
+                self.assertTrue(all(birth for _, birth in births))
+            finally:
+                runner.kill()
+                runner.wait(timeout=3)
+        until = time.monotonic() + 5
+        for pid, birth in births:
+            while process_started(pid) == birth:
+                self.assertLess(time.monotonic(), until, f"fixture process {pid} still lives")
+                time.sleep(0.02)
+        self.assertFalse(Path(socket).parent.exists())
 
 
 if __name__ == "__main__":
