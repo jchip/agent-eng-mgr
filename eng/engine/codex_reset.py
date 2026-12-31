@@ -55,10 +55,20 @@ def preserve_legacy(db, states, saved, now):
         old = (value(db, "states") or {}).get(who, {})
         notice = loop_notices.by_key(db, item["key"])
         sid = prior.get("session")
-        valid = (notice and sid and prior.get("agent") == "codex" and prior.get("known") is False
-                 and item["at"] < (prior.get("start") or 0) <= prior.get("seen", 0) <= now
+        start, seen = prior.get("start") or 0, prior.get("seen", 0)
+        valid = (notice and sid and prior.get("agent") == "codex" and item["at"] < seen <= now
                  and (prior.get("work") or 0) < notice["at"] and sid not in saved["worked"]
                  and old.get("session") in (None, sid) and not old.get("user_prompt") and not prior.get("prompted"))
+        if prior.get("known") is True:
+            # An earlier observer may already have dated this exact blank thread.
+            valid = (valid and prior.get("prompted") is False and type(prior.get("work")) in (int, float)
+                     and notice["at"] < start < item["at"] and start == prior.get("floor") == old.get("_codex_start")
+                     and old.get("session_started_at") in (None, start) and not old.get("timer_end")
+                     and old.get("agent") == "codex" and old.get("session") == sid and old.get("_rotation_process")
+                     and old.get("state") == "idle" and not old.get("draft") and not old.get("dialog"))
+            item["legacy_start"] = start
+        else:
+            valid = valid and prior.get("known") is False and item["at"] < start <= seen
         item["legacy_thread"] = sid if valid else None
         item["legacy_process"] = old.get("_rotation_process") or process
         value(db, "idle_rotation", rotations)
@@ -70,7 +80,7 @@ def _during_send(item, s, notice_at):
     process = s.get("_rotation_process")
     if (not item.get("legacy_thread") or item["legacy_thread"] != s.get("session")
             or type(start) not in (int, float) or not notice_at < start < item["at"]
-            or s.get("session_started_at") not in (None, start)
+            or item.get("legacy_start", start) != start or s.get("session_started_at") not in (None, start)
             or not process or item.get("legacy_process") != process):
         return False
     try:

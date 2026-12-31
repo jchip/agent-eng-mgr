@@ -358,3 +358,71 @@ with eng.data() as db:
             self.round(1)
         self.screen["_model_identity"][0] += 1
         self.still_blocked()
+
+    def dated(self, *, floor=4, seen=16, **old):
+        self.legacy()
+        saved = self.stored("session_work")
+        prior = saved["members"]["ada"]
+        prior.update(known=True, start=self.at + 4, floor=self.at + floor, seen=self.at + seen)
+        state = dict(self.stored("states")["ada"], _codex_start=self.at + 4,
+                     _rotation_process=self.screen["_model_identity"])
+        state.update(old)
+        self.store(session_work=saved, states={"ada": state})
+
+    def test_dated_legacy_thread_publishes_once(self):
+        self.dated()
+        self.round(1)
+        self.check_verified()
+
+    def test_dated_legacy_requires_prior_native_start(self):
+        self.dated(_codex_start=None)
+        self.still_blocked()
+
+    def test_dated_legacy_rejects_prior_start_mismatch(self):
+        self.dated(_codex_start=self.now)
+        self.still_blocked()
+
+    def test_dated_legacy_requires_prior_thread(self):
+        self.dated(session=None)
+        self.still_blocked()
+
+    def test_dated_legacy_requires_prior_process(self):
+        self.dated(_rotation_process=None)
+        self.still_blocked()
+
+    def test_dated_legacy_rejects_prior_process_mismatch(self):
+        self.dated(_rotation_process=[os.getpid() + 1, process_started(os.getpid())])
+        self.still_blocked()
+
+    def test_dated_legacy_rejects_inexact_history(self):
+        self.dated(floor=3)
+        self.still_blocked()
+
+    def test_dated_legacy_requires_post_block_sighting(self):
+        self.dated(seen=10)
+        self.still_blocked()
+
+    def test_dated_legacy_waits_for_the_same_native_start(self):
+        self.dated()
+        start = self.screen["_codex_start"]
+        self.screen["_codex_start"] = start + 1
+        self.round(1)
+        self.check_paused()
+        self.screen["_codex_start"] = start
+        self.round(1)
+        self.check_verified()
+
+    def test_dated_legacy_rejects_a_conflicting_prior_date(self):
+        self.dated(session_started_at=self.now)
+        self.still_blocked()
+
+    def test_dated_legacy_requires_prior_work_history(self):
+        self.dated()
+        history = self.stored("session_work")
+        del history["members"]["ada"]["work"]
+        self.store(session_work=history)
+        self.still_blocked()
+
+    def test_dated_legacy_requires_a_blank_prior_screen(self):
+        self.dated(draft="text")
+        self.still_blocked()

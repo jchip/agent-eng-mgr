@@ -74,10 +74,12 @@ A newly visible ID or an empty context meter alone leaves prompts paused.
 
 Older senders recorded only the time they reported failure. For an anonymous
 Codex report clear, a verified blank thread can have started between the
-outstanding clear notice and that failure. The old history must already
-show the same unused thread first seen after the failure, with its exact
-start still unknown. The verified foreground process must predate the
-notice. The loop checks for intervening work from the notice onward.
+outstanding clear notice and that failure. The old history must show the
+same unused thread observed after the failure. If the start is unknown,
+the first sighting must follow the failure. If a prior loop already dated
+the thread, both observations must agree on the blank thread ID, exact
+start time and foreground process. The process must predate the notice.
+The loop checks for intervening work from the notice onward.
 A recorded claim time always takes precedence.
 
 The loop retains the save request, reset attempt, and prompt pause across
