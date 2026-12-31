@@ -116,7 +116,7 @@ def reshuffle(who, do=False, loop_pane=None):
         if pin and pin != window.server(cfg):
             raise No(f"{terminal_name(cfg)} restarted, so the panes may be others now. Confirm them first: aem config")
         if do:
-            lead_cache.require_unfenced(db)
+            lead_cache.require_free(db)
         if source.team() != cfg:
             raise No("the settings changed meanwhile. Run it again")
         new, lines = team_windows.reshuffle(now, do)
@@ -183,7 +183,7 @@ def _plan(source, db, old, cfg, hands, wrong):
 
 
 def _save(source, db, old, cfg, who, out):
-    lead_cache.require_unfenced(db)
+    lead_cache.require_free(db)
     source.invalidate_models(db, old, cfg)
     chat.remove_dropped(db, old, cfg)
     roster_store.remember_names(db, old, cfg, time.time())

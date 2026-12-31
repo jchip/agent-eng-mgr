@@ -8,7 +8,7 @@ from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
 from domain.usage import counted
-from store.state import SERVER_PIN, read, value
+from store.state import REFRESH_CLAIM, SERVER_PIN, read, value
 from . import lead_low_context, lead_reset
 
 
@@ -260,6 +260,13 @@ def require_unfenced(db):
     recover_in_db(db, pid_alive)
     if read(db, "lead_send_active"):
         raise No("a lead delivery is in progress; try again when it finishes")
+
+
+def require_free(db):
+    """For whatever restarts or moves members: no delivery and no assistant refresh is under way."""
+    require_unfenced(db)
+    if read(db, REFRESH_CLAIM):
+        raise No("a refresh is running")
 
 
 def pid_alive(pid):

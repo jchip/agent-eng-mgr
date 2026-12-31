@@ -33,7 +33,7 @@ from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
-from engine import admin_read, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
+from engine import admin_read, assistant_refresh, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
 from engine.lease_admin import free_hint
 from cli import dispatch
 from cli.dispatch_bindings import DispatchBindings
@@ -177,6 +177,7 @@ def status(source=None):
     s["loop"]["process"] = supervisor.observe(folder())
     if why := supervisor.failure(folder(), s["loop"]["beat"] or 0):
         s["loop"]["failure"] = why
+    s["refresh"] = assistant_refresh.report(team_resize.restart_io(), shuffle._configured()) if source is None else {}
     return s
 
 spans = partial(admin_read.spans, lambda db, t: is_look(db, t))

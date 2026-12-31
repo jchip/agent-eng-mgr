@@ -6,7 +6,7 @@ from domain.member import Member, rank_order
 from domain.team import called
 from store import assignment, queue, reports, tasks as task_store
 from store.state import value
-from . import ready_assignment
+from . import assistant_refresh, ready_assignment
 
 
 def not_for(names, /, db, cfg, t, who, *, ignore_only=False):
@@ -114,6 +114,8 @@ def answered_own_task(db, t, who):
 
 def rest_reason(rest_until, value, answered_own_task, hm, /, db, cfg, t, who, reservations=None, now=None):
     """Reason why resting member who cannot take READY task t now, or None."""
+    if assistant_refresh.blocks_assignment(db, who):
+        return "being refreshed"
     until = rest_until(db, cfg, who, now)
     if not until:
         return None
@@ -129,7 +131,7 @@ def rest_reason(rest_until, value, answered_own_task, hm, /, db, cfg, t, who, re
 def member_free(rest_until, running, side_running, external, /, db, cfg, who, t, states, reservations):
     """True when member who can take READY task t right now (not running, not out, not resting, quota left, not held)."""
     m = cfg["members"].get(who)
-    if not m or m.get("out"):
+    if not m or m.get("out") or assistant_refresh.blocks_assignment(db, who):
         return False
     if rest_until(db, cfg, who):
         return False

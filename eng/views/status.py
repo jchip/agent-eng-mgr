@@ -85,6 +85,8 @@ def members(s, title, hm):
         tag = f" ({'; '.join(tags)})" if tags else ""
         out.append(f"  {s['names'][who]:<18}{look}{work}{tag}")
         out.append(f"      {s['plain'][who]}")
+        if due := s.get("refresh", {}).get(who):
+            out.append(f"      {due}")
         if risk := s.get("idle_cache", {}).get(who):
             out.append(f"      {risk['message']}")
     return out

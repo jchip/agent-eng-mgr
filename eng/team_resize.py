@@ -196,7 +196,7 @@ def _problems(change):
             wrong.append(str(e))
     try:
         with change.source.data() as db:
-            lead_cache.require_unfenced(db)
+            lead_cache.require_free(db)
             for who in [*change.leave, *change.start]:
                 wrong += _work(db, cfg, who, who in change.leave)
             if not wrong:
@@ -240,7 +240,7 @@ def _step(change, who):
     source, goal = change.source, change.goal["members"].get(who)
     failed = None
     with source.data() as db:
-        lead_cache.require_unfenced(db)
+        lead_cache.require_free(db)
         old = source.team()
         cfg, was, pane = deepcopy(old), old["members"].get(who), change.panes[who]
         name = f"{(was or goal)['name']} ({who})"
@@ -314,7 +314,7 @@ def _finish(change):
     """Names, order and window numbers, when all sessions are there."""
     source, goal = change.source, change.goal["members"]
     with source.data() as db:
-        lead_cache.require_unfenced(db)
+        lead_cache.require_free(db)
         old = source.team()
         ended = [f"{called(old, i)} ({i})" for i in change.start if not team_launch.owned(old, i, change.panes[i])]
         if ended:

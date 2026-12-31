@@ -51,7 +51,7 @@ def recover(io, configured, lead, who, apply):
             lead_only(cfg, lead, "recover a member")
             if os.environ.get("ENG_MEMBER"):
                 raise No("a member cannot recover a member")
-            lead_cache.require_unfenced(db)
+            lead_cache.require_free(db)
             pane, launch = _target(io, db, cfg, pin, who)
             record = launch["panes"].get(who, {})
             if who in launch.get("relaunch", {}):
@@ -80,7 +80,7 @@ def restart(io, configured, who):
     try:
         source = configured()
         with io.alone(), source.data() as db:
-            lead_cache.require_unfenced(db)
+            lead_cache.require_free(db)
             cfg, pin = source.team(), read(db, SERVER_PIN)
             pane, launch = _target(io, db, cfg, pin, who)
             m = cfg["members"][who]

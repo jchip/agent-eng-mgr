@@ -1,0 +1,191 @@
+"""Age, eligibility and the one-at-a-time claim for refreshing a member or lead. Nothing here acts on a process.
+A member is due by its age and eligible only when its current session is verified clear."""
+import subprocess
+import time
+
+from agents.claude_probe import process_started, process_started_at
+from domain.errors import No
+from store.db import DatabaseError, folder, snapshot_db
+from store import shuffle as roster_store
+from store.state import REFRESH_CLAIM as CLAIM, SERVER_PIN, read, value
+from . import idle_rotation, integration_restart, lead_cache, lead_reset_state
+
+MAX_AGE = 12 * 3600
+PROBE_AGE = 10                # a claim uses evidence no older than this
+# CLAIM holds {who, role: member|lead, process: [pid, birth], at} until its owner releases or fails it.
+FAILED = "refresh_failed"     # {who: {process, reason, at}}
+
+
+def age(process, now):
+    """Seconds since the process started. A clear or a loop restart does not change it."""
+    return now - process_started_at(process[1])
+
+
+def holder(db):
+    return read(db, CLAIM) or None
+
+
+def blocks_assignment(db, who):
+    held = holder(db)
+    return bool(held and held["who"] == who and held["role"] == "member")
+
+
+def _same(process):
+    """As it comes back from the database."""
+    return [process[0], list(process[1])]
+
+
+def failure(db, who, process):
+    record = (read(db, FAILED) or {}).get(who, {})
+    return record.get("reason") if record.get("process") == _same(process) else None
+
+
+def refusal(db, who, role, process, now, launch):
+    """Why this process can't be claimed now, for members and leads."""
+    held = holder(db)
+    if held and held["who"] != who:
+        return f"a refresh of {held['who']} is running"
+    if held and (held["role"], held["process"]) != (role, _same(process)):
+        return "a refresh of another process is running"
+    if held:
+        return None             # its own restart or clear must not stop it
+    if reason := failure(db, who, process):
+        return f"refresh failed: {reason}"
+    if launch.get("relaunch"):
+        return "a member restart is open"
+    if role == "member" and lead_reset_state.held_owners(db, now):
+        return "a lead clear is in progress"
+    if role == "lead":
+        for other, item in (read(db, "idle_rotation") or {}).items():
+            if item.get("phase") in ("saving", "clearing", "blocked"):
+                return f"the clear of {other} is {item['phase']}"
+    try:
+        lead_cache.require_unfenced(db)
+    except No as e:
+        return str(e)
+
+
+def claim(db, who, role, process, now, launch, alone):
+    """The caller checked eligibility in this same transaction. The same claim again succeeds.
+    alone is the lock of team set and back, so a new claim can't start in the middle of one.
+    It does not nest: claim first, then take it for a stop and start."""
+    if reason := refusal(db, who, role, process, now, launch):
+        raise No(reason)
+    if not holder(db):
+        with alone():
+            value(db, CLAIM, dict(who=who, role=role, process=_same(process), at=now))
+
+
+def release(db, who, process):
+    held = holder(db)
+    if held and (held["who"], held["process"]) == (who, _same(process)):
+        value(db, CLAIM, {})
+        return True
+    return False
+
+
+def fail(db, who, process, reason, now):
+    """Final for this process. Frees its claim. True only the first time, for one notice."""
+    release(db, who, process)
+    if failure(db, who, process):
+        return False
+    value(db, FAILED, {**(read(db, FAILED) or {}), who: dict(process=_same(process), reason=reason, at=now)})
+    return True
+
+
+def probe(io, source, db, cfg, who, now):
+    """The live terminal and process evidence about a due member. None when not due or age is unknown.
+    It only reads db, so a copy will do and no write lock is held."""
+    try:
+        launch = io.launch.records()
+    except No:
+        launch = {}
+    record = launch.get("panes", {}).get(who)
+    if record and not ("birth" in record and process_started(record["pid"]) == record["birth"]):
+        record = None               # no process recorded, or it is gone
+    seen = (read(db, "states") or {}).get(who, {}).get("_model_identity")
+    known = [[record["pid"], record["birth"]]] if record else []
+    known += [seen[:2]] if seen else []
+    if not any(age(p, now) >= MAX_AGE for p in known):
+        return None
+    pane = cfg["members"][who].get("pane")
+    try:
+        owned = record and pane and io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))
+    except (No, OSError, subprocess.SubprocessError, ValueError):
+        owned = False
+    process = known[0] if owned else known[-1]
+    if age(process, now) < MAX_AGE:
+        return None                 # it was replaced
+    found = dict(process=process, at=now, cfg=cfg, launch=launch, seen=None, blocked=None)
+    if not owned:
+        return dict(found, blocked="AEM did not start this process, or can't verify it")
+    try:
+        integration_restart._target(io, db, cfg, read(db, SERVER_PIN), who)
+        found["seen"] = integration_restart._observe(io, source, db, cfg, who, record)
+    except No as e:
+        found["blocked"] = str(e)
+    except (OSError, subprocess.SubprocessError, DatabaseError, ValueError, LookupError, TypeError, AttributeError):
+        found["blocked"] = "cannot verify the member"
+    return found
+
+
+def judge(db, cfg, who, found, now):
+    """Why the probed member is not eligible, or None. Every committed fence is read here."""
+    s = found["seen"]
+    if reason := refusal(db, who, "member", found["process"], now, found["launch"]):
+        return reason
+    if s is None:
+        return found["blocked"]
+    try:
+        if wrong := [t["id"] for t in roster_store.open_tasks(db, who)]:
+            return f"task {wrong[0]} is open"
+        old = (read(db, "states") or {}).get(who, s)
+        item = integration_restart._require_clear(db, who, old)
+        if item.get("phase") != "cleared" or not item.get("session") or item["session"] != s.get("session"):
+            return "waiting for clear"
+        if s.get("user_prompt") or old.get("user_prompt"):
+            return "waiting for clear: a prompt came after it"
+        integration_restart._require_current_clear(db, who, cfg["members"][who], item, old, s)
+    except No as e:
+        return str(e)
+    except (DatabaseError, ValueError, LookupError, TypeError, AttributeError):
+        return "cannot verify the member"
+
+
+def member(io, source, db, cfg, who, now):
+    """None when not due. Else the process, whether it is eligible, and why not."""
+    if found := probe(io, source, db, cfg, who, now):
+        blocked = judge(db, cfg, who, found, now)
+        return dict(process=found["process"], eligible=not blocked, blocked=blocked)
+
+
+def _copy(cfg):
+    return snapshot_db(folder(), cfg.get("machines_db"))
+
+
+def claim_member(io, source, who):
+    """Probe without the write lock, then recheck identity and fences in the transaction that claims."""
+    cfg = source.team()
+    with _copy(cfg) as db:
+        found = probe(io, source, db, cfg, who, time.time())
+    if not found:
+        raise No("not due for refresh")
+    with source.data() as db:
+        now, (pid, birth) = time.time(), found["process"]
+        if (now - found["at"] > PROBE_AGE or source.team() != cfg or io.launch.records() != found["launch"]
+                or process_started(pid) != birth or io.window.server(cfg) != read(db, SERVER_PIN)):
+            raise No("the member changed since it was checked")
+        if reason := judge(db, cfg, who, found, now):
+            raise No(reason)
+        claim(db, who, "member", found["process"], now, found["launch"], io.alone)
+
+
+def report(io, source):
+    """{member: text} for every due member, for status. It takes no write lock."""
+    out, now, cfg = {}, time.time(), source.team()
+    with _copy(cfg) as db:
+        for who in cfg["members"]:
+            if found := member(io, source, db, cfg, who, now):
+                state = "eligible" if found["eligible"] else found["blocked"]
+                out[who] = f"due for refresh ({int(age(found['process'], now) // 3600)}h old), {state}"
+    return out
