@@ -4,7 +4,7 @@ import json, os, time
 from dataclasses import dataclass
 from typing import Callable
 
-from engine import lead_cache
+from engine import chat, lead_cache
 from domain.errors import No
 from domain.model_roles import assign_roles
 from domain.shuffle_plan import member, heard_of
@@ -183,6 +183,7 @@ def _plan(source, db, old, cfg, hands, wrong):
 def _save(source, db, old, cfg, who, out):
     lead_cache.require_unfenced(db)
     source.invalidate_models(db, old, cfg)
+    chat.remove_dropped(db, old, cfg)
     roster_store.remember_names(db, old, cfg, time.time())
     note(db, who, None, "new team: " + "; ".join(out))
     source.remember_tmux(db, cfg)

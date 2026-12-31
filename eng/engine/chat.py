@@ -229,3 +229,9 @@ def remove(db, who):
     for member in store.memberships(db, who):
         store.leave(db, member["chat"], who, time.time())
     store.forget_invites(db, who)
+
+
+def remove_dropped(db, old, cfg):
+    """End chat memberships and invitations for any dropped member or lead IDs."""
+    for who in sorted(rules.people(old) - rules.people(cfg)):
+        remove(db, who)

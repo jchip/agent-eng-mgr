@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from engine import lead_cache
+from engine import chat, lead_cache
 from domain.clock import ClockTime
 from domain.errors import No
 from domain.machine import holder_label
@@ -127,6 +127,7 @@ def config(b, who, text):
             if wrong:
                 raise No("nothing was changed\n  " + "\n  ".join(wrong))
             b.invalidate_models(db, current, cfg)
+            chat.remove_dropped(db, current, cfg)
             b.write(cfg)
     else:
         cfg = assign_roles(cfg)
