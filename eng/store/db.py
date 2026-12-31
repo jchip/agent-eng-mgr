@@ -50,6 +50,19 @@ def transaction(d, shared, timeout):
         db.close()
 
 
+@contextmanager
+def attempt(db):
+    """Undo only this part of the open transaction if it fails. Fails itself if the part ended the transaction."""
+    db.execute("SAVEPOINT attempt")
+    try:
+        yield
+    except BaseException:
+        db.execute("ROLLBACK TO attempt")
+        raise
+    finally:
+        db.execute("RELEASE attempt")
+
+
 def tidy(db, d):
     """This team's folder was moved: its machines come along."""
     before = state.read(db, "folder")

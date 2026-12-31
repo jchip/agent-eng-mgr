@@ -5,6 +5,7 @@
 - `team-json.md`: every field of the settings.
 - `reshuffle.md`: the order of the team's tmux windows.
 - `resize.md`: another size or model for a team that `aem start` made, and the way back.
+- `remote-members.md`: a design for members on a second machine, with a prototype. Not in use yet.
 - `architecture.md`: the new structure in classes, the decisions behind it, and the steps to get there.
 
 The rewrite is in progress. See the [implementation review](rewrite-review.md) for working features, compatibility decisions and outstanding risks.
