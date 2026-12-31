@@ -218,13 +218,36 @@ class Chain(Case):
         eng.report("ada", work, "RED", "stuck", self.file, keep=True)
         self.assertEqual(self.told(), [("NOW", work, "RED (going on)")])
 
+    def test_a_review_failure_wakes_without_losing_the_round_limit(self):
+        work, look = self.reviewed(look_rounds=2)
+        self.done("ben", look, "RED", "check failed")
+        self.assertEqual(self.told(), [("NOW", look, "RED")])
+        self.gets("ada", work)
+        self.done("ada", work)
+        self.gets("ben", look)
+        self.done("ben", look, "RED", "check still fails")
+        self.assertEqual(self.task(work)["state"], "WAITS")
+        self.assertEqual(len(self.reports()), 2)
+        self.assertIn("limit of 2", self.reports()[1]["text"])
+
+    def test_review_instructions_explain_when_to_escalate(self):
+        work = self.add(with_look="", only=["ada"], look_by=["ben"])
+        self.gets("ada", work)
+        self.done("ada", work)
+        self.assertIn("--escalate", eng.next_task("ben"))
+        help_text = eng.parser().format_help()
+        self.assertIn("automatic review chain, use --escalate", help_text)
+        self.assertIn("Standalone and ordinary linked NOGO reports are urgent", help_text)
+
     def test_an_explicit_escalation_is_never_quiet(self):
         for name, on_task, on_report, rounds in (("report", False, True, 3), ("task", True, False, 3), ("limit", True, True, 1)):
             with self.subTest(name):
                 self.new_team(name)
                 _, look = self.reviewed(look_rounds=rounds, **({"escalate": True} if on_task else {}))
                 eng.report("ben", look, "NOGO", "danger", self.file, escalate=on_report)
-                (mark, no, text), = self.told()
+                events = self.told()
+                self.assertEqual(len(events), 1)
+                mark, no, text = events[0]
                 self.assertEqual((mark, no), ("NOW", look))
                 self.assertRegex(text, "limit of 1" if name == "limit" else "^NO GO$")      # at the limit, the decision
 
@@ -232,7 +255,7 @@ class Chain(Case):
         _, look = self.reviewed()
         self.done("ben", look, "GO")
         self.done("ben", look, "NOGO", "seen too late")
-        self.assertIn(("LATER", look, "NO GO"), self.told())
+        self.assertIn(("NOW", look, "NO GO"), self.told())
         for state, label in (("NOGO", "NO GO"), ("GO", "GO")):
             with self.subTest(held=state):
                 self.new_team("held" + state)
@@ -240,7 +263,7 @@ class Chain(Case):
                 self.edit(look, hold="stop here")
                 before = self.task(look)["state"]
                 self.done("ben", look, state, "stopped")
-                self.assertEqual(self.told()[-1], ("LATER", look, label))
+                self.assertEqual(self.told()[-1], ("NOW" if state == "NOGO" else "LATER", look, label))
                 self.assertEqual((self.task(work)["state"], self.task(look)["state"]), ("DONE", before))
 
     def test_go_ends_the_chain_when_the_follow_up_was_dropped(self):

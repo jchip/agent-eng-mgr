@@ -136,12 +136,12 @@ aem later 1 00:41 --file state.md --from ada   # saves state, clears context, AE
 aem free 1 "Need another machine" --from ada  # hands the task back: READY again, never for ada
 aem report 1 RED "suite 1 failed" --file report.md --keep --from ada     # tells the lead at once, keeps task and what it holds
 aem report 1 DONE "repaired, 12 tests green" --file report.md --from ada   # prints the next task at once, unless the context must be cleared first
-aem report 2 GO "clean, all checks green" --file look.md --from ben        # a look task takes GO or NOGO, not DONE (--escalate wakes the lead at once on NOGO)
+aem report 2 GO "clean, all checks green" --file look.md --from ben        # an ordinary review reports GO or NOGO. NOGO is urgent
 aem report 1 QUESTION "WAIT 09:00 paused" --file state.md --from ada       # sets not-before itself without waking the lead
 aem idle-ok ada --until 14:30 "waiting for upstream" --from lead           # idle on purpose (at most 45 min); --off ends it
 aem hold-machine bench "full run" --until 16:00 --from lead                # holds a machine for the lead until HH:MM; --off releases it
 aem notices --from lead                       # prints what waits for the lead and ends. The loop types this into the lead's pane by itself
-aem wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, P1 RED)
+aem wait --from lead                          # ends on a consolidated check-in (interrupts on QUESTION, dialog, stuck, RED, urgent NO GO)
 aem dash                                      # the dashboard in any window: members, tasks, machines, what needs the lead. It only reads, q ends it
 aem status                                    # per member in plain words: works, waits (for what, since when), free (since when, why no task)
 aem status --last 5                           # prints the last 5 minutes from rounds.log
@@ -278,7 +278,7 @@ aem add "Fix the parser" --kind code --job work.md --branch fix-parser --look-ro
 
 NOGO returns the work for repair. The next DONE refreshes the same review with the new report. `--look-rounds N` counts the first review and defaults to three. After the final rejection the work waits for the lead. Inspect both reports with `aem show`, then use `aem edit WORK --state READY` to allow another bounded cycle. The follow-up still requires GO.
 
-AEM keeps intermediate results in task history. The lead gets a notice when the chain ends, a member asks a QUESTION, or the limit is reached. Routine DONE reports outside a chain go into the collected summary. `RED --keep` and a NOGO with `--escalate`, on the report or the task, still reach the lead at once.
+AEM keeps routine intermediate results in task history and omits them from summaries. The lead gets an urgent notice at chain completion or the round limit. Questions, RED failures (including `RED --keep`) and an explicitly escalated NOGO are urgent throughout the chain.
 
 ## Tell the members
 Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `aem next`, reads its task and asks whether it may do it.
@@ -292,7 +292,7 @@ Verify the fixed command belongs to your team. Leave the label, ID and Run prefi
 - A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
 ```
 
-A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. With `--look-at`, `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary. A second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
+A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. With `--look-at`, `NOGO` sends the work back to its builder with the file and frees the reviewer at once. Outside automatic review chains, standalone and linked `NOGO` reports are urgent without `--escalate`. Inside a chain, `--escalate` on the task or report makes an intermediate `NOGO` urgent. The legacy `limits.nogo_now` setting has no effect.
 
 A standalone `NOGO` frees the reviewer and appears under Needs the lead. The lead can run `aem resolve 2 --close "Already covered by the new check"` or `aem resolve 2 --repair 3`. The latter shows “repair in task 3” and closes the review when task 3 reaches DONE, immediately if already done. Dropping the repair returns the decision to the lead. Tasks depending on the review wait until it closes. `aem show 2` retains the original verdict, file and decision history.
 
@@ -323,6 +323,20 @@ A task may name one that comes later in the file. It gets its number after those
 `aem add ... --before N` or `aem edit TASK --before N` puts a task ahead of READY task N. Both need the same priority. It outranks the usual order within that priority: returned work, `takes_first`, level and age. It blocks nothing: a member who can't take the first task still gets N. All other rules stay, such as `--only`, machines, reservations and who a task is left for. The order survives a restart. The newest move wins, and a changed `--priority` clears it. A choice already made for N is dropped if N hasn't started. `aem show` lists the later tasks under Before.
 
 The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
+
+## What wakes the lead
+
+Every wake makes the lead's model read its whole context again. So only this wakes it at once:
+
+- a QUESTION, except one that starts with `WAIT HH:MM`
+- completion of an automatic review chain, its round limit, or a NOGO flagged with `--escalate` in the chain
+- RED, any NOGO outside an automatic review chain, a stuck or missing member, an open dialog, a line that AEM couldn't type, a wait that timed out, a failed check or a line it marks urgent, a handed back task, a machine kept past its time while a task waits for it
+- a schedule or job of the lead, and a timed or priority 1 task that a machine blocks
+- a member that is free for `limits.free_wait_minutes` and has no fitting work. A task that fits but can't be typed yet is no reason. The same news about a member isn't repeated
+
+Routine intermediate reports in automatic review chains stay in task history. AEM collects other routine DONE and GO reports, progress, overtime, machine notes, unknown model families, engine restarts and gaps. It goes out as one summary after `limits.lead_summary_minutes` (default 30), or together with the next urgent notice. The collection is in the database, so a restart loses nothing.
+
+Wakes near each other are joined. The first one never waits. What comes within 90 seconds of a wake is told in one more wake at the end of these 90 seconds. A summary waits up to 90 seconds for a schedule of the lead, and a schedule never fires early. `aem wait` follows the same rules, but returns at once with all available unread notices when it starts. During a lead reset, that lead must restore before waiting. Its scheduled notices stay unread even when another lead waits. Team chat, cache warnings, low context handling and commands that the lead requests have their own rules. Unread notices are typed again after 5 minutes, then every 10.
 
 ## Large idle contexts
 

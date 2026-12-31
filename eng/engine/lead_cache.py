@@ -166,7 +166,7 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
             elif result == "sent":
                 mark_wake(db, who, now(), upkeep=True)
                 state = dict(read(db, "lead_wake") or {})
-                state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
+                state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), woke_at=now(), pane=pane)
                 value(db, "lead_wake", state)
                 _count(db, who, now(), "cache")
         else:
@@ -216,7 +216,7 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
         if result == "sent":
             mark_wake(db, who, now())
             state = dict(read(db, "lead_wake") or {})
-            state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane,
+            state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), woke_at=now(), pane=pane,
                          gone=False, blocked_since=0, blocked_why="")
             value(db, "lead_wake", state)
             _count(db, who, now(), "retry" if state["tries"] > 1 else "notice")

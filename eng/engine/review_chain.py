@@ -104,11 +104,12 @@ def delivery(db, task, rid, state, settled):
     parents = [n for n in tasks.linked(db, no, "look_at") if chains.follows(db, n)] if task.look and not review else []
     if not (review or work or parents or chains.follows(db, no)):
         return
-    if state in ("QUESTION", "RED_KEEP") or (state == "RED" and not review and not parents) or (state == "NOGO" and task.standalone):
-        return
     stopped = review and review["stopped"] == rid
-    if state in ("RED", "NOGO") and (not settled or not stopped and escalated(db, rid, [no, *tasks.linked(db, no, "look_at")])):
-        return      # a verdict that changes nothing in the chain, or one that somebody wants to hear about
+    if state in ("QUESTION", "RED_KEEP") or (state == "RED" and not stopped):
+        return
+    if state == "NOGO" and not stopped:
+        if task.standalone or not settled or escalated(db, rid, [no, *tasks.linked(db, no, "look_at")]):
+            return
     reason = ""
     if settled and stopped:
         reason = get(db, review["task"])["note"]

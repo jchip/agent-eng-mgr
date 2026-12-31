@@ -8,6 +8,7 @@ import re
 import time
 
 from engine import lead_cache, lead_items, lead_reset_state
+from engine.lead_policy import joins
 from domain.clock import mins
 from domain.errors import No
 from domain.team import called, lead_only
@@ -72,16 +73,21 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
 
 
 # --- the lead waits
-def wait(data, team, me, dead_after, later, keep, of_reports, refresh, /, who, hours=10, every=5):
+def _check_wait(db, who, now):
+    if lead_reset_state.blocks_wakes(db, who, now):
+        raise No("lead clear or restore is pending. Read notices after aem lead-restore")
+
+
+def wait(data, team, me, dead_after, summary_wait, keep, of_reports, refresh, /, who, hours=10, every=5):
     """What the lead must know: [notices]. They come again until they are told(). What came before comes at once,
-    then all but LATER, which is collected for half an hour. Reports come also when no loop runs.
+    then what is urgent, but not within 90 seconds of the last notices. LATER is collected for the summary interval.
+    Reports come also when no loop runs.
     A dry loop types nothing, so the lead gets that too."""
     cfg = team()
     lead_only(cfg, who, "wait")                     # what is told once isn't told again
     now, first = time.time(), True
     with data() as db:
-        if lead_reset_state.blocks_wakes(db, who, now):
-            raise No("lead clear or restore is pending. Read notices after aem lead-restore")
+        _check_wait(db, who, now)
         value(db, "waiter", me)
         value(db, "waiter_live", {"id": me, "pid": os.getpid(), "at": now, "every": every, "who": who})
     began = moved = time.monotonic()                    # this clock stands still in sleep, and nobody sets it
@@ -93,8 +99,7 @@ def wait(data, team, me, dead_after, later, keep, of_reports, refresh, /, who, h
             with data() as db:
                 if value(db, "waiter") != me:
                     raise No("another aem wait of this team has taken over")
-                if lead_reset_state.blocks_wakes(db, who, now):
-                    raise No("lead clear or restore is pending. Read notices after aem lead-restore")
+                _check_wait(db, who, now)
                 value(db, "waiter_live", {"id": me, "pid": os.getpid(), "at": now, "every": every, "who": who})
                 beat = value(db, "beat") or 0
                 if not (beat and abs(now - beat) <= dead_after and value(db, "mode") != "off"):
@@ -105,7 +110,8 @@ def wait(data, team, me, dead_after, later, keep, of_reports, refresh, /, who, h
                 if not value(db, "lead_send_active"):
                     refresh(db, team(), now, delivering=True)
                     new = notices.unread(db, value(db, "mode") != "live", held=lead_reset_state.held_owners(db, now))
-                if new and (first or new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - later):
+                if new and (first or not joins(value(db, "lead_wake") or {}, now) and (
+                        new[0]["mark"] != "LATER" or min(n["at"] for n in new) <= now - summary_wait(cfg))):
                     return new
             tick = time.monotonic()
             if first and now - beat > dead_after:                 # a loop that starts now gets a moment
@@ -137,6 +143,8 @@ def told(data, me, /, notices):
         lead_items.record_reads(db, notices, now)
         for n in notices:
             loop_notices.mark_told(db, n.get("id"), now)
+        if any(n.get("id") for n in notices):
+            value(db, "lead_wake", {**(value(db, "lead_wake") or {}), "woke_at": now})
 
 
 def short(data, team, folder, line_of, idle_ok_state, away_line, /, notices):

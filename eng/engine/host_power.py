@@ -98,4 +98,4 @@ def record_gap(data, keep, /, before, now, elapsed, possible_sleep):
     text = f"Loop round delayed by a {elapsed:.0f}s gap from {start} to {end}{detail}."
     with data() as db:
         if read(db, "mode") == "live":
-            keep(db, [notice("NOW", f"engine gap {before} {now}", None, None, text, "lead")], now)
+            keep(db, [notice("LATER", f"engine gap {before} {now}", None, None, text, "lead")], now)

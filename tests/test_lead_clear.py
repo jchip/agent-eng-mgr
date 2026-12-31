@@ -14,6 +14,7 @@ from store.state import read, value
 from store.timed import TimedRepo
 import test_lead_reset as baseline
 import lead_wake
+import loop
 
 
 class ManualClear(baseline.LeadReset):
@@ -194,6 +195,35 @@ class ManualClear(baseline.LeadReset):
         self.assertIn(self.file, self.cli("lead-restore"))
         self.assertEqual(self.item()["phase"], "restored")
         self.assertEqual(self.sent, [])
+
+    def test_wait_and_pane_wakes_exclude_a_held_schedule_until_restore(self):
+        self.ready_team("codex")
+        cfg = eng.team()
+        cfg["meta"]["lead"].append("second")
+        cfg["limits"]["lead_summary_minutes"] = 2
+        eng.write(cfg)
+        self.clear()
+        self.assertTrue(self.step())
+        with eng.data() as db:
+            repo = TimedRepo(db)
+            item = repo.add("schedule", "example", "lead", self.t, {})
+            repo.start(repo.get(item), self.t, "lead", None)
+            loop_notices.insert(db, self.t, notice("NOW", "timed lead", None, None, "held", "lead"))
+            loop_notices.insert(db, self.t, notice("LATER", "routine", None, None, "ordinary", "lead"))
+            self.assertEqual(lead_wake.LeadWake.waiting_notices(db, self.t + 119)[0], 0)
+            self.assertEqual(lead_wake.LeadWake.waiting_notices(db, self.t + 120)[0], 1)
+        with patch("time.time", return_value=self.t):
+            self.no("after aem lead-restore", loop.wait, "lead", hours=0)
+            got = loop.wait("second", hours=0)
+            self.assertEqual([n["key"] for n in got], ["routine"])
+            loop.told(got)
+        with eng.data() as db:
+            self.assertFalse(read(db, "lead_wakes"))
+            self.assertEqual(lead_wake.LeadWake.waiting_notices(db, self.t)[0], 0)
+        self.fresh()
+        self.assertTrue(self.step())
+        self.cli("lead-restore")
+        self.assertEqual([n["key"] for n in loop.wait("lead", hours=0)], ["timed lead"])
 
     def test_durable_fence_preserves_chat_and_schedule_for_only_the_resetting_lead(self):
         self.ready_team("codex")

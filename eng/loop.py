@@ -58,10 +58,9 @@ EVERY = 15                      # seconds between two rounds
 REMIND, TELL = 120, 300         # a member is idle for so long: remind it, tell the lead
 SETTLE = 300                    # after aem save, the turn must end within so long to clear
 STUCK = 1500                    # busy, but nothing written for so long
-LATER = 1800                    # what can wait is told after so long (oldest batch item)
+LATER = 1800                    # what can wait is told after so long (oldest batch item), without limits.lead_summary_minutes
 FREE_WAIT = 300                 # a free member waited so long and only the lead can give it work (5 min default)
-FREE_AGAIN = 1200               # a free member that was told to the lead is told again after so long (20 min default)
-P1_WAIT = 600                   # a finished result that a priority 1 task waits for is so old
+FREE_AGAIN = 1200               # a free member is told again after so long at the earliest, and only with new options (20 min default)
 UNBLOCK_SOON = 900              # a task or look becomes free for a member within so long
 ONLY_SOON = 1200                # 20 min: skip idle-ok task hint if an --only member is free or gets free within this
 SOON = 180                      # another running task is due within so long: wait for it once
@@ -78,7 +77,6 @@ CHECK_REPEAT = 1200             # unchanged project check line repeats every 20 
 CHECK_BUSY_FREE = 600           # free for 10 minutes and busy again starts a new busy summary
 P1_MACHINE_STUCK = 600          # a P1 task stuck on a busy machine for 10 minutes escalates to NOW
 TIMED_MACHINE_WARN = 300        # 5 minutes before a timed task's start, warn NOW if blocked by a machine
-DEADLINE_RISK = 3600            # downstream timed task within 60 minutes puts a NO GO deadline at risk
 TIMER_MIN = 300                 # waits of 5 minutes or shorter stay untouched
 PREPARE_DEFAULT = 5             # default minutes before a timed task to prepare a member
 CHECKIN_LINES = 15              # at most so many lines in one consolidated check-in
@@ -145,8 +143,7 @@ def assign_ready(db, cfg, states, now):
             candidates[who] = wait["id"]
     return ready_assignment.plan(_source.picker, db, cfg, states, candidates, now)
 
-def _nogo_urgent(db, cfg, r, now): return task_alerts._nogo_urgent(db, cfg, r, now, DEADLINE_RISK)
-def of_reports(db, cfg, now=None): return task_alerts.of_reports(db, cfg, now, _nogo_urgent, SAME_REPORT)
+def of_reports(db, cfg, now=None): return task_alerts.of_reports(db, cfg, now, SAME_REPORT)
 def of_time(db, now, tell): return task_alerts.of_time(db, now, tell, _source.hm)
 def of_p1_busy(db, cfg, now, tell):
     return task_alerts.of_p1_busy(db, cfg, now, tell, busy_resources, machine_holds_state, waits_for_task, P1_MACHINE_STUCK)
@@ -215,13 +212,14 @@ _status = IdleStatus(lambda at: _source.hm(at), lambda *a, **k: _source.pick(*a,
 away_line, member_status = _status.away_line, _status.member_status
 def plain(db, cfg, who, s, now=None): return member_status(db, cfg, who, s, now)[0]
 
+summary_wait = lambda cfg: cfg.get("limits", {}).get("lead_summary_minutes", LATER / 60) * 60
 _checkins = Checkins(
     lambda *a: log(*a), lambda n: line_of(n), lambda *a: in_quiet_time(*a),
-    lambda *a: free_members_info(*a), lambda *a: thin_list_info(*a), lambda *a: assignable_ready_count(*a),
+    lambda *a: free_members_info(*a), lambda *a: thin_list_info(*a),
     lambda *a: free_lacks_decision(*a), lambda *a: actionable_tasks(*a), lambda *a: of_idle_ok_tasks(*a),
     lambda *a: deferred_tasks_summary(*a), lambda *a: unblock_hint(*a), lambda *a: away_line(*a),
     lambda *a: decide_notify(*a), lambda *a: format_checkin(*a),
-    FREE_WAIT, FREE_AGAIN, P1_WAIT, LATER, LEAD_QUIET, SOON, SETTLE, CHECKIN_LINES, SAVE, CLEAR)
+    FREE_WAIT, FREE_AGAIN, lambda cfg: summary_wait(cfg), LEAD_QUIET, SOON, SETTLE, CHECKIN_LINES, SAVE, CLEAR)
 free_timings, collect_batch, decide_notify = _checkins.free_timings, _checkins.collect_batch, _checkins.decide_notify
 format_checkin, checkin = _checkins.format_checkin, _checkins.checkin
 refresh_checkin = _checkins.refresh
@@ -332,7 +330,7 @@ engine_child = partial(loop_runtime.engine_child, _data, lambda db, ns, now: kee
                        startup=lambda: integration.startup(_source.integration(), log, keep))
 mode = partial(loop_session.mode, _data, _team, _folder, lambda: _source.program(), lambda cfg: placed(cfg),
                lambda cfg: window.seats(cfg), lambda m, seat: look(m, seat), external, lambda cfg: window.server(cfg), numbered)
-wait = partial(loop_session.wait, _data, _team, ME, DEAD, LATER, lambda db, ns, now: keep(db, ns, now),
+wait = partial(loop_session.wait, _data, _team, ME, DEAD, summary_wait, lambda db, ns, now: keep(db, ns, now),
                lambda db, cfg, now: of_reports(db, cfg, now), refresh_checkin)
 told = partial(loop_session.told, _data, ME)
 short = partial(loop_session.short, _data, _team, _folder, lambda n: line_of(n), idle_ok_state, away_line)

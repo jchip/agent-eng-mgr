@@ -105,22 +105,19 @@ class FewerNoticesLoop(Loop):
         return time.strftime("%H:%M", time.localtime(self.now + offset_sec))
 
     # --- Rule 1: Free members
-    def test_1_single_free_member_one_line_in_summary_no_repeat_when_unchanged(self):
+    def test_1_single_free_member_is_told_once_no_repeat_when_unchanged(self):
         no = self.add("high only", level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
-        # 1 of 4 free -> silent at 5 min and 20 min, appears on one line in 30-min summary.
-        self.set("cleo", "idle", 5 * MIN)
+        self.set("cleo", "idle", 4 * MIN)
         self.assertEqual(self.round(), [])
-        self.assertEqual(self.round(15 * MIN), [])
-        got = self.round(10 * MIN)
+        got = self.round(1 * MIN)
         self.assertEqual(len(got), 1, got)
-        self.assertIn(f"give work: free: cleo (30 min, --only task {no} (high only) waits for ada)", got[0][3])
+        self.assertIn(f"give work: cleo free 5 min (--only task {no} (high only) waits for ada, levels: low)", got[0][3])
         # Nothing changed over the next 60 min -> silent!
         self.assertEqual(self.round(30 * MIN), [])
         self.assertEqual(self.round(30 * MIN), [])
 
-    def test_1_half_team_free_nothing_ready_and_quiet_window(self):
-        # 1161: fewer READY than free wakes NOW even before the queue is empty or half the team is free.
+    def test_1_free_without_fitting_work_and_quiet_window(self):
         self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", 5 * MIN)
         got0 = self.round()
@@ -129,19 +126,20 @@ class FewerNoticesLoop(Loop):
         self.set("dora", "idle", 5 * MIN)
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
-        self.assertIn("half team free", self.log())
+        self.assertIn("free without fitting work: dora", self.log())
         self.assertIn("cleo free", got[0][3])
         self.assertIn("dora free", got[0][3])
 
-        # With at least as many assignable READY tasks as free members (2 READY for 2 free), does NOT wake at once.
+        # READY tasks that fit only others don't help them.
         self.set("cleo", "busy", 0, wrote=self.now); self.set("dora", "busy", 0, wrote=self.now); self.round(60)
         t1 = self.add("high only 1", level="high", only=["ada"], priority=3)
         t2 = self.add("high only 2", level="high", only=["ada"], priority=3)
         self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", 5 * MIN); self.set("dora", "idle", 5 * MIN)
-        self.assertEqual(self.round(), [])
+        self.assertEqual(len(self.round()), 1)
+        self.set("cleo", "busy", 0, wrote=self.now); self.set("dora", "busy", 0, wrote=self.now); self.round(loop.SETTLE)
 
-        # In planned quiet time, half team free / thin queue is switched off (both same-day and overnight windows).
+        # In planned quiet time this is switched off (both same-day and overnight windows).
         self.edit(t1, state="DROPPED")
         self.edit(t2, state="DROPPED")
         start_hm = self.hhmm_at(-60 * MIN)
@@ -162,19 +160,18 @@ class FewerNoticesLoop(Loop):
         self.assertEqual(len(got2), 1, got2)
 
     def test_1_free_member_lacks_decision_wakes_now(self):
-        # Case A: P2 RED (non-look) leaves ben free with nothing else -> wakes after free_wait because ben lacks a decision.
+        # Case A: a P2 RED wakes at once. The member it leaves free is told again only after FREE_AGAIN without a decision.
         a = self.add("p2 work", priority=2, only=["ben"])
         self.gets("ben", a)
         self.done("ben", a, "RED", "needs guidance")
-        self.now += loop.LEAD_QUIET + 10
-        self.set("ben", "idle", 2 * MIN)
-        self.assertEqual(self.round(), [])                                      # under free_wait
-        got = self.round(3 * MIN)
+        self.assertIn("needs guidance", self.round()[0][3])
+        self.set("ben", "idle", 5 * MIN)
+        self.assertEqual(self.round(loop.LEAD_QUIET + 10), [])
+        got = self.round(loop.FREE_AGAIN)
         self.assertEqual(len(got), 1, got)
         self.assertIn("free member lacks decision", self.log())
-        self.assertIn("needs guidance", got[0][3])
 
-        # Case B: P1 READY task blocked by --only (ada busy > 20m) wakes when cleo is free; P3 does NOT.
+        # Case B: P1 READY task blocked by --only (ada busy > 20m) wakes again for cleo, whom the lead already knows.
         self.edit(a, state="DROPPED")
         self.set("ben", "busy", 0, wrote=self.now)
         busy_ada = self.add("ada long", level="high", only=["ada"], minutes=60)
@@ -182,21 +179,22 @@ class FewerNoticesLoop(Loop):
         p3 = self.add("p3 only ada", level="low", priority=3, only=["ada"])
         self.now += loop.LEAD_QUIET + 10
         self.set("cleo", "idle", 5 * MIN)
-        self.assertEqual(self.round(), [])                                      # P3 does NOT wake at once
+        self.assertIn(f"task {p3}", self.round()[0][3])
 
         p1 = self.add("p1 only ada", level="low", priority=1, only=["ada"])
-        self.now += loop.LEAD_QUIET + 10
-        got_p1 = self.round(60)
+        self.assertEqual(self.round(loop.LEAD_QUIET + 10), [])                  # not so soon after the last notice
+        got_p1 = self.round(loop.FREE_AGAIN)
         self.assertEqual(len(got_p1), 1, got_p1)
         self.assertIn(f"task {p1}", got_p1[0][3])
         self.assertIn("free member lacks decision", self.log())
 
-        # If ada is due within 20 min, cleo does NOT wake for p1.
+        # If ada is due within 20 min, p1 is no reason: cleo is only free without fitting work.
         self.set("cleo", "busy", 0, wrote=self.now); self.round(60)
         with eng.data() as db:
             eng.put(db, busy_ada, due=self.now + 10 * MIN)
         self.set("cleo", "idle", 5 * MIN)
-        self.assertEqual(self.round(60), [])
+        self.assertEqual(len(self.round(60)), 1)
+        self.assertIn("reason: free without fitting work: cleo", self.log().rpartition("BATCH")[2])
 
     # --- Rule 2: Busy machine summary + P1 stuck 10 min escalates NOW
     def test_2_p1_stuck_10m_on_busy_machine_escalates_now_while_p2_stays_summary(self):
@@ -253,102 +251,25 @@ class FewerNoticesLoop(Loop):
         self.assertEqual(self.round(60), [])
 
     # --- Rule 4: NO GO escalation rules
-    def test_4_nogo_summary_by_default_and_all_escalation_triggers(self):
-        def finish_rework(work_id, look_id):
-            if self.task(work_id)["state"] == "READY":
-                eng.next_task("ada", work_id)
-            if self.task(work_id)["state"] == "RUNNING":
-                self.done("ada", work_id)
-            if self.task(look_id)["state"] == "READY":
-                eng.next_task("ben", look_id)
-            if self.task(look_id)["state"] == "RUNNING":
-                eng.report("ben", look_id, "GO", "fixed", self.file)
-            self.round(loop.LATER)
-
-        # 1. First normal P1 NOGO -> summary (not NOW).
-        w1 = self.add("normal p1", priority=1, only=["ada"], needs_look=True, look_by=["ben"])
-        eng.next_task("ada", w1); self.done("ada", w1)
-        l1 = w1 + 1
-        eng.next_task("ben", l1)
-        eng.report("ben", l1, "NOGO", "fix edge case", self.file)
-        self.assertEqual(self.round(), [])
-        got_sum = self.round(loop.LATER)
-        self.assertEqual(len(got_sum), 1, got_sum)
-        self.assertIn("know:", got_sum[0][3])
-        self.assertIn("NO GO: fix edge case", got_sum[0][3])
-        finish_rework(w1, l1)
-
-        # 2. Second NOGO on same look (even P3!) -> NOW!
-        w2 = self.add("normal p3", priority=3, only=["ada"], needs_look=True, look_by=["ben"])
-        eng.next_task("ada", w2); self.done("ada", w2)
-        l2 = w2 + 1
-        eng.next_task("ben", l2); eng.report("ben", l2, "NOGO", "first issue", self.file)
-        self.assertEqual(self.round(60), [])                                    # first NOGO stays in batch
-        eng.next_task("ada", w2); self.done("ada", w2)
-        eng.next_task("ben", l2); eng.report("ben", l2, "NOGO", "still broken", self.file)
-        got_2nd = self.round(60)
-        self.assertEqual(len(got_2nd), 1, got_2nd)
-        self.assertIn("decide:", got_2nd[0][3])
-        self.assertIn("NO GO: still broken", got_2nd[0][3])
-        finish_rework(w2, l2)
-
-        # 3. Work task marked --escalate -> first NOGO wakes NOW!
-        w3 = self.add("db migration", priority=2, only=["ada"], needs_look=True, look_by=["ben"], escalate=True)
-        eng.next_task("ada", w3); self.done("ada", w3)
-        l3 = w3 + 1
-        eng.next_task("ben", l3); eng.report("ben", l3, "NOGO", "unsafe drop", self.file)
-        got_esc_task = self.round(60)
-        self.assertEqual(len(got_esc_task), 1, got_esc_task)
-        self.assertIn("decide:", got_esc_task[0][3])
-        self.assertIn("NO GO: unsafe drop", got_esc_task[0][3])
-        finish_rework(w3, l3)
-
-        # 4. Reviewer passes --escalate on report -> wakes NOW!
-        w4 = self.add("copy change", priority=3, only=["ada"], needs_look=True, look_by=["ben"])
-        eng.next_task("ada", w4); self.done("ada", w4)
-        l4 = w4 + 1
-        eng.next_task("ben", l4); eng.report("ben", l4, "NOGO", "changes scope", self.file, escalate=True)
-        got_esc_rep = self.round(60)
-        self.assertEqual(len(got_esc_rep), 1, got_esc_rep)
-        self.assertIn("decide:", got_esc_rep[0][3])
-        self.assertIn("NO GO: changes scope", got_esc_rep[0][3])
-        finish_rework(w4, l4)
-
-        # 5. Deadline at risk (downstream timed task within 60 min) -> wakes NOW; >60 min -> stays LATER!
-        w5 = self.add("pre-deploy", priority=2, only=["ada"], needs_look=True, look_by=["ben"])
-        d_far = self.add("far deploy", priority=1, after=[w5], not_before=self.hhmm_at(120 * MIN))
-        eng.next_task("ada", w5); self.done("ada", w5)
-        l5 = d_far + 1
-        eng.next_task("ben", l5); eng.report("ben", l5, "NOGO", "minor nit", self.file)
-        self.assertEqual(self.round(60), [])                                    # >60m away: summary only
-        finish_rework(w5, l5)
-
-        w6 = self.add("pre-deploy soon", priority=2, only=["ada"], needs_look=True, look_by=["ben"])
-        d_soon = self.add("soon deploy", priority=1, after=[w6], not_before=self.hhmm_at(30 * MIN))
-        eng.next_task("ada", w6); self.done("ada", w6)
-        l6 = d_soon + 1
-        eng.next_task("ben", l6); eng.report("ben", l6, "NOGO", "broken check", self.file)
-        got_due = self.round(60)
-        self.assertEqual(len(got_due), 1, got_due)
-        self.assertIn("decide:", got_due[0][3])
-        self.assertIn("NO GO: broken check", got_due[0][3])
-        finish_rework(w6, l6)
-
-        # 6. Configured limits.nogo_now keyword -> wakes NOW!
+    def test_4_every_nogo_comes_at_once(self):
+        # First and second, any priority, with and without the options that escalated it before.
         cfg = eng.team()
-        cfg["limits"]["nogo_now"] = ["release", "live DB"]
+        cfg["limits"]["nogo_now"] = ["release"]
         eng.config("lead", json.dumps(cfg))
-        w7 = self.add("release script check", priority=2, only=["ada"], needs_look=True, look_by=["ben"])
-        eng.next_task("ada", w7); self.done("ada", w7)
-        l7 = w7 + 1
-        eng.next_task("ben", l7); eng.report("ben", l7, "NOGO", "bad exit code", self.file)
-        got_kw = self.round(60)
-        self.assertEqual(len(got_kw), 1, got_kw)
-        self.assertIn("decide:", got_kw[0][3])
-        self.assertIn("NO GO: bad exit code", got_kw[0][3])
+        for priority, more in ((1, {}), (3, {}), (2, dict(escalate=True))):
+            with self.subTest(priority=priority, **more):
+                work = self.add("sample", priority=priority, only=["ada"], needs_look=True, look_by=["ben"], **more)
+                for line in ("first gap", "second gap"):
+                    eng.next_task("ada", work); self.done("ada", work)
+                    eng.next_task("ben", work + 1); eng.report("ben", work + 1, "NOGO", line, self.file)
+                    got = self.round(60)
+                    self.assertEqual(len(got), 1, got)
+                    self.assertIn("decide:", got[0][3])
+                    self.assertIn(f"NO GO: {line}", got[0][3])
+                self.edit(work + 1, state="DROPPED"); self.edit(work, state="DROPPED")
 
     # --- Rule 5: 30-min summary only when changed, and never < 30m after prior notice
-    def test_5_summary_respects_30m_gap_after_urgent_and_idle_ok_expiry(self):
+    def test_5_idle_ok_expiry_is_told_once_after_an_urgent_notice(self):
         # Quiet team -> 0 notices across 2 hours.
         self.assertEqual(self.round(), [])
         self.assertEqual(self.round(60 * MIN), [])
@@ -363,12 +284,11 @@ class FewerNoticesLoop(Loop):
         got1 = self.round(60)
         self.assertEqual(len(got1), 1, got1)
 
-        # 5 min later cleo's idle-ok expires with 65 min total idle -> must NOT fire summary only 5 min after got1!
-        self.assertEqual(self.round(5 * MIN), [])
-        self.assertEqual(self.round(20 * MIN), [])                              # 25 min after got1: still < 30m
-        got2 = self.round(5 * MIN)                                              # 30 min after got1: summary fires!
+        # 5 min later cleo's idle-ok expires: now it is free without fitting work.
+        got2 = self.round(5 * MIN)
         self.assertEqual(len(got2), 1, got2)
-        self.assertIn("free: cleo", got2[0][3])
+        self.assertIn("cleo free", got2[0][3])
+        self.assertEqual(self.round(30 * MIN), [])
 
     # --- Rule 6: Timed task blocked by a machine -> NOW 5 min BEFORE start naming machine & holder
     def test_6_timed_task_blocked_by_machine_warns_5m_before_and_overdue(self):

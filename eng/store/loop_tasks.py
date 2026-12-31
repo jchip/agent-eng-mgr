@@ -74,13 +74,6 @@ def has_open_review(db, task):
                       (task,)).fetchone() is not None
 
 
-def timed_dependent_due(db, tasks, before):
-    marks = ",".join("?" for _ in tasks)
-    return db.execute(f"SELECT id FROM task JOIN needs ON task = id WHERE after IN ({marks}) "
-                      f"AND {OPEN} AND not_before IS NOT NULL AND not_before <= ? LIMIT 1",
-                      (*tasks, before)).fetchone() is not None
-
-
 def running_at_priority(db, priority):
     return db.execute("SELECT count(*) FROM task WHERE state = 'RUNNING' AND priority = ?", (priority,)).fetchone()[0]
 
@@ -150,11 +143,6 @@ def is_review_conflict(db, task, who, *, reviewing):
 def dependent_counts(db):
     return db.execute(f"SELECT after, count(*) AS c FROM needs JOIN task ON task = id "
                       f"WHERE {OPEN} GROUP BY after ORDER BY c DESC, after").fetchall()
-
-
-def priority_dependents(db, task):
-    return col(db, "SELECT id FROM task JOIN task_after ON task = id WHERE after = ? AND priority = 1 "
-                   "AND state IN ('READY','WAITS','RED')", task)
 
 
 def ids_in_state(db, state):

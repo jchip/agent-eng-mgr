@@ -151,7 +151,7 @@ class LeadDelivery:
 
         def record():
             tries = (state.get("tries") or 0) + 1
-            state.update(tries=tries, last_at=now, gone=False, pane=pane, blocked_since=0, blocked_why="")
+            state.update(tries=tries, last_at=now, woke_at=now, gone=False, pane=pane, blocked_since=0, blocked_why="")
             value(db, "lead_wake", state)
             lead_cache.mark_wake(db, name, now)
             db.commit()

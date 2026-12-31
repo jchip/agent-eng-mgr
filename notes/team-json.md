@@ -44,12 +44,13 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `members.<id>.context` | no | Token limit for context maintenance during work and before an unrelated handoff |
 | `members.<id>.manage_context` | no | Set to `true` to checkpoint idle work and verify a reset before resuming. External members need `send` and a reset-verifying `answer_send`. See [idle context rotation](idle-rotation.md) and [compaction during a task wait](#compaction-during-a-task-wait). |
 | `members.<id>.waits_ok` | no | Set to `true` to log frequent waits on a running task without alerting the lead. Compaction still applies. |
-| `limits.free_wait_minutes` | no | Minutes a free member waits before the first notice to the lead (default 5) |
+| `limits.lead_summary_minutes` | no | Minutes that routine notices are collected before one summary goes to the lead (default 30, minimum 1). See [What wakes the lead](reference.md#what-wakes-the-lead) |
+| `limits.free_wait_minutes` | no | Minutes a free member without fitting work waits before the lead is told (default 5) |
 | `limits.open_again_minutes` | no | Minutes between reminders to the lead about open decisions when otherwise quiet (default 30, minimum 1) |
-| `limits.free_again_minutes` | no | Minutes between repeat notices while a member stays free (default 20) |
+| `limits.free_again_minutes` | no | Least minutes until a member that stays free is told again (default 20). It is told again only when the lead got a new option for it |
 | `limits.prepare_minutes` | no | Minutes before a timed task (`--not-before`) to reserve a fitting member (2 to 5, default 5) |
-| `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). Switches off immediate "half team free" alerts |
-| `limits.nogo_now` | no | List of case-insensitive phrases whose match in a `NO GO` line or task title wakes the lead at once |
+| `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). A free member without fitting work then waits for the summary |
+| `limits.nogo_now` | no | Accepted for compatibility and ignored. Standalone and ordinary linked NOGO reports are urgent. Use `--escalate` on the task or report to make an intermediate NOGO urgent in an automatic review chain |
 | `limits.cache_minutes.<group>` | no | Estimated cache lifetime in whole minutes. See [task wait estimates](#compaction-during-a-task-wait). For free-member cleanup, only Codex has a default (30 minutes). Groups under 10 minutes can start cleanup in the first free round. |
 | `limits.idle_context.<group>` | no | Measured token threshold for context maintenance, and for idle warnings without `limits.idle_warning` (default 50000) |
 | `limits.idle_warning.<group>` | no | Measured token threshold for [idle warnings](reference.md#large-idle-contexts) and the CACHE! badge only (default `limits.idle_context.<group>`). Does not change context maintenance |

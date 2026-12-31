@@ -241,8 +241,7 @@ class RedKeepLoop(Loop):
         # A plain RED with the same line as RED --keep is not deduplicated away.
         eng.report("ada", a, "RED", "suite 2 failed", self.file)
         self.assertEqual(self.task(a)["state"], "RED")
-        self.round(60)
-        got3 = self.round(loop.LATER)
+        got3 = self.round(60)
         self.assertTrue(any("RED: suite 2 failed" in n[3] for n in got3), got3)
 
     def test_stats_counts_red_keep_as_worked_not_waited(self):

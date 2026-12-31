@@ -2,6 +2,7 @@
 
 
 _UNPROBED = object()
+JOIN = 90                       # what comes so soon after a wake joins the next one
 
 
 def waiter_alive(heartbeat, now, timeout, process_alive):
@@ -12,7 +13,15 @@ def waiter_alive(heartbeat, now, timeout, process_alive):
     return -5 <= now - at <= ttl and process_alive(heartbeat.get("pid"))
 
 
+def joins(state, now):
+    """True shortly after a wake. Its time outlives reading the notices and a restart."""
+    at = state.get("woke_at")
+    return at is not None and 0 <= now - at < JOIN
+
+
 def retry_due(state, now, first_gap, later_gap):
+    if joins(state, now):
+        return False
     tries = state.get("tries") or 0
     if tries == 0:
         return True

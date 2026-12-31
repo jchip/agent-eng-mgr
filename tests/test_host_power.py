@@ -226,7 +226,7 @@ class HostPower(Case):
                 self.assertEqual(gaps, [])
                 return
             self.assertEqual(len(gaps), 1)
-            self.assertEqual(gaps[0]["mark"], "NOW")
+            self.assertEqual(gaps[0]["mark"], "LATER")
             text = gaps[0]["text"]
             for at in entered[:2]:
                 self.assertIn(time.strftime("%H:%M:%S", time.localtime(at)), text)

@@ -77,35 +77,7 @@ def _idle_cache_key(db, who, s):
         return f"idle-cache task {task['id']}"
 
 
-def _nogo_urgent(db, cfg, r, now, risk):
-    """True when a NO GO must wake the lead at once (second NO GO, --escalate, deadline at risk, or configured keyword)."""
-    others = loop_tasks.looks_at(db, r["task"])
-    prev = loop_activity.previous_rejections(db, r, others)
-    if prev >= 1:
-        return True
-    if r["id"] in set(value(db, "escalated_reports") or []):
-        return True
-    esc_tasks = set(value(db, "escalate_tasks") or [])
-    rel = [r["task"], *others]
-    if any(tid in esc_tasks for tid in rel):
-        return True
-    soon = loop_tasks.timed_dependent_due(db, rel, now + risk)
-    if soon:
-        return True
-    for tid in rel:
-        due = loop_tasks.due(db, tid)
-        if due and due < now:
-            return True
-    pats = cfg.get("limits", {}).get("nogo_now") or []
-    if pats:
-        titles = [r["title"]] + [get(db, o)["title"] for o in others]
-        hay = " ".join([r["line"], *titles]).lower()
-        if any(p.lower() in hay for p in pats):
-            return True
-    return False
-
-
-def of_reports(db, cfg, now, _nogo_urgent, same_report):
+def of_reports(db, cfg, now, same_report):
     now = time.time() if now is None else now
     out, seen = [], set(value(db, "seen") or ())
     told = seen | set(loop_notices.keys(db))
@@ -127,14 +99,7 @@ def of_reports(db, cfg, now, _nogo_urgent, same_report):
         helper = "lead" if r["state"] in ("QUESTION", "WAIT") else cfg["kinds"].get(r["kind"], {}).get("helper", "lead")
         label = {"NOGO": "NO GO", "RED_KEEP": "RED (going on)"}.get(r["state"], r["state"])
         text = f"{label}: {r['line']}" + (f" ({r['file']})" if r["file"] else "")
-        if is_wait:
-            mark = "LATER"
-        elif r["state"] == "NOGO":
-            mark = "NOW" if _nogo_urgent(db, cfg, r, now) else "LATER"
-        elif r["state"] in ("QUESTION", "RED_KEEP") or (r["state"] == "RED" and r["priority"] == 1):
-            mark = "NOW"
-        else:
-            mark = "LATER"
+        mark = "NOW" if r["state"] in ("QUESTION", "RED", "RED_KEEP", "NOGO") and not is_wait else "LATER"
         out.append(notice(mark, key, r["member"], r["task"], text, helper))
     return out
 

@@ -8,8 +8,10 @@ from domain.team import called
 from engine.free_members import busy_with_work
 from engine.idle_holds import idle_ok_state
 from engine.lead_items import link_checkin
+from engine.lead_policy import JOIN
 from store import loop_activity, loop_notices, loop_tasks, reviews
 from store.state import value
+from store.timed import TimedRepo
 
 
 @dataclass(frozen=True)
@@ -21,7 +23,6 @@ class Checkins:
     in_quiet_time: Callable
     free_members_info: Callable
     thin_list_info: Callable
-    assignable_ready_count: Callable
     free_lacks_decision: Callable
     actionable_tasks: Callable
     of_idle_ok_tasks: Callable
@@ -32,8 +33,7 @@ class Checkins:
     format: Callable
     free_wait: int
     free_again: int
-    p1_wait: int
-    later: int
+    summary_wait: Callable
     lead_quiet: int
     soon: int
     settle: int
@@ -85,8 +85,8 @@ class Checkins:
         raw_free_told = value(db, "free_told") or {}
         free_told = self._retained_free_told(db, cfg, now, free_ids, raw_free_told)
         free_long = [f for f in free_list if f["idle"] >= free_wait or f["who"] in still_expired]
-        fresh = [f for f in free_long if f["who"] in still_expired or now - free_told.get(f["who"], -free_again) >= free_again]
-        free_trigger = self._free_trigger(db, cfg, states, now, free_list, free_long, fresh, thin, free_again)
+        fresh = self._fresh(db, cfg, free_long, still_expired, free_told, free_again, now)
+        free_trigger = self._free_trigger(db, cfg, states, now, fresh, free_again)
         prev_last = value(db, "checkin_last") or {}
         prev_free = set((prev_last.get("free") or {}).keys())
         new_free = [f for f in free_long if f["who"] not in prev_free]
@@ -121,36 +121,33 @@ class Checkins:
                     free_told[who] = at
         return free_told
 
-    def _free_trigger(self, db, cfg, states, now, free_list, free_long, fresh, thin, free_again):
-        active_count = sum(not m.get("out") for m in cfg["members"].values())
-        ready_count = self.assignable_ready_count(db, cfg)
-        half_team_free = (
-            active_count and len(free_long) * 2 >= active_count and fresh and ready_count == 0
-            and not self.in_quiet_time(cfg, now)
-        )
-        thin_queue = bool(thin) and bool(fresh) and not self.in_quiet_time(cfg, now)
-        decision_free = self.free_lacks_decision(db, cfg, states, fresh, now, free_again)
-        if half_team_free or thin_queue:
-            ordered = sorted(free_list, key=lambda f: (-f["idle"], f["who"]))
-            names = ", ".join(called(cfg, f["who"]) for f in ordered)
-        if half_team_free:
-            return f"half team free ({len(free_long)}/{active_count}, nothing READY: {names})"
-        if decision_free:
-            waiting = ", ".join(called(cfg, w) for w in decision_free)
-            return f"free member lacks decision ({waiting})"
-        if thin_queue:
-            return f"fewer READY tasks ({thin[0]}) than free members ({thin[1]}): {names}"
+    def _options(self, db, cfg, free, now):
+        """{member: the tasks that one act of the lead would give it}"""
+        tasks = self.actionable_tasks(db, cfg, [f["who"] for f in free], now)
+        return {f["who"]: [t["id"] for t, fit, _ in tasks if f["who"] in fit] for f in free}
+
+    def _fresh(self, db, cfg, free, expired, told, again, now):
+        """Free members the lead doesn't know of, or that have an option it wasn't told."""
+        shown, options = value(db, "free_options") or {}, self._options(db, cfg, free, now)
+        return [f for f in free if f["who"] in expired or f["who"] not in told or (
+            now - told[f["who"]] >= again and set(options[f["who"]]) - set(shown.get(f["who"], ())))]
+
+    def _remember_free(self, db, cfg, told, free, now):
+        value(db, "free_told", {**told, **{f["who"]: now for f in free}})
+        shown = value(db, "free_options") or {}
+        value(db, "free_options", {**{w: shown[w] for w in told if w in shown}, **self._options(db, cfg, free, now)})
+
+    def _free_trigger(self, db, cfg, states, now, fresh, free_again):
+        if waiting := self.free_lacks_decision(db, cfg, states, fresh, now, free_again):
+            return f"free member lacks decision ({', '.join(called(cfg, w) for w in waiting)})"
+        idle = [f for f in fresh if not f["waits"]]         # its open question or failure was told by itself
+        if idle and not self.in_quiet_time(cfg, now):
+            return f"free without fitting work: {', '.join(called(cfg, f['who']) for f in idle)}"
         return None
 
     def _summary_trigger(self, db, cfg, now, collected, new_free, prev_last, free_trigger, free_list, free_skipped):
         if free_trigger:
             return free_trigger, None
-        for item in collected:
-            age = now - item["at"]
-            if age >= self.p1_wait and item["task"] and item["text"].startswith(("DONE:", "GO:", "RED:", "NO GO:")):
-                p1 = loop_tasks.priority_dependents(db, item["task"])
-                if p1:
-                    return f"priority 1 task {p1[0]} waits for result ({mins(age)})", None
         oldest_collected = max((now - b["at"] for b in collected), default=0)
         oldest_new_free = max((f["idle"] for f in new_free), default=0)
         oldest_change = max(oldest_collected, oldest_new_free)
@@ -158,7 +155,10 @@ class Checkins:
         since_last = (now - last_at) if last_at else oldest_change
         summary_wait = min(oldest_change, since_last)
         has_change = bool(collected) or bool(new_free)
-        if has_change and summary_wait >= self.later:
+        due = self.summary_wait(cfg)
+        if has_change and summary_wait >= due:
+            if summary_wait < due + JOIN and self._schedule_near(db, cfg, now):
+                return None, "summary joins a schedule of the lead"
             return f"summary ({mins(summary_wait)} since change)", None
         if free_skipped:
             who, reason = free_skipped[0]
@@ -168,6 +168,11 @@ class Checkins:
         if free_list:
             return None, f"free member {called(cfg, free_list[0]['who'])} (summary only)"
         return None, None
+
+    @staticmethod
+    def _schedule_near(db, cfg, now):
+        return any(i["owner"] in cfg["meta"]["lead"] and i["due"] and now < i["due"] <= now + JOIN
+                   for i in TimedRepo(db).items(active=True))
 
     def _schedule_checkin(self, db, cfg, now, trigger):
         last_lead = loop_activity.recent_lead_edit(db, cfg["meta"]["lead"], now - self.lead_quiet)
@@ -246,7 +251,7 @@ class Checkins:
         if not row or row["told"] is not None:
             return
         events = pending["urgent"] or pending["collected"]
-        if events and not (superseded or delivering):
+        if events and not (superseded or delivering) and (pending["urgent"] or not pending["free_urgent"]):
             return  # These events still warrant a wake. Rebuild the text only at delivery.
         d = dict(pending, free=[], superseded=superseded)
         if not superseded:
@@ -260,6 +265,8 @@ class Checkins:
             loop_notices.mark_told(db, row["id"], now)
             return
         if not superseded:
+            if not d["free"] and d["free_urgent"] and not d["urgent"]:
+                loop_notices.postpone(db, row["id"])        # only routine events are left
             if not delivering:
                 return
             d["thin"] = self.thin_list_info(db, cfg, states, now)
@@ -270,7 +277,7 @@ class Checkins:
             loop_notices.revise(db, row["id"], text)
         if d["free"]:
             current = {f["who"]: f["idle"] for f in d["free"]}
-            value(db, "free_told", {**(value(db, "free_told") or {}), **dict.fromkeys(current, now)})
+            self._remember_free(db, cfg, value(db, "free_told") or {}, d["free"], now)
             value(db, "checkin_last", {**last, "free": current})
             if expired.intersection(current):
                 value(db, "idle_ok_expired", sorted(expired.difference(current)))
@@ -295,7 +302,7 @@ class Checkins:
         link_checkin(db, key, d["visible_decisions"])
         value(db, "checkin_seq", seq)
         value(db, "batch", [])
-        value(db, "free_told", {**d["told"], **{f["who"]: now for f in d["free"]}})
+        self._remember_free(db, cfg, d["told"], d["free"], now)
         if d.get("expired_told"):
             rem = [w for w in (value(db, "idle_ok_expired") or []) if w not in d["expired_told"]]
             value(db, "idle_ok_expired", rem)

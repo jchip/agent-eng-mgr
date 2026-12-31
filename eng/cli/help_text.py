@@ -7,7 +7,8 @@ Members:
         GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
         RED --keep: reports RED to the lead at once, and keeps the task and its machines.
         QUESTION "WAIT HH:MM ...": AEM sets not-before itself without waking the lead.
-        A look task takes GO or NOGO, not DONE. --escalate wakes the lead at once on NOGO.
+        A look task takes GO or NOGO, not DONE. Standalone and ordinary linked NOGO reports are urgent.
+        In an automatic review chain, use --escalate on the task or NOGO report to alert the lead before the round limit.
         DONE, GO, NOGO and QUESTION answer with your next task.
         --no-compact: AEM sends no /compact during this wait. For QUESTION, also with WAIT, and RED without --keep.
   aem save [--file F]             your handoff, before your context is cleared. Without the file: says how

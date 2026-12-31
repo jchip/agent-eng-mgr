@@ -112,7 +112,7 @@ def engine_child(data, keep, run, /, lock_fd, beat, recovery, *, startup=None):
             when = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now))
             try:
                 with data() as db:
-                    keep(db, [notice("NOW", "engine restart " + key, None, None,
+                    keep(db, [notice("LATER", "engine restart " + key, None, None,
                                      f"Engine restarted at {when}. {reason.capitalize()}.", "lead")], now)
             except (OSError, No, DatabaseError):
                 pass  # keep trying until the notice commits

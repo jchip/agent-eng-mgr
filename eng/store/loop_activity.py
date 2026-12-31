@@ -5,18 +5,6 @@ from .state import value
 _REOPEN = "reopened after notice "
 
 
-def previous_rejections(db, report, related):
-    if related:
-        marks = ",".join("?" for _ in related)
-        return db.execute(
-            "SELECT count(*) FROM report WHERE id < ? AND state IN ('NOGO','RED') "
-            f"AND (task = ? OR task IN (SELECT task FROM task_looks_at WHERE other IN ({marks})))",
-            (report["id"], report["task"], *related),
-        ).fetchone()[0]
-    return db.execute("SELECT count(*) FROM report WHERE id < ? AND state IN ('NOGO','RED') AND task = ?",
-                      (report["id"], report["task"])).fetchone()[0]
-
-
 def unnotified_reports(db):
     return db.execute("""SELECT report.*, kind, priority, title, e.reason AS chain_reason
                       FROM report JOIN task ON task.id = task LEFT JOIN chain_event e ON e.report=report.id

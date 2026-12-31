@@ -188,6 +188,18 @@ class Routing(Case):
         self.assertEqual(self.state("lead_wake")["tries"], 1)
         self.type_line.assert_not_called()
 
+    def test_a_wake_of_an_external_lead_joins_what_follows_within_90_seconds(self):
+        self.agents = {"lead": "codex"}
+        self.configure()
+        self.assertTrue(self.external_step())
+        with eng.data() as db:
+            shown = [dict(n) for n in loop_notices.unread(db, live=True)]
+        lead_wake.LeadWake.mark_read(shown)
+        with eng.data() as db:
+            loop_notices.insert(db, 1010, notice("NOW", "another", None, None, "ready", "lead"))
+        self.assertFalse(self.external_step(now=1089))
+        self.assertTrue(self.external_step(now=1090))
+
     def test_external_notice_logs_the_stage_and_keeps_its_no_retry_claim(self):
         self.agents = {"lead": "codex"}
         self.configure()

@@ -361,7 +361,7 @@ class Settings(Case):
         with eng.data() as db:
             keys = loop.value(db, "seen")
             self.assertIn("model role ada sample-future", keys)
-            notices = [r[0] for r in db.execute("SELECT text FROM notice WHERE types IS NULL")]
+            notices = [b["text"] for b in loop.value(db, "batch")]              # it goes into the next summary
         self.assertEqual(sum("unknown model family for sample-future" in n for n in notices), 1)
 
     def test_claim_uses_the_role_inside_the_writer_transaction(self):

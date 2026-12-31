@@ -187,21 +187,19 @@ class LookGoNoGo(Case):
 
 class LookGoNoGoLoop(Loop):
     def test_lead_notice_says_no_go_for_p1_and_p2_and_go_goes_under_know(self):
-        # First P1 look NOGO (not escalated) goes into the 30-min summary with "NO GO:";
-        # a second NOGO on the same look escalates immediately as NOW under decide:.
+        # Even the first ordinary NOGO is urgent.
         a = self.add(needs_look=True, priority=1, only=["ada"], look_by=["ben"])
         self.gets("ada", a); self.done("ada", a)
         look1 = a + 1
         self.gets("ben", look1)
         eng.report("ben", look1, "NOGO", "crash on empty input", self.file)
-        self.assertEqual(self.round(), [])
-        got = self.round(loop.LATER)
+        got = self.round()
         self.assertEqual(len(got), 1, got)
-        self.assertIn("know:", got[0][3])
+        self.assertIn("decide:", got[0][3])
         self.assertIn("NO GO: crash on empty input", got[0][3])
         self.assertIn(self.file, got[0][3])
 
-        # Second NOGO on look1 interrupts immediately under decide:.
+        # So does the second NOGO.
         self.gets("ada", a); self.done("ada", a)
         self.gets("ben", look1)
         eng.report("ben", look1, "NOGO", "still crashes on empty input", self.file)
@@ -211,16 +209,15 @@ class LookGoNoGoLoop(Loop):
         self.assertIn("decide:", got_second[0][3])
         self.assertIn("NO GO: still crashes on empty input", got_second[0][3])
 
-        # P2 look NOGO is collected and appears under know: with "NO GO:"
+        # A P2 look NOGO comes at once too.
         b = self.add(needs_look=True, priority=2, only=["dora"], look_by=["ben"])
         self.gets("dora", b); self.done("dora", b)
         look2 = b + 1
         self.gets("ben", look2)
         eng.report("ben", look2, "NOGO", "missing check", self.file)
-        self.assertEqual(self.round(60), [])
-        got2 = self.round(loop.LATER)
+        got2 = self.round(60)
         self.assertEqual(len(got2), 1, got2)
-        self.assertIn("know:", got2[0][3])
+        self.assertIn("decide:", got2[0][3])
         self.assertIn("NO GO: missing check", got2[0][3])
 
         # P2 look GO appears under know: with "GO:"
@@ -250,19 +247,16 @@ class LookGoNoGoLoop(Loop):
             self.assertNotIn("waits for the lead", eng.status()["plain"]["ben"])
             self.gets("ben", c); self.done("ben", c)
 
-    def test_p2_nogo_look_with_p1_waiter_flushes_at_p1_wait(self):
+    def test_p2_nogo_look_with_p1_waiter_comes_at_once(self):
         a = self.add(needs_look=True, priority=2, only=["ada"], look_by=["ben"])
         self.gets("ada", a); self.done("ada", a)
         look = a + 1
-        p1 = self.add(priority=1, after=[look], only=["dora"])
+        self.add(priority=1, after=[look], only=["dora"])
         self.gets("ben", look)
         eng.report("ben", look, "NOGO", "needs fix", self.file)
-        self.now += loop.LEAD_QUIET + 10
-        self.assertEqual(self.round(), [])
-        got = self.round(loop.P1_WAIT)
+        got = self.round()
         self.assertEqual(len(got), 1, got)
         self.assertIn("NO GO: needs fix", got[0][3])
-        self.assertIn(f"priority 1 task {p1}", self.log())
 
     def test_stats_and_never_type_for_go_and_nogo_looks(self):
         a = self.add(needs_look=True, only=["ada"], look_by=["ben"])

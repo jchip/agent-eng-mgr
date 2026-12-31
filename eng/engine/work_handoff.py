@@ -117,9 +117,9 @@ class WorkHandoff:
                 f"Quiet time {quiet}: don't run builds or tests then. "
                 f"To wait until after it, save your state and run: {self.format_command('later', who)} {t['id']} {end_hm} --file <state file>"
             )
-        if look and not chains.reviewing(db, t["id"]):
-            out.append(f"Needs the lead at once on NOGO? Add --escalate")
-        elif not look:
+        if look:
+            out.append("In an automatic review chain, add --escalate to alert the lead on NOGO. Other NOGOs are already urgent.")
+        else:
             out.append(f"RED and going on? {self.format_command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
         if t["kind"] in ("run", "steps"):
             out.append(f"Waiting for a log? {self.format_command('until', who)} {t['id']} --file <log> --match <text> --by HH:MM")

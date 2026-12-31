@@ -104,8 +104,8 @@ class IdleOkLoop(Loop):
     def hhmm_at(self, offset_sec):
         return time.strftime("%H:%M", time.localtime(self.now + offset_sec))
 
-    def test_default_5_and_20_min_timings_and_config_override(self):
-        # Under 1115, half the team free with nothing READY triggers at free_wait_minutes and repeats at free_again_minutes.
+    def test_default_5_min_wait_no_repeat_and_config_override(self):
+        # A free member without fitting work is told at free_wait_minutes, and after free_again_minutes only with a new option.
         self.assertEqual((loop.FREE_WAIT, loop.FREE_AGAIN), (300, 1200))
         self.now += loop.LEAD_QUIET + 10
 
@@ -117,11 +117,9 @@ class IdleOkLoop(Loop):
         self.assertEqual(len(got1), 1, got1)
         self.assertIn("cleo free 5 min", got1[0][3])
 
-        # Silent at +15 min, notifies again at +20 min.
+        # Nothing changed: silent also after 20 minutes.
         self.assertEqual(self.round(900), [])
-        got2 = self.round(300)
-        self.assertEqual(len(got2), 1, got2)
-        self.assertIn("cleo free 25 min", got2[0][3])
+        self.assertEqual(self.round(300), [])
 
         # Project config overrides both numbers.
         self.set("cleo", "busy", 0, wrote=self.now)
@@ -138,10 +136,11 @@ class IdleOkLoop(Loop):
         got3 = self.round(120)                                                  # 8 min -> notify
         self.assertEqual(len(got3), 1, got3)
         self.assertIn("dora", got3[0][3])
+        self.add("option", level="low", only=["ada"], priority=3)
         self.assertEqual(self.round(25 * 60), [])                               # 25 min < 30 min
-        got4 = self.round(5 * 60)                                               # 30 min -> repeat
+        got4 = self.round(5 * 60)                                               # 30 min -> the new option
         self.assertEqual(len(got4), 1, got4)
-        self.assertIn("dora", got4[0][3])
+        self.assertIn("option", got4[0][3])
 
     def test_free_ok_has_no_effect_and_logs_one_warning(self):
         cfg = eng.team()
@@ -222,11 +221,11 @@ class IdleOkLoop(Loop):
         st = eng.status()
         self.assertNotIn("cleo", st["idle_ok"])
 
-        # Next round: cleo has been free 31 min (>= LATER), so summary tells with whole idle time (~31 min).
+        # Next round: cleo has been free 31 min (>= LATER), so the lead hears its whole idle time (~31 min).
         got = self.round(60)
         self.assertEqual(len(got), 1, got)
         self.assertIn("give work:", got[0][3])
-        self.assertIn("cleo (31 min", got[0][3])
+        self.assertIn("cleo free 31 min", got[0][3])
 
     def test_every_notice_lists_idle_ok_and_out_on_same_line_without_triggering(self):
         until = self.hhmm_at(30 * 60)
@@ -285,7 +284,7 @@ class IdleOkLoop(Loop):
         self.assertNotIn("cleo", eng.status()["idle_ok"])
 
     def test_staggered_free_members_consolidate_and_refresh_timer(self):
-        # Nothing READY: ben (0 READY < 1 free) wakes at 5m; cleo joins 10m later -> consolidated notice & refreshes timers.
+        # Nothing READY: ben (0 READY < 1 free) wakes at 5m; cleo joins 10m later -> one notice with both.
         self.now += loop.LEAD_QUIET + 10
 
         self.set("ben", "idle", 5 * 60)
@@ -302,11 +301,8 @@ class IdleOkLoop(Loop):
         # t=25m: 10 min after the consolidated notice -> quiet!
         self.assertEqual(self.round(10 * 60), [])
 
-        # t=35m: 20 min after the consolidated notice -> ONE notice with both again.
-        got3 = self.round(10 * 60)
-        self.assertEqual(len(got3), 1, got3)
-        self.assertIn("ben free 35 min", got3[0][3])
-        self.assertIn("cleo free 25 min", got3[0][3])
+        # t=35m: 20 min after it, still nothing new.
+        self.assertEqual(self.round(10 * 60), [])
 
     def test_actionable_tasks_skips_never_and_both_look_directions(self):
         # Forward look conflict: cleo worked on w1, so look task l1 looks at cleo's own work.
@@ -327,7 +323,7 @@ class IdleOkLoop(Loop):
         t_never_group = self.add("for ada never group", level="low", only=["ada"], never=[cleo_group])
         self.round()                                                            # collect prior DONE/NOGO notices
         self.now += loop.LEAD_QUIET + 10
-        self.round(loop.LATER)                                                  # flush batch so it starts empty
+        self.round(loop.LATER); self.round(loop.LATER)                          # flush batch so it starts empty
 
         # Mark cleo idle-ok while ada is busy > 20 min: none of the 4 forbidden tasks rides along.
         busy_ada = self.add("ada long", level="high", only=["ada"], minutes=40)

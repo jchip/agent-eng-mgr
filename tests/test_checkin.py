@@ -15,12 +15,11 @@ class Checkin(Loop):
     def advance_past_lead_quiet(self):
         self.now += loop.LEAD_QUIET + 10
 
-    def test_collecting_is_the_rule_for_done_green_p2_red_and_overtime(self):
+    def test_collecting_is_the_rule_for_done_green_and_overtime(self):
         a = self.add(priority=2, minutes=10); self.gets("ada", a)
         self.done("ada", a, "GREEN", "step one")
         self.assertEqual(self.round(), [])                                      # collected, not immediate
-        self.done("ada", a, "RED", "minor issue")
-        self.assertEqual(self.round(60), [])                                    # P2 RED is collected too
+        self.round(60)
         b = self.add(priority=3, minutes=5); self.gets("ben", b)
         self.assertEqual(self.round(400), [])                                   # overtime is collected
         self.done("ben", b, "DONE", "finished b")
@@ -30,7 +29,7 @@ class Checkin(Loop):
         self.assertEqual(len(got), 1, got)
         self.assertEqual(got[0][0], "NOW")
         text = got[0][3]
-        self.assertIn("minor issue", text)
+        self.assertIn("step one", text)
         self.assertIn("finished b", text)
         self.assertIn("BATCH ", self.log())
 
@@ -67,18 +66,17 @@ class Checkin(Loop):
         self.assertEqual(len(got), 1, got)
         self.assertIn("nothing written", got[0][3])
 
-    def test_free_member_notifies_in_summary_or_when_half_team_free(self):
+    def test_free_member_without_fitting_work_notifies_after_free_wait(self):
         self.add(level="high")                                                  # cleo can only do low
         self.advance_past_lead_quiet()
         self.set("cleo", "idle", loop.FREE_WAIT - 60)
         self.assertEqual(self.round(), [])
         self.assertIn("SKIP checkin:", self.log())
-        # 1 of 4 free (with READY task): does not wake at 5 min, goes into 30-min summary.
-        self.assertEqual(self.round(70), [])
-        got = self.round(loop.LATER)
+        # The READY task fits only others: the lead hears of cleo after 5 minutes.
+        got = self.round(70)
         self.assertEqual(len(got), 1, got)
         self.assertIn("give work:", got[0][3])
-        self.assertIn("free: cleo", got[0][3])
+        self.assertIn("cleo free", got[0][3])
 
     def test_free_member_skipped_when_work_comes_free_within_15_min(self):
         # Task with not_before in 10 min -> skip; not_before in 20 min -> included in summary
@@ -132,16 +130,16 @@ class Checkin(Loop):
         self.assertIn("dora", got[0][3]); self.assertIn("cleo", got[0][3])
         self.assertEqual(self.round(loop.LATER), [])                            # nothing new -> silent
 
-    def test_p1_waiting_result_flushes_at_10_min(self):
+    def test_p1_waiting_result_stays_in_the_summary(self):
         a = self.add(priority=2); b = self.add(priority=1, after=[a], only=["ben"])
         self.gets("ada", a); self.done("ada", a, "DONE", "ready for p1")
         self.assertEqual(self.task(b)["state"], "READY")
         self.advance_past_lead_quiet()
-        self.assertEqual(self.round(), [])                                      # < 10 min old
-        got = self.round(loop.P1_WAIT)
+        self.assertEqual(self.round(), [])
+        self.assertEqual(self.round(600), [])                                   # a DONE is routine
+        got = self.round(loop.LATER)
         self.assertEqual(len(got), 1, got)
         self.assertIn("ready for p1", got[0][3])
-        self.assertIn(f"priority 1 task {b}", self.log())
 
     def test_lead_quiet_defers_non_interruption_batch_but_not_interruption(self):
         self.add(level="high")                                                  # lead just added a task
@@ -247,15 +245,6 @@ class Checkin(Loop):
         lg = self.log()
         for i in range(18):
             self.assertIn(f"finished item {i}", lg)
-
-    def test_small1_p1_waits_ignores_already_running_p1_task(self):
-        a = self.add(priority=2); b = self.add(priority=1, after=[a])
-        self.gets("ada", a); self.done("ada", a, "DONE", "ready for p1")
-        self.assertEqual(self.task(b)["state"], "RUNNING")                      # P1 task b is already RUNNING
-        self.advance_past_lead_quiet()
-        self.assertEqual(self.round(), [])
-        # At P1_WAIT (10 min), must NOT flush early because b is already RUNNING
-        self.assertEqual(self.round(loop.P1_WAIT + 10), [])
 
     def test_small2_coming_free_soon_checks_open_deps_before_not_before(self):
         a = self.add(level="high", minutes=60); self.gets("ada", a)             # due in 60 min (not soon)

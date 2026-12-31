@@ -81,22 +81,21 @@ class WaitsWithSend(SendLoop):
 
 
 class FreeOnce(Loop):
-    """Under 1115: 1 free member goes into 30-min summary if something changed; half team free with nothing READY wakes at once."""
+    """A free member without fitting work wakes the lead once, and again only when something changed."""
     def setUp(self):
         super().setUp()
         self.now += loop.LEAD_QUIET + 10
 
     def texts(self, found): return [n[3] for n in found if n[0] == "NOW"]
 
-    def test_the_same_free_member_is_told_once_in_summary_and_half_team_repeats_after_20m(self):
+    def test_the_same_free_members_are_told_once(self):
         self.set("cleo", "idle", loop.FREE_WAIT + 60)
         self.set("dora", "idle", loop.FREE_WAIT + 60)                           # 2 of 4 = half team, nothing READY
         first = self.texts(self.round()); self.assertEqual(len(first), 1, first); self.assertIn("cleo", first[0])
         told = []
-        for _ in range(3):                                                      # 15 minutes (< FREE_AGAIN 20 min)
+        for _ in range(8):                                                      # also past FREE_AGAIN
             told += self.texts(self.round(300))
         self.assertEqual(told, [])
-        again = self.texts(self.round(300)); self.assertEqual(len(again), 1, again); self.assertIn("cleo", again[0])
 
     def test_a_new_free_member_consolidates_all_free_members(self):
         self.add(level="high", only=["ada"], priority=3)

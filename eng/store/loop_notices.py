@@ -95,5 +95,9 @@ def mark_told(db, notice_id, at):
     db.execute("UPDATE notice SET told = ? WHERE id = ?", (at, notice_id))
 
 
+def postpone(db, notice_id):
+    db.execute("UPDATE notice SET mark = 'LATER' WHERE id = ? AND told IS NULL", (notice_id,))
+
+
 def revise(db, notice_id, text):
     db.execute("UPDATE notice SET text = ? WHERE id = ? AND told IS NULL", (text, notice_id))

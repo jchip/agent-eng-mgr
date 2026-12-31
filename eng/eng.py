@@ -254,7 +254,7 @@ def _bind_entry_points():
     lead_wake.bind(lead_wake.LeadSource(
         data=lambda: data(), team=lambda: team(), program=lambda: __file__,
         probe=lambda pane, seat: loop.claude(pane, seat), log=lambda at, text: loop.log(at, text),
-        notice_age=lambda: loop.LATER, beat_age=lambda: loop.DEAD,
+        notice_age=lambda cfg: loop.summary_wait(cfg), beat_age=lambda: loop.DEAD,
         refresh_checkin=loop.refresh_checkin, command=command,
         report_notices=lambda db, cfg, now: loop.keep(db, loop.of_reports(db, cfg, now), now),
     ))

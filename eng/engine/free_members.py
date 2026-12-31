@@ -199,6 +199,9 @@ class FreeMembers:
             if s["state"] == "shell" and t and not self.external(m) and now - s["since"] < self.tell:
                 skipped.append((who, f"task {t['id']} fits after shell wait"))
                 continue
+            if t:                               # another notice says why it can't be typed
+                skipped.append((who, f"task {t['id']} that fits"))
+                continue
             soon = self.coming_free_soon(db, cfg, who, now)
             if soon:
                 skipped.append((who, soon))
@@ -214,7 +217,8 @@ class FreeMembers:
                 reason = "no READY tasks"
             else:
                 reason = self.diagnose(db, cfg, why, who)
-            free.append(dict(who=who, idle=now - s["since"], state=s["state"], levels=m["levels"], why=reason))
+            free.append(dict(who=who, idle=now - s["since"], state=s["state"], levels=m["levels"], why=reason,
+                             waits=bool(waits)))
         return free, skipped
 
     def option_fits(self, db, cfg, task, who, *, ignore_only=False):
@@ -308,7 +312,7 @@ class FreeMembers:
             if last_rep and now - last_rep["at"] < free_again:
                 if last_rep["state"] == "QUESTION" and not wait_time(last_rep["line"] or ""):
                     continue
-                if last_rep["state"] == "RED" and t["priority"] == 1:
+                if last_rep["state"] == "RED":
                     continue
             for w in who_list:
                 if t["member"] in (None, w) and self.misfit(db, cfg, t, w) is None:

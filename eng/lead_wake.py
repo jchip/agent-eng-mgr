@@ -106,12 +106,13 @@ class LeadWake:
         source = _configured()
         cfg = source.team()
         source.refresh_checkin(db, cfg, now)
-        waiting = notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age(), held=lead_reset_state.held_owners(db, now))
+        waiting = notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age(cfg),
+                                       held=lead_reset_state.held_owners(db, now))
         return waiting if waiting[0] else lead_items.reminders(db, cfg, now)
 
     @staticmethod
     def due(state, now):
-        """True when the next wake attempt is due (immediate on try 1, 5m after try 1, 10m after try 2+)."""
+        """True when the next wake attempt is due (try 1 at once, but 90s after another wake; 5m after try 1, 10m after try 2+)."""
         return lead_policy.retry_due(state, now, RETRY_FIRST, RETRY_AGAIN)
 
     @classmethod

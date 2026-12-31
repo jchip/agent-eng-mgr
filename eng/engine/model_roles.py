@@ -57,7 +57,7 @@ def refresh(db, seen, current, identities):
 
 
 def unknown_notices(cfg):
-    return [notice("NOW", f"model role {who} {model}", who, None,
+    return [notice("LATER", f"model role {who} {model}", who, None,
                    f"{m['name']}: {model} is reserved for automatic reviews" if blocked(model) else
                    f"{m['name']}: unknown model family for {model}", "lead")
             for who, m in cfg["members"].items() if "model" in m
