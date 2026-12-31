@@ -23,16 +23,18 @@ def stop(code, why):
 
 def fixed_line(args, member):
     raw = sys.stdin.read().removesuffix("\n")
+    program, folder = os.path.abspath(eng.__file__), eng.folder()
+    inbox = FixedLine(ActionKind.INBOX, args.who, program=program, folder=folder)
     if args.lead:
-        allowed = (FixedLine(ActionKind.WAKE_LEAD, args.who, program=os.path.abspath(eng.__file__), folder=eng.folder()),
-                   FixedLine(ActionKind.COMPACT, args.who))
+        allowed = (FixedLine(ActionKind.WAKE_LEAD, args.who, program=program, folder=folder),
+                   FixedLine(ActionKind.COMPACT, args.who), inbox)
     else:
         kinds = (loop.NEXT, loop.SAVE, loop.CLEAR, loop.STOP, loop.LATER_CMD, loop.END_WAIT)
         if loop.is_agy(member):
             kinds = (loop.NEXT, loop.STOP)
             if member.get("manage_context") is True:
                 kinds += (loop.SAVE, loop.CLEAR)
-        allowed = (loop.line(kind, args.who) for kind in kinds)
+        allowed = (*(loop.line(kind, args.who) for kind in kinds), inbox)
     return next((line for line in allowed if line == raw), None)
 
 

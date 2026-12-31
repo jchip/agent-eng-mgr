@@ -306,8 +306,8 @@ def _stdin(deadline):
 
 
 def fixed_line(raw, folder, who, lead):
-    actions = (ActionKind.COMPACT, ActionKind.WAKE_LEAD) if lead else (
-        ActionKind.CLEAR, ActionKind.NEXT, ActionKind.SAVE, ActionKind.STOP)
+    actions = (ActionKind.COMPACT, ActionKind.WAKE_LEAD, ActionKind.INBOX) if lead else (
+        ActionKind.CLEAR, ActionKind.NEXT, ActionKind.SAVE, ActionKind.STOP, ActionKind.INBOX)
     for action in actions:
         fixed = FixedLine(action, who, program=_PROGRAM, folder=folder)
         if fixed == raw and clean(fixed) == fixed:

@@ -22,6 +22,7 @@ class ActionKind(str, Enum):
     END_WAIT = "end-wait"
     RESTART = "restart"
     WAKE_LEAD = "notices"
+    INBOX = "inbox"
 
     def is_typed_line(self):
         return self != ActionKind.RESTART
