@@ -1,9 +1,10 @@
-"""Metrics from a relayed snapshot: only fresh, only for the same team, process and thread, and never a state."""
+"""State and metrics that Codex reports: only fresh, only for the same team, process and thread."""
 import copy
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -16,8 +17,8 @@ from test_team_launch import CODEX_OPTIONS
 from agents import codex_layout, codex_provider, codex_snapshot
 from engine import model_roles
 
-A, B = base.A, base.B
-FOUND = {"model": "sample/other-1", "effort": "low", "context_left": 58}
+A, B, MODEL = base.A, base.B, base.MODEL
+FOUND = {"model": "sample/other-1", "effort": "low", "context_left": 58, "context_used_tokens": 420, "context_window_size": 1000}
 CUSTOM = "my own status line"
 
 
@@ -66,7 +67,7 @@ class Metrics(unittest.TestCase):
             self.assertIsNone(codex_snapshot.metrics(data))
 
         optional = {"id": ("model", "other"), "reasoning_level": ("effort", None),
-                    "used_tokens": (None, None), "context_window_size": (None, None), "used_percentage": ("context_left", None)}
+                    "used_tokens": ("context_used_tokens", None), "context_window_size": ("context_window_size", None), "used_percentage": ("context_left", None)}
         for field, (key, replacement) in optional.items():
             with self.subTest(field=field):
                 data = snapshot()
@@ -102,17 +103,32 @@ class Metrics(unittest.TestCase):
         for data in (None, [], "x", {}, {"thread": None}):
             self.assertIsNone(codex_snapshot.metrics(data))
 
-    def test_fills_gaps_and_leaves_what_the_screen_shows(self):
+    def test_the_snapshot_comes_before_the_screen(self):
+        source = {"model_source": "snapshot"}
         shown = {"state": "waiting", "draft": "text", "effort": "high", "session": A, "model": "gpt-0.1", "context_left": 9}
-        for seen, expected in (({"state": "unreadable"}, {**FOUND, "model_source": "snapshot"}), (shown, {}),
-                               ({"state": "idle", "model": "gpt-0.1"}, {"context_left": 58}),
-                               ({"state": "busy", "model": FOUND["model"]},
-                                                                      {"effort": "low", "context_left": 58})):
+        for seen, expected in (({"state": "unreadable"}, {**FOUND, **source}), (shown, {**FOUND, **source}),
+                               ({"state": "busy", "model": FOUND["model"], "effort": "high"}, FOUND)):
             with self.subTest(seen=seen):
-                self.assertEqual(codex_snapshot.fill(seen, A, FOUND, ""), expected)
+                self.assertEqual(codex_snapshot.prefer(seen, A, FOUND, ""), expected)
         for below, good in ((f"x {A} y", True), (B, False), (f"{B} {A}", False)):
-            self.assertEqual(bool(codex_snapshot.fill({"state": "idle"}, A, FOUND, below)), good)
-        self.assertEqual(codex_snapshot.fill({"state": "idle", "session": B}, A, FOUND, ""), {})
+            self.assertEqual(bool(codex_snapshot.prefer({"state": "idle"}, A, FOUND, below)), good)
+        self.assertEqual(codex_snapshot.prefer({"state": "idle", "session": B}, A, FOUND, ""), {})
+
+    def test_a_missing_value_stays_on_the_screen_but_not_the_effort_of_another_model(self):
+        only = {"model": FOUND["model"]}
+        self.assertEqual(codex_snapshot.prefer({"model": FOUND["model"], "effort": "high", "context_left": 9}, A, only, ""), only)
+        self.assertEqual(codex_snapshot.prefer({"model": "gpt-0.1", "effort": "high", "context_left": 9}, A, only, ""),
+                         {**only, "model_source": "snapshot", "effort": None})
+
+    def test_tokens_are_never_worked_out_from_a_percentage(self):
+        data = snapshot()
+        context = data["thread"]["usage"]["context"]
+        del context["used_tokens"]
+        self.assertNotIn("context_used_tokens", codex_snapshot.metrics(data)[1])
+        context.update(used_tokens=0)
+        del context["used_percentage"]
+        found = codex_snapshot.metrics(data)[1]
+        self.assertEqual((found["context_used_tokens"], found.get("context_left")), (0, None))
 
 
 class Trust(unittest.TestCase):
@@ -171,7 +187,7 @@ class Trust(unittest.TestCase):
                                    (5, now - 3, False), (5, now - 5, False)):
             os.utime(self.file, (now - age, now - age))
             with self.subTest(age=age, started=started - now):
-                self.assertEqual(read(self.file, started), snapshot() if good else None)
+                self.assertEqual((read(self.file, started) or [None])[0], snapshot() if good else None)
 
     def test_an_unsafe_file_is_refused(self):
         started = time.time() - 60
@@ -195,13 +211,108 @@ class Trust(unittest.TestCase):
         for other in ((8, *first[1:]), (7, [start[0] + 1, 0], *first[2:]), (*first[:2], self.argv("ann"), first[3])):
             self.assertEqual(self.observe([first, other])[0], {})
         self.assertEqual(self.observe([OSError()])[0], {})
-        self.assertEqual(self.observe([], dict(state="idle", model="m", effort="low", context_left=1)), ({}, 0))
+        self.assertEqual(self.observe([], dict(state="idle", session=A, model="m", effort="low", context_left=1)), ({}, 0))
         self.assertEqual(self.observe([], dict(state="gone")), ({}, 0))
         for text in ("", "{", "[" * 30000, "null", "\ud800".encode("utf-8", "surrogatepass")):
             self.file.write_bytes(text if isinstance(text, bytes) else text.encode())
             self.assertEqual(self.observe([first, first])[0], {})
         self.file.unlink()
         self.assertEqual(self.observe([first, first])[0], {})
+
+    def event(self, name="Stop", thread=A, age=1, **more):
+        now = time.time() - age
+        file = Path(self.folder, "status", f"codex-{thread}.event.json")
+        file.write_text(json.dumps({"session_id": thread, "event": name, "at": int(now), **more}))
+        os.utime(file, (now, now))
+        return file
+
+    def reported(self, state, age=1, thread=A):
+        data = snapshot(thread)
+        data["thread"]["agent"]["state"] = state
+        self.file.write_text(json.dumps(data))
+        os.utime(self.file, (time.time() - age,) * 2)
+
+    def state(self, seen="idle", pane="%1", argv=None, entries=None, age=60, **more):
+        """The state after the signals. Every metric is on the screen."""
+        process = (7, [time.time() - age, 0], argv or self.argv(), entries or ["ENG_MEMBER=ben", "ENG_DIR=" + self.folder])
+        shown = {"state": seen, "model": "gpt-0.1", "effort": "low", "context_left": 9, **more}
+        shown = {key: item for key, item in shown.items() if item is not None}
+        with patch.object(codex_snapshot, "_process", return_value=process), patch.dict(os.environ, {"ENG_DIR": self.folder}), \
+                patch.object(codex_snapshot, "_started_at", side_effect=lambda birth: birth[0]):
+            return {**shown, **codex_snapshot.observed_metrics(None, self.cfg, pane, shown, "")}["state"]
+
+    def test_the_reported_run_state_replaces_only_idle_or_busy(self):
+        for name, expected in (("ready", "idle"), ("starting", "busy"), ("working", "busy"), ("thinking", "busy"), ("waiting", "busy")):
+            self.reported(name)
+            for seen in ("idle", "busy", "waiting", "unreadable", "shell", "gone"):
+                with self.subTest(name=name, seen=seen):
+                    for left in (9, None):          # with and without a gap that the snapshot fills
+                        self.assertEqual(self.state(seen, context_left=left), expected if seen in ("idle", "busy") else seen)
+        lead = dict(pane="%2", argv=self.argv("lead"), entries=["ENG_MEMBER=", "ENG_DIR=" + self.folder])
+        self.file = Path(self.folder, "status", "lead.json")
+        self.reported("working")
+        self.assertEqual(self.state("idle", **lead), "busy")
+
+    def test_an_unknown_old_or_foreign_snapshot_leaves_the_screen_state(self):
+        for name, more, how in (("idle", {}, {}), ("Ready", {}, {}), ("", {}, {}), ("ready", dict(age=17), {}), ("ready", {}, dict(age=0)),
+                                ("ready", {}, dict(session=B)), ("ready", {}, dict(pane="%3")),
+                                ("ready", {}, dict(entries=["ENG_MEMBER=ben", "ENG_DIR=/other"]))):
+            with self.subTest(name=name, more=more, how=how):
+                self.reported(name, **more)
+                self.assertEqual(self.state("busy", **how), "busy")
+
+    def test_a_lifecycle_event_of_the_shown_thread_sets_the_state(self):
+        self.file.unlink()
+        for name, seen, expected in (("Stop", "busy", "idle"), ("UserPromptSubmit", "idle", "busy"), ("SessionStart", "busy", "busy"),
+                                     ("SessionStart", "idle", "idle"), ("Interrupt", "busy", "busy"), ("Stop", "waiting", "waiting"),
+                                     ("Stop", "unreadable", "unreadable")):
+            with self.subTest(name=name, seen=seen):
+                self.event(name, turn_id="t1")
+                self.assertEqual(self.state(seen, session=A), expected)
+        self.event("UserPromptSubmit")
+        lead = dict(pane="%2", argv=[self.argv()[0]], entries=["ENG_MEMBER=", "ENG_DIR=" + self.folder])
+        self.assertEqual(self.state("idle", session=A, **lead), "busy")
+
+    def test_an_event_that_proves_nothing_leaves_the_screen_state(self):
+        self.file.unlink()
+        self.event()
+        for how in (dict(session=B), {}, dict(session=A, pane="%3"), dict(session=A, pane="%9"), dict(session=A, age=0),
+                    dict(session=A, entries=["ENG_MEMBER=ann", "ENG_DIR=" + self.folder]),
+                    dict(session=A, entries=["ENG_MEMBER=ben", "ENG_DIR=/other"]), dict(session=A, entries=["ENG_MEMBER=ben"])):
+            with self.subTest(how=how):
+                self.assertEqual(self.state("busy", **how), "busy")
+        for more in (dict(age=17), dict(age=-5), dict(session_id=B), dict(at=None), dict(at=True), dict(at=int(time.time()) - 90),
+                     dict(at=int(time.time()) + 9)):
+            with self.subTest(more=more):
+                self.event(**more)
+                self.assertEqual(self.state("busy", session=A), "busy")
+        file = self.event()
+        self.assertEqual(self.state("busy", session=A), "idle")
+        with tempfile.TemporaryDirectory() as other:
+            shutil.copytree(Path(self.folder, "status"), Path(other, "status"))
+            self.assertEqual(self.state("busy", session=A, entries=["ENG_MEMBER=ben", "ENG_DIR=" + other]), "busy")
+        file.chmod(0o666)
+        self.assertEqual(self.state("busy", session=A), "busy")
+        for text in ("", "[]", "null", "{"):
+            self.event().write_text(text)
+            self.assertEqual(self.state("busy", session=A), "busy")
+
+    def test_only_the_newest_signal_counts(self):
+        for name, at, event, when, seen, expected in (
+                ("working", 5, "Stop", 1, "busy", "idle"), ("working", 1, "Stop", 5, "idle", "busy"),
+                ("ready", 5, "UserPromptSubmit", 1, "idle", "busy"), ("ready", 1, "UserPromptSubmit", 5, "busy", "idle"),
+                ("ready", 5, "SessionStart", 1, "busy", "busy"), ("mystery", 1, "Stop", 5, "busy", "busy")):
+            with self.subTest(name=name, event=event, when=when):
+                self.reported(name, at)
+                self.event(event, age=when)
+                self.assertEqual(self.state(seen), expected)
+
+    def test_a_process_replaced_meanwhile_proves_no_state(self):
+        self.reported("ready")
+        first = (7, [int(time.time()) - 60, 0], self.argv(), ["ENG_MEMBER=ben", "ENG_DIR=" + self.folder])
+        shown = dict(state="busy", model="m", effort="low", context_left=1)
+        self.assertEqual(self.observe([first, first], shown)[0], {**FOUND, "model_source": "snapshot", "state": "idle"})
+        self.assertEqual(self.observe([first, (8, *first[1:])], shown)[0], {})
 
     def test_no_status_directory_skips_the_process_probe(self):
         self.file.unlink()
@@ -296,6 +407,63 @@ class Panes(base.PlainCodex):
         self.until(lambda: "gpt-0.1" in self.tmux("capture-pane", "-p", "-t", self.target))
         self.save()
         self.assertNotIn("context_left", self.seen())
+
+    def test_the_reported_state_wins_on_a_live_pane_but_not_over_a_draft_or_copy_mode(self):
+        def reported(state):
+            data = snapshot()
+            data["thread"]["agent"]["state"] = state
+            self.save(data)
+        for lead in (False, True):
+            with self.subTest(lead=lead):
+                self.launch(f"{MODEL} · Context 37% left", lead=lead, prompt="")
+                self.assertEqual(self.seen()["state"], "idle")
+                reported("working")
+                self.assertEqual((self.seen()["state"], self.seen()["context_left"]), ("busy", 58))
+                self.save(age=30)
+                self.assertEqual(self.seen()["state"], "idle")
+                reported("ready")
+                self.write("now", CUSTOM, prompt="my draft")
+                self.tmux("copy-mode", "-t", self.target)
+                self.assertEqual(self.seen()["state"], "unreadable")
+                self.tmux("kill-pane", "-t", self.target)
+        self.launch(prompt="my draft")
+        reported("ready")
+        self.assertEqual(self.seen()["state"], "waiting")
+
+    def test_the_snapshot_wins_over_a_complete_screen_and_a_draft_stays(self):
+        self.launch(f"{MODEL} · Context 37% left", prompt="my draft")
+        before = self.seen()
+        self.assertEqual({key: before.get(key) for key in ("state", "model", "effort", "context_left")},
+                         {"state": "waiting", "model": "gpt-0.1-sample", "effort": "high", "context_left": 37})
+        self.save(snapshot(id="gpt-0.1-Sample"))
+        same = {**before, **FOUND, "model": "gpt-0.1-sample"}
+        self.assertEqual(self.seen(), same)             # the screen confirms the model, so it stays the source
+        data = snapshot()
+        del data["thread"]["model"]["reasoning_level"]
+        self.save(data)
+        other = {**same, "model": FOUND["model"], "model_source": "snapshot"}
+        del other["effort"]
+        self.assertEqual(self.seen(), other)
+        self.save(snapshot(used="42"))
+        self.assertEqual(self.seen(), before)
+        self.save(age=30)
+        self.assertEqual(self.seen(), before)
+
+    def test_an_event_of_the_verified_thread_wins_on_a_live_pane(self):
+        self.declare(None)
+        for lead, history, before, event, after in ((False, ("• Earlier reply",), "idle", "UserPromptSubmit", "busy"),
+                                                    (True, ("• Working (7s • esc to interrupt)",), "busy", "Stop", "idle")):
+            with self.subTest(lead=lead):
+                self.start(base.ready(), lead=lead, launched=True, history=history)
+                self.assertEqual((self.seen()["state"], self.seen()["session"]), (before, A))
+                status = Path(self.team, "status")
+                status.mkdir(exist_ok=True)
+                for thread, expected in ((B, before), (A, after)):
+                    Path(status, f"codex-{thread}.event.json").write_text(
+                        json.dumps({"session_id": thread, "event": event, "at": int(time.time())}))
+                    self.assertEqual(self.seen()["state"], expected)
+                self.tmux("kill-pane", "-t", self.target)
+                Path(status, f"codex-{A}.event.json").unlink()
 
     def test_a_round_shows_the_snapshot_model(self):
         self.launch(above=("• Working (7s • esc to interrupt)",))

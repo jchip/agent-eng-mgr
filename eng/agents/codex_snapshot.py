@@ -1,4 +1,4 @@
-"""Fill gaps in a Codex reading from the status snapshot that its own process relays to the team folder."""
+"""Prefer the state, model and context that Codex itself reports in the team folder over a reading of its screen."""
 
 import json
 import os
@@ -18,6 +18,10 @@ MAX_AGE = 15
 _LIMIT = 1 << 16
 _SERVER = re.compile(r"mcp_servers\.([A-Za-z0-9_-]+)\.(command|args)=(.+)", re.S)
 _RELAY = str(RELAY)
+# The run states of the Codex status schema. Any other one is unknown.
+_RUN_STATES = {"ready": "idle", "starting": "busy", "working": "busy", "thinking": "busy", "waiting": "busy"}
+# SessionStart proves neither: Codex also sends it for a compaction and at the start of a turn.
+_EVENTS = {"SessionStart": None, "UserPromptSubmit": "busy", "Stop": "idle"}
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 
@@ -80,13 +84,21 @@ def _path(cfg, pane, argv, entries, env):
 
 
 def _read(path, started):
-    """The file of this user, written by this process run and recent."""
+    """The recent file of this user, written since this process started, and its time."""
     with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
         info = os.fstat(file.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
                 or info.st_size > _LIMIT or info.st_mtime <= started or not 0 <= time.time() - info.st_mtime <= MAX_AGE):
             return None
-        return json.loads(file.read(_LIMIT + 1))
+        return json.loads(file.read(_LIMIT + 1)), info.st_mtime
+
+
+def _saved(path, started):
+    """One missing or malformed file must not hide the other one."""
+    try:
+        return path and _read(path, started)
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def _number(value, kind=(int, float)):
@@ -120,38 +132,100 @@ def metrics(data):
         found["effort"] = effort
     if used is not None:
         found["context_left"] = int(100 - used)
+    for key, field in (("used_tokens", "context_used_tokens"), ("context_window_size", "context_window_size")):
+        if key in context:
+            found[field] = context[key]
     return thread["id"], found
 
 
-def fill(seen, thread, found, below):
-    """Add what the screen does not show. The screen keeps the state and every value that it shows.
-    A provider draws the footer, so a UUID there proves nothing. But another one may mean another thread."""
-    shown = set(re.findall(codex_input.THREAD_ID, below))
-    if seen.get("session", thread) != thread or shown - {thread}:
+def _shows(seen, thread, below):
+    """A provider draws the footer, so a UUID there proves nothing. But another one may mean another thread."""
+    return seen.get("session", thread) == thread and not set(re.findall(codex_input.THREAD_ID, below)) - {thread}
+
+
+def prefer(seen, thread, found, below):
+    """The values of the snapshot instead of those on the screen. None drops one that no longer fits.
+    A model that the screen confirms keeps the screen as its source. Any other one is for display only."""
+    if not _shows(seen, thread, below):
         return {}
-    added = {}
-    if "context_left" in found and "context_left" not in seen:
-        added["context_left"] = found["context_left"]
-    if "model" not in seen:
-        added.update(model=found["model"], model_source=SOURCE)
-    if "effort" in found and "effort" not in seen and seen.get("model", found["model"]) == found["model"]:
-        added["effort"] = found["effort"]
+    added = dict(found)
+    if seen.get("model") != found["model"]:
+        added["model_source"] = SOURCE
+        if "effort" in seen:
+            added.setdefault("effort", None)        # it belongs to the model on the screen
     return added
 
 
+def _event_file(folder, thread):
+    return os.path.join(folder, "status", f"codex-{thread}.event.json")
+
+
+def _event(cfg, pane, entries, env, thread, started):
+    """Time and state of the latest lifecycle event of this thread, if the pane's owner in this team runs it."""
+    scope = {key: [entry.partition("=")[2] for entry in entries if entry.startswith(key + "=")]
+             for key in ("ENG_MEMBER", "ENG_DIR")}
+    markers, folders = scope["ENG_MEMBER"], scope["ENG_DIR"]
+    leads = cfg["meta"].get("lead_panes", {})
+    who = markers[0] if any(markers) else next((name for name in leads if leads[name] == pane), None)
+    if (len(folders) != 1 or os.path.realpath(env.get("ENG_DIR") or folders[0]) != os.path.realpath(folders[0])
+            or not _owns(cfg, pane, who, markers)):
+        return None
+    saved = _saved(_event_file(folders[0], thread), started)
+    if not saved:
+        return None
+    try:
+        data, written = saved
+        at = data["at"]
+        good = data["session_id"] == thread and type(at) is int and int(started) <= at <= written
+        return (written, _EVENTS[data["event"]]) if good else None
+    except (KeyError, TypeError):
+        return None
+
+
+def _latest(signals):
+    """The newest signal alone counts. An unknown one proves nothing, and neither does what came before it."""
+    return max(signals, key=lambda signal: signal[0])[1] if signals else None
+
+
+def _needed(seen, folder):
+    """Reading the process is worth it if a snapshot or an event may say more than the screen."""
+    if not {"model", "effort", "context_left"} <= seen.keys():
+        return True
+    if not folder:
+        return False
+    if "session" not in seen:
+        return True
+    if seen["state"] not in ("idle", "busy"):
+        return False
+    try:        # with a verified thread there is no relay, so only its own recent event can say more
+        return time.time() - os.stat(_event_file(folder, seen["session"])).st_mtime <= MAX_AGE
+    except OSError:
+        return False
+
+
 def observed_metrics(tmux, cfg, pane, seen, below):
-    """Metrics missing in a reading of this pane, or {} without a fresh snapshot of the same process."""
-    if seen["state"] == "gone" or {"model", "effort", "context_left"} <= seen.keys():
+    """The reported state in place of idle or busy, and the reported metrics. {} without a fresh signal of the same process.
+    Drafts, dialogs, copy mode, a shell and an unreadable screen keep their state."""
+    folder = os.environ.get("ENG_DIR")
+    if seen["state"] == "gone" or not _needed(seen, folder):
         return {}
     try:
-        folder = os.environ.get("ENG_DIR")
         if folder and not os.path.isdir(os.path.join(folder, "status")):
             return {}
         process = _process(tmux, cfg, pane)
+        started = _started_at(process[1])
         path = _path(cfg, pane, *process[2:], os.environ)
-        found = path and metrics(_read(path, _started_at(process[1])))
-        if not found or _process(tmux, cfg, pane) != process:
-            return {}
-        return fill(seen, *found, below)
+        saved = _saved(path, started)
+        found = saved and metrics(saved[0])
+        added, signals, thread = {}, [], seen.get("session")
+        if found and _shows(seen, found[0], below):
+            thread = found[0]
+            added = prefer(seen, *found, below)
+            signals.append((saved[1], _RUN_STATES.get(saved[0]["thread"]["agent"]["state"])))
+        if thread and (event := _event(cfg, pane, process[3], os.environ, thread, started)):
+            signals.append(event)
+        if seen["state"] in ("idle", "busy") and (state := _latest(signals)):
+            added["state"] = state
+        return added if added and _process(tmux, cfg, pane) == process else {}
     except (AttributeError, KeyError, OSError, ValueError, RecursionError, StopIteration, subprocess.SubprocessError):
         return {}

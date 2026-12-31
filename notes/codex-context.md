@@ -25,7 +25,35 @@ Delivery requires the pinned tmux server, a verified foreground Codex process, a
 
 A custom status provider can hide the model, effort and context. When AEM launches Codex with its snapshot relay, it reads those values from `TEAM_DIR/status/ID.json`. The file must be at most 15 seconds old and newer than the Codex process. The launch arguments of the live foreground process must name it for the member or lead of that pane.
 
-The snapshot only fills values that the screen does not show. It never sets the state, the thread or permission to type. Its model is for display and never changes a role. Without a good snapshot, AEM uses the screen alone.
+A good snapshot comes before the screen for each value that it has. A value that it lacks stays as the screen shows it.
+
+| Snapshot field | Reading |
+| --- | --- |
+| `thread.model.id`, or `display_name` without an ID | `model` |
+| `thread.model.reasoning_level` | `effort` |
+| `thread.usage.context.used_percentage` | `context_left` |
+| `thread.usage.context.used_tokens` | `context_used_tokens` |
+| `thread.usage.context.context_window_size` | `context_window_size` |
+
+- AEM never works out a token count or window size from a percentage.
+- If the screen shows the same model, it stays the source, so a changed model still updates the role. A different snapshot model is for display and never changes a role. The effort on the screen is then dropped, because it belongs to the other model.
+- A malformed field, another thread, an old file or another process rejects the whole snapshot. AEM then uses the screen alone.
+- The snapshot never sets the thread or gives permission to type.
+
+## Reported state
+
+Codex can report its own state. AEM prefers it when the screen reads as idle or busy.
+
+| Signal | Idle | Busy |
+| --- | --- | --- |
+| Snapshot `thread.agent.state` | `ready` | `starting`, `working`, `thinking`, `waiting` |
+| Lifecycle event of the current thread | `Stop` | `UserPromptSubmit` |
+
+- Both files must be at most 15 seconds old and newer than the Codex process. The process must belong to the member or lead of that pane, in this team.
+- An event counts only for the thread in a verified footer or a good snapshot.
+- The newest signal decides. If it is unknown, AEM uses the screen. `SessionStart` counts as unknown because Codex also sends it for a compaction.
+- An old event proves nothing. An interrupted turn sends no `Stop`, so its `UserPromptSubmit` would otherwise look busy forever.
+- Drafts, dialogs, copy mode, a shell and unreadable screens keep their state. Each delivery still checks the live composer.
 
 ## Thread identity
 

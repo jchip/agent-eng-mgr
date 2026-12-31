@@ -236,6 +236,7 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
                 seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
         if metrics:
             seen.update(metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])))
+            seen = {key: item for key, item in seen.items() if item is not None}
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")
