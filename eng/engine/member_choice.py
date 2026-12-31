@@ -1,5 +1,4 @@
 """Member eligibility, rest periods and preference among available peers."""
-from contextvars import ContextVar
 import time
 
 from domain.member import Member, rank_order
@@ -32,29 +31,43 @@ def observed_busy(value, dead, /, db, who, seconds=0):
             and beat - max(since, value(db, "awake") or 0) >= seconds)
 
 
-_checking = ContextVar("checking_handouts", default=())
+def transferable(picker, dead, held, db, t):
+    return (t["state"] == "READY" and assignment.returning(db, t["id"], t["member"])
+            and recent_beat(picker.value, dead, db) and not held(db, t["id"]))
 
 
-def occupied(picker, db, cfg, t):
-    """A running task occupies its own slot. A live handout takes the next claim."""
-    owner = t["member"]
-    if (queue.side_running if t["side"] else queue.running)(db, owner):
-        return True
-    # Two handouts of returned work cannot justify each other after the running task ends.
-    if owner in _checking.get():
-        return False
-    token = _checking.set((*_checking.get(), owner))
-    try:
-        choice = ready_assignment.current(picker, db, cfg, only=owner).get(owner)
-        return choice is not None and choice["id"] != t["id"]
-    finally:
-        _checking.reset(token)
+def occupied(picker, dead, timeout, held, /, db, cfg, t):
+    """Follow live handouts to independent work. A cycle alone cannot displace an owner."""
+    seen = set()
+    saved = None
+    while True:
+        owner = t["member"]
+        if (queue.side_running if t["side"] else queue.running)(db, owner):
+            return True
+        if owner in seen or picker.value(db, "mode") != "live":
+            return False
+        seen.add(owner)
+        if saved is None:
+            saved = picker.value(db, ready_assignment.KEY) or {}
+            states = picker.value(db, "states") or {}
+        item = saved.get(owner)
+        if not item or item["task"] == t["id"]:
+            return False
+        t = queue.ready_task(db, item["task"])
+        if not ready_assignment.valid(picker, db, cfg, owner, item, t, states, time.time(), check_return=False):
+            return False
+        if t["member"] in (None, owner):
+            return True
+        if not transferable(picker, dead, held, db, t):
+            return False
+        if observed_busy(picker.value, dead, db, t["member"], timeout):
+            return True
 
 
 def open_return(picker, dead, timeout, held, /, db, cfg, t):
-    return (t["state"] == "READY" and assignment.returning(db, t["id"], t["member"])
-            and recent_beat(picker.value, dead, db) and not held(db, t["id"])
-            and (occupied(picker, db, cfg, t) or observed_busy(picker.value, dead, db, t["member"], timeout)))
+    return (transferable(picker, dead, held, db, t)
+            and (occupied(picker, dead, timeout, held, db, cfg, t)
+                 or observed_busy(picker.value, dead, db, t["member"], timeout)))
 
 
 def misfit(open_return, member_free, value, not_for, /, db, cfg, t, who, *, ignore_only=False):
@@ -66,7 +79,7 @@ def misfit(open_return, member_free, value, not_for, /, db, cfg, t, who, *, igno
     if queue.reviewed_task(db, t["id"], who):
         return "you looked at it"
     if t["member"] not in (None, who):
-        if not open_return(db, cfg, t) or not member_free(
+        if (open_return and not open_return(db, cfg, t)) or not member_free(
                 db, cfg, who, t, value(db, "states") or {}, value(db, "reservations") or {}):
             return f"it belongs to {called(cfg, t['member'])}"
     return not_for(db, cfg, t, who, ignore_only=ignore_only)

@@ -7,6 +7,10 @@ def ready(db):
     return db.execute("SELECT * FROM task WHERE state = 'READY' ORDER BY id").fetchall()
 
 
+def ready_task(db, no):
+    return db.execute("SELECT * FROM task WHERE id = ? AND state = 'READY'", (no,)).fetchone()
+
+
 def running_count(db, priority):
     return col(db, "SELECT count(*) FROM task WHERE state = 'RUNNING' AND priority = ?", priority)[0]
 

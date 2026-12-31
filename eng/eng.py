@@ -165,8 +165,8 @@ def not_for(db, cfg, t, who, *, ignore_only=False):
     return member_choice.not_for(names, db, cfg, t, who, ignore_only=ignore_only)
 def observed_busy(db, who, seconds=0): return member_choice.observed_busy(loop.value, loop.DEAD, db, who, seconds)
 def open_return(db, cfg, t): return member_choice.open_return(picker, loop.DEAD, RETURN_TIMEOUT, held, db, cfg, t)
-def misfit(db, cfg, t, who, *, ignore_only=False):
-    return member_choice.misfit(open_return, member_free, loop.value, not_for, db, cfg, t, who, ignore_only=ignore_only)
+def misfit(db, cfg, t, who, *, ignore_only=False, check_return=True):
+    return member_choice.misfit(open_return if check_return else None, member_free, loop.value, not_for, db, cfg, t, who, ignore_only=ignore_only)
 
 def rest_until(db, cfg, who, now=None): return member_choice.rest_until(loop.value, db, cfg, who, now)
 def record_rest(db, who, at=None): return member_choice.record_rest(loop.value, db, who, at)
@@ -226,7 +226,7 @@ def free_task(who, no, why):
 
 _answers = task_answer.TaskAnswers(
     team=_admin_team, data=_admin_data, checked=checked, start=start,
-    routing=task_answer.AnswerRouting(partial(member_choice.occupied, picker), misfit=misfit, blocked=blocked,
+    routing=task_answer.AnswerRouting(partial(member_choice.occupied, picker, loop.DEAD, RETURN_TIMEOUT, held), misfit=misfit, blocked=blocked,
                                       member_free=member_free, not_for=not_for, observed_busy=observed_busy))
 answer = _answers.answer
 

@@ -38,8 +38,8 @@ class Picker:
                 return f"reserved for {called(cfg, holder)}"
         return None
 
-    def reason(self, db, cfg, who, t, aside, my_res, reservations, states, now):
-        reason = (self.blocked(db, cfg, t) or self.misfit(db, cfg, t, who)
+    def reason(self, db, cfg, who, t, aside, my_res, reservations, states, now, *, check_return=True):
+        reason = (self.blocked(db, cfg, t) or self.misfit(db, cfg, t, who, check_return=check_return)
                   or self.rest_reason(db, cfg, t, who, reservations, now))
         if not reason and t["side"] and aside:
             return "one side task at a time"

@@ -1,4 +1,6 @@
 """Automatic returns in temporary teams with simulated panes."""
+from unittest.mock import patch
+
 from test_ctx import FakeLive
 from test_eng import eng
 import loop
@@ -133,3 +135,31 @@ class Returns(FakeLive):
         self.assertEqual({w: c["task"] for w, c in choices.items()}, {"ben": side, "ada": main})
         self.assertIn(f"YOUR TASK\nTask {side} ", self.done("ada", other))
         self.gets("ben", main)
+
+    def handouts(self, owners, choices):
+        with eng.data() as db:
+            loop.value(db, "beat", self.now)
+            loop.value(db, "states", {w: dict(state="idle") for w in choices})
+            loop.value(db, "ready_assignments", {w: dict(task=t, at=self.now) for w, t in choices.items()})
+            for owner, task in owners.items():
+                eng.put(db, task, member=owner)
+                eng.assignment.mark_return(db, task, owner)
+
+    def test_idle_owners_with_crossed_returns_keep_their_tasks(self):
+        a, b = self.add(), self.add()
+        self.handouts({"ada": a, "ben": b}, {"ada": b, "ben": a})
+        with eng.data() as db, patch.object(eng.queue, "ready", wraps=eng.queue.ready) as scans:
+            self.assertFalse(eng.open_return(db, eng.team(), eng.get(db, a)))
+            scans.assert_not_called()
+        self.assertEqual([t["why"] for t in eng.status()["tasks"]], ["goes back to ada", "goes back to ben"])
+        self.gets("ada", a)
+        self.gets("ben", b)
+
+    def test_return_chain_requires_a_valid_last_handout(self):
+        a, b, other = self.add(), self.add(), self.add()
+        self.handouts({"ada": a, "ben": b}, {"ada": b, "ben": other})
+        self.assertIn("open to another member", self.reason(a))
+        self.edit(other, only=["cleo"])
+        self.assertEqual(self.reason(a), "goes back to ada")
+        self.gets("ada", a)
+        self.gets("ben", b)

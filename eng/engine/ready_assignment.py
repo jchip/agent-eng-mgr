@@ -14,40 +14,45 @@ MARKER = " choice "
 JAM_SIDE = 0
 
 
-def current(picker, db, cfg, *, tasks=None, states=None, now=None, only=None):
+def current(picker, db, cfg, *, tasks=None, states=None, now=None):
     saved = value(db, KEY) if value(db, "mode") == "live" else None
-    if only is not None and saved:
-        saved = {only: saved[only]} if only in saved else {}
     if not saved:
         return {}
-    tasks = {t["id"]: t for t in (queue.ready(db) if tasks is None else tasks)}
+    tasks = {t["id"]: t for t in tasks} if tasks is not None else None
     states = (value(db, "states") or {}) if states is None else states
     now = time.time() if now is None else now
-    reservations = value(db, "reservations") or {}
     choices = {}
-    waits = value(db, "untils") or {}
     for who, item in saved.items():
-        t, member = tasks.get(item["task"]), cfg["members"].get(who)
-        if t is None or not member or (assistant(member).external and not member.get("send")):
-            continue
-        if queue.blocked_by_wait(db, who, item.get("wait") is not None or not member.get("send")):
-            continue
-        main = picker.running(db, who)
-        if main and not t["side"]:
-            continue
-        if item.get("wait") == JAM_SIDE and (not main or str(main["id"]) in waits):
-            continue
-        if item.get("wait"):
-            wait = waits.get(str(main["id"]), {}) if main else {}
-            if wait.get("id") != item["wait"] or wait.get("ended") or now >= wait["by"]:
-                continue
-        my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
-        if picker.reason(db, cfg, who, t, picker.side_running(db, who), my_res, reservations, states, now):
-            continue
-        s = states.get(who, {})
-        if available(s) or in_progress(db, who, item, now, picker.assignment_grace):
+        t = tasks.get(item["task"]) if tasks is not None else queue.ready_task(db, item["task"])
+        if valid(picker, db, cfg, who, item, t, states, now):
             choices[who] = t
     return choices
+
+
+def valid(picker, db, cfg, who, item, t, states, now, *, check_return=True):
+    member = cfg["members"].get(who)
+    if t is None or not member or (assistant(member).external and not member.get("send")):
+        return False
+    if queue.blocked_by_wait(db, who, item.get("wait") is not None or not member.get("send")):
+        return False
+    main = picker.running(db, who)
+    if main and not t["side"]:
+        return False
+    if item.get("wait") is not None:
+        waits = value(db, "untils") or {}
+        if item["wait"] == JAM_SIDE:
+            if not main or str(main["id"]) in waits:
+                return False
+        else:
+            wait = waits.get(str(main["id"]), {}) if main else {}
+            if wait.get("id") != item["wait"] or wait.get("ended") or now >= wait["by"]:
+                return False
+    reservations = value(db, "reservations") or {}
+    my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
+    if picker.reason(db, cfg, who, t, picker.side_running(db, who), my_res, reservations, states, now,
+                     check_return=check_return):
+        return False
+    return available(states.get(who, {})) or in_progress(db, who, item, now, picker.assignment_grace)
 
 
 def available(s):
