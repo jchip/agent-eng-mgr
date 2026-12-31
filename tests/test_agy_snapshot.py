@@ -64,6 +64,33 @@ class Metrics(unittest.TestCase):
         self.assertEqual(self.left(used_percentage=0), 100)
         self.assertIsNone(self.left(total_input_tokens=10, current_usage={"input_tokens": 5}, context_window_size=100))
 
+    def test_exact_totals_are_independent_of_percentages_and_size(self):
+        counts = {"total_input_tokens": 2 ** 54 + 1, "total_output_tokens": 0}
+        expected = {"context_input_tokens": 2 ** 54 + 1, "context_output_tokens": 0}
+        self.assertEqual(agy_snapshot.metrics({"context_window": {**CONTEXT, **counts}}), {**FOUND, **expected})
+        self.assertEqual(agy_snapshot.metrics({"context_window": counts}), expected)
+        for side in ("input", "output"):
+            self.assertEqual(agy_snapshot.metrics({"context_window": {f"total_{side}_tokens": 0}}),
+                             {f"context_{side}_tokens": 0})
+        for bad in (False, True, -1, 3.0, "9", [], None):
+            for side, valid in (("input", "output"), ("output", "input")):
+                context = {**counts, f"total_{side}_tokens": bad}
+                self.assertEqual(agy_snapshot.metrics({"context_window": context}),
+                                 {f"context_{valid}_tokens": counts[f"total_{valid}_tokens"]})
+
+    def test_model_display_and_effort_are_validated_without_requiring_counts(self):
+        for label, effort in (("Sample (High)", None), ("Sample", {"level": "high"}), ("Sample", "High")):
+            data = {"model": {"display_name": label}, "effort": effort}
+            self.assertEqual(agy_snapshot.metrics(data), {"model": "Sample", "effort": "high"})
+        conflicting = {"model": {"display_name": "Sample (High)"}, "effort": "low"}
+        self.assertEqual(agy_snapshot.metrics(conflicting), {"model": "Sample"})
+        for label in ("", "  ", "A\nB", "A\x1b[0m", "x" * 257, 1, [], None):
+            data = {"model": {"display_name": label}, "effort": "low", "context_window": CONTEXT}
+            self.assertEqual(agy_snapshot.metrics(data), FOUND)
+        for bad in ([], {}, "unknown", True, 2):
+            data = {"model": {"display_name": "Sample"}, "effort": bad}
+            self.assertEqual(agy_snapshot.metrics(data), {"model": "Sample"})
+
     def test_a_malformed_size_or_context_is_unknown(self):
         for bad in (None, 0, -1, True, 1.5, "9"):
             self.assertEqual(agy_snapshot.metrics({"context_window": {**CONTEXT, "context_window_size": bad}}), {"context_left": 82})
@@ -239,6 +266,24 @@ class Paired(unittest.TestCase):
             seen = member_probe.agy_state(tmux, {}, "%1", folder=lambda: self.team)
             self.assertEqual(seen["state"], expected, (mode, text))
             self.assertEqual({k: seen[k] for k in FOUND}, FOUND)
+
+    def test_trusted_totals_and_model_follow_the_conversation_and_reset(self):
+        data = {**self.payload(), "context_window": {**CONTEXT, "total_input_tokens": 90, "total_output_tokens": 17},
+                "model": {"display_name": "Other (Low)"}}
+        self.save(self.file.name, data)
+        counts = {"context_input_tokens": 90, "context_output_tokens": 17}
+        expected = {**self.state, **FOUND, **counts, "model": "Other", "effort": "low"}
+        self.assertEqual(self.seen(), expected)
+        self.assertEqual(agy._agy_merge({"state": "busy", "used": 7}, self.seen()), {**expected, "used": 7})
+        self.save(self.file.name, {**data, "model": {"display_name": "Other"}})
+        self.assertNotIn("effort", self.seen())
+        self.save(self.file.name, {**data, "model": {"display_name": "Example"}})
+        self.assertEqual(self.seen()["effort"], "high")
+        self.save(self.file.name, {**data, "conversation_id": "two"})
+        self.rejected()
+        self.save(self.file.name, data)
+        self.event("SessionStart", age=1)
+        self.rejected()
 
     def test_metrics_join_every_live_state_and_change_nothing_else(self):
         for state in ({"state": "idle"}, self.state, {"state": "waiting", "dialog": "Sample?"}, {"state": "unreadable"}):

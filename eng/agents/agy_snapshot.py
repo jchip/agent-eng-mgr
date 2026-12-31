@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from agents import agy_owner, codex_input, integration_check, statusline
+from agents.agy_status import _EFFORT, _PAREN_EFFORT
 from agents.claude_probe import process_started
 from agents.codex_snapshot import _started_at
 from domain.assistants import PROFILES
@@ -106,12 +107,32 @@ def _percent(value):
     return type(value) in (int, float) and 0 <= value <= 100
 
 
+def _model(payload):
+    model = payload.get("model")
+    name = model.get("display_name") if isinstance(model, dict) else None
+    if not isinstance(name, str) or not name.strip() or len(name) > 256 or not name.isprintable():
+        return {}
+    name = name.strip()
+    effort = payload.get("effort")
+    if isinstance(effort, dict):
+        effort = effort.get("level")
+    level = effort.casefold() if isinstance(effort, str) and _EFFORT.fullmatch(effort) else None
+    if match := _PAREN_EFFORT.fullmatch(name):
+        name, suffix = match[1].rstrip(), match[2].casefold()
+        level = suffix if not level or level == suffix else None
+    return {"model": name, **({"effort": level} if level else {})}
+
+
 def metrics(payload):
-    """The valid context fields. A malformed one counts as unknown."""
+    """Keep reported totals separate from percentages, which use a different denominator."""
+    found = _model(payload)
     context = payload.get("context_window")
     if not isinstance(context, dict):
-        return {}
-    found = {}
+        return found
+    for side in ("input", "output"):
+        count = context.get(f"total_{side}_tokens")
+        if type(count) is int and count >= 0:
+            found[f"context_{side}_tokens"] = count
     left, used, size = map(context.get, ("remaining_percentage", "used_percentage", "context_window_size"))
     if not _percent(left):
         left = 100 - used if _percent(used) else None
@@ -188,5 +209,7 @@ def with_context(probe, tmux, cfg, pane, folder):
         if found and attempt(lambda: _process(tmux, cfg, pane)) == process:
             if blocked:
                 found.pop("state", None)
+            if "model" in found and found["model"] != seen.get("model"):
+                seen.pop("effort", None)
             return {**seen, **found}
     return seen
