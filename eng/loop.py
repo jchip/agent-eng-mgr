@@ -252,18 +252,22 @@ def _dispatcher():
     return round_delivery.Dispatcher(round_delivery.Gate(_data, _team, signs, placed), uses_send, prepare_send, run_send, act, keep)
 
 
-def one_round():
+def _build_round():
     inbox = chat_delivery.InboxRound(_dispatcher(), lead_wake.LeadWake().step, _source, placed,
                                      window.server, window.seats, look, lead_wake._observe,
                                      lead_wake.deliver_line, invoke_send)
-    done = team_round.Round(
+    return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
         observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer,
                                      partial(agy_model.reading, _terminal)),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,
-        wake_lead=inbox.wake, log=log_round).run()
+        wake_lead=inbox.wake, log=log_round)
+
+
+def one_round():
+    done = _build_round().run()
     sample_usage(time.time())
     return done
 

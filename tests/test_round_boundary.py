@@ -27,6 +27,15 @@ class RoundBoundary(Case):
                 entry = functions[name]
                 self.assertLessEqual(entry.end_lineno - entry.lineno + 1, 12, name)
 
+    def test_one_round_samples_usage_after_round_and_returns_result(self):
+        events = []
+        fake_round = SimpleNamespace(run=lambda: events.append("run") or "done")
+        with patch("loop._build_round", return_value=fake_round), \
+             patch("loop.time.time", return_value=123), \
+             patch("loop.sample_usage", side_effect=lambda now: events.append(("usage", now))):
+            self.assertEqual(loop.one_round(), "done")
+        self.assertEqual(events, ["run", ("usage", 123)])
+
     def test_finite_run_reports_progress_after_a_failed_round(self):
         trace = []
         with patch("loop.one_round", side_effect=[RuntimeError("sample"), None]), \
