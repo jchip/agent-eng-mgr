@@ -145,7 +145,7 @@ def visible(db, cfg, now):
             if problem := stalled(record, now):
                 out[who]["problem"] = problem
             elif reason := record.get("refresh_due"):
-                out[who]["problem"] = reason
+                out[who]["waiting"] = reason
     return out
 
 

@@ -162,6 +162,8 @@ def _ready(io, db, who, *, mine=False):
     if held.get("refresh") and held["refresh"] != [record["pid"], record["birth"]]:
         raise No("the owned lead process changed before the stop")
     lifecycle(cfg, io.window).check_shell(row)
+    if left := shell.left_behind(record["shell"]["pid"], record["pid"]):
+        raise No(f"process {left[0]} would outlive the lead and keep its terminal busy")
     seen = io.observe(cfg, who, pane, io.window.seats(cfg), pin)
     if not seen or not resets.new_session(held, seen) or not resets.blank(seen):
         raise No("no verified clear of this lead")

@@ -45,6 +45,11 @@ def _member_context(seen, role, *, lead=False):
     return context
 
 
+def _lead_refresh(reset):
+    word, text = ("stalled", reset["problem"]) if reset.get("problem") else ("waits", reset.get("waiting"))
+    return [f"      lead refresh or clear {word}: {text}"] if text else []
+
+
 def members(s, title, hm):
     out = []
     for name, pane in s.get("leads", {}).items():
@@ -65,6 +70,7 @@ def members(s, title, hm):
         if unavailable:
             context += f"  {unavailable}"
         out.append(f"  {name:<18}lead  {pane or 'no pane'}  {s['lead_wake']['count']} unread{context}")
+        out.extend(_lead_refresh(s["lead_wake"].get("resets", {}).get(name, {})))
     for who, has in s["members"].items():
         seen = s["states"].get(who)
         role = s.get("model_roles", {}).get(who)

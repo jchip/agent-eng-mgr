@@ -7,6 +7,7 @@ import uuid
 from types import ModuleType
 from typing import Callable
 
+from agents import shell
 from domain.errors import No
 from domain.team import lead_pane
 from domain.values import ActionKind as Action
@@ -208,11 +209,15 @@ class Driver:
             due = self.claims.age(seen["_model_identity"][:2], now) >= self.claims.MAX_AGE
         except (TypeError, ValueError, IndexError):
             return True
+        if not due and record.get("refresh_due"):       # another process runs, so the old reason is over
+            state.put(db, state.STATE, who, {k: v for k, v in record.items() if k != "refresh_due"})
         if not due or (record.get("phase") == "cancelled" and record.get("refresh") == process):
             return True
         reason = None
         if not process or not self.owns(cfg, who, seen, process):
             reason = "AEM cannot verify ownership of this lead"
+        elif left := shell.left_behind(self.io.launch.records()["panes"][who]["shell"]["pid"], process[0]):
+            reason = f"process {left[0]} would outlive the lead and keep its terminal busy"
         elif state.guard(db, who).get("active"):
             reason = "the lead reset guard is active"
         elif not self.reset._idle(db, cfg, who, seen, {}, now) or not _clear_to_deliver(db, who, seen):

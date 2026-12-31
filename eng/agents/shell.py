@@ -108,13 +108,27 @@ def launched(pid, line):
     return not any(env) and [os.fsdecode(arg) for arg in argv[1:]] == args
 
 
-def foreground(root, *, alone=False):
-    """The terminal's foreground group leader must be the shell or its own direct child."""
+def _processes():
+    """{pid: (parent, group, foreground group, terminal)}"""
     device = "tdev" if sys.platform == "darwin" else "tty"
     rows = subprocess.run(["ps", "-axo", f"pid=,ppid=,pgid=,tpgid=,{device}="], capture_output=True,
                           text=True, timeout=3, check=True).stdout
-    table = {int(pid): (int(parent), int(group), int(fg), tty)
-             for pid, parent, group, fg, tty in map(str.split, rows.splitlines())}
+    return {int(pid): (int(parent), int(group), int(fg), tty)
+            for pid, parent, group, fg, tty in map(str.split, rows.splitlines())}
+
+
+def left_behind(root, job):
+    """Processes on this shell's terminal that do not belong to its job. They outlive the job, and then no line can be typed."""
+    table = _processes()
+    tty, mine = table.get(root, (0, 0, 0, None))[3], {root, job}
+    while more := {pid for pid, row in table.items() if row[0] in mine - {root}} - mine:
+        mine |= more
+    return [pid for pid, row in table.items() if row[3] == tty and pid not in mine]
+
+
+def foreground(root, *, alone=False):
+    """The terminal's foreground group leader must be the shell or its own direct child."""
+    table = _processes()
     if root not in table:
         return None
     _, group, job, tty = table[root]

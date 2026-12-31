@@ -44,6 +44,8 @@ def lead_part(s, now):
     for who, reset in lw.get("resets", {}).items():
         if problem := reset.get("problem"):
             rows.append([("🚫 ", ""), (f"{who}: lead reset stalled. {problem}", "red")])
+    for who, reason in s.get("refresh_failed", {}).items():
+        rows.append([("🚫 ", ""), (s["called"][who], "bold"), (" " + reason, "red")])
     for who, reason in lw.get("cache_unavailable", {}).items():
         rows.append([("🚫 ", ""), (f"{who}: {reason}", "red")])
     for who, left in lw.get("low_context", {}).items():
@@ -131,7 +133,7 @@ def _lead_specs(s, width, now, quota):
             for label, key, at in (("Clear", "before", "clear_at"), ("Restore", "after", "restore_at")):
                 if reset.get(at):
                     details.append(f"{label}   {stamp(reset[at])}   {reset[key + '_text']}")
-            if problem := reset.get("problem"):
+            if problem := reset.get("problem") or reset.get("waiting"):
                 details.append(problem)
         specs.append(_row_spec(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
                                at=seen.get("since"), now=now, quota=quota))
@@ -153,6 +155,8 @@ def _member_specs(s, width, now, quota):
             text = f"{clean(text)[:30].rstrip()} · {plain}"
         risk = s.get("idle_cache", {}).get(who)
         details = [plain, text if has else "", risk["message"] if risk else "", s["out"].get(who)]
+        if failed := s.get("refresh_failed", {}).get(who):
+            details.append(failed)
         if link := s.get("remote", {}).get(who):
             text = f"{link['host']} {link['presence']} · {text}"
             details.append(text)

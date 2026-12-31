@@ -3,6 +3,7 @@ A member is due by its age and eligible only when its current session is verifie
 import subprocess
 import time
 
+from agents import shell
 from agents.claude_probe import process_started, process_started_at
 from domain.errors import No
 from store.db import DatabaseError, folder, snapshot_db
@@ -38,6 +39,17 @@ def _same(process):
 def failure(db, who, process):
     record = (read(db, FAILED) or {}).get(who, {})
     return record.get("reason") if record.get("process") == _same(process) else None
+
+
+def failures(db, io, cfg):
+    """{member: why its refresh failed}, from saved records alone. It ends when AEM records another process for it."""
+    try:
+        panes = io.launch.records().get("panes", {})
+    except No:
+        return {}
+    found = {who: failure(db, who, [r["pid"], r["birth"]]) for who, r in panes.items() if who in cfg["members"] and "birth" in r}
+    return {who: f"refresh failed: {reason}. If its window shows only a shell: aem team recover {who} --apply"
+            for who, reason in found.items() if reason}
 
 
 def refusal(db, who, role, process, now, launch):
@@ -122,6 +134,8 @@ def probe(io, source, db, cfg, who, now):
     try:
         integration_restart._target(io, db, cfg, read(db, SERVER_PIN), who)
         found["seen"] = integration_restart._observe(io, source, db, cfg, who, record)
+        if record.get("shell") and (left := shell.left_behind(record["shell"]["pid"], record["pid"])):
+            found.update(seen=None, blocked=f"process {left[0]} would outlive the member and keep its terminal busy")
     except No as e:
         found["blocked"] = str(e)
     except (OSError, subprocess.SubprocessError, DatabaseError, ValueError, LookupError, TypeError, AttributeError):
@@ -186,10 +200,11 @@ def report(io, source):
     """{member: text} for every due member, for status. It takes no write lock."""
     out, now, cfg = {}, time.time(), source.team()
     with _copy(cfg) as db:
-        for who in cfg["members"]:
+        failed = failures(db, io, cfg)
+        for who in cfg["members"].keys() - failed.keys():
             if (holder(db) or {}).get("who") == who:
                 out[who] = "being refreshed"
             elif found := member(io, source, db, cfg, who, now):
                 state = "eligible" if found["eligible"] else found["blocked"]
                 out[who] = f"due for refresh ({int(age(found['process'], now) // 3600)}h old), {state}"
-    return out
+    return {**out, **failed}

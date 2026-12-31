@@ -39,6 +39,7 @@ class DashboardSource:
     quota: Callable
     cadence: Callable
     chat: Callable = None
+    refresh_failed: Callable = lambda db: {}
 
 
 _source = None
@@ -54,7 +55,6 @@ def _configured():
         raise No("the dashboard needs AEM startup")
     return _source
 
-# --- what it shows
 def copied():
     return snapshot_db(folder(), _configured().team().get("machines_db"))
 
@@ -75,7 +75,7 @@ def snapshot():
         s["done"] = done_since(db, day)
         s["typed"] = typed_history(db)
         s["token_use"], s["lead_wakes"] = read(db, "token_use"), read(db, "lead_wakes")
-        s["lead"] = open_items(db, s["tasks"])
+        s["lead"], s["refresh_failed"] = open_items(db, s["tasks"]), source.refresh_failed(db)
     s["folder"] = folder()
     s["terminal"] = window.terminal_name(cfg)
     s["called"] = {w: called(cfg, w) for w in cfg["members"]}

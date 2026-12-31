@@ -265,6 +265,7 @@ def _bind_entry_points():
     ))
     dash.bind(dash.DashboardSource(
         team=lambda: team(), status=lambda source: status(source),
+        refresh_failed=lambda db: assistant_refresh.failures(db, team_resize.restart_io(), team()),
         placed=lambda cfg, db: loop.placed(cfg, db), log=lambda at, text: loop.log(at, text),
         hm=lambda at: hm(at), quota=lambda: loop.QUOTA, cadence=lambda: loop.EVERY,
     ))
