@@ -31,12 +31,12 @@ class InputLineGuard:
 
 
     @staticmethod
-    def send_if(pane, line, fields, send, *, end=False):
-        """Send fixed input, Enter or End if tmux still sees the expected pane state."""
-        if line is not None and (end or not isinstance(line, FixedLine)):
+    def send_if(pane, line, fields, send):
+        """Send fixed input or Enter if tmux still sees the expected pane state."""
+        if line is not None and not isinstance(line, FixedLine):
             raise TypeError("expected a fixed line")
         # FixedLine operands exclude quotes and tmux command separators.
-        keys = f"-l -- '{line}'" if line is not None else ("End" if end else "Enter")
+        keys = f"-l -- '{line}'" if line is not None else "Enter"
         return InputLineGuard._send_if(pane, keys, fields, send)
 
     @staticmethod

@@ -16,7 +16,7 @@ from typing import NamedTuple
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agents import codex_input, codex_layout, codex_queue
+from agents import codex, codex_input, codex_layout, codex_queue
 from agents.claude_probe import pin as claude_pin, process_started
 from agents.codex_input import ForegroundConflict, ForegroundHelper, ForegroundMissing, Refused
 from agents.guard import InputLineGuard
@@ -198,19 +198,21 @@ class Delivery:
             raise Refused("pane has conflicting environment identities")
         return Target(tmux, settings, fields, identities)
 
-    def capture(self, target, *, selection_y=None):
+    def screen(self, target, *, selection_y=None):
         pane = target.pane[2]
         selection = () if selection_y is None else (
             ";", "capture-pane", "-p", "-e", "-t", pane, "-S", str(selection_y), "-E", str(selection_y))
         output = self.run(*target.tmux, "display-message", "-p", "-t", pane, _format(_PANE_FIELDS + _FRAME_FIELDS),
                           ";", "capture-pane", "-p", "-t", pane, *selection)
         info, _, screen = output.partition("\n")
-        fields = tuple(info.split("\t"))
-        if fields[:-4] != target.pane:
+        if (fields := tuple(info.split("\t")))[:-4] != target.pane:
             raise Refused("tmux pane changed before capture")
-        return codex_layout.captured_frame(
-            screen, fields[-4:], self.lead, lambda: codex_layout.declared(target.processes[-1][0], self.env),
-            None if selection else lambda y: self.capture(target, selection_y=y))
+        return fields[-4:], screen
+
+    def capture(self, target, *, selection_y=None):
+        geometry, screen = self.screen(target, selection_y=selection_y)
+        return codex_layout.captured_frame(screen, geometry, self.lead, lambda: codex_layout.declared(target.processes[-1][0], self.env),
+                                           None if selection_y is not None else lambda y: self.capture(target, selection_y=y))
 
     def recheck(self, target, stage):
         """See the target again exactly as verified. An uncertain look is repeated once, or until a helper ends."""
@@ -228,11 +230,12 @@ class Delivery:
                     raise Refused(f"{error} ({stage})", error.code) from None
             time.sleep(_PROCESS_REOBSERVE_DELAY)
 
-    def send(self, target, frame, line=None, *, end=False):
-        expected = target.pane + tuple(map(str, (frame.y, frame.x, frame.width, frame.height)))
+    def send(self, target, frame=None, line=None):
+        # The line needs the cursor of the verified empty frame. Enter goes to the same pane wherever its cursor is.
+        expected = target.pane + (tuple(map(str, (frame.y, frame.x, frame.width, frame.height))) if frame else ())
         self.attempted = True
         if not InputLineGuard.send_if(target.pane[2], line, zip(_PANE_FIELDS + _FRAME_FIELDS, expected),
-                                      lambda *args: self.run(*target.tmux, *args), end=end):
+                                      lambda *args: self.run(*target.tmux, *args)):
             raise Refused("tmux pane changed before delivery")
 
     def deliver(self, line, target):
@@ -241,14 +244,13 @@ class Delivery:
         if not footer:
             raise Refused("Codex composer is not recognizably idle and empty", 2)
         labelled = line.labelled(self.project)
-        if 2 + cells(labelled) < idle.width - 1:        # a wrapped line proves less, so a narrow pane gets no label
+        if 2 + cells(labelled) < idle.width - 1:        # history cannot identify a wrapped line, so a narrow pane gets no label
             line = labelled
         self.stage = DeliveryStage.QUEUE
         if codex_queue.deliver(self, target, idle, footer, line):
             return True
         self.stage = DeliveryStage.BEFORE_PASTE
-        end_x = 2 + cells(line)
-        if end_x >= idle.width - 1:
+        if 2 + cells(line) >= idle.width - 1:
             raise Refused("fixed line may wrap in this pane")
         if line == "/clear" and footer.unverified:
             raise Refused("the thread ID in the footer cannot be verified, so a new chat cannot be either", 2)
@@ -258,17 +260,15 @@ class Delivery:
         if self.capture(target) != idle:
             raise Refused("Codex composer changed before typing", 2)
         self.send(target, idle, line)
-        self.stage = DeliveryStage.ECHO
+        self.stage = DeliveryStage.BEFORE_ENTER
         if self.remaining() <= _PASTE_SETTLE:
             raise Refused("not enough time to settle Codex paste input before Enter")
         time.sleep(_PASTE_SETTLE)
-        echoed = codex_input.wait_for_echo(self, target, idle, line, end_x, cells)
-        self.stage = DeliveryStage.BEFORE_ENTER
-        self.recheck(target, "before Enter")
-        if self.capture(target) != echoed:
-            raise Refused("Codex echo changed before Enter")
+        self.recheck(target, "before Enter")            # not what the composer shows: only a dialog holds Enter back
+        if codex.approval(self.screen(target)[1].splitlines()):
+            raise Refused("an approval dialog is open before Enter")
         self.stage = DeliveryStage.SUBMISSION
-        self.send(target, echoed)
+        self.send(target)
         self.verify_submission(target, clearing=line == "/clear" and idle)
         return False
 

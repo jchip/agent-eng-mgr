@@ -71,8 +71,8 @@ class Senders(Case):
             (0, "queued\n", "", "sent route=queued"), (0, "typed\n", "", "sent route=typed"),
             (0, "private output", "", "sent route=unknown"),
             (2, "private output", "before-paste\n", "blocked stage=before-paste"),
-            (5, "private output", "echo\n", "uncertain stage=echo"),
-            (5, "private output", "echo\nprivate detail\n", "uncertain stage=unknown"),
+            (5, "private output", "before-enter\n", "uncertain stage=before-enter"),
+            (5, "private output", "before-enter\nprivate detail\n", "uncertain stage=unknown"),
         )
         for code, stdout, stderr, expected in cases:
             with self.subTest(expected=expected):
@@ -188,16 +188,16 @@ class Routing(Case):
         self.assertEqual(self.state("lead_wake")["tries"], 1)
         self.type_line.assert_not_called()
 
-    def test_external_notice_logs_the_echo_stage_and_keeps_its_no_retry_claim(self):
+    def test_external_notice_logs_the_stage_and_keeps_its_no_retry_claim(self):
         self.agents = {"lead": "codex"}
         self.configure()
-        self.run_cmd.return_value = subprocess.CompletedProcess([], 5, stdout="private adapter text", stderr="echo\n")
+        self.run_cmd.return_value = subprocess.CompletedProcess([], 5, stdout="private adapter text", stderr="before-enter\n")
         self.assertTrue(self.external_step())
         self.assertEqual(self.state("lead_notice_uncertain"), {"who": "lead"})
         self.assertFalse(self.external_step(now=2000))
         self.run_cmd.assert_called_once()
         log = Path(self.team, "loop.log").read_text()
-        self.assertIn("LEAD-DELIVERY lead kind=notice adapter=codex outcome=uncertain stage=echo", log)
+        self.assertIn("LEAD-DELIVERY lead kind=notice adapter=codex outcome=uncertain stage=before-enter", log)
         for detail in ("private adapter text", "private notice", "Run: ", self.team):
             self.assertNotIn(detail, log)
 

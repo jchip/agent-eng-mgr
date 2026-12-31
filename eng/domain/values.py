@@ -87,7 +87,6 @@ class TaskState(str, Enum):
 
 class DeliveryStage(str, Enum):
     BEFORE_PASTE = "before-paste"
-    ECHO = "echo"
     BEFORE_ENTER = "before-enter"
     SUBMISSION = "submission"
     QUEUE = "queue"

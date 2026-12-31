@@ -54,22 +54,11 @@ def below_composer(rows):
     return rows
 
 
-def warning_echo(previous, current, line, end_x):
-    """A fixed paste may hide only the shortcuts beside an idle warning."""
-    if type(line) is not FixedLine or line.startswith("/") or not (idle := previous.idle()):
-        return False
-    if previous.layout and not (idle.thread_id and idle.ready and "state" in previous.layout.fields):
-        return False
-    rows = list(previous.rows)
-    last = len(rows) - 1
-    while not rows[last]:
-        last -= 1
-    warning = _WARNINGS.fullmatch(rows[last])
-    if not warning or warning[1].lstrip(" ") == _SHORTCUTS:
-        return False
-    rows[previous.y] = "› " + line
-    rows[last] = " " * warning.start(2) + warning[2]
-    return current == previous._replace(rows=tuple(rows), x=end_x, native_placeholder=False)
+def approval(rows):
+    """Whether a dialog at the bottom of the screen takes the next Enter as an answer."""
+    rows = [row for row in rows if row.strip()]
+    choices = [match for row in rows[-8:] if (match := _CHOICE.match(row))]
+    return bool(rows and "press enter to confirm" in rows[-1].lower()) or len(choices) > 1 and any(match[1] for match in choices)
 
 
 def _footer(rows, input_x):

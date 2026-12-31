@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import sys
-import time
 from typing import NamedTuple, Optional
 
 if __name__ == "__main__":
@@ -15,12 +14,10 @@ if __name__ == "__main__":
 
 from agents import codex, codex_startup
 from agents.codex_startup import AGENTS_HINT, LOCATION
-from domain.values import FixedLine
 
 
 _PROMPT = "› "
 _PLACEHOLDER = _PROMPT + "Ask Codex to do anything"
-_CLEAR_DESCRIPTION = "clear the terminal and start a new chat"
 _ACTIVE_STATUS = re.compile(
     r"(?:[•←] )?(?:[1-9][0-9]* background terminals? running(?: · /ps to view · /stop to close)?|"
     r"(?:\[[0-9:]+\] )?(?:[0-9]+[hms] )*timer running|side[- ]chat(?: · .+)?|"
@@ -142,98 +139,6 @@ class Frame(NamedTuple):
         before = previous.footer().thread_id
         return (self.fresh(allow_no_local=before is not None)
                 and (before is None or self.footer().thread_id not in (None, before)))
-
-    def echo(self, previous, line, end_x, *, exact_capture=True):
-        if not (footer := self.footer()):
-            return exact_capture and codex.warning_echo(previous, self, line, end_x)
-        before = previous.idle()
-        rows, kept = (codex.separated(frame.rows, frame.y, frame.width) for frame in (self, previous))     # rules in both or none
-        if (not before or footer._replace(shortcuts=before.shortcuts) != before or self.width != previous.width
-                or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line
-                or (rows == list(self.rows)) != (kept == list(previous.rows))):
-            return False
-        top = self.y
-        if line.startswith("/"):
-            selected = _PROMPT + re.escape(line) + r" {2,}" + (re.escape(_CLEAR_DESCRIPTION) if line == "/clear" else r"\S.*")
-            if top < 2 or rows[top - 1] or not re.fullmatch(selected, rows[top - 2]):
-                return False
-            top -= 2
-        # A menu may displace rows at the top; its remaining transcript must agree.
-        old, new = [r for r in kept[:previous.y] if r], [r for r in rows[:top] if r]
-        return new == old or bool(new and len(new) < len(old) and new == old[-len(new):]
-                                 and len(old) - len(new) <= abs(self.y - previous.y) + self.y - top)
-
-    def recoverable_echo(self, previous, line, end_x):
-        return (not line.startswith("/") and 2 < self.x < end_x and self.y == previous.y
-                and self.rows[:self.y] == previous.rows[:previous.y]
-                and self._replace(x=end_x).echo(previous, line, end_x, exact_capture=False))
-
-    def redrawing_echo(self, previous, line, end_x):
-        """Recognize an incomplete paste redraw with unchanged surroundings."""
-        if (line.startswith("/") or self.y != previous.y or not 0 <= self.y < len(self.rows)
-                or self.rows[:self.y] != previous.rows[:previous.y] or self.layout != previous.layout):
-            return False
-        if self.x == previous.x:
-            return self._replace(x=end_x).echo(previous, line, end_x, exact_capture=False)
-        prefix = self.rows[self.y][len(_PROMPT):]
-        return 0 < len(prefix) < len(line) and line.startswith(prefix) and self.echo(previous, prefix, end_x, exact_capture=False)
-
-    def selection_prefix(self, styled_row):
-        """Return the text before a reverse-video suffix that extends to the end."""
-        row = self.rows[self.y]
-        parts = _SGR.split(styled_row)
-        if "".join(parts[::2]) != row:
-            return ""
-        reverse = False
-        start = len(parts[0])
-        prefix = ""
-        for style, text in zip(parts[1::2], parts[2::2]):
-            # Read extended colors as one parameter so a color value of 7 is not reverse video.
-            for attr in _SGR_PARAMETER.findall(style) if style else ("0",):
-                if attr in ("0", "7", "27"):
-                    reverse = attr == "7"
-            stop = start + len(text)
-            if text and reverse and stop > len(_PROMPT):
-                if start <= len(_PROMPT):
-                    return ""
-                prefix = prefix or row[:start]
-            elif text and prefix:
-                return ""
-            start = stop
-        return prefix
-
-
-def wait_for_echo(delivery, target, idle, line, end_x, cells):
-    """Prove the exact echo and recover a selected suffix with one guarded End."""
-    if type(line) is not FixedLine:
-        raise TypeError("expected a fixed line")
-    selected = redraw = None
-    until = min(delivery.deadline, time.monotonic() + 1.5)
-    while redraw is None or time.monotonic() < until:
-        echoed = delivery.capture(target)
-        if redraw is not None:
-            y, row = redraw.y, redraw.rows[redraw.y]
-            if (time.monotonic() >= until or echoed.x not in (redraw.x, end_x) or len(echoed.rows) <= y
-                    or not echoed.rows[y].startswith(row)
-                    or echoed._replace(x=redraw.x, rows=(*echoed.rows[:y], row, *echoed.rows[y + 1:])) != redraw):
-                break
-        if echoed.echo(idle, line, end_x):
-            if selected is not None and echoed != selected._replace(x=end_x):
-                raise Refused("Codex echo changed after End")
-            return echoed
-        if selected is None and echoed.recoverable_echo(idle, line, end_x):
-            delivery.recheck(target, "before End")
-            current, styled = delivery.capture(target, selection_y=echoed.y)
-            if current != echoed or cells(current.selection_prefix(styled)) != echoed.x:
-                raise Refused("exact Codex suffix selection could not be verified before End")
-            delivery.send(target, echoed, end=True)
-            selected = echoed
-        if selected is None and echoed.redrawing_echo(idle, line, end_x):
-            redraw = echoed
-        if echoed != (selected or redraw or idle) or time.monotonic() >= until:
-            break
-        time.sleep(0.04)
-    raise Refused("exact Codex echo or selected slash command could not be verified")
 
 
 def _ancestors(pid, parents):

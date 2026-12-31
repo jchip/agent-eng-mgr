@@ -40,7 +40,7 @@ class CodexBarsAndTips(unittest.TestCase):
         frame = codex_input.Frame(tuple(rows), y, x, WIDTH, 24, native_placeholder=placeholder)
         return codex_layout.verified_frame(frame, self.layout) if declared else frame
 
-    def test_paired_rules_work_for_observer_layout_echo_and_queue(self):
+    def test_paired_rules_work_for_observer_layout_and_queue(self):
         rows = ("• Earlier reply", RULE, codex_input._PLACEHOLDER, RULE, FOOTER_ROW, HINTS_ROW)
         self.assertEqual(codex.observe("\n".join(rows), 2, 2, False, width=WIDTH)["state"], "idle")
 
@@ -50,8 +50,6 @@ class CodexBarsAndTips(unittest.TestCase):
         self.assertIsNotNone(footer)
         self.assertEqual((footer.thread_id, footer.ready), (THREAD, True))
 
-        echoed = self.make_frame(("• Earlier reply", RULE, "› Run: sample", RULE, FOOTER_ROW, HINTS_ROW), 2, x=13)
-        self.assertTrue(echoed.echo(frame, "Run: sample", 13))
         submitted = self.make_frame(("• Earlier reply", "› Run: sample", RULE, "›", RULE, FOOTER_ROW, HINTS_ROW), 3, x=2)
         self.assertTrue(submitted.submitted())
 
@@ -143,12 +141,6 @@ class Busy(unittest.TestCase):
                 self.assertEqual(codex.separated(rows, y, width), list(rows))
         self.assertEqual(codex.separated(("›",), 5, WIDTH), ["›"])
 
-    def test_the_echo_compares_the_real_rules(self):
-        idle = self.frame(*ruled("›"))
-        rows, y = ruled("› Run: sample")
-        self.assertTrue(self.frame(rows, y, 13).echo(idle, "Run: sample", 13))
-        rows, y = ruled("› Run: sample", top="", bottom="")
-        self.assertFalse(self.frame(rows, y, 13).echo(idle, "Run: sample", 13))
 
 
 class Observed(unittest.TestCase):

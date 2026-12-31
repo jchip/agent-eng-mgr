@@ -11,19 +11,18 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 ENG = ROOT / "eng"
 SCRIPT = ENG / "agents" / "codex_input.py"
 sys.path.insert(0, str(ENG))
 
-from agents import codex_input as process
+from agents import codex, codex_input as process
 from agents.codex_input import Frame, _NATIVE
 from cli import codex_input as adapter
 from domain.values import FixedLine
 from store import state
-from views.cells import cells
 from test_codex_startup_art import screen as startup_screen
 
 
@@ -35,12 +34,10 @@ INSTALLED_FOOTER = "  GPT-0.1 Sample high · ~/example · main · Context 37% le
 INSTALLED_SHORTCUTS = "  ← for agents · ? for shortcuts"
 INSTALLED_HEADER = f"  {BANNER}\n  ~/example\n\n  Local  ⌃x b cycle"
 HISTORICAL_WORK = "• Earlier discussion of background terminals running, timers, and side chat"
-CLEAR_DESCRIPTION = "clear the terminal and start a new chat"
 OLD = "• Previous answer"
 FIXTURE = '''
 import os
 from pathlib import Path
-import select
 import signal
 import subprocess
 import sys
@@ -55,7 +52,6 @@ draft = ""
 draft_at = 0
 history = old
 continuation = False
-at_end = False
 
 def draw():
     menu = ""
@@ -64,28 +60,19 @@ def draw():
         command = "/clear-extra" if mode == "wrong-menu" else draft
         description = "clear the terminal and start a new chat" if draft == "/clear" else "example description"
         menu = marker + command + "  " + description + "\\r\\n\\r\\n"
-    shown = (draft + "x" if mode == "bad-echo" and draft else draft)
-    if draft and mode == "suffix-partial":
-        shown = draft[:-1]
-    if draft and mode == "partial-redraw" and not log.with_name("finish-redraw").exists():
-        shown = draft[:-1]
-    if draft and at_end and mode == "suffix-changed":
-        shown = draft[:-1] + "!"
+    shown = {"bad-echo": draft + "x", "partial": draft[:-9], "hidden": ""}.get(mode, draft)
     row = "› " + shown if draft else placeholder
     if not draft and mode == "native-welcome":
         row = placeholder[:2] + "\\x1b[2m" + placeholder[2:] + "\\x1b[22m"
     x = 2 + len(draft)
     if mode == "cursor-changed" and draft:
         x -= 1
-    if draft and mode == "cursor-redraw" and not log.with_name("finish-redraw").exists():
-        x = 2
-    if mode.startswith("suffix") and draft and not at_end:
-        x = min(42, x - 1)
-        style = "\\x1b[38;2;7;120;20m" if mode == "suffix-unhighlighted" else "\\x1b[7m"
-        row = row[:x] + style + row[x:] + "\\x1b[0m"
-    visible_history = history + "\\r\\n" if at_end and mode == "suffix-layout" else history
-    visible_footer = footer.replace("37%", "38%") if at_end and mode == "suffix-footer" else footer
-    above = visible_history + "\\r\\n\\r\\n" + menu
+    if mode == "selected" and draft:
+        x = 20
+        row = row[:x] + "\\x1b[7m" + row[x:] + "\\x1b[0m"
+    changed = mode == "changed" and draft
+    visible_footer = "  another footer" if changed else footer
+    above = (history + "\\r\\n• A new reply" if changed else history) + "\\r\\n\\r\\n" + menu
     text = above + row + "\\r\\n\\r\\n" + visible_footer
     if not draft:
         text += "\\r\\n" + shortcuts
@@ -96,18 +83,14 @@ def draw():
     if continuation:
         text = above + row + "\\r\\n  \\r\\n\\r\\n" + footer
         y, x = y + 1, 2
+    if draft and mode.startswith("dialog"):
+        text = above + "Allow this command?\\r\\n\\r\\n› 1. Yes, proceed\\r\\n  2. No, stop"
+        if mode == "dialog":
+            text += "\\r\\n\\r\\n  Press enter to confirm or esc to cancel"
     os.write(1, ("\\x1b[2J\\x1b[H" + text + f"\\x1b[{y};{x + 1}H").encode())
 
 draw()
 while data := os.read(0, 4096):
-    while key := next((key for key in (b"\\x1b[F", b"\\x1b[4~", b"\\x1bOF") if data.startswith(key)), None):
-        with log.with_name("end-events").open("a") as f:
-            f.write(draft + "\\n")
-        data = data[len(key):]
-        if mode != "suffix-stuck":
-            time.sleep(0.15)
-            at_end = True
-            draw()
     command, enter, rest = data.partition(b"\\r")
     if command:
         with log.with_name("paste-events").open("a") as f:
@@ -121,12 +104,6 @@ while data := os.read(0, 4096):
         if rest:
             raise RuntimeError("multiple writes")
         draw()
-        if mode in ("partial-redraw", "cursor-redraw"):
-            release = log.with_name("finish-redraw")
-            while not release.exists() and not select.select([0], [], [], 0.02)[0]:
-                pass
-            if release.exists():
-                draw()
     if enter:
         with log.with_name("enter-events").open("a") as f:
             f.write((draft + "\\n") * (1 + rest.count(b"\\r")))
@@ -153,7 +130,6 @@ while data := os.read(0, 4096):
         elif mode == "native-welcome":
             history += "\\r\\n• Prior answer"
         draft = ""
-        at_end = False
         draw()
 '''
 
@@ -185,125 +161,6 @@ class FrameChecks(unittest.TestCase):
         self.assertFalse(self.frame(below=below.replace("~/example", "unsupported")).idle())
         self.assertFalse(self.frame(below=below.replace("← for agents", "Side chat")).idle())
 
-    def test_installed_echo_preserves_location_and_accepts_removed_shortcuts(self):
-        line = "Run: example"
-        idle = self.frame(below=INSTALLED_FOOTER + "\n" + INSTALLED_SHORTCUTS)
-        echo = self.frame(prompt="› " + line, x=2 + len(line), below=INSTALLED_FOOTER)
-        self.assertTrue(echo.echo(idle, line, 2 + len(line)))
-        for fragment, replacement in (("~/example", "~/other"), ("main", "topic"), ("37%", "38%")):
-            with self.subTest(fragment=fragment):
-                changed = echo._replace(rows=tuple(row.replace(fragment, replacement) for row in echo.rows))
-                self.assertFalse(changed.echo(idle, line, 2 + len(line)))
-
-    def save_frames(self):
-        line = FixedLine("save", "worker", program="/example/eng.py", folder="/example")
-        end = 2 + cells(line)
-        return (line, self.frame(), self.frame(prompt="› " + line[:-3], x=end, below=FOOTER),
-                self.frame(prompt="› " + line, x=end, below=FOOTER))
-
-    def notices_frames(self):
-        line = FixedLine("notices", "owner", program=f"/example/{'p' * 64}/eng.py", folder="/example/team")
-        history = "\n".join(f"• Earlier answer {i}" for i in range(38))
-        idle = self.frame(above=history, below=INSTALLED_FOOTER + "\n" + INSTALLED_SHORTCUTS,
-                          width=190)._replace(height=43, lead=True)
-        exact = idle._replace(x=2 + cells(line), rows=(*idle.rows[:idle.y], "› " + line, "", INSTALLED_FOOTER, ""))
-        self.assertEqual((exact.y, exact.x), (39, 136))
-        return line, idle, exact._replace(x=idle.x), exact
-
-    def test_full_notices_echo_waits_for_the_cursor_redraw(self):
-        line, idle, stale, exact = self.notices_frames()
-        delivery = Mock(deadline=9)
-        delivery.capture.side_effect = [stale, stale, exact]
-        with patch.object(process, "time", Mock(monotonic=lambda: 0)):
-            self.assertEqual(process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells), exact)
-        self.assertEqual(delivery.capture.call_count, 3)
-        delivery.send.assert_not_called()
-
-    def test_stale_cursor_redraw_refuses_other_changes(self):
-        line, idle, stale, exact = self.notices_frames()
-        y = stale.y
-        changed = (
-            ("working timer", (*stale.rows[:y - 2], "• Working (4s • esc to interrupt)", *stale.rows[y - 1:])),
-            ("history shift", (*stale.rows[:y - 2], "", stale.rows[y - 2], *stale.rows[y:])),
-            ("footer", (*stale.rows[:y + 2], INSTALLED_FOOTER.replace("37%", "38%"), "")),
-            ("draft", (*stale.rows[:y], "› " + line + "x", *stale.rows[y + 1:])),
-        )
-        for label, rows in changed:
-            for earlier in ([], [stale]):
-                with self.subTest(change=label, earlier_stale=bool(earlier)):
-                    invalid = stale._replace(rows=rows, x=exact.x if earlier else stale.x)
-                    delivery = Mock(deadline=9)
-                    delivery.capture.side_effect = [*earlier, invalid, exact]
-                    with patch.object(process, "time", Mock(monotonic=lambda: 0)), self.assertRaises(process.Refused):
-                        process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
-                    self.assertEqual(delivery.capture.call_count, len(earlier) + 1)
-                    delivery.send.assert_not_called()
-
-    def test_incomplete_echo_cannot_wait_past_existing_bound(self):
-        line, idle, partial, exact = self.save_frames()
-        stale = exact._replace(x=idle.x)
-        cases = ((partial, 0.08, 0), (partial, 9, 0), (partial, 9, 1.5), (stale, 0.08, 0), (stale, 9, 1.5))
-        for redraw, deadline, capture_delay in cases:
-            with self.subTest(cursor=redraw.x, deadline=deadline, capture_delay=capture_delay):
-                now = 0.0
-                bound = min(deadline, 1.5)
-                observed = []
-
-                def sleep(seconds):
-                    nonlocal now
-                    now += seconds
-
-                def capture(_):
-                    nonlocal now
-                    observed.append(now)
-                    if len(observed) > 1:
-                        now += capture_delay
-                    return redraw if now < bound else exact
-
-                delivery = Mock(deadline=deadline)
-                delivery.capture.side_effect = capture
-                with patch.object(process, "time", Mock(monotonic=lambda: now, sleep=sleep)):
-                    with self.assertRaisesRegex(process.Refused, "exact Codex echo"):
-                        process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
-                self.assertGreater(len(observed), 1)
-                self.assertLess(observed[-1], bound)
-                self.assertGreaterEqual(now, bound)
-                delivery.send.assert_not_called()
-
-    def test_partial_echo_refuses_unverified_composer_or_draft_change(self):
-        line, idle, partial, exact = self.save_frames()
-        prefix = line[:-3]
-        cases = (
-            ("different draft", self.frame(prompt="› " + prefix + "!", x=exact.x, below=FOOTER)),
-            ("cursor", partial._replace(x=exact.x - 1)),
-            ("width", partial._replace(width=partial.width - 1)),
-            ("height", partial._replace(height=partial.height - 1)),
-            ("composer row", self.frame(above=OLD + "\n", prompt="› " + prefix, x=exact.x, below=FOOTER)),
-            ("transcript", self.frame(above="• Other answer", prompt="› " + prefix, x=exact.x, below=FOOTER)),
-            ("footer", self.frame(prompt="› " + prefix, x=exact.x, below=FOOTER.replace("37%", "38%"))),
-            ("pane", process.Refused("tmux pane changed before capture")),
-        )
-        for name, invalid in cases:
-            for earlier in ([], [partial]):
-                with self.subTest(change=name, earlier_partial=bool(earlier)):
-                    delivery = Mock(deadline=time.monotonic() + 9)
-                    delivery.capture.side_effect = [*earlier, invalid, exact]
-                    with patch.object(process.time, "sleep"), self.assertRaises(process.Refused):
-                        process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
-                    self.assertEqual(delivery.capture.call_count, len(earlier) + 1)
-                    delivery.send.assert_not_called()
-
-        for next_frame in (idle, self.frame(prompt="› " + prefix[:-1], x=exact.x, below=FOOTER),
-                           self.frame(above=OLD + "\n", prompt="› " + line, x=exact.x, below=FOOTER),
-                           exact._replace(rows=("", OLD, *exact.rows[2:]))):
-            with self.subTest(next_frame=next_frame):
-                delivery = Mock(deadline=time.monotonic() + 9)
-                delivery.capture.side_effect = [partial, next_frame, exact]
-                with patch.object(process.time, "sleep"), self.assertRaises(process.Refused):
-                    process.wait_for_echo(delivery, "pane", idle, line, exact.x, cells)
-                self.assertEqual(delivery.capture.call_count, 2)
-                delivery.send.assert_not_called()
-
     def test_submission_requires_a_new_empty_composer_at_the_cursor(self):
         line = "Run: example"
         self.assertTrue(self.frame(above="› " + line).submitted())
@@ -324,29 +181,15 @@ class FrameChecks(unittest.TestCase):
                 self.assertFalse(self.frame(above=bad, below=below).fresh())
         self.assertTrue(self.frame(above=INSTALLED_HEADER, below=below.replace("100%", "37%")).fresh())
 
-    def test_selected_slash_token_and_exact_echo(self):
-        for line in ("/clear", "/compact"):
-            with self.subTest(line=line):
-                description = CLEAR_DESCRIPTION if line == "/clear" else "example description"
-                above = OLD + "\n\n› " + line + "  " + description
-                echo = self.frame(above=above, prompt="› " + line, x=2 + len(line), below=FOOTER)
-                self.assertTrue(echo.echo(self.frame(), line, 2 + len(line)))
-                for bad in (echo._replace(x=echo.x - 1), echo._replace(width=120),
-                            self.frame(above=above.replace("› ", "  "), prompt="› " + line, x=echo.x),
-                            self.frame(above=above.replace(line, line + "-extra"), prompt="› " + line, x=echo.x),
-                            self.frame(above=above, prompt="› " + line + " ", x=echo.x),
-                            self.frame(above=above, prompt="› " + line + "\n  more", x=echo.x)):
-                    self.assertFalse(bad.echo(self.frame(), line, 2 + len(line)))
-
-    def test_selection_must_extend_from_inside_the_command_to_its_end(self):
-        prefix = "› Run: example"
-        row = prefix + " suffix"
-        frame = self.frame(prompt=row, x=len(prefix))
-        self.assertEqual(frame.selection_prefix(prefix + "\x1b[7m suffix\x1b[0m"), prefix)
-        for styled in (prefix + "\x1b[7m suf\x1b[27mfix", "\x1b[7m" + row,
-                       prefix + "\x1b[38;2;7;1;2m suffix", prefix + "\x1b[7m changed"):
-            with self.subTest(styled=styled):
-                self.assertEqual(frame.selection_prefix(styled), "")
+    def test_only_a_dialog_at_the_bottom_counts_as_approval(self):
+        choices = ("Allow this command?", "› 1. Yes, proceed", "  2. No, stop")
+        for rows, found in (((*choices, "", "  Press enter to confirm or esc to cancel", ""), True), (choices, True),
+                            (("Pick a model", "› 1. sample", "  Press Enter to confirm or esc to go back"), True),
+                            (("• Press enter to confirm or esc to cancel", "", "› Run: x", "", FOOTER), False),
+                            (("  1. Yes, one", "  2. No, two", "", "› Run: x", "", FOOTER), False), (("› 1. Yes, one", "", FOOTER), False),
+                            ((*choices, *("• Reply",) * 8), False), ((), False), (("", " "), False)):
+            with self.subTest(rows=rows):
+                self.assertEqual(codex.approval(rows), found)
 
     def test_blank_chat_is_judged_by_its_view_at_any_context(self):
         full = FOOTER.replace("37%", "100%") + "\n" + SHORTCUTS
@@ -460,7 +303,7 @@ from cli import codex_input as a
 a._LOCK_DIR = Path(sys.argv.pop(1))
 actual = probe._executable
 probe._executable = lambda pid: '/fixture/codex' if 'python' in Path(actual(pid)).name.lower() else actual(pid)
-a._LIMIT = 2.5
+a._LIMIT = 6
 """ + seam + "\nraise SystemExit(a.main())"
             command = [sys.executable, "-c", driver, str(ENG), str(self.path / "locks")]
         else:
@@ -535,7 +378,7 @@ a.Delivery.run = fixture_run
         self.assertEqual(self.send(self.line("next")).returncode, 2)
         self.assertEqual(self.received(), [])
 
-    def test_fixed_next_submits_when_the_startup_warning_stays_without_shortcuts(self):
+    def test_fixed_next_submits_when_only_the_startup_warning_stays(self):
         startup = startup_screen(width=240)
         above = "\n".join(("", BANNER, startup[2], *startup[14:29], startup[36]))
         self.check_warning_echo(above, startup[41])
@@ -556,7 +399,6 @@ a.Delivery.run = fixture_run
         self.assertEqual(self.received(), [line])
         for name in ("paste-events", "enter-events"):
             self.assertEqual((self.path / name).read_text().splitlines(), [line])
-        self.assertFalse((self.path / "end-events").exists())
         self.assertEqual(self.tmux("capture-pane", "-p", "-t", pane).splitlines()[-1], idle_row)
 
     def test_missing_member_process_is_observed_once_more_before_input(self):
@@ -624,10 +466,6 @@ probe.foreground = inspect
                 self.assertEqual((self.path / "observations").read_text(), "1")
                 self.assertEqual(self.received(), [])
 
-    def recover(self, line, seam=""):
-        """Another look takes time, so these cases get more of the real deadline than the other fixtures."""
-        return self.send(line, seam="a._LIMIT = 6\n" + seam)
-
     def refuses_enter(self, result, line, *reasons):
         """The text stands in the composer, and Enter never came."""
         self.assertEqual(result.returncode, 5, result)
@@ -657,7 +495,7 @@ probe.{name} = fail_{name}
             with self.subTest(wrapper=wrapper):
                 pane = self.pane(mode="helper 1.2", wrapper=wrapper)
                 line = self.line("next")
-                self.enters_once(self.recover(line), line)
+                self.enters_once(self.send(line), line)
                 self.tmux("kill-pane", "-t", pane)
                 for events in ("paste-events", "enter-events"):
                     (self.path / events).unlink()
@@ -665,7 +503,7 @@ probe.{name} = fail_{name}
     def test_a_helper_that_stays_refuses_enter(self):
         self.pane(mode="helper 5")
         line = self.line("next")
-        self.refuses_enter(self.recover(line), line, "no unique foreground", "A child of Codex shares its foreground job")
+        self.refuses_enter(self.send(line), line, "no unique foreground", "A child of Codex shares its foreground job")
 
     def test_one_failed_read_of_the_pinned_process_does_not_lose_enter(self):
         for name, body in (("member_markers", "raise OSError('process arguments changed')"), ("member_markers", "return set()"),
@@ -673,7 +511,7 @@ probe.{name} = fail_{name}
             with self.subTest(name=name, body=body):
                 pane = self.pane()
                 line = self.line("next")
-                self.enters_once(self.recover(line, self.failing(pane, (3,), body, name)), line)
+                self.enters_once(self.send(line, seam=self.failing(pane, (3,), body, name)), line)
                 self.assertEqual((self.path / "observations").read_text(), "4")
                 self.tmux("kill-pane", "-t", pane)
                 for events in ("paste-events", "enter-events"):
@@ -689,7 +527,7 @@ probe.{name} = fail_{name}
                     seam = self.missing_process((), pane) + """started = a.process_started
 a.process_started = lambda pid: None if observations == 3 else started(pid)
 """
-                self.enters_once(self.recover(line, seam), line)
+                self.enters_once(self.send(line, seam=seam), line)
                 self.tmux("kill-pane", "-t", pane)
                 for events in ("paste-events", "enter-events"):
                     (self.path / events).unlink()
@@ -700,7 +538,7 @@ a.process_started = lambda pid: None if observations == 3 else started(pid)
         line = self.line("next")
         seam = self.failing(other, range(9), "raise PermissionError('unrelated')")
         miss = self.missing_process((3,), pane).replace("def observe", "def observe_pinned").replace("= observe\n", "= observe_pinned\n")
-        self.enters_once(self.recover(line, miss + seam.partition("probe.process_table = observe\n")[2]), line)
+        self.enters_once(self.send(line, seam=miss + seam.partition("probe.process_table = observe\n")[2]), line)
 
     def test_a_slow_second_look_does_not_lose_enter(self):
         pane = self.pane()
@@ -713,7 +551,7 @@ def slow(run):
     return listed(run)
 probe.process_table = slow
 """
-        self.enters_once(self.recover(line, seam), line)
+        self.enters_once(self.send(line, seam=seam), line)
 
     def test_a_second_failed_look_names_its_reason(self):
         for name, body, reason in (("member_markers", "raise OSError('changed')", "changed"),
@@ -722,7 +560,7 @@ probe.process_table = slow
             with self.subTest(name=name, body=body):
                 pane = self.pane()
                 line = self.line("next")
-                self.refuses_enter(self.recover(line, self.failing(pane, (3, 4), body, name)), line, "no unique foreground", reason)
+                self.refuses_enter(self.send(line, seam=self.failing(pane, (3, 4), body, name)), line, "no unique foreground", reason)
                 self.assertEqual((self.path / "observations").read_text(), "4")
                 self.tmux("kill-pane", "-t", pane)
                 (self.path / "paste-events").unlink()
@@ -734,7 +572,7 @@ probe.process_table = slow
             with self.subTest(body=body):
                 pane = self.pane()
                 line = self.line("next")
-                self.refuses_enter(self.recover(line, self.failing(pane, (3,), body, name)), line, reason)
+                self.refuses_enter(self.send(line, seam=self.failing(pane, (3,), body, name)), line, reason)
                 self.assertEqual((self.path / "observations").read_text(), "3")
                 self.tmux("kill-pane", "-t", pane)
                 (self.path / "paste-events").unlink()
@@ -744,7 +582,7 @@ probe.process_table = slow
         pane = self.pane()
         line = self.line("next")
         seam = self.missing_process((3,), pane) + self.failing(other, (4,), "return {'worker'}").partition("probe.process_table = observe\n")[2]
-        self.refuses_enter(self.recover(line, seam), line, "2 panes show its name")
+        self.refuses_enter(self.send(line, seam=seam), line, "2 panes show its name")
 
     def test_changed_member_process_after_a_missing_observation_refuses_enter(self):
         pane = self.pane()
@@ -900,9 +738,8 @@ probe.foreground = foreground
         self.assertIn(PLACEHOLDER, self.tmux("capture-pane", "-p", "-t", pane))
         self.assertEqual(self.received(), [])
 
-    def test_clear_needs_menu_selection_and_a_new_blank_chat(self):
-        for mode in ("no-menu", "unselected", "wrong-menu", "cursor-changed", "bad-echo",
-                     "stale-clear", "low-clear", "stale-transcript", "normal"):
+    def test_clear_needs_a_new_blank_chat(self):
+        for mode in ("stale-clear", "low-clear", "stale-transcript", "normal"):
             with self.subTest(mode=mode):
                 pane = self.pane(mode=mode)
                 self.addCleanup(self.tmux, "kill-pane", "-t", pane, check=False)
@@ -913,10 +750,8 @@ probe.foreground = foreground
                 else:
                     self.assertEqual(result.returncode, 5, result)
                     self.assertIn("Do not retry automatically", result.stdout)
-                expected = ["/clear"] if mode in ("stale-clear", "low-clear", "stale-transcript", "normal") else []
-                self.assertEqual(self.received(), expected)
-                if self.log.exists():
-                    self.log.unlink()
+                self.assertEqual(self.received(), ["/clear"])
+                self.log.unlink()
                 self.tmux("kill-pane", "-t", pane)
 
     def test_missing_percentage_is_allowed_only_for_the_pinned_lead(self):
@@ -935,14 +770,12 @@ probe.foreground = foreground
         self.assertEqual(self.send("/compact", "--lead", who="worker").returncode, 4)
         self.assertEqual(self.received(), expected)
 
-    def test_compact_only_to_pinned_lead_with_selected_menu(self):
-        pane = self.pane(marker="", mode="unselected")
+    def test_compact_only_to_pinned_lead(self):
+        pane = self.pane(marker="")
         self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)
         self.cfg["meta"]["lead_panes"] = {"owner": pane}
         self.configure()
         self.assertEqual(self.send("/clear", "--lead", who="owner").returncode, 6)
-        result = self.send("/compact", "--lead", who="owner")
-        self.assertEqual(result.returncode, 5, result)
         self.assertEqual(self.received(), [])
         pane = self.pane(marker="other")
         self.cfg["meta"]["lead_panes"]["owner"] = pane
@@ -1003,99 +836,8 @@ probe.foreground = foreground
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(self.received(), member + lead[:i])
 
-    def test_partial_redraw_submits_only_after_exact_save_echo(self):
-        self.pane(mode="partial-redraw", installed=True)
-        line = self.line("save")
-        seam = f"""a._LIMIT = 9
-snapshot = a.Delivery.capture
-def capture(self, target, *, selection_y=None):
-    shown = snapshot(self, target, selection_y=selection_y)
-    if self.attempted and selection_y is None and shown.rows[shown.y] == {("› " + line[:-1])!r}:
-        Path(self.folder, "finish-redraw").touch()
-    return shown
-a.Delivery.capture = capture
-"""
-        result = self.send(line, seam=seam)
-        self.assertEqual(result.returncode, 0, result)
-        self.assertTrue((self.path / "finish-redraw").exists())
-        self.assertFalse((self.path / "end-events").exists())
-        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
-        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
-        self.assertEqual(self.received(), [line])
-
-    def test_lead_notices_submits_once_after_full_echo_gets_its_cursor(self):
-        pane = self.pane(marker="", mode="cursor-redraw", installed=True, width=190)
-        self.cfg["meta"]["lead_panes"] = {"owner": pane}
-        self.configure()
-        line = self.line("notices", "owner")
-        seam = f"""snapshot = a.Delivery.capture
-def capture(self, target, *, selection_y=None):
-    shown = snapshot(self, target, selection_y=selection_y)
-    if self.attempted and selection_y is None and shown.x == 2 and shown.rows[shown.y] == {('› ' + line)!r}:
-        Path(self.folder, 'finish-redraw').touch()
-    return shown
-a.Delivery.capture = capture
-"""
-        result = self.send(line, "--lead", who="owner", seam=seam)
-        self.assertEqual(result.returncode, 0, result)
-        self.assertTrue((self.path / "finish-redraw").exists())
-        self.assertFalse((self.path / "end-events").exists())
-        for event in ("paste-events", "enter-events"):
-            self.assertEqual((self.path / event).read_text().splitlines(), [line])
-        self.assertEqual(self.received(), [line])
-
-    def test_lasting_partial_redraw_never_sends_end_or_enter(self):
-        pane = self.pane(mode="partial-redraw", installed=True)
-        line = self.line("save")
-        result = self.send(line, seam="a._LIMIT = 9")
-        self.assertEqual(result.returncode, 5, result)
-        self.assertIn("exact Codex echo or selected slash command could not be verified", result.stdout)
-        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
-        self.assertFalse((self.path / "end-events").exists())
-        self.assertFalse((self.path / "enter-events").exists())
-        self.assertEqual(self.received(), [])
-        self.assertIn("› " + line[:-1] + "\n", self.tmux("capture-pane", "-p", "-t", pane))
-
-    def test_selected_suffix_recovers_member_and_lead_lines_once(self):
-        self.pane(mode="suffix", installed=True, width=190)
-        lead = self.pane(marker="", mode="suffix", installed=True, width=190)
-        self.cfg["meta"]["lead_panes"] = {"owner": lead}
-        self.configure()
-        member_line, lead_line = self.line("save"), self.line("notices", "owner")
-        for line, who, args in ((member_line, "worker", ()), (lead_line, "owner", ("--lead",))):
-            with self.subTest(who=who):
-                result = self.send(line, *args, who=who)
-                self.assertEqual(result.returncode, 0, result)
-        self.assertEqual(self.received(), [member_line, lead_line])
-        self.assertEqual("".join((self.path / "paste-events").read_text().splitlines()), member_line + lead_line)
-        for name in ("end-events", "enter-events"):
-            self.assertEqual((self.path / name).read_text().splitlines(), [member_line, lead_line])
-
-    def test_end_requires_a_selected_exact_plain_echo(self):
-        for mode, action in (("suffix-unhighlighted", "save"), ("suffix-partial", "save"), ("suffix", "clear")):
-            with self.subTest(mode=mode, action=action):
-                pane = self.pane(mode=mode, installed=True, width=190)
-                result = self.send(self.line(action))
-                self.assertEqual(result.returncode, 5, result)
-                for name in ("end-events", "enter-events"):
-                    self.assertFalse((self.path / name).exists(), name)
-                self.tmux("kill-pane", "-t", pane)
-
-    def test_selected_suffix_requires_unchanged_echo_at_end(self):
-        line = self.line("save")
-        for mode in ("suffix-changed", "suffix-layout", "suffix-footer", "suffix-stuck"):
-            with self.subTest(mode=mode):
-                pane = self.pane(mode=mode, installed=True, width=190)
-                result = self.send(line, seam="a._LIMIT = 4")
-                self.assertEqual(result.returncode, 5, result)
-                events = self.path / "end-events"
-                self.assertEqual(events.read_text().splitlines(), [line])
-                self.assertFalse((self.path / "enter-events").exists())
-                events.unlink()
-                self.tmux("kill-pane", "-t", pane)
-
-    def test_existing_selected_draft_is_left_alone(self):
-        pane = self.pane(mode="suffix", width=190)
+    def test_existing_draft_is_left_alone(self):
+        pane = self.pane(width=190)
         line = self.line("save")
         self.tmux("send-keys", "-l", "-t", pane, line)
         until = time.monotonic() + 3
@@ -1105,60 +847,35 @@ a.Delivery.capture = capture
         result = self.send(line)
         self.assertEqual(result.returncode, 2, result)
         self.assertEqual("".join((self.path / "paste-events").read_text().splitlines()), line)
-        self.assertFalse((self.path / "end-events").exists())
         self.assertFalse((self.path / "enter-events").exists())
 
-    def test_selected_suffix_rechecks_the_pin_before_end_and_enter(self):
-        line = self.line("save")
-        for after_end in (False, True):
-            with self.subTest(after_end=after_end):
-                original = self.tmux("display-message", "-p", "#{pid} #{start_time}").split()
-                pane = self.pane(mode="suffix", width=190)
-                seam = f"""saved = a.Delivery.send
-after_end = {after_end!r}
-def change(self, target, frame, line=None, *, end=False):
-    saved(self, target, frame, line, end=end)
-    if (after_end and end) or (not after_end and line is not None):
-        with sqlite3.connect(os.path.join(self.folder, 'eng.db')) as db:
-            from store.state import value
-            value(db, 'tmux', ['1', '2'])
-a.Delivery.send = change
-"""
-                result = self.send(line, seam=seam)
-                self.assertEqual(result.returncode, 5, result)
-                self.assertIn("does not match", result.stdout)
-                self.assertEqual((self.path / "end-events").exists(), after_end)
-                self.assertFalse((self.path / "enter-events").exists())
+    def test_enter_comes_once_whatever_the_composer_shows(self):
+        """No text, cursor, menu, transcript or footer after typing can hold Enter back."""
+        for mode in ("bad-echo", "partial", "hidden", "selected", "cursor-changed", "changed", "no-menu", "unselected", "wrong-menu"):
+            for lead, lines in ((False, (self.line("next"), "/clear")), (True, (self.line("notices", "owner"), "/compact"))):
+                pane = self.pane(marker="" if lead else "worker", mode=mode, installed=True, width=190)
+                self.cfg["meta"]["lead_panes"] = {"owner": pane} if lead else {}
+                self.configure()
+                for line in lines:
+                    if mode.endswith("menu") and not line.startswith("/"):
+                        continue
+                    with self.subTest(mode=mode, line=line):
+                        result = self.send(line, *(["--lead"] if lead else []), who="owner" if lead else "worker")
+                        self.enters_once(result, line)
+                        self.assertEqual(self.received(), [line])
+                        for name in (self.log, self.path / "paste-events", self.path / "enter-events"):
+                            name.unlink()
                 self.tmux("kill-pane", "-t", pane)
-                self.pin(original)
 
-    def test_selected_suffix_guards_the_frame_and_tmux_mode_before_end(self):
-        changed_frame = """saved = a.Delivery.capture
-def change(self, target, *, selection_y=None):
-    observed = saved(self, target, selection_y=selection_y)
-    if selection_y is None:
-        return observed
-    frame, styled = observed
-    return frame._replace(rows=('another answer', *frame.rows[1:])), styled
-a.Delivery.capture = change
-"""
-        changed_mode = """saved = a.InputLineGuard.send_if
-def change(pane, line, fields, send, *, end=False):
-    if end:
-        send('copy-mode', '-t', pane)
-    return saved(pane, line, fields, send, end=end)
-a.InputLineGuard.send_if = change
-"""
-        for seam, message in ((changed_frame, "could not be verified before End"),
-                              (changed_mode, "tmux pane changed before delivery")):
-            with self.subTest(message=message):
-                pane = self.pane(mode="suffix", width=190)
-                result = self.send(self.line("save"), seam=seam)
-                self.assertEqual(result.returncode, 5, result)
-                self.assertIn(message, result.stdout)
-                self.assertFalse((self.path / "end-events").exists())
-                self.assertFalse((self.path / "enter-events").exists())
-                self.tmux("kill-pane", "-t", pane)
+    def test_an_approval_dialog_after_typing_never_gets_enter(self):
+        for mode in ("dialog", "dialog-without-hint"):
+            for line in (self.line("next"), "/clear"):
+                with self.subTest(mode=mode, line=line):
+                    pane = self.pane(mode=mode)
+                    self.refuses_enter(self.send(line), line, "approval dialog is open")
+                    self.assertEqual(self.received(), [])
+                    self.tmux("kill-pane", "-t", pane)
+                    (self.path / "paste-events").unlink()
 
     def test_lingering_draft_and_paste_newline_are_uncertain_without_retry(self):
         for mode, line in (("linger", self.line("next")), ("newline", self.line("stop")), ("newline", "/clear")):
@@ -1188,7 +905,7 @@ a.InputLineGuard.send_if = change
     def test_expiring_deadline_after_literal_never_sends_enter(self):
         pane = self.pane()
         seam = """saved = a.Delivery.send
-def expire(self, target, frame, line=None):
+def expire(self, target, frame=None, line=None):
     saved(self, target, frame, line)
     if line is not None:
         self.deadline = a.time.monotonic() + 0.1
@@ -1201,11 +918,11 @@ a.Delivery.send = expire
         self.assertIn("› " + line, self.tmux("capture-pane", "-p", "-t", pane))
         self.assertFalse((self.path / "enter-events").exists())
 
-    def test_rechecks_server_pin_after_echo(self):
+    def test_rechecks_server_pin_before_enter(self):
         self.pane()
         seam = (
             "saved = a.Delivery.send; "
-            "exec('def change(self, target, frame, line=None):\\n"
+            "exec('def change(self, target, frame=None, line=None):\\n"
             "    saved(self, target, frame, line)\\n"
             "    if line is not None:\\n"
             "        with sqlite3.connect(os.path.join(self.folder, \\'eng.db\\')) as db:\\n"
@@ -1222,7 +939,7 @@ a.Delivery.send = expire
         pane = self.pane()
         seam = (
             "saved = a.Delivery.send; "
-            "exec('def change(self, target, frame, line=None):\\n"
+            "exec('def change(self, target, frame=None, line=None):\\n"
             "    if line is None:\\n"
             "        self.run(*target.tmux, \\'copy-mode\\', \\'-t\\', target.pane[2])\\n"
             "    saved(self, target, frame, line)'); "

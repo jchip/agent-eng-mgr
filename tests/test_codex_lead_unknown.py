@@ -3,7 +3,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from agents.codex_input import Frame
@@ -67,44 +67,25 @@ class CodexLeadUnknown(unittest.TestCase):
                 self.assertEqual(observed.lead, lead)
                 self.assertEqual(bool(observed.idle()), lead)
 
-    def test_delivery_rechecks_exact_echo_and_submission(self):
+    def test_delivery_rechecks_the_target_and_submission_but_no_echo(self):
         from cli.codex_input import Delivery, Refused
         from domain.values import ActionKind, FixedLine
         line = FixedLine(ActionKind.COMPACT, "lead")
         idle = frame()
-        rows = ("Earlier conversation", "› /compact  Compact description", "", "› /compact", "", "gpt-0.1-sample")
-        echoed = Frame(rows, 3, 10, 160, 30, True)
-        delivery = Delivery("/tmp/team", "lead", True, None, 10**12)
-        with patch("cli.codex_input.time.sleep"), patch.object(delivery, "capture", side_effect=[idle, idle, echoed, echoed, idle]), \
-                patch.object(delivery, "recheck") as recheck, patch.object(delivery, "send") as send, \
-                patch.object(delivery, "verify_submission", wraps=delivery.verify_submission) as verify:
-            delivery.deliver(line, "target")
-            self.assertEqual(send.call_count, 2)
-            self.assertEqual(recheck.call_count, 2)
-            verify.assert_called_once_with("target", clearing=False)
-        bad = frame(footer="gpt-0.2-sample", prompt="› /compact", x=10)
-        with patch("cli.codex_input.time.sleep"), patch.object(delivery, "capture", side_effect=[idle, idle, bad]), \
-                patch.object(delivery, "recheck"), patch.object(delivery, "send") as send:
-            with self.assertRaises(Refused):
-                delivery.deliver(line, "target")
-            self.assertEqual(send.call_count, 1)
-        with patch("cli.codex_input.time.sleep"), patch("cli.codex_input._SUBMISSION_WAIT", 0.01), \
-                patch.object(delivery, "capture", side_effect=[idle, idle, echoed, echoed]), \
-                patch.object(delivery, "recheck"), patch.object(delivery, "send") as send:
-            with self.assertRaisesRegex(Refused, "did not show an empty composer"):
-                delivery.deliver(line, "target")
-            self.assertEqual(send.call_count, 2)
-
-    def test_echo_requires_the_same_model_and_exact_line(self):
-        before = frame()
-        line = "Run: example"
-        echoed = frame(footer="gpt-0.1-sample", prompt="› " + line, x=2 + len(line))
-        self.assertTrue(echoed.echo(before, line, 2 + len(line)))
-        self.assertFalse(frame(footer="gpt-0.2-sample", prompt="› " + line,
-                               x=2 + len(line)).echo(before, line, 2 + len(line)))
-        self.assertFalse(echoed.echo(before, "other", 2 + len(line)))
-        self.assertFalse(frame(footer="gpt-0.1-sample", prompt="› " + line, x=2 + len(line),
-                               lead=False).echo(before, line, 2 + len(line)))
+        draft = frame(footer="gpt-0.2-sample", prompt="› /comp", x=9)
+        for after, sent in ((idle, True), (draft, False)):
+            delivery = Delivery("/tmp/team", "lead", True, None, 10**12)
+            with self.subTest(sent=sent), patch("cli.codex_input.time.sleep"), patch("cli.codex_input._SUBMISSION_WAIT", 0.2), \
+                    patch.object(delivery, "capture", side_effect=lambda target: idle if send.call_count < 2 else after), \
+                    patch.object(delivery, "screen", return_value=(None, "anything")), patch.object(delivery, "recheck") as recheck, \
+                    patch.object(delivery, "send") as send:
+                if sent:
+                    self.assertFalse(delivery.deliver(line, "target"))
+                else:
+                    with self.assertRaisesRegex(Refused, "did not show an empty composer"):
+                        delivery.deliver(line, "target")
+                self.assertEqual(send.call_args_list, [call("target", idle, line), call("target")])
+                self.assertEqual(recheck.call_args_list, [call("target", "before typing"), call("target", "before Enter")])
 
 
 if __name__ == "__main__":

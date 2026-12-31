@@ -182,23 +182,25 @@ class QueueDelivery(unittest.TestCase):
         line = FixedLine(ActionKind.WAKE_LEAD, "lead", program=cli._PROGRAM, folder=self.folder)
         idle = frame(FOOTER, lead=True, status=False)
         draft = frame(FOOTER, draft=str(line), lead=True, status=False)._replace(x=2 + len(line))
+        shown = (None, "\n".join(draft.rows))
+        dialog = (None, "Allow it?\n› 1. Yes, proceed\n  2. No, stop\n\n  Press enter to confirm or esc to cancel\n")
         wrong = frame(FOOTER, draft="Unexpected draft", lead=True, status=False)
         cases = (
-            ("before-paste", [wrong], 2, 0, "composer is not recognizably idle and empty"),
-            ("echo", [idle, idle, wrong], 5, 1, "exact Codex echo"),
-            ("before-enter", [idle, idle, draft, wrong], 5, 1, "echo changed before Enter"),
-            ("submission", [idle, idle, draft, draft], 5, 2, "empty composer after Enter"),
+            ("before-paste", [wrong], shown, 2, 0, "composer is not recognizably idle and empty"),
+            ("before-enter", [idle, idle], dialog, 5, 1, "approval dialog is open"),
+            ("submission", [idle, idle, draft, draft], shown, 5, 2, "empty composer after Enter"),
         )
 
         def attempted(*args):
             self.delivery.attempted = True
 
         self.delivery.send.side_effect = attempted
-        for stage, frames, code, sends, message in cases:
+        for stage, frames, screen, code, sends, message in cases:
             with self.subTest(stage=stage):
                 self.delivery.attempted = False
                 self.delivery.send.reset_mock()
                 self.delivery.capture.side_effect = frames
+                self.delivery.screen = Mock(return_value=screen)
                 with patch.object(cli, "_PASTE_SETTLE", 0), patch.object(cli, "_SUBMISSION_WAIT", 0):
                     actual, output, _ = self.invoke(ActionKind.WAKE_LEAD, lead=True)
                 self.assertEqual(actual, code)
@@ -269,10 +271,10 @@ class QueueDelivery(unittest.TestCase):
         redraw = self.placeholder_redraw()
         line = FixedLine(ActionKind.NEXT, "member", program=cli._PROGRAM, folder=self.folder)
         idle = frame(history=WELCOME, draft="Ask Codex to do anything")._replace(native_placeholder=True)
-        echo = frame(history=WELCOME, draft=str(line))._replace(x=2 + len(line))
         sent = Mock()
         self.delivery.send = sent
-        before_enter = [idle, idle, echo, echo]
+        self.delivery.screen = Mock(return_value=(None, "› " + line))
+        before_enter = [idle, idle]
         with patch.object(cli.time, "sleep"), patch.object(cli.time, "monotonic", return_value=0):
             for index in range(len(before_enter)):
                 with self.subTest(capture=index):
@@ -283,27 +285,26 @@ class QueueDelivery(unittest.TestCase):
                         self.delivery.deliver(line, self.target)
                     self.assertIs(caught.exception, redraw)
                     self.assertEqual(self.delivery.capture.call_count, index + 1)
-                    self.assertEqual(sent.call_args_list, [call(self.target, idle, line)] if index >= 2 else [])
+                    self.assertEqual(sent.call_args_list, [])
 
             sent.reset_mock()
             self.delivery.capture.side_effect = [*before_enter, redraw, frame()]
             self.assertFalse(self.delivery.deliver(line, self.target))
-            self.assertEqual(sent.call_args_list, [call(self.target, idle, line), call(self.target, echo)])
+            self.assertEqual(sent.call_args_list, [call(self.target, idle, line), call(self.target)])
 
     def test_clear_restarts_the_two_frame_check_after_a_placeholder_redraw(self):
         redraw = self.placeholder_redraw()
         line = FixedLine(ActionKind.CLEAR, "member")
         idle = frame()
-        echo = frame(history=("• Prior answer", "", "› /clear  clear the terminal and start a new chat"),
-                     draft=str(line))._replace(x=2 + len(line))
         new = frame(f"{FOOTER} · {OTHER} · Ready", history=WELCOME,
                     draft="Ask Codex to do anything")._replace(native_placeholder=True)
-        self.delivery.capture.side_effect = [idle, idle, echo, echo, redraw, new, redraw, new, new]
+        self.delivery.capture.side_effect = [idle, idle, redraw, new, redraw, new, new]
         self.delivery.send = Mock()
+        self.delivery.screen = Mock(return_value=(None, "› /clear"))
         with patch.object(cli.time, "sleep"), patch.object(cli.time, "monotonic", return_value=0):
             self.assertFalse(self.delivery.deliver(line, self.target))
-        self.assertEqual(self.delivery.capture.call_count, 9)
-        self.assertEqual(self.delivery.send.call_args_list, [call(self.target, idle, line), call(self.target, echo)])
+        self.assertEqual(self.delivery.capture.call_count, 7)
+        self.assertEqual(self.delivery.send.call_args_list, [call(self.target, idle, line), call(self.target)])
         self.assertEqual(self.delivery.resolve.call_args_list, [call(self.target)] * 4)
 
         self.delivery.capture.reset_mock()
