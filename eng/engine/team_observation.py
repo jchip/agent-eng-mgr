@@ -9,6 +9,9 @@ from domain.errors import ValidationError
 from domain.values import FixedLine
 
 
+EXACT = ("context_window_size", "context_used_tokens", "context_input_tokens", "context_output_tokens")
+
+
 def line(allowed, rename, team, program, folder, /, what, who):
     """Build a fixed member command with the current team paths."""
     if what not in allowed():
@@ -56,11 +59,7 @@ def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
             continue
         state = seen.get("state") if seen else None
         if state in ("idle", "busy", "waiting") or (state == "shell" and not selected.profile.external):
-            fields = ("state", "since", "model", "effort", "quota", "context_unknown")
-            if selected.profile.external:
-                fields += ("context_left",)
-            if selected.profile.token_adapter:
-                fields += ("context_window_size",)
+            fields = ("state", "since", "model", "effort", "quota", "context_unknown", "context_left", *EXACT)
             reading = {key: seen[key] for key in fields if seen.get(key) is not None}
             if seen.get("used"):  # Probes also use zero for missing token counts.
                 reading["used"] = seen["used"]
@@ -84,12 +83,14 @@ def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=
             continue
         if detailed or (agent and profile(agent).token_adapter):
             visible[name] = {k: v for k, v in reading.items() if k not in ("pane", "configured")}
-        elif reading.get("state") == "shell":
-            visible[name] = {key: reading[key] for key in ("state", "model", "effort", "used", "context_unknown") if key in reading}
-        elif reading.get("context_left") is not None:
-            visible[name] = {"context_left": reading["context_left"]}
+            continue
+        keys = ("context_left", *EXACT)
+        if reading.get("state") == "shell":
+            keys += ("state", "model", "effort", "used", "context_unknown")
         elif reading.get("agent") == adapter().profile.name and reading.get("model"):
-            visible[name] = {key: reading[key] for key in ("model", "effort") if key in reading}
+            keys += ("model", "effort")
+        if shown := {key: reading[key] for key in keys if reading.get(key) is not None}:
+            visible[name] = shown
     return visible
 
 

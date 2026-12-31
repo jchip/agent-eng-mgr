@@ -190,6 +190,8 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 
 Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
 
+When an assistant reports exact context figures, member and lead details and `aem status` show them. Codex gives the tokens used. Claude Code and agy give input and output tokens. All can give the window size. If the Members pane has room, a short count such as `189k/1M` follows the percentage left: used or input tokens, then the window. AEM never works out tokens from a percentage.
+
 The Tasks summary counts each group and shares rows among running, ready, waiting, red and held work. Spare rows show today's completions since local midnight, newest first.
 
 Press `b` to focus Tasks and scroll through all open work and today's completions. If the selected task finishes, selection moves to remaining open work. Open details stay visible until closed. The last open task can stay selected in history. A completion you select yourself stays selected when new work arrives.

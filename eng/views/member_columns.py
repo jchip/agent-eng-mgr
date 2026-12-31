@@ -2,8 +2,10 @@
 from dataclasses import dataclass
 
 from .cells import cells, clean, cut
-from .context import context_metrics
+from .context import compact_count, context_counts, context_metrics
 from .navigation import Row
+
+TAIL = 12       # cells that token counts leave for the task text, beside the width of the leads' inbox
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class Columns:
     effort: int
     age: int
     brain: int
+    count: int
     quota: int
     compact_lead: bool
 
@@ -60,7 +63,7 @@ def cap_label(name, role, limit):
 
 def context_value(seen, agent):
     used = seen.get("used")
-    left, _ = context_metrics(seen, agent)
+    left, _ = context_metrics(seen)
     if seen.get("context_unknown") or (not used and agent.external):
         used = None
     if left is not None:
@@ -106,7 +109,11 @@ def columns(specs, width, *, frame=False, min_name=4):
         name_w = min(name_w, max(1, inner - fixed - unread))
     lead_tail = max((r.tail_cells for r in leads), default=0)
     base_w, effort_w = model_widths(specs, inner - fixed - name_w - lead_tail - 1, width)
-    return Columns(name_w, badge_w, base_w, effort_w, age_w, brain_w, quota_w, compact)
+    spare = inner - fixed - name_w - lead_tail - 1 - (base_w + 1 if base_w else 0) - (effort_w + 1 if effort_w else 0)
+    count_w = max((cells(compact_count(r.seen)) for r in specs), default=0)
+    if width < 80 or spare < count_w + 1 + TAIL:
+        count_w = 0
+    return Columns(name_w, badge_w, base_w, effort_w, age_w, brain_w, count_w, quota_w, compact)
 
 
 def render_model(spec, cols):
@@ -129,6 +136,8 @@ def render_row(spec, cols):
         row.append(spec.badge if spec.badge else (" " * cols.badge, ""))
     activity = [(cut(spec.word, 8), spec.colour), (spec.since.rjust(cols.age) + " ", "dim")]
     brain = spec.brain_icon + spec.brain_val + " " * (cols.brain - cells(spec.brain_val)) + " "
+    if cols.count:
+        brain += compact_count(spec.seen).rjust(cols.count) + " "
     battery = spec.battery_sign + spec.quota_val.rjust(cols.quota) + " "
     metrics = [(brain, spec.brain_colour), (battery, "red" if spec.low else "")]
     tail = spec.tail
@@ -142,11 +151,12 @@ def render_row(spec, cols):
         row.append(segment)
     seen, agent = spec.seen, spec.agent
     model, effort = seen.get("model"), seen.get("effort")
-    left, size = context_metrics(seen, agent)
+    left, size = context_metrics(seen)
     return Row(row + metrics + tail, spec.key, spec.title, *spec.details,
                f"Agent   {agent.label}" if agent.label else "",
                f"Context   {spec.used:,} tokens" if spec.used is not None else "",
                f"Context remaining   {left}%" if left is not None else "",
+               *(f"Context {label}   {n:,} tokens" for label, n in context_counts(seen).items()),
                f"Context window   {size:,} tokens" if size else "",
                f"Quota   {spec.quota}%" if spec.quota is not None else "", model,
                f"Effort   {clean(effort)}" if effort and (agent.token_adapter or model) else "", seen.get("why"))

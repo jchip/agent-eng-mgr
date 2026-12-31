@@ -66,10 +66,10 @@ class ContextView(unittest.TestCase):
         self.assertNotIn("tokens", " ".join(row.details))
         self.assertIn("82% left", status.members(data, {}, None)[0])
 
-    def test_invalid_metrics_and_other_agents_keep_their_fallbacks(self):
+    def test_invalid_metrics_keep_their_fallbacks(self):
         for agent, left, size, metric in (("agy", -1, 0, "   4k"), ("agy", 101, -1, "   4k"),
-                                         ("agy", True, "large", "   4k"), ("claude", 82, 128000, "   4k"),
-                                         ("codex", 82, 128000, "82% left")):
+                                         ("agy", True, "large", "   4k"), ("claude", True, 1.5, "   4k"),
+                                         ("claude", None, None, "   4k"), ("codex", 82, 0, "82% left")):
             with self.subTest(agent=agent, left=left):
                 data = snapshot(context_left=left, context_window_size=size, used=4200)
                 data["states"]["m"]["agent"] = agent

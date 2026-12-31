@@ -2,7 +2,7 @@
 from domain import assistants
 from domain.machine import holder_label
 from domain.model_roles import UNKNOWN
-from .context import context_metrics
+from .context import context_counts, context_metrics
 from .timed import terminal_text
 
 
@@ -11,26 +11,30 @@ def _model_effort(seen):
                     for key in ("model", "effort") if seen.get(key))
 
 
+def _exact(seen):
+    _, size = context_metrics(seen)
+    return [f"context {label} {n:,} tokens" for label, n in context_counts(seen).items()] + (
+        [f"context window {size:,} tokens"] if size else [])
+
+
 def _member_context(seen, role, *, lead=False):
     used = None if seen.get("context_unknown") else seen.get("used")
     agent = assistants.member(seen)
-    remaining, size = context_metrics(seen, agent)
+    remaining, _ = context_metrics(seen)
     if agent.percent:
-        context = f"{remaining}% left" if remaining is not None else "-"
+        context = "  ".join([f"{remaining}% left" if remaining is not None else "-", *_exact(seen)])
     elif agent.token_adapter:
         metric = f"{used // 1000:>4}k" if used else "-"
         if remaining is not None:
             metric = f"{remaining}% context left" if lead else f"{remaining}% left"
-        items = [metric]
-        if size:
-            items.append(f"context window {size:,} tokens")
-        items.append(agent.label)
+        items = [metric, *_exact(seen), agent.label]
         items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
         if (quota := seen.get("quota")) is not None:
             items.append(f"quota {quota:g}%")
         context = "  ".join(items)
     else:
-        context = f"{used // 1000:>4}k" if used is not None else "-"
+        context = "  ".join([f"{used // 1000:>4}k" if used is not None else "-",
+                             *([f"{remaining}% left"] if remaining is not None else []), *_exact(seen)])
     if seen.get("model_source") == "state" and not agent.token_adapter:
         context += "  " + terminal_text(seen["model"])
     elif (not agent.external or (agent.percent and role)) and seen.get("model"):
@@ -48,8 +52,8 @@ def members(s, title, hm):
         if agent.token_adapter:
             context = "  " + _member_context(lead, None, lead=True)
         else:
-            left = lead.get("context_left")
-            context = f"  {left}% context left" if left is not None else ""
+            left, _ = context_metrics(lead)
+            context = "".join("  " + item for item in [*([f"{left}% context left"] if left is not None else []), *_exact(lead)])
         if lead.get("state") == "shell":
             context += "  idle (background command running)"
             if not lead.get("context_unknown") and (used := lead.get("used")) is not None:
