@@ -184,7 +184,11 @@ class Guards(unittest.TestCase):
                 patch.object(shell, "editing", return_value=True), patch.object(shell, "foreground", return_value=44):
             snapshot.return_value = [(self.item, True)]
             action.return_value = "sample>\n"
-            self.assertEqual(self.driver.prompt(self.row, self.parent, "")[0], "sample> ")
+            self.driver.verify_shell("%3", "/", "existing")
+            prompt, fields = self.driver.prompt(self.row, self.parent, "")
+            self.assertEqual((prompt, fields["window_name"]), ("sample> ", "existing"))
+            with patch.dict(self.item, window_name="changed"), self.assertRaises(No):
+                self.driver.prompt(self.row, self.parent, "")
             action.return_value = "sample> abc\n"
             self.item["cursor_x"] = "11"
             self.assertTrue(self.driver.prompt(self.row, self.parent, "sample> abc"))

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from types import ModuleType
 from typing import Callable
@@ -127,6 +128,20 @@ def _launched(io, cfg, state, member, token):
     launch = io.launch
     previous = state["additions"][member]
     saved = previous.get("pending") or state["panes"].get(member)
+    if "waiting" in previous:
+        waiting = previous["waiting"]
+        if saved or not isinstance(waiting, dict) or not isinstance(waiting.get("shell"), dict):
+            raise No("cannot verify the waiting shell")
+        parent = waiting["shell"]
+        rows = launch.panes(cfg)
+        matches = [r for r in rows if r[4] == parent.get("pane") or r[3] == parent.get("window")]
+        if not matches and rows and waiting.get("phase") == "failed":
+            return None
+        if (len(matches) != 1 or waiting.get("phase") not in ("waiting", "retry")
+                or not launch.same_session(cfg, state, matches[0]) or launch.identity(matches[0]) != parent
+                or os.path.basename(parent["image"]) not in ("bash", "zsh")):
+            raise No(f"cannot recover the waiting shell of {member}")
+        return matches[0]
     if saved and "shell" in saved:
         rows = launch.panes(cfg)
         matches = [row for row in rows if row[4] == saved["pane"]]
@@ -185,16 +200,18 @@ def _add(io, db, cfg, who, member, chosen, model, write, lead_pane):
     name = item["name"]
     earlier = _launched(io, cfg, state, member, previous["token"]) if previous else None
     target = earlier[4] if earlier else None
-    recorded = state["panes"].get(member)
-    if recorded:
-        rows = launch.panes(cfg)
-        if target is not None and not launch.verified(cfg, state, member, target, rows):
-            raise No(f"ownership of {member}'s new pane changed")
-        if target is None and any(r[4] == recorded["pane"] for r in rows):
-            raise No(f"ownership of {member}'s previous pane changed")
+    recorded = _recorded(launch, cfg, state, member, target)
     _check_names(io.window, cfg, here[2], {member, name}, target, sessions, carried)
     args = launch.command(cfg, member)
-    launch._program(cfg, member, args)
+    repo, _ = launch._program(cfg, member, args)
+    if earlier and "waiting" in previous:
+        waiting = previous["waiting"]
+        if target in sessions or target in carried:
+            raise No("waiting shell already identifies an assistant")
+        if (waiting.get("caller") != here or waiting.get("lead") != who or waiting.get("detached") != bool(lead_pane)
+                or waiting.get("repo") != repo or waiting.get("title") != name or waiting.get("token") != previous["token"]
+                or (target, name) not in lifecycle(cfg, io.window).titles(here[2])):
+            raise No("waiting shell or launch request changed")
     summary = f"{member} ({name}), {chosen.profile.name} {model}, group {item['group']}, levels {', '.join(item['levels'])}"
     if not write:
         return f"PLAN: add {summary}\nUse --apply to add the member."
@@ -205,24 +222,87 @@ def _add(io, db, cfg, who, member, chosen, model, write, lead_pane):
     return f"Added {summary} in {pane}"
 
 
+def _recorded(launch, cfg, state, member, target):
+    recorded = state["panes"].get(member)
+    if recorded:
+        rows = launch.panes(cfg)
+        if target is not None and not launch.verified(cfg, state, member, target, rows):
+            raise No(f"ownership of {member}'s new pane changed")
+        if target is None and any(r[4] == recorded["pane"] for r in rows):
+            raise No(f"ownership of {member}'s previous pane changed")
+    return recorded
+
+
 def _apply(io, db, cfg, who, member, here, args, state, request, previous, earlier, recorded, lead_pane):
     launch = io.launch
     current, _, _ = _caller(io, db, cfg, who, lead_pane)
     if current != here:
         raise No("terminal caller changed before the launch")
-    if earlier and recorded:
-        pane = earlier[4]
-    elif earlier:
-        pane = launch._record(cfg, state, member, earlier)
+    if earlier and "waiting" not in previous:
+        pane = earlier[4] if recorded else launch._record(cfg, state, member, earlier)
     else:
-        token = previous["token"] if previous else uuid.uuid4().hex
-        state["additions"][member] = dict(request, token=token)
-        launch.save(state)
-        pane = launch._spawn(cfg, member, here[2], args, caller=here, token=token)
+        if not earlier:
+            token = previous["token"] if previous else uuid.uuid4().hex
+            state["additions"][member] = dict(request, token=token)
+            launch.save(state)
+        pane = _start(io, cfg, state, member, args, here, who, lead_pane, earlier)
     current, _, _ = _caller(io, db, cfg, who, lead_pane)
     if current != here or not launch.owned(cfg, member, pane):
         raise No("caller or new pane changed before saving the member")
     return pane
+
+
+def _start(io, cfg, state, member, args, here, who, lead_pane, row):
+    launch = io.launch
+    addition = state["additions"][member]
+    repo, line = launch._program(cfg, member, args, addition["token"])
+    title = cfg["members"][member]["name"]
+    if row is None:
+        spec = (state["session"], state["name"], title, repo)
+        row = launch._new_window(cfg, here, spec, {member, title})
+        if not launch.same_session(cfg, state, row):
+            raise No("terminal session changed during launch")
+        addition["waiting"] = dict(shell=launch._interactive(row), repo=repo, title=title, caller=here,
+                                   lead=who, detached=bool(lead_pane), token=addition["token"], phase="waiting")
+        launch.save(state)
+    waiting = addition["waiting"]
+    parent = waiting["shell"]
+    driver = lifecycle(cfg, io.window)
+    frame = None
+    try:
+        driver.verify_shell(row[4], repo, title)
+        frame = launch._prompt(cfg, state, row, parent, driver, initial=True)
+        # A crash from this point on must never cause a second submission.
+        waiting["phase"] = "submitting"
+        launch.save(state)
+        launch._type(cfg, state, row, parent, driver, line, frame)
+    except (No, OSError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, launch.PromptTimeout) and waiting["phase"] == "waiting":
+            waiting["phase"] = "retry"
+            launch.save(state)
+            raise No(f"{exc} in {row[4]}. To retry, repeat the same command") from None
+        waiting["phase"] = "failed"
+        removed = _cleanup(launch, driver, cfg, state, row, waiting, frame)
+        if removed:
+            del state["additions"][member]
+        launch.save(state)
+        outcome = "removed the empty shell" if removed else "left the window for inspection"
+        raise No(f"final launch failure in {row[4]}: {exc}. {outcome}") from None
+    return launch._finish(cfg, state, member, row, parent, driver, line, frame[0], addition=True)
+
+
+def _cleanup(launch, driver, cfg, state, row, waiting, frame):
+    """Only before submission. Never wait for a draft or foreground job to disappear."""
+    parent = waiting["shell"]
+    try:
+        driver.verify_shell(row[4], waiting["repo"], waiting["title"])
+        if not launch.same_session(cfg, state, row) or launch.identity(row) != parent:
+            return False
+        before = frame or driver.prompt(row, parent, "")
+        return (before and driver.prompt(row, parent, "") == before and launch.identity(row) == parent
+                and driver.remove(row[4], before[1]))
+    except (No, OSError, subprocess.SubprocessError):
+        return False
 
 
 def _check_names(window, cfg, session, names, target, sessions, carried):

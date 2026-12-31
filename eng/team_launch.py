@@ -1,5 +1,6 @@
 """Launch trusted programs from interactive shells. A pane number alone grants no ownership."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -194,7 +195,7 @@ def launch(cfg, who, session):
     return _spawn(cfg, who, session, command(cfg, who))
 
 
-def _spawn(cfg, who, session, args, initial=None, *, caller=None, token=None):
+def _spawn(cfg, who, session, args, initial=None, *, caller=None):
     state = records() or initial or {}
     name = state.get("name", session_name(cfg)) if session else session_name(cfg)
     if session is not None:
@@ -205,58 +206,89 @@ def _spawn(cfg, who, session, args, initial=None, *, caller=None, token=None):
         if any(row[4] == prior and row[6] == "0" for row in rows):
             raise No(f"{who} already has a live pane")
     title = "loop" if who == LOOP else called(cfg, who)
-    repo, line = _program(cfg, who, args, token)
+    repo, line = _program(cfg, who, args)
     pin = state["session"] if session else None
     row = _new_window(cfg, caller, (pin, name, title, repo), {who, title})
     if session is None:
         state = session_record(cfg, row)
-    return _run(cfg, state, who, row, line, addition=bool(token))
+    return _run(cfg, state, who, row, line)
 
 
 def _new_window(cfg, caller, argv, names):
     return lifecycle(cfg, window).open(caller, argv, names)
 
 
+def prompt_timeout():
+    try:
+        seconds = float(os.environ.get("ENG_PROMPT_TIMEOUT", "30"))
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    except ValueError:
+        pass
+    raise No("ENG_PROMPT_TIMEOUT must be a positive finite number of seconds")
+
+
+class PromptTimeout(No):
+    """The initial shell prompt has not appeared. Nothing has been typed."""
+
+
 def _program(cfg, who, args, token=None):
+    prompt_timeout()
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     if not os.path.isdir(repo) or "#" in repo or ";" in repo or not repo.isprintable():
         raise No("invalid project directory")
     return repo, shell.LaunchLine(cfg, who, folder(), args, token)
 
 
-def _prompt(cfg, state, row, parent, driver, typed=""):
-    for _ in range(20):
+def _prompt(cfg, state, row, parent, driver, typed="", *, initial=False):
+    deadline = time.monotonic() + (prompt_timeout() if initial else 1)
+    while True:
         if not same_session(cfg, state, row) or identity(row) != parent:
             raise No("shell identity changed before launch")
         frame = driver.prompt(row, parent, typed)
         if frame:
             return frame
+        left = deadline - time.monotonic()
+        if left <= 0:
+            if initial:
+                raise PromptTimeout("timed out waiting for a verified empty shell prompt")
+            raise No("cannot verify shell prompt or launch line")
+        time.sleep(min(.2 if initial else .05, left))
+
+
+def _interactive(row):
+    for _ in range(20):
+        parent = identity(row)
+        if parent and os.path.basename(parent["image"]) in ("zsh", "bash"):
+            return parent
         time.sleep(.05)
-    raise No("cannot verify shell prompt or launch line")
+    raise No("cannot verify interactive shell")
 
 
-def _run(cfg, state, who, row, line, parent=None, *, addition=False):
+def _run(cfg, state, who, row, line, parent=None):
     expected = state["panes"][who]["prompt"] if parent else None
-    if parent is None:
-        for _ in range(20):
-            parent = identity(row)
-            if parent and os.path.basename(parent["image"]) in ("zsh", "bash"):
-                break
-            time.sleep(.05)
-        else:
-            raise No("cannot verify interactive shell")
+    parent = parent or _interactive(row)
     driver = lifecycle(cfg, window)
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     driver.verify_shell(row[4], repo)
-    prompt, fields = _prompt(cfg, state, row, parent, driver)
-    if expected and prompt != expected:
+    frame = _prompt(cfg, state, row, parent, driver, initial=not expected)
+    if expected and frame[0] != expected:
         raise No("shell prompt changed before launch")
-    for enter in (False, True):
-        text, checked = _prompt(cfg, state, row, parent, driver, prompt + line if enter else "")
-        if not enter and (text, checked) != (prompt, fields):
-            raise No("shell changed before launch")
-        if not driver.submit(row[4], line, checked, enter):
-            raise No("shell changed during launch")
+    _type(cfg, state, row, parent, driver, line, frame)
+    return _finish(cfg, state, who, row, parent, driver, line, frame[0])
+
+
+def _type(cfg, state, row, parent, driver, line, frame):
+    if _prompt(cfg, state, row, parent, driver) != frame:
+        raise No("shell changed before launch")
+    if not driver.submit(row[4], line, frame[1], False):
+        raise No("shell changed during launch")
+
+
+def _finish(cfg, state, who, row, parent, driver, line, prompt, *, addition=False):
+    _, checked = _prompt(cfg, state, row, parent, driver, prompt + line)
+    if not driver.submit(row[4], line, checked, True):
+        raise No("shell changed during launch")
     previous = None
     for _ in range(12):
         record = job(row, parent)
@@ -268,6 +300,7 @@ def _run(cfg, state, who, row, line, parent=None, *, addition=False):
         raise No(f"{who} did not start")
     record["prompt"] = prompt
     if addition:
+        state["additions"][who].pop("waiting")
         state["additions"][who]["pending"] = record
         save(state)
     return _record(cfg, state, who, row, record)

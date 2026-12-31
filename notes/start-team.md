@@ -52,6 +52,10 @@ From the running team's pinned lead pane, preview `aem team add helper --agent a
 
 The new member inherits the group and levels of an existing member using the same assistant, or the first member if there is no match. An empty roster uses the team's levels and an available `workers` group name. Built-in pane assistants get their guarded `send` and `answer_send` commands and context management. The CLI uses the supplied model for launch and the member ID for `ENG_MEMBER`.
 
+AEM waits up to 30 seconds for a verified empty prompt in a new shell. Set `ENG_PROMPT_TIMEOUT` to a positive number of seconds in the environment of the command to change this. For example, use `ENG_PROMPT_TIMEOUT=60 aem team add helper --agent agy --model MODEL --apply` for a slow shell theme.
+
+After the first prompt timeout, leave the window untouched. Repeat the same command from the same lead, keeping any `--lead-pane` and `--from` options. You can increase the timeout for this retry. AEM checks the recorded session, window, pane, shell process and directory before using that shell again. A second timeout or a failed check during submission ends the attempt. Before typing, AEM can remove its own unchanged window only if it verifies the empty prompt again. If verification fails, inspect the window. AEM leaves drafts, extra panes and running programs alone.
+
 If the window opened but the member settings could not be saved, repeat the same command. AEM verifies the window from its launch record before completing the addition. An unrelated window using the member's name blocks the operation.
 
 A detached lead command can use `--from LEAD --lead-pane %N` with its configured lead pane. Keep the `TMUX` environment for the team's server and session, or `ZELLIJ_SESSION_NAME` for a Zellij team. AEM checks the pane's current process and assistant against the lead cache pin before opening the window. A different live caller pane or member identity blocks this route.

@@ -31,6 +31,7 @@ def lifecycle(cfg, window):
 class TmuxLaunch:
     name = "tmux"
     can_remove_dead = True
+    title = None
 
     def __init__(self, cfg, tmux):
         self.cfg = cfg
@@ -101,7 +102,10 @@ class TmuxLaunch:
             raise No("tmux caller or target session changed before launch")
         return result
 
-    def verify_shell(self, pane, repo):
+    def verify_shell(self, pane, repo, title=None):
+        self.repo, self.title = repo, title
+        if title and self.run("display-message", "-pt", pane, "#{window_name}") != title + "\n":
+            raise No("shell window name changed")
         original = self.run("display-message", "-pt", pane, "#{pane_start_command}")
         if not original or original.strip() not in ("", *(s + " -il" for s in shell.SHELLS)):
             raise No("expected a normal shell window")
@@ -114,7 +118,11 @@ class TmuxLaunch:
 
     def prompt(self, row, parent, typed):
         self.check_shell(row)
-        return shell.prompt(self.run, row, parent, typed)
+        frame = shell.prompt(self.run, row, parent, typed)
+        if frame and self.title:
+            self.verify_shell(row[4], self.repo, self.title)
+            frame[1].append(("window_name", self.title))
+        return frame
 
     def submit(self, pane, line, fields, enter):
         return InputLineGuard.launch(pane, line, fields, self.run, enter=enter)

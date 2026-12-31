@@ -5,15 +5,17 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import unittest
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
 from test_team_launch import CODEX_OPTIONS, PYTHON
 from agents import codex_provider
-from engine import lead_cache
+from engine import lead_cache, team_add
 from store.state import read, value
 import lead_wake
 import team_launch
+import team_start
 import window
 
 
@@ -93,7 +95,7 @@ class AddMember(Case):
         request.write_text(json.dumps([*command, "team", "add", *args, "--dir", team_dir or self.team]))
         request.replace(self.root / "request")
         response = self.root / "response"
-        end = time.monotonic() + 10
+        end = time.monotonic() + 45
         while not response.exists():
             self.assertLess(time.monotonic(), end, "lead did not finish the command")
             time.sleep(0.03)
@@ -144,7 +146,157 @@ class AddMember(Case):
         return subprocess.run([sys.executable, *(command or [self.program]), "team", "add", "helper", "--agent", "agy",
                                "--model", "sample", "--lead-pane", pane, "--dir", self.team,
                                *(["--from", "lead"] if from_lead else []), *args],
-                              capture_output=True, text=True, timeout=15, env=env)
+                              capture_output=True, text=True, timeout=45, env=env)
+
+    def delayed_shell(self, setup):
+        self.tmux("set-option", "-t", "current", "default-shell", "/bin/zsh")
+        self.tmux("set-environment", "-t", "current", "ZDOTDIR", str(self.root))
+        (self.root / ".zshrc").write_text("unset HISTFILE\nPROMPT='❯ '\n" + setup + "\n")
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_five_second_prompt_and_history(self):
+        self.delayed_shell("sleep 5")
+        before = time.monotonic()
+        code, _, err = self.add_assistant("--apply")
+        self.assertEqual(code, 0, err)
+        self.assertGreaterEqual(time.monotonic() - before, 5)
+        pane = self.calls(1)[0][0]
+        parent = team_launch.records()["panes"]["helper"]["shell"]
+        self.tmux("send-keys", "-t", pane, "C-c")
+        end = time.monotonic() + 5
+        while team_launch.shell.foreground(parent["pid"]) != parent["pid"]:
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.05)
+        self.tmux("send-keys", "-t", pane, "Up")
+        while "--model sample" not in self.tmux("capture-pane", "-pJt", pane):
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.05)
+        self.assertEqual(team_launch.identity(team_launch.panes(self.cfg)[-1]), parent)
+
+    def short_wait(self):
+        return self.driver("import os\nos.environ['ENG_PROMPT_TIMEOUT'] = '0.3'\neng.main(sys.argv[1:])\n")
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_detached_prompt_timeout_reuses_only_the_original_shell(self):
+        pane, _, _ = self.codex_lead()
+        self.delayed_shell("while [[ ! -f ready ]]; do sleep .1; done")
+        first = self.detached(pane, "--apply", command=self.short_wait())
+        self.assertNotEqual(first.returncode, 0)
+        self.assertIn("retry", first.stderr)
+        opened = self.panes()
+        waiting = team_launch.records()["additions"]["helper"]["waiting"]
+        self.assertEqual(waiting["shell"], team_launch.identity(team_launch.panes(self.cfg)[-1]))
+        self.assertNotIn("helper", eng.team()["members"])
+        (self.root / "ready").touch()
+        preview = self.detached(pane)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertFalse((self.root / "calls").exists())
+        result = self.detached(pane, "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.panes(), opened)
+        state = team_launch.records()
+        self.assertNotIn("waiting", state["additions"]["helper"])
+        self.assertEqual(state["panes"]["helper"]["shell"], waiting["shell"])
+        self.assertEqual(self.calls(1)[0][0], waiting["shell"]["pane"])
+
+    def local_add(self):
+        here = next(r for r in team_launch.panes(self.cfg) if r[4] == self.caller)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]), \
+                patch.object(team_add, "_caller", return_value=(here, {}, {})):
+            return team_start.add_member(eng.team, eng.data, eng.write, "lead", "helper", "agy", "sample", apply=True)
+
+    def test_final_timeout_removes_only_an_unchanged_empty_shell(self):
+        before = self.panes()
+        original = team_launch._prompt
+
+        def timeout(*args, **kwargs):
+            waiting = team_launch.records()["additions"]["helper"]["waiting"]
+            self.assertEqual(waiting["shell"], args[3])
+            original(*args, **kwargs)  # the shell becomes verifiably empty at the timeout boundary
+            raise team_launch.PromptTimeout("test timeout")
+
+        with patch.object(team_launch, "_prompt", timeout):
+            self.no("retry", self.local_add)
+            self.assertEqual(self.panes()[:-1], before)
+            self.no("final launch failure.*removed", self.local_add)
+        self.assertEqual(self.panes(), before)
+        self.assertNotIn("helper", team_launch.records()["additions"])
+        self.assertNotIn("helper", eng.team()["members"])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_final_failure_keeps_draft_and_never_replays(self):
+        def refuse(cfg, state, row, *args):
+            self.tmux("send-keys", "-t", row[4], "-l", "draft > ")
+            raise eng.No("refused")
+
+        with patch.object(team_launch, "_type", refuse):
+            self.no("final launch failure.*left", self.local_add)
+        panes = self.panes()
+        pane = panes[-1].split()[0]
+        self.assertTrue(self.tmux("capture-pane", "-pt", pane).rstrip().endswith("draft >"))
+        self.tmux("send-keys", "-t", pane, "C-u")
+        self.no("cannot recover", self.local_add)
+        self.assertEqual(self.panes(), panes)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_waiting_shell_refuses_stale_ownership_or_another_pane(self):
+        with patch.object(team_launch, "_prompt", side_effect=team_launch.PromptTimeout("timeout")):
+            self.no("retry", self.local_add)
+        state = team_launch.records()
+        waiting = state["additions"]["helper"]["waiting"]
+        pane = waiting["shell"]["pane"]
+        before = self.panes()
+        for obj, key, wrong in ((waiting["shell"], "birth", [0, 0]), (waiting["shell"], "window", "@99"),
+                                (waiting, "token", "0" * 32), (waiting, "caller", []),
+                                (waiting, "repo", ""), (waiting, "phase", "submitting"),
+                                (state, "session", ["1", "2", "$9"])):
+            with self.subTest(key=key), patch.dict(obj, {key: wrong}):
+                team_launch.save(state)
+                self.no("waiting|outside", self.local_add)
+                self.assertEqual(self.panes(), before)
+        team_launch.save(state)
+        self.tmux("split-window", "-dt", pane, "cat")
+        split = self.panes()
+        self.no("cannot recover", self.local_add)
+        self.assertEqual(self.panes(), split)
+        self.assertFalse((self.root / "calls").exists())
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_second_real_timeout_preserves_running_job(self):
+        self.delayed_shell("sleep 90")
+        with patch.dict(os.environ, ENG_PROMPT_TIMEOUT=".3"):
+            self.no("retry", self.local_add)
+            opened = self.panes()
+            pane = opened[-1].split()[0]
+            self.no("final launch failure.*left", self.local_add)
+        self.assertEqual(self.panes(), opened)
+        self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_current_command}").strip(), "sleep")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_cleanup_checks_the_title_at_removal(self):
+        run = window.tmux
+
+        def rename(cfg, *args):
+            if args[0] == "if-shell" and "kill-pane" in args[-2]:
+                self.assertIsNotNone(run(cfg, "rename-window", "-t", args[3], "other-title"))
+            return run(cfg, *args)
+
+        with patch.object(window, "tmux", rename), patch.object(team_launch, "_type", side_effect=eng.No("refused")):
+            self.no("final launch failure.*left", self.local_add)
+        self.assertIn("other-title", self.panes()[-1])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_final_failure_never_removes_a_replacement_process(self):
+        def replace(cfg, state, row, *args):
+            self.tmux("respawn-pane", "-kt", row[4], "cat")
+            raise eng.No("refused")
+
+        with patch.object(team_launch, "_type", replace):
+            self.no("final launch failure.*left", self.local_add)
+        pane = self.panes()[-1].split()[0]
+        self.no("cannot recover", self.local_add)
+        self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_current_command}").strip(), "cat")
+        self.assertFalse((self.root / "calls").exists())
 
     def test_preview_apply_and_retry_preserve_the_manual_team(self):
         file = Path(self.team, "team.json")
@@ -474,3 +626,30 @@ class AddMember(Case):
         self.assertIn("changed before launch", result.stderr)
         self.assertFalse((self.root / "calls").exists())
         self.assertNotIn("helper", eng.team()["members"])
+
+
+class PromptWait(unittest.TestCase):
+    def test_timeout_is_positive_finite_seconds(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(team_launch.prompt_timeout(), 30)
+            for bad in ("", "0", "-1", "nan", "inf", "none"):
+                os.environ["ENG_PROMPT_TIMEOUT"] = bad
+                with self.assertRaisesRegex(eng.No, "ENG_PROMPT_TIMEOUT"):
+                    team_launch.prompt_timeout()
+
+    def test_wait_uses_elapsed_time_and_stops_on_changed_identity(self):
+        parent = {"pid": 1}
+        driver = unittest.mock.Mock()
+        driver.prompt.return_value = None
+        with patch.dict(os.environ, ENG_PROMPT_TIMEOUT="7.5"), patch.object(team_launch, "same_session", return_value=True), \
+                patch.object(team_launch, "identity", return_value=parent) as check, \
+                patch.object(team_launch.time, "monotonic", side_effect=[1, 8.4, 8.5, 9]), patch.object(team_launch.time, "sleep") as sleep:
+            with self.assertRaises(team_launch.PromptTimeout):
+                team_launch._prompt({}, {}, [], parent, driver, initial=True)
+            sleep.assert_called_once()
+            self.assertAlmostEqual(sleep.call_args.args[0], .1)
+            self.assertEqual(check.call_count, 2)
+            check.return_value = None
+            with self.assertRaisesRegex(eng.No, "identity changed"):
+                team_launch._prompt({}, {}, [], parent, driver, initial=True)
+            self.assertEqual(driver.prompt.call_count, 2)

@@ -65,19 +65,24 @@ class InputLineGuard:
         return result is not None and result.strip() == "sent"
 
     @staticmethod
+    def _shell_fields(pane, fields):
+        from .shell import FIELDS
+        keys = tuple(k for k, _ in fields)
+        return keys in (FIELDS, (*FIELDS, "window_name")) and dict(fields).get("pane_id") == pane
+
+    @staticmethod
     def launch(pane, line, fields, send, *, enter=False):
         """Hex keeps shell quoting and separators out of tmux's command parser."""
-        from .shell import FIELDS, LaunchLine
+        from .shell import LaunchLine
         if type(line) is not LaunchLine:
             raise TypeError("expected a fixed launch command")
-        if tuple(k for k, _ in fields) != FIELDS or dict(fields).get("pane_id") != pane:
+        if not InputLineGuard._shell_fields(pane, fields):
             return False
         keys = "Enter" if enter else "-H " + line.encode().hex(" ")
         return InputLineGuard._send_if(pane, keys, fields, send)
 
     @staticmethod
     def remove_shell(pane, fields, send):
-        from .shell import FIELDS
-        if tuple(k for k, _ in fields) != FIELDS or dict(fields).get("pane_id") != pane:
+        if not InputLineGuard._shell_fields(pane, fields):
             return False
         return InputLineGuard._send_if(pane, "", fields, send, remove=True)

@@ -75,6 +75,7 @@ class _Session(zellij.Zellij):
 class ZellijLaunch:
     name = "zellij"
     can_remove_dead = False
+    title = None
 
     def __init__(self, session):
         self.client = _Session(session)
@@ -137,8 +138,8 @@ class ZellijLaunch:
             time.sleep(.1)
         raise No("cannot verify the new shell tab")
 
-    def verify_shell(self, pane, repo):
-        self.repo = repo
+    def verify_shell(self, pane, repo, title=None):
+        self.repo, self.title = repo, title
 
     def check_shell(self, row):
         group = [(r, ok) for r, ok in self.client._snapshot() if r["window_id"] == row[3]]
@@ -151,6 +152,8 @@ class ZellijLaunch:
 
     def prompt(self, row, parent, typed):
         item = self.check_shell(row)
+        if self.title and item["window_name"] != self.title:
+            raise No("shell tab name changed")
         if (item["pane_current_command"] != os.path.basename(parent["image"])
                 or getattr(self, "repo", item["cwd"]) != item["cwd"] or not shell.editing(item["pane_tty"])
                 or shell.foreground(parent["pid"], alone=True) != parent["pid"]):
@@ -169,6 +172,8 @@ class ZellijLaunch:
             return None
         keys = (*COLUMNS, "pane_current_command", "pane_tty", "cursor_x", "cursor_y", "pane_width", "pane_height",
                 "shell_command", "cwd")
+        if self.title:
+            keys += ("window_name",)
         return typed or text + " ", {k: item[k] for k in keys}
 
     def submit(self, pane, line, fields, enter):
