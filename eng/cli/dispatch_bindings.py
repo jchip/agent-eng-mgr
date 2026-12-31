@@ -75,3 +75,4 @@ class DispatchBindings:
     chat_run: Callable = None
     lead_reset: Callable = None
     remote: Callable = None
+    remote_answer: Callable = None

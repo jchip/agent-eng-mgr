@@ -9,7 +9,7 @@ import stat
 import time
 import uuid
 
-from agents import claude_probe as probe, claude_socket, claude_transcript
+from agents import claude_probe as probe, claude_socket, claude_transcript, remote_ssh
 from agents.adapters import adapter, ProbeIO
 from agents.remote_connector import Connector, Stream
 from domain import remote
@@ -150,9 +150,8 @@ class Session:
             self.pending = None
 
 
-def connect():
-    """The child gets only its own HOME and the two pipes. It has no team directory."""
-    root = Path.home()
+def bound(root):
+    """{member: its driver} of the prestarted sessions that members.json names."""
     private(root)
     members = json.loads((root / "members.json").read_text())
     drivers, pids = {}, set()
@@ -168,18 +167,44 @@ def connect():
         private(folder)
         drivers[who] = Session(folder, who, **item)
         drivers[who]._registration()
-    connector = Connector(root / "journal.json", drivers)
-    stream = Stream(0, 1)
+    return drivers
+
+
+def talk(connector, stream, welcomed=lambda: None, deadline=lambda: None):
+    """One connection until its end."""
+    connector.connect(stream.send)
+    while (messages := stream.read(.1)) is not None:
+        for message in messages:
+            connector.receive(message)
+            if message["type"] == "welcome":
+                welcomed()
+                for token, who in connector.workers.items():
+                    write(connector.drivers[who].folder / CLAIM, dict(who=who, token=token))
+        deadline()
+        connector.beat()
+        for driver in connector.drivers.values():
+            driver.poll(connector)
+
+
+def connect():
+    """The child gets only its own HOME and the two pipes. It has no team directory."""
+    root = Path.home()
+    connector = Connector(root / "journal.json", bound(root))
     try:
-        connector.connect(stream.send)
-        while (messages := stream.read(.1)) is not None:
-            for message in messages:
-                connector.receive(message)
-                if message["type"] == "welcome":
-                    for token, who in connector.workers.items():
-                        write(drivers[who].folder / CLAIM, dict(who=who, token=token))
-            connector.beat()
-            for driver in drivers.values():
-                driver.poll(connector)
+        talk(connector, Stream(0, 1))
+    finally:
+        connector.close()
+
+
+def dial(root):
+    """Connect the sessions of this user to a central team on another machine. One process and one journal for all connections."""
+    root = Path(root).resolve()
+    private(root)
+    cfg = remote_ssh.settings(root)
+    connector = Connector(root / "journal.json", bound(root), f"{cfg['team']}/{cfg['connector']}")
+    try:
+        remote_ssh.dial(cfg, partial(talk, connector))
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     finally:
         connector.close()

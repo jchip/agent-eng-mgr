@@ -229,6 +229,7 @@ _dispatch = DispatchBindings(
     chat_run=lambda *a, **kw: _chat_run(*a, **kw),
     lead_reset=lambda *a: lead_wake.reset_commands(*a),
     remote=partial(remote.serve, _handoff, _work_reports),
+    remote_answer=partial(remote.answer, _handoff, _work_reports, lambda *a: loop.log(*a)),
 )
 
 

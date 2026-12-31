@@ -20,7 +20,7 @@ REQUESTS = {"next": {"task?": int}, "report": {"task": int, "state": str, "line"
                                   "keep?": bool, "escalate?": bool, "no_compact?": bool}, "inbox": {},
             "chat-read": {"chat": str, "after?": int}, "chat-send": {"chat": str, "body": str},
             "chat-ack": {"chat": str, "through": int}}
-TO_CENTRAL = {"hello": {"version": int, "journal": str, "run": str, "boot": int, "dial": int, "members": dict},
+TO_CENTRAL = {"hello": {"version": int, "journal": str, "run": str, "boot": int, "dial": int, "members": dict, "to?": str},
               "status": {"who": str, "state": str, "session": str, "used?": int, "quota?": float, "model?": str},
               "outcome": {"id": str, "who": str, "result": str, "reason?": str},
               "request": {"id": str, "who": str, "n": int, "op": str, "args": dict}}

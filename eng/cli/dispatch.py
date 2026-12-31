@@ -202,6 +202,10 @@ def do(b, cmd, who, a):
         return remote.worker(folder, who, cmd, a)
     if cmd == "remote":
         return b.remote(who, a["name"], a["settings"])
+    if cmd == "remote-serve":
+        return b.remote_answer(a["name"])
+    if cmd == "remote-connect":
+        return remote.remote_session.dial(a["settings"])
     if cmd in ("init", "plugin", "show", "stats"):
         return basic(b, cmd, who, a)
     if cmd in ("start", "run", "dash", "status", "config"):

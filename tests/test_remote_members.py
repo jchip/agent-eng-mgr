@@ -85,8 +85,7 @@ class Members(Case):
         self.transcript.parent.mkdir(parents=True)
         self.transcript.write_text(json.dumps(dict(type="assistant", timestamp="2025-01-01T12:00:00Z",
                                                   message=dict(model="sample", usage=dict(input_tokens=1234)))) + "\n")
-        self.central = subprocess.Popen([sys.executable, eng.__file__, "remote", "box", str(self.root), "--from", "lead",
-                                         "--dir", self.team], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.central = self.launch()
         self.addCleanup(self.stop)
         end = time.monotonic() + 8
         while not (self.worker / remote_session.CLAIM).exists() or self.status()["state"] != "idle":
@@ -94,6 +93,10 @@ class Members(Case):
                 self.fail(self.central.communicate())
             self.assertLess(time.monotonic(), end)
             time.sleep(.05)
+
+    def launch(self):
+        return subprocess.Popen([sys.executable, eng.__file__, "remote", "box", str(self.root), "--from", "lead", "--dir", self.team],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def status(self):
         with eng.data() as db:

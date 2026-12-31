@@ -1,8 +1,8 @@
 # Opt-in remote members in a private test team
 
-A lead can attach one connector to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. This first connector uses the shipped Claude Code adapter for prestarted sessions. It runs on the same machine as the central team and communicates over two pipes, with a host label for display.
+A lead can attach one connector to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The connector uses the shipped Claude Code adapter for prestarted sessions. It can connect locally over pipes or from another machine over SSH.
 
-Use this integration in a private test team. Outbound SSH transport for a second machine is being developed separately.
+Use this integration in a private test team. To use two machines, see [Connect another machine over ssh](#connect-another-machine-over-ssh).
 
 ## Set up a private test
 
@@ -26,6 +26,51 @@ Use this integration in a private test team. Outbound SSH transport for a second
 
 4. Run `aem remote box HOME_FOLDER --from LEAD --dir TEAM` in the foreground. It starts just the connector. Use `aem status --json --dir TEAM` to check the member's host, presence, session mark, state and pending actions under `remote`. Start the loop with `aem run --dir TEAM` and choose live mode only for the disposable test team when ready to exercise delivery. Use Ctrl-C to stop the connector. Restart with the same directory after a disconnect.
 5. For a self-contained exercise with a simulated session, run `cd tests` and `python3 -m unittest test_remote_members test_remote test_remote_fencing`. The tests create the private team, registration, socket and transcript. They require no assistant account.
+
+## Connect another machine over ssh
+
+The second machine dials out with its own `ssh` program. The central machine needs an ssh server that its owner already runs. AEM installs no server, opens no port and changes no ssh setting. This was tested on one machine only, so try it with a test team first.
+
+```
+second machine                                     central machine
+aem remote-connect HOME_FOLDER  -- ssh, outbound ->  sshd -> aem remote-serve box
+```
+
+**On the second machine**
+
+1. Install the same AEM version. Make an owner-only connector folder (mode `0700`) on a local disk. Put `members.json` there as above, with sessions of this user that already run.
+2. Make a key only for this connection: `ssh-keygen -t ed25519 -f HOME_FOLDER/key`. It must work without a question, so give it no passphrase and keep the folder private.
+3. Write the central machine's host key into `HOME_FOLDER/known_hosts`. Get it from the owner of that machine, not from the network.
+4. Write `HOME_FOLDER/ssh.json`. Paths are absolute. `team` is the `project` of the central team, `port` is optional.
+
+```json
+{"host": "central.example", "user": "aem", "identity": "/home/sample/box/key",
+ "known_hosts": "/home/sample/box/known_hosts", "team": "example", "connector": "box"}
+```
+
+**On the central machine**
+
+5. Bind the members under `remotes`, as above.
+6. Add a restricted key with the fixed command below to `authorized_keys` for the account that owns the team folder. Removing the key blocks future logins. Remove the connector binding to end access through an active connection as well.
+
+```
+restrict,command="python3 /path/to/eng/eng.py remote-serve box --dir /path/to/team" ssh-ed25519 AAAA... box
+```
+
+**Start:** run `aem remote-connect HOME_FOLDER` on the second machine. It stays in the foreground. Ctrl-C ends it.
+
+| What happens | What the connector does |
+| --- | --- |
+| The connection is lost, or the central end fails | connects again after 1 second, then 2, 5, 10, 30 and at most 60 |
+| No welcome within 30 seconds | counts as lost |
+| Unknown or changed host key, or a refused key | stops, because a person must look |
+| Another team or connector, a newer connector, other output than messages | stops and says why |
+| The owner changes `remotes` | connects again with the new settings. It stops if the member list no longer fits |
+
+- **Host checks can't be turned off.** AEM ignores the user's ssh settings and agent, and gives each option itself. A jump host or proxy is therefore not possible yet.
+- The central end returns protocol refusals and records transport failures in the team's `loop.log`. It closes the connection after 60 seconds without a message.
+- **Another transport:** `remote-serve` only uses stdin and stdout. It trusts whoever starts it, so the transport must check the other side.
+- A member's session gets a new process ID when it restarts. Update `members.json` then, and start the connector again.
 
 ## Commands and access
 

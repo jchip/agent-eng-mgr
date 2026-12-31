@@ -1,10 +1,11 @@
-"""Foreground pipe transport and the small set of member commands available at a connector."""
+"""Pipe and ssh transports and the small set of member commands available at a connector."""
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from agents import remote_session
 from agents.remote_connector import Stream
@@ -12,42 +13,69 @@ from domain.errors import No
 from domain.remote import LIMIT
 from domain.team import lead_only
 from engine import remote_hub, remote_members
+from store.db import DatabaseError
 from .chat import read_body
 
+QUIET = 60          # a connector sends its status every 5 seconds. Without one the other end is gone
 
-def serve(handoff, reports, who, name, settings):
-    cfg = handoff.team()
-    lead_only(cfg, who, "connect members")
-    bindings = cfg.get("remotes", {})
+
+class Changed(No):
+    """The owner changed the settings. A new connection starts with the new ones."""
+
+
+def _link(handoff, reports, name, send, label=None):
+    """The central end for one configured connector. Each of its transactions checks that the settings still hold."""
+    bindings = handoff.team().get("remotes", {})
     if name not in bindings:
         raise No("unknown connector")
-    home = Path(settings).resolve()
-    remote_session.private(home)
-    if home == Path(handoff.folder()).resolve():
-        raise No("use a separate connector directory")
 
     @contextmanager
     def checked():
         with handoff.data() as db:
             current = handoff.team()
             if current.get("remotes") != bindings:
-                raise No("remote binding changed")
+                raise Changed("remote binding changed")
             remote_members.cancel_withdrawn(db, current)
             yield db
 
+    link = remote_hub.Link(name, bindings, checked, remote_members.operations(bindings, handoff, reports), send, label=label)
+    link.unchecked = handoff.data       # the end of a connection counts also after a change
+    return link
+
+
+def _run(link, stream, quiet=None):
+    """Until the connection ends, or no message came for so many seconds."""
+    heard = time.monotonic()
+    try:
+        while (messages := stream.read(.1)) is not None:
+            for message in messages:
+                heard = time.monotonic()
+                if (isinstance(message, dict) and message.get("type") == "hello" and isinstance(message.get("members"), dict)
+                        and set(message["members"]) != set(link.bindings[link.connector]["members"])):
+                    raise No("the connector must bind exactly the configured members")
+                link.receive(message)
+            link.poll()
+            if quiet and time.monotonic() - heard > quiet:
+                break
+    finally:
+        link.data = link.unchecked
+        link.close()
+
+
+def serve(handoff, reports, who, name, settings):
+    lead_only(handoff.team(), who, "connect members")
+    home = Path(settings).resolve()
+    remote_session.private(home)
+    if home == Path(handoff.folder()).resolve():
+        raise No("use a separate connector directory")
+    link = _link(handoff, reports, name, None)
     program = str(Path(handoff.program).resolve())
     with subprocess.Popen([sys.executable, "-E", "-s", program, "_remote_connector"], cwd=home,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"HOME": str(home), "PATH": os.defpath}) as child:
         stream = Stream(child.stdout.fileno(), child.stdin.fileno())
-        ops = remote_members.operations(bindings, handoff, reports)
-        link = remote_hub.Link(name, bindings, checked, ops, stream.send)
+        link.send = stream.send
         try:
-            while (messages := stream.read(.1)) is not None:
-                for message in messages:
-                    if message.get("type") == "hello" and set(message["members"]) != set(bindings[name]["members"]):
-                        raise No("the connector must bind exactly the configured members")
-                    link.receive(message)
-                link.poll()
+            _run(link, stream)
         except KeyboardInterrupt:
             raise SystemExit(130)
         finally:
@@ -57,10 +85,32 @@ def serve(handoff, reports, who, name, settings):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait(timeout=2)
-            link.data = handoff.data
-            link.close()
         if child.returncode:
             raise No("connector exited")
+
+
+def answer(handoff, reports, log, name):
+    """Serve one connection on stdin and stdout, as the fixed command of an ssh key. The key's line names team and connector.
+    A refusal tells the connector to stop. After anything else it may connect again. Details stay in the central loop.log."""
+    stream = Stream(0, os.dup(1))
+    nowhere = os.open(os.devnull, os.O_WRONLY)
+    for fd in (1, 2):
+        os.dup2(nowhere, fd)        # stray output would break the messages or carry central paths to the other machine
+    try:
+        if os.environ.get("SSH_ORIGINAL_COMMAND"):
+            raise No("this key takes no command")
+        link = _link(handoff, reports, name, stream.send, f"{handoff.team()['meta']['project']}/{name}")
+        _run(link, stream, QUIET)
+    except Changed:
+        pass
+    except No as error:
+        log(time.time(), f"REMOTE {name} refused: {error}")
+        try:
+            stream.send(dict(type="refuse", reason=str(error)))
+        except OSError:
+            pass
+    except (OSError, ValueError, DatabaseError) as error:
+        log(time.time(), f"REMOTE {name} ended: {type(error).__name__}")
 
 
 def _request(cmd, a):

@@ -60,7 +60,7 @@ class Stream:
 class Connector:
     """One process, one journal, one thread. The lock is held until the process ends, and each write checks that it still counts."""
 
-    def __init__(self, journal, drivers):
+    def __init__(self, journal, drivers, to=None):
         self.file, self.drivers, self.run, self.dial, self.mark = Path(journal), drivers, uuid.uuid4().hex, 0, None
         self.lock = open(self.file.with_suffix(".lock"), "a", opener=_private)
         try:
@@ -80,6 +80,7 @@ class Connector:
         self._save()
         self.workers = {secrets.token_hex(16): who for who in drivers}      # each assistant gets only its own
         self.shown, self.send = {}, None
+        self.to = {"to": to} if to else {}        # the team that this journal is for. Another one refuses it
 
     def close(self):
         self.lock.close()
@@ -127,7 +128,7 @@ class Connector:
         members = {who: dict(session=self._look(who)["session"], actions=list(d.actions), last=self._of(who)["last"])
                    for who, d in self.drivers.items()}
         send(dict(type="hello", version=remote.VERSION, journal=self.journal["id"], run=self.run, boot=self.journal["boot"],
-                  dial=self.dial, members=members))
+                  dial=self.dial, members=members, **self.to))
         self.beat()
         for who in self.drivers:
             for request in self._of(who)["open"]:

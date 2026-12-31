@@ -93,6 +93,7 @@ class Link:
     operations: dict            # {request: function(db, who, args, id) -> text}. It must not commit
     send: Callable
     portable: Callable = str    # takes central paths out of a text
+    label: str = None           # PROJECT/CONNECTOR. The connector must name exactly this one
     now: Callable = time.time
     conn: str = field(default_factory=lambda: uuid.uuid4().hex)
     ready: bool = False
@@ -132,7 +133,9 @@ class Link:
             raise No(f"{body['who']} is not bound to this connector")
         getattr(self, "_" + kind)(**body)
 
-    def _hello(self, version, journal, run, boot, dial, members):
+    def _hello(self, version, journal, run, boot, dial, members, to=None):
+        if self.label and to != self.label:
+            raise No("this is another team or connector")
         allowed = self.bindings[self.connector]["members"]
         if version != remote.VERSION or not remote.ID.fullmatch(journal) or not remote.ID.fullmatch(run):
             raise No(f"expected protocol version {remote.VERSION}, a journal and a run")
