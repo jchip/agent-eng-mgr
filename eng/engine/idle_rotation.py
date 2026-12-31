@@ -10,7 +10,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
 from . import ready_assignment
-from .member_context import checkpoint_wanted, direct_clear_report
+from .member_context import CHECKPOINTS, checkpoint_wanted, direct_clear_report
 from .session_activity import fresh
 
 
@@ -253,6 +253,11 @@ def verified(db, who, item, s, now, n, clear, team):
     n["typed"] = now
     loop_notices.mark_typed(db, n["id"], now)
     clear.finish(db, n, team, (kind, path), None, rotation_at=item["at"])
+    requests = value(db, CHECKPOINTS) or {}
+    request = requests.get(who)
+    if request and request["at"] <= item["at"] and item["key"] == CLEAR + request["episode"]:
+        del requests[who]
+        value(db, CHECKPOINTS, requests)
     return remember(db, who, {"phase": "cleared", "at": now, "epoch": now, "key": item["key"],
                               "session": s.get("session"), "pane": item.get("pane")})
 

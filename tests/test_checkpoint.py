@@ -12,6 +12,7 @@ from unittest.mock import patch
 from test_ctx import FakeLive
 from test_eng import eng
 from test_window import Windows
+from engine.member_context import checkpoint_wanted
 import loop
 import test_idle_rotation
 
@@ -259,6 +260,54 @@ class Managed(test_idle_rotation.Rotation):
             self.assertEqual((self.phase(), send.call_args.args), ("cleared", (["answer"], "/clear")))
         self.assertEqual(self.task(self.no_)["state"], "RUNNING")
 
+    def test_report_clear_fulfills_the_checkpoint_without_a_thread_id(self):
+        self.ready(user_prompt=True)
+        os.utime(self.file, (self.now, self.now))
+        self.done("ada", self.no_)
+        self.assertIn("checkpoint requested", loop.checkpoint(eng.whose, "lead", "ada"))
+        with eng.data() as db:
+            request = loop.value(db, "checkpoints")["ada"]
+            other = {"episode": "ben 1 ", "at": self.now}
+            loop.value(db, "checkpoints", {"ada": request, "ben": other})
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(1)
+            with eng.data() as db:
+                item = loop.value(db, "idle_rotation")["ada"]
+                self.assertEqual((item["phase"], item["key"], item["session"]),
+                                 ("cleared", "idle-clear " + request["episode"], None))
+            self.assertIn(self.file, self.inbox()[0])
+            self.round(1)
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+            with eng.data() as db:
+                self.assertEqual(loop.value(db, "checkpoints"), {"ben": other})
+                # Simulate an older database that retained the fulfilled request.
+                loop.value(db, "checkpoints", {"ada": request, "ben": other})
+                state = loop.value(db, "states")["ada"]
+                self.assertEqual(request["episode"], f"ada {int(state['since'])} ")
+                self.assertFalse(checkpoint_wanted(db, "ada", state))
+            self.screen.pop("user_prompt")
+            self.round(1)
+            self.screen.update(user_prompt=False, context_left=100)
+            self.round(1)
+            send.assert_called_once()
+            self.gets("ada", self.add(only=["ada"]))
+            self.round(1)
+            send.assert_called_once()
+            self.round(299)
+            self.assertEqual([c.args[1] for c in send.call_args_list], ["/clear", loop.line(SAVE, "ada")])
+
+    def test_only_a_verified_reset_after_the_request_retires_it(self):
+        self.ready()
+        loop.checkpoint(eng.whose, "lead", "ada")
+        with eng.data() as db:
+            state = loop.value(db, "states")["ada"]
+            request = loop.value(db, "checkpoints")["ada"]
+            reset = {"phase": "cleared", "epoch": request["at"], "key": "idle-clear " + request["episode"]}
+            for change in ({"phase": "blocked"}, {"phase": "clearing"}, {"key": None}, {"epoch": request["at"] - 1}, {}):
+                with self.subTest(change=change):
+                    loop.value(db, "idle_rotation", {"ada": {**reset, **change}})
+                    self.assertIs(checkpoint_wanted(db, "ada", state), bool(change))
+
     def test_an_unverified_reset_is_not_bypassed(self):
         self.ready()
         with patch("loop.invoke_send", return_value=(True, "verified")):
@@ -268,6 +317,8 @@ class Managed(test_idle_rotation.Rotation):
         with patch("loop.invoke_send", return_value=(False, "not verified")) as send:
             self.round(1)
             self.assertEqual(self.phase(), "blocked")
+            with eng.data() as db:
+                self.assertIn("ada", loop.value(db, "checkpoints"))
             self.no("earlier reset was not verified", loop.checkpoint, eng.whose, "lead", "ada")
             self.round(15)
             self.assertEqual(send.call_count, 1)

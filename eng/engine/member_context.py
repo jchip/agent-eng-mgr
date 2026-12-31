@@ -19,7 +19,11 @@ CHECKPOINTS = "checkpoints"     # {member: the idle episode that the lead asked 
 def checkpoint_wanted(db, who, s):
     """The lead's request counts only for the idle episode and the session that it was made for."""
     asked = (value(db, CHECKPOINTS) or {}).get(who)
-    return bool(asked and s.get("since") is not None and asked["episode"] == f"{who} {int(s['since'])} {s.get('session', '')}")
+    if not asked or s.get("since") is None or asked["episode"] != f"{who} {int(s['since'])} {s.get('session', '')}":
+        return False
+    # Older databases can retain a request across a verified reset without a new session ID.
+    rotation = (value(db, "idle_rotation") or {}).get(who, {})
+    return not (rotation.get("phase") == "cleared" and rotation.get("key") and asked["at"] <= rotation["epoch"])
 
 
 def answer_started(db, task, who):
