@@ -198,6 +198,8 @@ def do(b, cmd, who, a):
             raise No("--lead-pane needs --from LEAD")
         return work(b, cmd, who, a)
     who = b.me(who)
+    if cmd in ("clear", "lead-save", "lead-restore", "lead-guard"):
+        return b.lead_reset(cmd, who, a.get("file") or a.get("operation") or a.get("cancel"))
     if cmd == "resolve":
         return review.resolve(b.team, b.data, who, a["task"], a["close"], a["repair"])
     if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):

@@ -95,3 +95,84 @@ for the current warning episode, even after a loop restart. Recovery to 25%
 allows another episode. If compaction might have been delivered, check the
 pane and make an explicit request to resume compaction on that pin. Read
 the inbox to resolve an uncertain notice delivery.
+
+## Optional automatic lead checkpoints
+
+Set `limits.lead_clear_tokens` to a map of lead IDs to positive token counts.
+Omit a lead to leave automatic clearing off. Claude uses its transcript's
+context count. Codex needs a verified thread and an exact context token
+reading from its AEM status integration. agy uses the current conversation's
+reported total input tokens. A percentage alone is insufficient.
+
+At the threshold, AEM asks the verified idle lead to run its fixed
+`lead-save` command. Follow the command's instructions to write and register
+a fresh handoff. End the turn after registering it. AEM checks the handoff,
+the session, and the last save turn again before sending `/clear`. It waits
+for a verified new blank session before sending the fixed `lead-restore`
+command. That command names the file to read before resuming lead work.
+If the automatic restore prompt does not arrive, run
+`aem lead-restore --from LEAD` to find the registered handoff. The file
+remains in the team folder. A restored session can checkpoint again after a
+new user prompt or a notices wake.
+
+Start `aem lead-guard start --from LEAD` before a release or other long step.
+End it with `aem lead-guard end --from LEAD` when the step is complete.
+The guard is per lead and survives restarts. Starting it invalidates any
+outstanding save for an automatic clear, even if it ends before the next
+round. Use a manual handoff to continue from that session if needed.
+
+A checkpoint request expires after 15 minutes before clear. Once clear may
+have run, recovery stays pending. AEM keeps a record of each possible
+submission so a restart cannot repeat it. A refusal before typing allows
+another idle check. Keep the file and resume manually if the save fails or
+AEM cannot verify the composer, the last save turn or the new blank session.
+A manual compaction already pending runs first.
+AEM postpones its cache alerts and automatic compaction for this lead while
+a checkpoint is pending.
+
+## Manual lead clear
+
+Use `aem clear --file HANDOFF --from LEAD` to schedule a manual clear, including
+when the automatic threshold is off. Write the handoff before requesting the
+clear and after any previous clear for this lead. AEM needs a readable,
+nonempty regular file and a verified lead session. If the request comes from
+an active turn, end that turn after the command. Use
+`aem clear --cancel --from LEAD` while the request is pending to keep the
+current session.
+
+AEM compares the handoff identity and the last observed input again at
+delivery. A changed handoff, session, lead reset guard, or owner prompt
+requires a fresh request. A busy pane, draft, approval dialog, or background
+operation holds delivery. Once submission may have happened, the handoff
+stays registered for recovery. AEM waits for a fresh session in the same
+verified process, then sends one fixed `lead-restore` command. Run that
+command to locate the handoff and release the held wakes. A verified
+replacement session can use the same command for explicit recovery.
+
+Chat wakes and notices wait for the resetting lead. Schedule, job and
+monitor notices owned by that lead are held in the inbox. Other leads can
+still receive their own alerts and shared notices. Recovery state survives a
+loop restart, and the dashboard shows the clear and restore times, context
+readings and any stalled recovery. The loop logs transitions and stalls.
+AEM retries at most three refusals before submission and preserves the
+handoff for any uncertain submission.
+
+### Reset adapter integration
+
+Register an `Adapter.reset_observer` and `Adapter.reset_sender` together for
+an assistant that supports verified lead resets. A reset observation runs
+for an opted-in lead or one with an active manual request or recovery.
+Report a stable session and process identity, `reset_turn` for the latest
+owner input, and `reset_blank` for a verified fresh session. Report
+`reset_idle` when deterministic idle proof is available and `background`
+when there is an active background operation. A sender handles only its
+fixed reset lines. Check readiness before pasting and authorization again
+before submitting. An outcome of `blocked` permits a retry. Outcomes of
+`sent` and `uncertain` both leave reconciliation to the shared lifecycle.
+
+agy needs a verified status line, transcript and idle Stop for save or
+clear. A busy hook blocks delivery even when the status line reads idle.
+The restore command requires a new conversation with an empty native
+composer. The guarded agy sender requires the exact fixed command to fit
+on one line and waits for a matching echo before pressing Enter. After an
+interrupted turn, the next fully idle Stop supplies fresh proof.

@@ -30,8 +30,8 @@ class InboxRound:
         return self.dispatcher.dispatch(seen, plan)
 
     def wake(self, cfg, seat, now):
-        if self.lead_step(cfg, seat, now):
-            self.busy.update(cfg["meta"]["lead"])
+        if lead := self.lead_step(cfg, seat, now):
+            self.busy.update((lead,) if isinstance(lead, str) else cfg["meta"]["lead"])
 
         def current():
             fresh = self.placed(self.source.team())

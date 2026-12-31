@@ -6,7 +6,10 @@ Use this command as `send` and `answer_send` for a member, with flags and values
 python3 eng/agents/codex_input.py --dir TEAM_DIR --from MEMBER [--pid PID]
 ```
 
-The adapter reads one exact fixed line from stdin. Members can receive the existing `aem next`, `aem save`, and `aem stop` lines, plus `/clear`. For a lead, pass `--lead` and use the configured lead ID in `--from`. Lead mode accepts the fixed `aem notices` line and `/compact`. The optional `--pid` pins the foreground Codex process.
+The adapter reads one exact fixed line from stdin. Members can receive the existing `aem next`, `aem save`, and `aem stop` lines, plus `/clear`. For a lead, pass `--lead` and use the configured lead ID in `--from`. Lead mode accepts the fixed `aem notices` line and `/compact`. Automatic
+[lead checkpoints](lead-cache.md#optional-automatic-lead-checkpoints) use the
+same guarded composer with a verified thread and a final check of the pasted
+command and handoff. The optional `--pid` pins the foreground Codex process.
 
 For both the native queue and tmux, Codex shows the project before the fixed command. A member or lead sees a line like this one.
 

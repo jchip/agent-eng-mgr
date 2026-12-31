@@ -8,7 +8,7 @@ from domain.usage import counted
 from domain.values import ActionKind, FixedLine
 from store import chat_eligible
 from store.state import SERVER_PIN, value
-from . import idle_rotation
+from . import idle_rotation, lead_reset_state
 
 
 STATE = "chat_wakes"
@@ -88,7 +88,8 @@ def _due(db, now, wakes, who, is_lead):
         status = entry.get("status")
         if status in ("sent", "uncertain", "sending") or (status == "backoff" and now < entry.get("until", 0)):
             return None
-    if is_lead and (value(db, "lead_send_active") or value(db, "lead_notice_uncertain")):
+    if is_lead and (value(db, "lead_send_active") or value(db, "lead_notice_uncertain")
+                    or lead_reset_state.blocks_wakes(db, who, now)):
         return None
     return token
 
@@ -186,7 +187,8 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
                     or entry.get("token") != token or entry.get("status") != "sending"):
                 return False
             if is_lead:
-                return not (value(db, "lead_send_active") or value(db, "lead_notice_uncertain"))
+                return not (value(db, "lead_send_active") or value(db, "lead_notice_uncertain")
+                            or lead_reset_state.blocks_wakes(db, who, now))
             return _member_ready(db, current, who, fresh, now)
 
     try:

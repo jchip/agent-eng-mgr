@@ -277,7 +277,13 @@ class ConfigValidator:
                          "free_wait_minutes": int, "free_again_minutes": int, "open_again_minutes": int,
                          "prepare_minutes": int, "quiet": str, "nogo_now": list,
                          "cache_minutes": dict, "idle_context": dict, "idle_warning": dict,
-                         "idle_context_percent": dict, "lead_compact_percent": dict})
+                         "idle_context_percent": dict, "lead_compact_percent": dict, "lead_clear_tokens": dict})
+        for who, tokens in limits.get("lead_clear_tokens", {}).items():
+            place = f"limits.lead_clear_tokens.{who}"
+            if who not in meta.get("lead", []):
+                self.errors.append(f"{place}: is not in meta.lead")
+            if self.check(place, tokens, int) and tokens < 1:
+                self.errors.append(f"{place}: must be 1 or more")
         for who, percent in limits.get("lead_compact_percent", {}).items():
             place = f"limits.lead_compact_percent.{who}"
             if who not in meta.get("lead", []):

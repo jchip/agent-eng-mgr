@@ -5,11 +5,13 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Callable
 
+from cli.codex_checkpoint import lead_reset as codex_reset
 from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
-from engine import lead_items, lead_low_context, lead_policy, lead_cache, team_observation
+from engine import lead_items, lead_low_context, lead_policy, lead_cache, lead_reset, team_observation
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
+from engine import lead_reset_state
 from store import notices as notice_store
 from store.db import folder
 from store.state import SERVER_PIN, read, value
@@ -86,18 +88,7 @@ def request_compact(who):
 class LeadWake:
     """Delivers waiting lead notices by typing one fixed command into an idle lead pane."""
 
-    @staticmethod
-    def pid_alive(pid):
-        """True when a process with this PID exists."""
-        if not isinstance(pid, int) or pid <= 0:
-            return False
-        try:
-            os.kill(pid, 0)
-            return True
-        except PermissionError:
-            return True
-        except OSError:
-            return False
+    pid_alive = staticmethod(lead_cache.pid_alive)
 
     @classmethod
     def waiter_alive(cls, db, now=None):
@@ -115,7 +106,7 @@ class LeadWake:
         source = _configured()
         cfg = source.team()
         source.refresh_checkin(db, cfg, now)
-        waiting = notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age())
+        waiting = notice_store.waiting(db, read(db, "mode") != "live", now - source.notice_age(), held=lead_reset_state.held_owners(db, now))
         return waiting if waiting[0] else lead_items.reminders(db, cfg, now)
 
     @staticmethod
@@ -149,6 +140,7 @@ class LeadWake:
             "blocked_why": blocked_why,
             "cache_unavailable": read(db, "lead_cache_unavailable") or {},
             "low_context": lead_low_context.visible(db, _configured().team()),
+            "resets": lead_reset_state.visible(db, _configured().team(), now),
         }
 
     @classmethod
@@ -165,7 +157,8 @@ class LeadWake:
             if not (beat and abs(now - beat) <= source.beat_age() and mode != "off"):
                 source.report_notices(db, cfg, now)
             source.refresh_checkin(db, cfg, now, delivering=True)
-            return lead_items.inbox(db, notice_store.unread(db, mode != "live"), now, source.command, who)
+            unread = notice_store.unread(db, mode != "live", held=lead_reset_state.held_owners(db, now))
+            return lead_items.inbox(db, unread, now, source.command, who)
 
     @classmethod
     def mark_read(cls, notices):
@@ -195,12 +188,12 @@ class LeadWake:
 
     def step(self, cfg, seat, now):
         """Track lead availability and send the fixed notices command when due."""
-        if _cache_step(cfg, now):
-            return True
+        if who := _cache_step(cfg, now):
+            return who
         checks = WakeChecks(lead_order=self._lead_order, waiter_alive=self.waiter_alive,
                             waiting_notices=self.waiting_notices, due=self.due, record_blocked=self._record_blocked)
-        if _external_notice_step(cfg, checks, now):
-            return True
+        if who := _external_notice_step(cfg, checks, now):
+            return who
         return LeadDelivery(_delivery_io(), checks).step(cfg, seat, now)
 
 
@@ -213,6 +206,8 @@ def notice_session(who):
     while True:
         with source.data() as db:
             lead_cache.recover_in_db(db, LeadWake.pid_alive)
+            if lead_reset_state.blocks_wakes(db, who, time.time()):
+                raise No("lead clear or restore is pending. Read notices after aem lead-restore")
             if not read(db, "lead_send_active"):
                 value(db, "lead_send_active", {"who": who, "kind": "reading", "pid": os.getpid()})
                 break
@@ -262,15 +257,62 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
                            log=lambda text: source.log(time.time(), text))
 
 
+def _observe_reset(cfg, name, pane, seat, server):
+    return lead_input.reset_observation(window.run, cfg, _observe(cfg, name, pane, seat, server), folder())
+
+
+def _reset():
+    source = _configured()
+    return lead_reset.LeadReset(source.data, source.team, folder, source.program, _observe_reset,
+                               window.server, window.seats, LeadWake.waiter_alive, _send_reset)
+
+
+def reset_commands(cmd, who, arg):
+    if cmd in ("clear", "lead-restore"):
+        lead_only(_configured().team(), who, "manage a lead checkpoint")
+        lead_cache.recover(_configured().data, LeadWake.pid_alive)
+    return _reset().command(cmd, who, arg, time.time())
+
+
+def _send_reset(cfg, who, seen, line, ready, authorized):
+    import subprocess
+    if seen["agent"] == "codex":
+        return codex_reset(folder(), who, seen, line, ready, authorized)
+    if seen["agent"] != "claude":
+        return lead_input.reset(window.run, cfg, seen, line, ready, authorized, folder())
+    pane = seen["pane"]
+
+    def before_enter():
+        if not ready() or not authorized():
+            raise ValueError("lead checkpoint changed before Enter")
+
+    try:
+        why = claude_input.checkpoint(_session_io, window.run, cfg, pane, line, before_enter, seen, folder())
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return "uncertain"
+    return "sent" if not why else "blocked" if why in session_delivery.UNSENT else "uncertain"
+
+
 def _cache_step(cfg, now):
     source = _configured()
     lead_cache.recover(source.data, LeadWake.pid_alive)
     with source.data() as db:
         lead_cache.expire_notices(db, now)
+        stalled = lead_reset_state.log_stalled(db, now)
+    for who, reason in stalled:
+        source.log(now, f"LEAD-RESET {who} stalled: {reason}")
     readings = lead_cache.observe_round(source.data, cfg, window.server, window.seats, _observe, now)
     if readings is not None:
         with source.data() as db:
             lead_low_context.track(db, source.team(), readings, now)
+            active = ("saved", *lead_reset_state.RECOVERY)
+            resets = {who for who, item in (read(db, lead_reset_state.STATE) or {}).items() if item.get("phase") in active}
+            resets.update(cfg.get("limits", {}).get("lead_clear_tokens", {}))
+        for who in (lead for lead in readings if lead in resets):
+            seen = lead_input.reset_observation(window.run, cfg, readings[who], folder())
+            if _reset().step(who, seen, time.time):
+                _reset_delivered(source, who)
+                return who
     for who in cfg["meta"].get("lead_panes", {}):
         for kind in ("compact", "alert"):
             claim = lead_cache.claim(source.data, source.team, window.server, window.seats, _observe,
@@ -278,8 +320,20 @@ def _cache_step(cfg, now):
             if claim:
                 lead_cache.deliver_claim(source.data, source.team, window.server, window.seats, _observe,
                                          _send_cache_line, LeadWake.waiter_alive, time.time, claim)
-                return True
-    return False
+                return who
+    return None
+
+
+def _reset_delivered(source, who):
+    now = time.time()
+    with source.data() as db:
+        lead_cache.mark_turn(db, who, now, upkeep=True)
+        record = lead_reset_state.item(db, who)
+    phase = record["phase"]
+    if phase in lead_reset_state.RECOVERY:
+        stage = "before" if phase == "clearing" else "after"
+        source.log(now, f"LEAD-RESET {who} {phase} {record.get('result', 'uncertain')} "
+                        f"{stage} {lead_reset_state.format_metrics(record.get(stage, {}))}")
 
 
 def _external_notice_step(cfg, checks, now):
@@ -290,5 +344,5 @@ def _external_notice_step(cfg, checks, now):
             result = lead_cache.deliver_notice(source.data, source.team, window.server, window.seats, _observe,
                                                _send_cache_line, checks, time.time, claim)
             if result != "unavailable":     # nothing was sent, so another lead may get it
-                return True
-    return False
+                return who
+    return None

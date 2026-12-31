@@ -8,7 +8,7 @@ from domain.errors import No
 from domain.team import called, lead_only
 from domain.terminal import endpoint
 from agents.terminal_launch import lifecycle
-from engine import lead_cache, start_adoption, team_add
+from engine import lead_cache, lead_reset_state, start_adoption, team_add
 from store.db import folder, note
 from store.state import SERVER_PIN
 import lead_wake
@@ -156,7 +156,7 @@ def _recheck_adoption(cfg, here, missing, returned, claims, identity):
     start_adoption.ancestry(identity["pid"], folder(), lifecycle(cfg, window).name)
 
 
-def prepare(cfg, pin, who=None):
+def prepare(cfg, pin, who=None, *, quiet_leads=()):
     meta, members = cfg["meta"], cfg["members"]
     numbered = {who: m["window"] for who, m in members.items() if "window" in m}
     if len(set(numbered.values())) < len(numbered):
@@ -178,7 +178,7 @@ def prepare(cfg, pin, who=None):
         raise No("the loop window is still closing, try again shortly")
     if LOOP not in found:
         missing[LOOP] = launch.shell.loop_command(folder(), running)
-    missing.update({who: launch.command(cfg, who) for who in meta["lead"] if who not in found})
+    missing.update({who: launch.command(cfg, who, notice=who not in quiet_leads) for who in meta["lead"] if who not in found})
     anchor = here or lifecycle(cfg, window).initial(state, pin)
     initial = launch.session_record(cfg, anchor) if anchor else None
     if anchor:
@@ -230,7 +230,8 @@ def start(who, team, data, write):
         if who:
             lead_only(before, who, "start the team")
         cfg = assign_roles(before)
-        changed = prepare(cfg, loop.value(db, SERVER_PIN), who)
+        quiet_leads = {lead for lead in cfg["meta"]["lead"] if lead_reset_state.blocks_wakes(db, lead, time.time())}
+        changed = prepare(cfg, loop.value(db, SERVER_PIN), who, quiet_leads=quiet_leads)
         for _ in range(100):
             if supervised():
                 break

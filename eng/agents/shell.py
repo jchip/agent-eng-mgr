@@ -34,7 +34,7 @@ def interpreter():
     return [sys.executable]
 
 
-def command(cfg, who, folder):
+def command(cfg, who, folder, *, notice=True):
     from .adapters import adapter
     from domain.model_roles import MODEL_ID, blocked, configured_model
 
@@ -47,7 +47,7 @@ def command(cfg, who, folder):
         agent, prompt = member.get("agent"), None
     elif who in meta["lead"]:
         agent = meta.get("lead_agents", {}).get(who)
-        prompt = FixedLine(ActionKind.WAKE_LEAD, who, program=PROGRAM, folder=folder)
+        prompt = FixedLine(ActionKind.WAKE_LEAD, who, program=PROGRAM, folder=folder) if notice else None
     else:
         raise No(f"unknown assistant {who}")
     tool = adapter(agent)

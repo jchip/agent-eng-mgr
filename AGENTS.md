@@ -23,3 +23,8 @@ These instructions apply to a configured member receiving a fixed command from t
 - On `Run: ... eng.py next ...`, run the command, read any handoff it names, and carry out the assigned work in this turn. Verify the result and report it with the command shown by `eng`. Follow any next assignment it returns. If nothing is ready, end the turn.
 - On `Run: ... eng.py save ...`, follow the command's instructions. Record the task, progress, decisions, remaining steps, running work and waits in the handoff. Register the file with `eng save` and end the turn.
 - Keep the same permissions and project rules after a reset. Report a QUESTION to the lead if an assignment needs a decision or more access.
+
+An opted-in lead may receive fixed `Run: ... eng.py lead-save ...` and
+`Run: ... eng.py lead-restore ...` commands. Verify the command and team. Follow
+the save instructions, register the handoff, and end the turn. On restore,
+read the handoff and reconcile notices and open tickets before resuming work.

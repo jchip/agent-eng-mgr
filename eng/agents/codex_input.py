@@ -113,15 +113,28 @@ class Frame(NamedTuple):
             return None
         if footer.ready and self.rows[self.y] == _PLACEHOLDER and not self.native_placeholder:
             return None
-        # Only the UI directly above the composer can describe an active job.
         rows = codex.separated(self.rows, self.y, self.width)
-        above = [row.strip() for row in rows[max(0, self.y - 3):self.y] if row.strip()]
-        if above and above[-1].startswith("└ Tip: "):
-            above.pop()
-        if above and _ACTIVE_STATUS.fullmatch(above[-1]):
+        if self.active_job():
             return None
         rows = (*rows[:self.y], "›", *rows[self.y + 1:]) if footer.ready else rows
         return footer if codex.observe("\n".join(rows), self.y, self.x, False)["state"] == "idle" else None
+
+    def checkpoint_prompts(self):
+        """Visible user prompts above the composer, skipping the selected clear suggestion."""
+        history = self.rows[:self.y]
+        return tuple(prompt for i in range(len(history))
+                     if (prompt := codex._history_message(history, i)) is not None
+                     and not prompt.startswith("/clear  "))
+
+    def active_job(self, *, draft=False):
+        # Only the UI directly above the composer can describe an active job.
+        rows = codex.separated(self.rows, self.y, self.width)
+        above = [row.strip() for row in rows[max(0, self.y - (8 if draft else 3)):self.y] if row.strip()]
+        if draft:
+            return any(_ACTIVE_STATUS.fullmatch(row) for row in above)
+        if above and above[-1].startswith("└ Tip: "):
+            above.pop()
+        return bool(above and _ACTIVE_STATUS.fullmatch(above[-1]))
 
     def submitted(self):
         if not self._empty_composer():

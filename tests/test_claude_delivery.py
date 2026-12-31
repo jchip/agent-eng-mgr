@@ -13,7 +13,7 @@ from unittest.mock import patch
 from test_eng import eng
 from test_window import Windows
 import agents
-from agents import adapters, session_delivery
+from agents import adapters, claude_input, session_delivery
 from domain.errors import ValidationError
 from domain.notice import notice
 from engine import idle_rotation
@@ -198,6 +198,154 @@ class ClaudeDelivery(Sessions):
         with self.assertRaises(TypeError):
             lead_wake.deliver_line(eng.team(), self.pane(), "Run: anything", seen=seen)
         self.assertEqual((self.sent, self.got()), ([], ["/clear"]))
+
+    def test_checkpoint_clear_uses_guarded_input_and_rechecks_its_claim(self):
+        from agents.claude_probe import process_started
+        from domain.values import FixedLine
+        self.lead()
+        cfg = eng.team()
+        pane = cfg["meta"]["lead_panes"]["lead"]
+        pid = int(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
+        seen = lead_wake._observe(cfg, "lead", pane, window.seats(cfg), window.server(cfg))
+        self.assertEqual(seen["_model_identity"][:2], [pid, process_started(pid)])
+        line = FixedLine("clear", "lead")
+        self.assertEqual(lead_wake._send_reset(cfg, "lead", seen, line, lambda: True, lambda: True), "sent")
+        observe = lambda: lead_wake._observe(cfg, "lead", pane, window.seats(cfg), window.server(cfg))
+        self.until(lambda: observe()["session"] != seen["session"])
+        self.assertEqual(lead_wake._send_reset(cfg, "lead", seen, line, lambda: True, lambda: True), "blocked")
+        self.assertEqual(lead_wake._send_reset(cfg, "lead", observe(), line, lambda: True, lambda: False), "uncertain")
+        self.assertEqual(Path(self.dir, "lead.got").read_text().splitlines(), ["/clear"])
+        self.assertEqual(window.input_line(cfg, pane), "/clear")
+
+    def claude_screen(self, above=("Done.",), footer=("  auto mode on",), typed=""):
+        rule = "─" * 40
+        rows = [*above, "", rule, "❯ " + typed, rule, *footer]
+        fields = ["1", "2", "%1", "3", "4", "5", "240", "0", "0", "sample", str(len(above) + 2), "2"]
+        return claude_input.Capture(tuple(fields), tuple(rows))
+
+    def test_background_work_in_the_status_blocks_a_reset(self):
+        for work in ("1 shell", "2 shells", "12 shells", "1 shell still running", "1 background command",
+                     "2 background commands running", "1 background shell", "1 background task", "3 background jobs",
+                     "2 background terminals", "timer running"):
+            for footer in (f"  {work}", f"  ⏵⏵ auto mode on (shift+tab to cycle) · {work} · ↓ to manage", f"  status      {work.upper()}"):
+                for typed in ("", "/clear"):
+                    with self.subTest(footer=footer, typed=typed):
+                        self.assertTrue(self.claude_screen(footer=("  status", footer), typed=typed).reset_blocked())
+        for status in ("✻ Cooked for 40s · 1 shell still running", "· Worked for 1m 2s · 2 shells still running · ↓ to manage",
+                       "✻ Worked for 9s · 1 background command still running", "  1 shell still running", "✻ timer running"):
+            with self.subTest(status=status):
+                self.assertTrue(self.claude_screen(above=("Done.", "", status)).reset_blocked())
+                self.assertTrue(self.claude_screen(above=("Done.", "", status, "")).reset_blocked())
+
+    def test_prose_history_and_an_idle_status_do_not_block_a_reset(self):
+        for row in ("The 2 shells still running belong to the sample.", "⏺ 1 shell still running", "- 2 shells running",
+                    "I started 1 background task · 1 shell still running", "✻ Cooked for 40s", "❯ 1 shell still running",
+                    "  1 shell", "The timer running there is a sample.", "✻ Worked for 9s · 0 shells still running"):
+            with self.subTest(above=row):
+                self.assertFalse(self.claude_screen(above=("Done.", "", row)).reset_blocked())
+        old = ("✻ Cooked for 40s · 1 shell still running", "", "❯ next", "", "⏺ Done.", "", "✻ Cooked for 3s")
+        self.assertFalse(self.claude_screen(above=old).reset_blocked())
+        for footer in ("  auto mode on", "  0 shells", "  shell: sample", "  eggshells", "  ? for shortcuts", "  sample1 shell"):
+            with self.subTest(footer=footer):
+                self.assertFalse(self.claude_screen(footer=(footer,)).reset_blocked())
+        self.assertFalse(self.claude_screen(typed="Run: sample --file '1 shell.md'").reset_blocked())
+
+    def test_checkpoint_refuses_shells_before_typing_and_before_enter_without_hooks(self):
+        """The registration says idle and no current hook reports the shell, so only the screen shows it."""
+        from domain.values import FixedLine
+        read, got = claude_input.Capture.read, Path(self.dir, "lead.got")
+        never = lambda draft, authorized: False
+        always = lambda draft, authorized: True
+        drafted = lambda draft, authorized: draft
+        late = lambda draft, authorized: draft and authorized       # after the last claim, just before Enter
+        stale = ("idle", time.time() - 3600)
+        for appears, work, hook, result, line, claims in (
+                (always, "1 shell", None, "blocked", "", 0), (always, "2 shells", stale, "blocked", "", 0),
+                (always, "1 shell still running", None, "blocked", "", 0), (always, "1 background command", stale, "blocked", "", 0),
+                (drafted, "1 shell", None, "uncertain", "/clear", 0), (drafted, "2 shells", stale, "uncertain", "/clear", 0),
+                (late, "1 shell", None, "uncertain", "/clear", 1), (never, "", None, "sent", "", 1)):
+            with self.subTest(work=work, hook=hook, result=result, claims=claims):
+                pane, cfg, authorized = self.lead(), eng.team(), []
+                self.until(lambda: window.input_line(cfg, pane) == "")
+                seen = lead_wake._observe(cfg, "lead", pane, window.seats(cfg), window.server(cfg))
+                self.assertEqual(seen["state"], "idle")
+
+                def capture(term, pane, pin):
+                    found = read(term, pane, pin)
+                    if found and appears("/clear" in found.rows[int(found.fields[-2])], authorized):
+                        found = replace(found, rows=(*found.rows[:-1], "  auto mode on · " + work))
+                    return found
+
+                with patch.object(claude_input.Capture, "read", capture), \
+                        patch("agents.claude_probe._hook_state", return_value=hook):
+                    self.assertEqual(lead_wake._send_reset(cfg, "lead", seen, FixedLine("clear", "lead"), lambda: True,
+                                                           lambda: authorized.append(1) or True), result)
+                self.assertEqual(len(authorized), claims)
+                if result == "sent":
+                    self.until(got.exists)
+                else:
+                    self.assertFalse(got.exists())
+                self.until(lambda: window.input_line(cfg, pane) == line)
+                self.tmux("kill-pane", "-t", pane)
+        self.assertEqual(got.read_text().splitlines(), ["/clear"])
+
+    def test_checkpoint_recognizes_the_save_turn_and_recovers_into_the_new_session(self):
+        from engine import lead_reset
+        pane = self.window("lead", "-e", "SESSION_NAME=lead")
+        self.tmux("resize-window", "-t", pane, "-x", "240")
+
+        def configure(cfg):
+            cfg["meta"]["lead_panes"] = {"lead": pane}
+            cfg["limits"]["lead_clear_tokens"] = {"lead": 150000}
+
+        self.settings(configure)
+        self.live()
+        cfg = eng.team()
+
+        def observed():
+            return lead_wake._observe(cfg, "lead", pane, window.seats(cfg), window.server(cfg))
+
+        self.tmux("send-keys", "-t", pane, "example", "Enter")
+        self.until(lambda: observed()["state"] == "idle" and observed()["used"] == 200000)
+        self.how("busy", "lead")
+        self.assertTrue(lead_wake._cache_step(cfg, time.time()))
+        self.until(lambda: observed().get("lead_checkpoint_prompt") and observed()["state"] == "busy")
+        with eng.data() as db:
+            item = read(db, lead_reset.STATE)["lead"]
+        file = Path(item["file"])
+        file.write_text("Example handoff\n")
+        self.assertIn("registered", eng.do("lead-save", "lead", {"file": str(file)}))
+        self.how("", "lead")
+        registration = Path(self.dir, ".claude", "sessions", str(observed()["_model_identity"][0]) + ".json")
+        session = json.loads(registration.read_text())
+        registration.write_text(json.dumps(dict(session, status="idle")))
+        self.assertTrue(lead_wake._cache_step(cfg, time.time()))
+        self.until(lambda: observed()["session"] != session["sessionId"])
+        self.assertTrue(lead_wake._cache_step(cfg, time.time()))
+        self.assertIn(str(file), eng.do("lead-restore", "lead", {}))
+        self.until(lambda: " lead-restore " in Path(self.dir, "lead.got").read_text())
+
+    def test_manual_clear_from_the_cli_with_automatic_clear_off(self):
+        pane = self.window("lead", "-e", "SESSION_NAME=lead")
+        self.tmux("resize-window", "-t", pane, "-x", "240")
+        self.settings(lambda cfg: cfg["meta"].update(lead_panes={"lead": pane}))
+        self.live()
+        cfg = eng.team()
+
+        def observed():
+            return lead_wake._observe(cfg, "lead", pane, window.seats(cfg), window.server(cfg))
+
+        self.tmux("send-keys", "-t", pane, "example", "Enter")
+        self.until(lambda: observed()["state"] == "idle" and observed()["used"] == 200000)
+        session = observed()["session"]
+        eng.main(["clear", "--file", self.file, "--from", "lead"])
+        self.assertTrue(lead_wake._cache_step(cfg, time.time()))
+        self.until(lambda: observed()["session"] != session)
+        self.assertTrue(lead_wake._cache_step(cfg, time.time()))
+        self.until(lambda: " lead-restore " in Path(self.dir, "lead.got").read_text())
+        self.assertIn(self.file, eng.do("lead-restore", "lead", {}))
+        self.assertFalse(lead_wake._cache_step(cfg, time.time()))
+        self.assertEqual(Path(self.dir, "lead.got").read_text().splitlines().count("/clear"), 1)
 
     def test_rotation_saves_by_socket_and_clears_by_typing(self):
         self.settings(lambda c: c["members"]["ada"].update(manage_context=True))

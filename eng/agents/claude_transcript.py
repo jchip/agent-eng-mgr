@@ -33,6 +33,15 @@ def _is_compact_user(r, content):
     return False
 
 
+def _remember_prompt(out, at, content):
+    out["asked"] = at
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
+        content = content[0].get("text")
+    if prompt := FixedLine.lead_checkpoint_prompt(content):
+        out["lead_checkpoint_prompt"] = prompt
+    return True
+
+
 def last_step(is_compact_user, spin, /, file):
     """The context and the end of the cache after the last answer of the model, and when somebody last asked it.
     Only the end of the file is read. If nobody asked in it, its first time counts: it was before that."""
@@ -62,7 +71,7 @@ def last_step(is_compact_user, spin, /, file):
                     continue
                 events.append((at, "ask"))
                 if not asked_found:
-                    out["asked"], asked_found = at, True
+                    asked_found = _remember_prompt(out, at, r["attachment"].get("prompt"))
                 continue
             said = r["message"]
             if r["type"] == "user":
@@ -71,7 +80,7 @@ def last_step(is_compact_user, spin, /, file):
                 if not any(p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
                     events.append((at, "ask"))
                     if not asked_found:
-                        out["asked"], asked_found = at, True
+                        asked_found = _remember_prompt(out, at, said["content"])
                     continue
             if not asked_found:
                 out["asked"] = at

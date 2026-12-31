@@ -1,5 +1,6 @@
 """Durable cache episodes and guarded lead compaction."""
 import os
+import time
 import uuid
 
 from agents import lead_input
@@ -8,7 +9,7 @@ from domain.errors import No
 from domain.team import lead_only
 from domain.usage import counted
 from store.state import SERVER_PIN, read, value
-from . import lead_low_context
+from . import lead_low_context, lead_reset
 
 
 def request(data, team, observe, server, seats, now, who):
@@ -27,6 +28,8 @@ def request(data, team, observe, server, seats, now, who):
             raise No("lead pane is not a verified agent")
         if not lead_input.available(seen["agent"]):
             raise No(f"no trusted lead sender for {seen['agent']}")
+        if lead_reset.blocks_upkeep(db, cfg, who, now):
+            raise No("lead checkpoint is in progress")
         requests = dict(read(db, "lead_compact_requests") or {})
         prior = requests.get(who, {})
         ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
@@ -103,7 +106,7 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
     with data() as db:
         pin = read(db, SERVER_PIN)
         if (read(db, "mode") != "live" or not pin or server(cfg) != pin or waiter_alive(db, now)
-                or read(db, "lead_send_active")):
+                or read(db, "lead_send_active") or lead_reset.blocks_upkeep(db, cfg, who, now)):
             return None
         seen = observe(cfg, who, pane, seats(cfg), pin)
         if not seen or seen["state"] != "idle":
@@ -142,6 +145,7 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
                  and read(db, "mode") == "live" and read(db, SERVER_PIN) == claim["pin"]
                  and server(cfg) == claim["pin"] and current and current["pin"] == claim["seen"]["pin"]
                  and current["state"] == "idle" and unchanged and not waiter_alive(db, now())
+                 and not lead_reset.blocks_upkeep(db, cfg, who, now())
                  and claim["expiry"] - now() > 10)
         if ready and kind == "alert":
             add_notice(db, who, key, now(), claim["expiry"])
@@ -184,6 +188,7 @@ def claim_notice(data, team, server, seats, observe, checks, now, who):
         state = dict(read(db, "lead_wake") or {})
         if (read(db, "mode") != "live" or not pin or server(cfg) != pin or read(db, "lead_send_active")
                 or read(db, "lead_notice_uncertain") or checks.waiter_alive(db, now)
+                or lead_reset.blocks_upkeep(db, cfg, who, now)
                 or not checks.waiting_notices(db, now)[0] or not checks.due(state, now)):
             return None
         seen = observe(cfg, who, pane, seats(cfg), pin)
@@ -204,6 +209,7 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
                  and read(db, SERVER_PIN) == claim["pin"] and server(cfg) == claim["pin"]
                  and seen and seen["pin"] == claim["seen"]["pin"] and seen["state"] == "idle"
                  and not checks.waiter_alive(db, now()) and checks.waiting_notices(db, now())[0]
+                 and not lead_reset.blocks_upkeep(db, cfg, who, now())
                  and checks.due(state, now()))
     result = send(cfg, who, seen, "notice", now() + 30) if ready else "blocked"
     with data() as db:
@@ -234,7 +240,10 @@ def recover(data, alive):
 
 def recover_in_db(db, alive):
     active = read(db, "lead_send_active") or {}
-    if not active or alive(active.get("pid")):
+    # A reset sends under this same lock. An expired claim is either abandoned between
+    # transactions or left by a sender that exited the transaction without recording an outcome.
+    expired_reset = active.get("kind") == "reset" and time.time() >= active.get("until", float("inf"))
+    if not active or alive(active.get("pid")) and not expired_reset:
         return
     if active.get("kind") == "compact":
         requests = dict(read(db, "lead_compact_requests") or {})

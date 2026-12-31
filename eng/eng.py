@@ -218,6 +218,7 @@ _dispatch = DispatchBindings(
     team_integrate=lambda *a: integration.run(_integration(), *a), now=lambda *a, **kw: time.time(*a, **kw),
     whole=lambda *a, **kw: whole(*a, **kw), program=lambda: os.path.abspath(__file__),
     chat_run=lambda *a, **kw: _chat_run(*a, **kw),
+    lead_reset=lambda *a: lead_wake.reset_commands(*a),
 )
 
 

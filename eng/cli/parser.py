@@ -100,6 +100,15 @@ def _chat_commands(add):
     rc.add_argument("--topic", default="")
 
 
+def lead_reset_commands(add):
+    add("lead-save").add_argument("--file")
+    add("lead-restore")
+    clear = add("clear").add_mutually_exclusive_group(required=True)
+    clear.add_argument("--file")
+    clear.add_argument("--cancel", action="store_true")
+    add("lead-guard").add_argument("operation", choices=("start", "end"))
+
+
 def management_commands(add):
     c = add("out", "member")
     c.add_argument("why", nargs="?", default="")
@@ -115,6 +124,7 @@ def management_commands(add):
     add("compact")
     add("checkpoint", "member")
     add("save").add_argument("--file", default="")
+    lead_reset_commands(add)
     c = add("later")
     c.add_argument("task", nargs="?", type=whole, default=None)
     c.add_argument("when", nargs="?", default=None)

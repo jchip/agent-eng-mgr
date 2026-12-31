@@ -15,6 +15,15 @@ def lead_only(cfg, who, what):
         raise No(f"only {', '.join(cfg['meta']['lead'])} can {what}")
 
 
+def lead_pane(cfg, who):
+    """A pane pinned exclusively to this lead."""
+    panes = cfg["meta"].get("lead_panes", {})
+    pane = panes.get(who)
+    if (who in cfg["meta"]["lead"] and pane and list(panes.values()).count(pane) == 1
+            and all(member.get("pane") != pane for member in cfg["members"].values())):
+        return pane
+
+
 def union(parts, lo, hi):
     """The merged parts, cut to lo..hi."""
     merged = []

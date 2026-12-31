@@ -75,7 +75,8 @@ int main(int argc, char **v) {
             FILE *f = fopen(v[1], "a");
             fprintf(f, "%s\n", buf);
             fclose(f);
-            fputs(v[5], stdout);
+            fputs(argc > 7 && !strcmp(buf, "/clear") ? v[7] : v[5], stdout);
+            memset(buf, 0, sizeof(buf));
         } else if (strlen(buf) + 1 < sizeof(buf)) {
             buf[strlen(buf)] = c;
             printf("%s%s%s\033[3;%zuH", v[3], buf, v[4], strlen(buf) + 3);
@@ -244,14 +245,14 @@ class Adapter(test_window.Windows):
                        text=True, check=True, capture_output=True, timeout=20)
 
     def launch(self, *, lead=False, first=None, echo=FOOTER, after=None, prefix="", env=(), after_skip=None,
-               history="old conversation"):
+               history="old conversation", after_clear=None):
         self.received = Path(self.dir, "received")
         self.tmux("set-option", "-t", "t", "default-size", "240x30")
         start = f"\033[2J\033[H{history}\r\n{RULE}\r\n> {prefix}"
         end = "\r\n" + RULE + "\r\n" + echo.replace("\n", "\r\n")
         self.target = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", *env, str(self.binary),
                                 str(self.received), first or screen(history), start, end, after or screen(),
-                                after_skip or screen(history))
+                                after_skip or screen(history), *([after_clear] if after_clear else []))
         self.tmux("resize-window", "-t", self.target, "-x", "240", "-y", "30")
         self.until(lambda: "Example Model" in self.capture())
         self.assertEqual(self.tmux("display-message", "-p", "-t", self.target, "#{pane_current_command}"), "agy")

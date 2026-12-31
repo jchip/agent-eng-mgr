@@ -20,7 +20,7 @@ sys.path.insert(0, str(ENG))
 
 from agents import codex, codex_input as process
 from agents.codex_input import Frame, _NATIVE
-from cli import codex_input as adapter
+from cli import codex_checkpoint, codex_input as adapter
 from domain.values import FixedLine
 from store import state
 from test_codex_startup_art import screen as startup_screen
@@ -62,7 +62,7 @@ def draw():
         menu = marker + command + "  " + description + "\\r\\n\\r\\n"
     shown = {"bad-echo": draft + "x", "partial": draft[:-9], "hidden": ""}.get(mode, draft)
     row = "› " + shown if draft else placeholder
-    if not draft and mode == "native-welcome":
+    if not draft and (mode == "native-welcome" or " · Ready" in footer):
         row = placeholder[:2] + "\\x1b[2m" + placeholder[2:] + "\\x1b[22m"
     x = 2 + len(draft)
     if mode == "cursor-changed" and draft:
@@ -73,6 +73,8 @@ def draw():
     changed = mode == "changed" and draft
     visible_footer = "  another footer" if changed else footer
     above = (history + "\\r\\n• A new reply" if changed else history) + "\\r\\n\\r\\n" + menu
+    if draft and mode == "owner-after-paste":
+        above = "› New owner input\\r\\n\\r\\n" + above
     text = above + row + "\\r\\n\\r\\n" + visible_footer
     if not draft:
         text += "\\r\\n" + shortcuts
@@ -123,6 +125,8 @@ while data := os.read(0, 4096):
                 while not release.exists():
                     time.sleep(0.02)
             history = banner
+            if " · Ready" in footer:
+                footer = footer.replace("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002")
             if mode != "low-clear":
                 footer = footer.replace("37%", "100%")
             if mode == "stale-transcript":
@@ -330,6 +334,37 @@ def observe(run):
     return table
 probe.process_table = observe
 """
+
+    def test_checkpoint_rechecks_thread_draft_and_authorization_before_enter(self):
+        from agents.claude_probe import process_started
+        from agents.codex_layout import Layout
+        thread = "00000000-0000-4000-8000-000000000001"
+        footer = f"  gpt-0.1-sample high · {thread} · Ready"
+        actual = process._executable
+        program = lambda pid: "/fixture/codex" if "python" in Path(actual(pid)).name.lower() else actual(pid)
+        pin = self.tmux("display-message", "-p", "#{pid} #{start_time}").split()
+        for mode, action, authorized, result in (("native-welcome", "lead-save", True, "sent"),
+                                                 ("native-welcome", "clear", True, "sent"),
+                                                 ("native-welcome", "clear", False, "uncertain"),
+                                                 ("bad-echo", "clear", True, "uncertain"),
+                                                 ("owner-after-paste", "clear", True, "uncertain"),
+                                                 ("dialog", "clear", True, "uncertain")):
+            with self.subTest(mode=mode, action=action, authorized=authorized):
+                pane = self.pane(marker="", footer=footer, mode=mode)
+                self.cfg["meta"].update(lead_panes={"owner": pane}, lead_agents={"owner": "codex"})
+                self.configure()
+                pid = int(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
+                seen = {"pane": pane, "pin": [pin], "session": thread, "_model_identity": [pid, process_started(pid)]}
+                line = FixedLine(action, "owner", program=str(ENG / "eng.py"), folder=str(self.path))
+                with patch.object(process, "_executable", program), patch.object(adapter, "_LOCK_DIR", self.path / "locks"), \
+                        patch.object(adapter.codex_layout, "declared", return_value=Layout(("model", "thread", "state"))):
+                    self.assertEqual(codex_checkpoint.lead_reset(str(self.path), "owner", seen, str(line),
+                                                       lambda: True, lambda: True), "blocked")
+                    self.assertEqual(codex_checkpoint.lead_reset(str(self.path), "owner", seen, line,
+                                                       lambda: True, lambda: authorized), result)
+                self.tmux("kill-pane", "-t", pane)
+        self.assertEqual(self.received(), [self.line("lead-save", "owner"), "/clear"])
+        self.assertEqual((self.path / "enter-events").read_text().splitlines(), self.received())
 
     def test_first_fixed_line_in_a_native_welcome_pastes_and_submits_once(self):
         self.check_native_welcome(FOOTER)

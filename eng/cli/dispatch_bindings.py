@@ -70,3 +70,4 @@ class DispatchBindings:
     whole: Callable
     program: Callable
     chat_run: Callable = None
+    lead_reset: Callable = None

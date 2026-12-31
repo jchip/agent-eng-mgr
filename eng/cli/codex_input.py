@@ -204,7 +204,7 @@ class Delivery:
         self.attempted = True
         target.terminal.send(target.pane, geometry, line)
 
-    def deliver(self, line, target):
+    def deliver(self, line, target, *, reset=None):
         idle = self.capture(target)
         footer = idle.idle()
         if not footer:
@@ -213,7 +213,7 @@ class Delivery:
         if 2 + cells(labelled) < idle.width - 1:        # history cannot identify a wrapped line, so a narrow pane gets no label
             line = labelled
         self.stage = DeliveryStage.QUEUE
-        if codex_queue.deliver(self, target, idle, footer, line):
+        if reset is None and codex_queue.deliver(self, target, idle, footer, line):
             return True
         self.stage = DeliveryStage.BEFORE_PASTE
         if 2 + cells(line) >= idle.width - 1:
@@ -225,6 +225,10 @@ class Delivery:
         self.recheck(target, "before typing")
         if self.capture(target) != idle:
             raise Refused("Codex composer changed before typing", 2)
+        if reset is not None:
+            thread, ready, _ = reset
+            if footer.thread_id != thread or not ready() or self.capture(target) != idle:
+                raise Refused("lead checkpoint changed before paste")
         self.send(target, idle, line)
         self.stage = DeliveryStage.BEFORE_ENTER
         if self.remaining() <= _PASTE_SETTLE:
@@ -233,8 +237,21 @@ class Delivery:
         self.recheck(target, "before Enter")            # not what the composer shows: only a dialog holds Enter back
         if codex.approval(self.screen(target)[1].splitlines()):
             raise Refused("an approval dialog is open before Enter")
+        draft = None
+        if reset is not None:
+            thread, _, authorized = reset
+            draft = self.capture(target)
+            footer = draft.footer()
+            if (not footer or footer.thread_id != thread or not footer.ready or draft.active_job(draft=True)
+                    or draft.checkpoint_prompts() != idle.checkpoint_prompts()
+                    or not 0 <= draft.y < len(draft.rows) or draft.rows[draft.y] != "› " + line
+                    or draft.x != cells(line) + 2 or self.capture(target) != draft or not authorized()):
+                raise Refused("lead checkpoint or composer changed before Enter")
         self.stage = DeliveryStage.SUBMISSION
-        self.send(target)
+        if draft is None:
+            self.send(target)
+        else:
+            self.send(target, draft)
         self.verify_submission(target, clearing=line == "/clear" and idle)
         return False
 

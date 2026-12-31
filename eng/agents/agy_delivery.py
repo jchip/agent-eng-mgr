@@ -46,6 +46,14 @@ class Capture:
             raise ValueError("no default idle agy prompt")
         return status
 
+    def fixed_draft(self, line):
+        rows = agy.screen_rows(self.screen)
+        frame = agy._frame(rows, self.y, self.x)
+        if not frame or self.y != frame[0] + 1 or frame[2] != ["> " + line] or self.x != agy.cells(line) + 2:
+            return False
+        return (not agy._ACTIVE.fullmatch(rows[frame[0] - 1].strip())
+                and not any(re.search(r"[1-9]\d* task\(s\) · /tasks|esc to interrupt", row, re.I) for row in frame[3]))
+
     def check_target(self, original):
         if (self.identity, self.width) != (original.identity, original.width):
             raise ValueError("agy target changed")
@@ -82,17 +90,21 @@ class Capture:
                     and rows[7] == rows[9] == "─" * self.width
                     and rows[10] == "? for shortcuts".ljust(self.width - agy.cells(label)) + label)
 
+    def new_chat(self):
+        """An idle, empty chat right after a clear or a start. Raises on a draft, dialog or other unproven prompt."""
+        rows = self.screen.split("\n")
+        history = [s.strip() for s in rows[:self.y - 1] if s.strip()]
+        if history not in (["New chat"], ["New conversation"]) and not self.welcome():
+            return False
+        return bool(re.fullmatch(r"─+(?: *ctx 0% *─*)?", rows[self.y + 1], re.I) and self.idle())
+
     def fresh_chat(self, original):
         if (self.identity, self.width) != (original.identity, original.width):
             raise ValueError("agy target changed after clear")
         rows = self.screen.split("\n")
         history = [s.strip() for s in rows[:self.y - 1] if s.strip()]
-        if history not in (["New chat"], ["New conversation"]) and not self.welcome():
-            return False
         old = [s.strip() for s in original.screen.split("\n")[:original.y - 1] if s.strip()]
-        if history == old or not re.fullmatch(r"─+(?: *ctx 0% *─*)?", rows[self.y + 1], re.I):
-            return False
-        return self.idle() == original.idle()
+        return history != old and self.new_chat() and self.idle() == original.idle()
 
 
 def dismiss_survey(original, read, verify, send, *, confirm_custom=None):

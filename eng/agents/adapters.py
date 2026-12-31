@@ -1,5 +1,6 @@
 """Trusted observation and lead delivery adapters."""
 
+from hashlib import sha256
 import os
 import re
 import subprocess
@@ -7,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Callable, Mapping, Optional
 
-from agents import terminal_read
+from agents import agy_lead, terminal_read
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
 from agents.codex_layout import LAUNCH_OPTIONS, observed_frame
@@ -34,9 +35,10 @@ def _has_style(row, required):
     return required <= flags
 
 
-def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes):
+def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes, history_size=None):
     """Keep positive evidence from visible turns. Absence needs a visible start and a known layout."""
     prompts = {i: body for i in range(len(history)) if (body := message(history, i)) is not None}
+    lead_checkpoint = {}
     if prompts:
         try:
             styled = terminal_read.capture(tmux, cfg, pane, styled=True)
@@ -45,6 +47,19 @@ def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes):
         if styled is None or _SGR.sub("", styled).rstrip() != text.rstrip():
             return {}  # The two captures must be the same frame.
         rows = styled.splitlines()
+        i = max(prompts)
+        following = history[i + 1] if i + 1 < len(history) else ""
+        if pane in cfg["meta"].get("lead_panes", {}).values() and _has_style(rows[i], attributes):
+            if not following.startswith("  ") and (prompt := FixedLine.lead_checkpoint_prompt(prompts[i])):
+                lead_checkpoint["lead_checkpoint_prompt"] = prompt
+            if history_size is not None:
+                # The prompt's position in scrollback distinguishes repeated text. Keep only a digest.
+                wrapped = [prompts[i]]
+                for row in history[i + 1:]:
+                    if not row.startswith("  ") or not row.strip():
+                        break
+                    wrapped.append(row)
+                lead_checkpoint["reset_turn"] = [history_size + i, sha256("\n".join(wrapped).encode()).hexdigest()]
         for i, body in prompts.items():
             if not _has_style(rows[i], attributes):
                 start = None
@@ -53,12 +68,12 @@ def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes):
             if following.startswith("  ") and body.startswith(("Run:", "/")):
                 start = None  # A wrapped command cannot be classified as an exact fixed line.
             elif body not in ("", "/resume") and not FixedLine.is_fixed(body):
-                return {"user_prompt": True}
+                return {"user_prompt": True, **lead_checkpoint}
     if start is not None and all(not row.strip() or i in prompts
                                  or (i + 1 in prompts and set(row) == {"─"})
                                  for i, row in enumerate(history) if i >= start):
-        return {"user_prompt": False}
-    return {}
+        return {"user_prompt": False, **lead_checkpoint}
+    return lead_checkpoint
 
 
 @dataclass(frozen=True)
@@ -100,6 +115,8 @@ class Adapter:
     launch: Optional[Callable] = None
     member_sender: Optional[tuple] = None
     launch_overrides: Optional[Callable] = None
+    reset_sender: Optional[Callable] = None
+    reset_observer: Optional[Callable] = None
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -185,7 +202,8 @@ ADAPTERS = {
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
                    launch=partial(_interactive, executable="agy", initial=("-i",)), member_sender=("type_line.py", "--prompt", ">"),
-                   lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure)),
+                   lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure),
+                   reset_sender=agy_lead.deliver, reset_observer=agy_lead.reset_observation),
 }
 
 
@@ -206,6 +224,9 @@ def adapter(name=None):
         raise ValidationError(f"session assistant cannot register pane callbacks: {name}")
     if registered.merge_state is not None and not callable(registered.merge_state):
         raise ValidationError(f"invalid state merger for assistant: {name}")
+    reset = registered.reset_sender, registered.reset_observer
+    if any(fn is not None for fn in reset) and (not selected.external or not all(map(callable, reset))):
+        raise ValidationError(f"invalid lead reset adapter for assistant: {name}")
     sender = registered.lead_sender
     if sender is not None and (not isinstance(sender, LeadSender) or not sender.valid()):
         raise ValidationError(f"invalid lead sender for assistant: {name}")

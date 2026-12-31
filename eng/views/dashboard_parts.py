@@ -40,6 +40,9 @@ def lead_part(s, now):
     if gap := s.get("loop", {}).get("gap"):
         rows.append([("⏰ ", ""), (gap, "yellow")])
     lw = s.get("lead_wake") or {}
+    for who, reset in lw.get("resets", {}).items():
+        if problem := reset.get("problem"):
+            rows.append([("🚫 ", ""), (f"{who}: lead reset stalled. {problem}", "red")])
     for who, reason in lw.get("cache_unavailable", {}).items():
         rows.append([("🚫 ", ""), (f"{who}: {reason}", "red")])
     for who, left in lw.get("low_context", {}).items():
@@ -121,6 +124,13 @@ def _lead_specs(s, width, now, quota):
         details = [f"Pane   {pane or 'not configured'}", "Shared lead inbox", f"Unread   {count}",
                    f"Attempts   {wake['tries']}", f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
                    alarm, wake.get("blocked_why"), "Background command running" if background else ""]
+        if reset := wake.get("resets", {}).get(name):
+            details.append(f"Lead reset   {reset['phase']}")
+            for label, key, at in (("Clear", "before", "clear_at"), ("Restore", "after", "restore_at")):
+                if reset.get(at):
+                    details.append(f"{label}   {stamp(reset[at])}   {reset[key + '_text']}")
+            if problem := reset.get("problem"):
+                details.append(problem)
         specs.append(_row_spec(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
                                at=seen.get("since"), now=now, quota=quota))
     return specs

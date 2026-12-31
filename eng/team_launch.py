@@ -24,8 +24,8 @@ import loop
 import window
 
 
-def command(cfg, who):
-    return shell.command(cfg, who, folder())
+def command(cfg, who, *, notice=True):
+    return shell.command(cfg, who, folder(), notice=notice)
 
 
 def records():

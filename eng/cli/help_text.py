@@ -72,6 +72,10 @@ The lead:
   aem wait [--json]               ends when the lead is needed, and says why in ten lines at most
   aem notices [--json]            prints open decisions and new notices, marks them read, and ends at once
   aem compact                     asks the loop to compact the idle session of the lead itself once. For a member: aem checkpoint
+  aem clear --file FILE | --cancel  queues a manual clear after saving a lead handoff, or cancels it before delivery
+  aem lead-guard start|end        pauses or resumes automatic clearing for this lead
+  aem lead-save [--file FILE]     writes instructions or registers the requested lead handoff
+  aem lead-restore                names the handoff for a cleared lead session
   aem checkpoint MEMBER           asks a warm, idle member once to save. After a valid handoff, AEM clears it. Says why if it can't
   aem mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
                                   dry: it only says what it would type

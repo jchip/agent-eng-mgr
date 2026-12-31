@@ -216,6 +216,8 @@ def _identity(frame, state):
     seen = {"session": footer.thread_id} if footer.thread_id else {}
     if isinstance(frame.process, list):
         seen["_model_identity"] = frame.process
+    if frame.active_job():
+        seen["background"] = True
     if frame.idle():
         state = "idle"
         if footer.thread_id and frame.fresh():
@@ -312,7 +314,7 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
             if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):
                 history = rows[:prompt[0]]
                 start = _history_start(history, width) if seen["state"] == "idle" and history_size == 0 else None
-                seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
+                seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}, history_size))
         screen_state = seen["state"]
         metrics_added = metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])) if metrics else {}
         if metrics_added:

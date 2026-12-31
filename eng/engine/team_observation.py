@@ -114,6 +114,9 @@ def lead_agent(terminal, claude, agy, codex, started, /, cfg, name, pane, seat, 
         return {"agent": selected.profile.name, "pane": pane, "pin": [*pin, identity], "_continuation": path,
                 "state": seen.get("state"), "session": seen.get("session"), "nonempty": nonempty, "asked": seen.get("asked"),
                 "context_left": seen.get("context_left") if selected.profile.percent else None, "used": seen.get("used"),
-                "cache_ends": seen.get("cache_ends"), "message_channel": seen.get("message_channel")}
+                "cache_ends": seen.get("cache_ends"), "message_channel": seen.get("message_channel"),
+                **{k: seen[k] for k in ("_model_identity", "context_used_tokens", "context_input_tokens", "lead_checkpoint_prompt",
+                                        "draft", "dialog", "hook_state", "user_prompt", "background",
+                                        "reset_turn", "reset_blank", "session_started_at", "_codex_start") if k in seen}}
     except (OSError, ValueError, TypeError, IndexError, subprocess.TimeoutExpired):
         return None

@@ -22,6 +22,19 @@ def available(agent):
     return bool(chosen and (not chosen.profile.external or chosen.lead_sender is not None))
 
 
+def reset_observation(tmux, cfg, seen, folder):
+    chosen = _registered(seen["agent"]) if seen else None
+    return chosen.reset_observer(tmux, cfg, seen, folder) if chosen and chosen.reset_observer else seen
+
+
+def reset(tmux, cfg, seen, line, ready, authorized, folder):
+    """Send a checkpoint action through its registered adapter."""
+    chosen = _registered(seen["agent"])
+    if type(line) is FixedLine and chosen and chosen.reset_sender:
+        return chosen.reset_sender(tmux, cfg, seen["pane"], folder, seen["pin"][0], seen, line, ready, authorized)
+    return "blocked"
+
+
 def send(agent, line, who, kind, context_left, program, folder, *, log=None):
     """Return sent, blocked, uncertain or unavailable. Only blocked may be retried."""
     if type(line) is not FixedLine:

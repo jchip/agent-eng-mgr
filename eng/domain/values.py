@@ -14,6 +14,8 @@ _RUN = re.compile(r"Run: python3 (/\S+/eng\.py) ([a-z-]+) --dir (\S+) --from (\S
 class ActionKind(str, Enum):
     NEXT = "next"
     SAVE = "save"
+    LEAD_SAVE = "lead-save"
+    LEAD_RESTORE = "lead-restore"
     CLEAR = "clear"
     RENAME = "rename"
     COMPACT = "compact"
@@ -61,6 +63,16 @@ class FixedLine(str):
         except ValueError:
             return False
         return text in ("/clear", "/compact")
+
+    @classmethod
+    def lead_checkpoint_prompt(cls, text):
+        if not isinstance(text, str):
+            return None
+        text = cls.unlabelled(text)
+        match = _RUN.fullmatch(text)
+        actions = (ActionKind.LEAD_SAVE, ActionKind.LEAD_RESTORE, ActionKind.WAKE_LEAD)
+        if match and match[2] in actions and cls.is_fixed(text):
+            return text
 
     def labelled(self, project):
         """The Run: line behind its project, as in (example) Run: ... Unchanged for a slash command or an unsafe name."""

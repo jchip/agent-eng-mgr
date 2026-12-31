@@ -11,7 +11,7 @@ from domain.usage import counted
 from domain.values import ActionKind, FixedLine, PLAIN
 from store.state import SERVER_PIN, read, value
 from .lead_policy import pane_obstacle, reset_attempts
-from . import lead_cache
+from . import lead_cache, lead_reset
 
 
 @dataclass(frozen=True)
@@ -126,6 +126,9 @@ class LeadDelivery:
                 if read(db, SERVER_PIN) != pin or self.io.server(current) != pin:
                     last_why = f"{terminal_name(cfg)} {RESTARTED}"
                     break
+                if lead_reset.blocks_upkeep(db, current, name, now):
+                    last_why = "lead checkpoint is in progress"
+                    continue
                 members = member_names(current)
                 delivered, last_why = self.deliver(db, cfg, name, pane, info, members, state, now)
             if delivered:

@@ -4,6 +4,7 @@ import re
 import subprocess
 import time
 
+from domain.values import FixedLine
 from . import terminal_input
 from .session_delivery import _target
 
@@ -11,6 +12,10 @@ from .session_delivery import _target
 _FOOTER = "Showing detailed transcript · ctrl+o to toggle"
 _CONTROL = re.compile(r"\besc to (?:cancel|interrupt)\b|^\s*❯\s+[1-9][0-9]*[.)]\s|"
                       r"^\s*(?:Do you want to proceed|Would you like to proceed)\?", re.I)
+_WORK = r"[1-9][0-9]* (?:shells?|background (?:shells?|commands?|tasks?|jobs?|terminals?))\b"
+# Below the composer is only Claude's own status. Above it, the status line of a turn can look like prose or a list.
+_BACKGROUND = re.compile(rf"\b{_WORK}|\btimer running\b", re.I)
+_TURN_STATUS = re.compile(rf"\s*(?:[·✢✳✶✻✽]\s+(?:[^·]+·\s+)*)?(?:{_WORK}(?: still)? running|timer running)\s*(?:·.*)?", re.I)
 _RULE = re.compile(r"─{10,}")
 _FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id", "pane_width",
            "pane_in_mode", "pane_dead", "pane_current_command", "cursor_y", "cursor_x")
@@ -43,6 +48,12 @@ class Capture:
     def blocked(self):
         return any(_CONTROL.search(row) for row in self.rows)
 
+    def reset_blocked(self):
+        y = int(self.fields[-2])
+        top = next((i for i in range(min(y, len(self.rows)) - 1, -1, -1) if _RULE.search(self.rows[i])), y)
+        return (self.blocked() or any(_BACKGROUND.search(row) for row in self.rows[y + 1:])
+                or any(_TURN_STATUS.fullmatch(row) for row in self.rows[max(0, top - 3):top]))
+
     def detailed(self):
         if not self.rows or self.rows[-1].lstrip(" ") != _FOOTER or self.blocked():
             return False
@@ -62,6 +73,45 @@ def _foreground(pid):
         return False
     fields = result.stdout.split()
     return result.returncode == 0 and len(fields) == 2 and fields[0] == fields[1] and fields[0].isdigit() and fields[0] != "0"
+
+
+def checkpoint(io, tmux, /, cfg, pane, line, before_enter, seen, folder=None):
+    """Paste and submit using the same verified Claude process and terminal frame."""
+    if type(line) is not FixedLine:
+        raise TypeError("expected a fixed line")
+    pin = seen["pin"][0]
+    term = terminal_input.driver(cfg, tmux)
+    read = lambda: Capture.read(term, pane, pin)
+    first = read()
+    if not first or first.reset_blocked() or io.composer(cfg, pane) != "" or not _checkpoint_idle(io, cfg, pane, seen, folder):
+        return "no input line is to be seen"
+    if read() != first or not term.send(pane, line, zip(_FIELDS, first.fields)):
+        return "could not type the line"
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        current = read()
+        if not current or current.identity != first.identity or current.reset_blocked():
+            break
+        if io.composer(cfg, pane) == "".join(line.split()):
+            if read() != current:
+                continue  # The composer became visible between captures.
+            before_enter()
+            if _checkpoint_idle(io, cfg, pane, seen, folder) and read() == current and term.send(pane, None, zip(_FIELDS, current.fields)):
+                return None
+            break
+        time.sleep(0.05)
+    return "the typed line doesn't stand there as it should"
+
+
+def _checkpoint_idle(io, cfg, pane, seen, folder):
+    from .claude_probe import _hook_state
+
+    found = io.registration(pane, io.seats(cfg))
+    pid = seen["_model_identity"][0]
+    if not found or found.get("sessionId") != seen["session"] or found.get("pid") != pid or not _foreground(pid):
+        return False
+    work = _hook_state(found, folder, pane, seen["_model_identity"]) if folder else None
+    return found.get("status") == "idle" and (not work or work[0] != "busy")
 
 
 def restore(io, tmux, /, cfg, pane, seen, pin, claim):
