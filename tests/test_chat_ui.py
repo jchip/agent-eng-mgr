@@ -15,21 +15,33 @@ class Service:
         self.calls, self.fail = [], None
         self.messages = [{"id": i, "sender": "ada", "body": f"note {i}", "at": 0.0, "task": None} for i in range(1, 41)]
         self.unread = 2
+        self.created, self.muted = [], set()
 
     def __call__(self, db, cfg, who, op, **kw):
         self.calls.append((who, op, kw))
         if self.fail == op:
             raise No("refused here")
         if op == "inbox":
-            return {"conversations": [{"id": "g2", "kind": "group", "name": "review", "unread": 0, "muted": False, "last": None},
-                                      {"id": "d1", "kind": "dm", "name": "ada", "unread": self.unread, "muted": False, "last": None}],
+            return {"conversations": [{"id": "g2", "kind": "group", "name": "review", "unread": 0, "muted": "g2" in self.muted, "last": None},
+                                      {"id": "d1", "kind": "dm", "name": "ada", "unread": self.unread, "muted": "d1" in self.muted, "last": None},
+                                      *self.created],
                     "invites": [{"id": "g9", "name": "plans", "inviter": "ben"}]}
         if op == "rooms":
             return {"rooms": [{"id": "r3", "name": "build", "topic": "builds", "count": 2, "joined": False}]}
         if op == "read":
             rows = [m for m in self.messages if m["id"] < kw.get("before", 10**9) and m["id"] > kw.get("after", 0)]
             rows = rows[:kw["limit"]] if "after" in kw else rows[-kw["limit"]:]
-            return {"id": kw["ref"], "name": "ada", "messages": rows}
+            result = next((c for c in self.created if c["id"] == kw["ref"]), {})
+            return {"id": kw["ref"], "name": result.get("name", "ada"), "messages": rows}
+        if op in ("room_create", "group_create"):
+            kind = op.split("_")[0]
+            ref = kind[0] + "10"
+            self.created.append(dict(id=ref, kind=kind, name=kw["name"], unread=0, muted=False, last=None))
+            return {"id": ref}
+        if op == "mute":
+            self.muted.add(kw["ref"])
+        elif op == "unmute":
+            self.muted.discard(kw["ref"])
         return {"id": kw.get("ref", "d1")}
 
     def writes(self):
@@ -65,7 +77,7 @@ class ChatUI(Case):
         opened = self.draw(b"M")
         self.assertEqual((self.screen.nav.layout, self.chat.open), ("D", "d1"))
         self.assertIn("note 40", opened)
-        self.assertIn("as lead (lead, lead)", opened)
+        self.assertIn("as lead (lead) [i]", opened)
         self.assertEqual(self.service.writes(), [])
 
     def test_a_paste_is_marked_only_while_chat_is_shown(self):
@@ -137,7 +149,7 @@ class ChatUI(Case):
         self.draw(b"i\x1b[B\n")
         who = self.chat.data["who"]
         self.assertNotEqual(who, "lead")
-        self.assertIn(f"({who}, member)", self.draw())
+        self.assertIn(f"as {who} (member)", self.draw())
         self.assertNotIn("draft kept", self.draw())
         self.draw(b"u")
         self.draw(b"r")
@@ -154,6 +166,57 @@ class ChatUI(Case):
         (who, op, kw), = self.service.writes()
         self.assertEqual((who, op, kw["body"]), ("lead", "dm", "hi"))
         self.assertNotEqual(kw["target"], "lead")
+
+    def test_room_and_group_creation_keep_separate_drafts_and_allow_invites(self):
+        self.assertIn("o room g grp t mute", self.draw(b"M", width=20, height=8))
+        self.draw(b"o" + PASTE + b"work\nbench\x7f" + PASTE_END)
+        self.assertEqual(self.chat.text(), "work bench")
+        self.assertEqual(self.service.writes(), [])
+        self.draw(b"\x1bgplanning\x1b")
+        self.draw(b"o\n\n")
+        self.assertEqual(self.service.writes(), [("lead", "room_create", {"name": "work bench"})])
+        self.assertEqual(self.chat.open, "r10")
+        self.draw(b"g\n")
+        shown = self.draw(b"v\n", width=40)
+        self.assertIn("Group · planning", shown)
+        self.assertEqual(self.service.writes()[1:], [("lead", "group_create", {"name": "planning"}),
+                                                    ("lead", "invite", {"ref": "g10", "target": "ada"})])
+
+    def test_creation_failure_keeps_the_draft_and_paste_cannot_launch_actions(self):
+        self.draw(b"M" + PASTE + b"ogtv\n" + PASTE_END)
+        self.assertEqual(self.service.writes(), [])
+        self.service.fail = "group_create"
+        self.assertIn("refused here", self.draw(b"gplanning\n"))
+        self.assertEqual(self.chat.text(), "planning")
+        self.service.fail = None
+        self.draw(b"\n")
+        self.assertIsNone(self.chat.composer)
+        self.assertEqual(self.service.writes(), [("lead", "group_create", {"name": "planning"})] * 2)
+
+    def test_mute_toggles_current_chat_and_c_keeps_existing_hints(self):
+        shown = self.draw(width=140)
+        self.assertIn("M chat", shown.splitlines()[-1])
+        self.assertIn("Space details  Enter/w window", shown.splitlines()[-1])
+        self.draw(b"M")
+        self.draw(b"t")
+        self.draw(b"t")
+        self.assertEqual(self.service.writes(), [("lead", "mute", {"ref": "d1"}),
+                                                 ("lead", "unmute", {"ref": "d1"})])
+        self.draw(b"\t" + b"t")
+        self.assertEqual(len(self.service.writes()), 2)
+
+    def test_creation_invite_and_mute_with_the_real_service(self):
+        with patch.object(dash, "_source", dataclasses.replace(dash._source, chat=None)):
+            self.draw(b"M")
+            self.assertIn("room created", self.draw(b"oworkbench\n"))
+            self.assertEqual(self.chat.data["rooms"][0]["name"], "workbench")
+            self.assertIn("group created", self.draw(b"greview\n"))
+            ref = self.chat.open
+            self.assertIn("invited", self.draw(b"v\n"))
+            self.draw(b"t")
+            self.assertTrue(next(c for c in self.chat.data["conversations"] if c["id"] == ref)["muted"])
+            self.draw(b"t")
+            self.assertFalse(next(c for c in self.chat.data["conversations"] if c["id"] == ref)["muted"])
 
     def test_invitations_rooms_and_leaving(self):
         self.draw(b"m")

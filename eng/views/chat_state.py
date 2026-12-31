@@ -2,9 +2,12 @@
 import codecs
 import uuid
 
+from domain import chat as rules
+from domain.errors import No
+
 PANES = ("Chats", "Thread", "Rooms")
 PASTE, PASTE_END = b"\x1b[200~", b"\x1b[201~"
-BODY = 4000
+CREATE = {b"o": ("room_create", "New room"), b"g": ("group_create", "New private group")}
 OLDER, NEWER = (b"\x1b[5~", b"\x15", b"<", b","), (b"\x1b[6~", b"\x04", b">", b".")
 HOME, END = (b"\x1b[H", b"\x1bOH", b"\x1b[1~"), (b"\x1b[F", b"\x1bOF", b"\x1b[4~")
 UP, DOWN, ENTER = (b"\x1b[A", b"\x1bOA"), (b"\x1b[B", b"\x1bOB"), (b"\r", b"\n")
@@ -72,14 +75,27 @@ class ChatState:
         return True
 
     # --- writing
-    def compose(self, op, kw, target, title):
+    def compose(self, op, kw, target, title, *, field="body"):
         who = self.data["who"]
         self.drafts.setdefault((who, target), ["", uuid.uuid4().hex])
-        self.composer = {"who": who, "op": op, "kw": kw, "draft": (who, target), "title": title, "sending": False}
+        self.composer = {"who": who, "op": op, "kw": kw, "draft": (who, target), "title": title,
+                         "field": field, "sending": False}
         self._utf8.reset()
 
     def text(self):
         return self.drafts[self.composer["draft"]][0]
+
+    def _submit(self, draft):
+        if not draft[0].strip():
+            return
+        c = self.composer
+        try:
+            fields = {"name": rules.title(draft[0])} if c["field"] == "name" else {"body": draft[0], "request_id": draft[1]}
+        except No as e:
+            self.notice = str(e)
+            return
+        c["sending"] = True
+        self.actions.append((c["who"], c["op"], {**c["kw"], **fields}))
 
     def _write(self, key):
         if self.composer["sending"]:
@@ -90,11 +106,8 @@ class ChatState:
         if key == b"\x1b" and not self.pasting:
             self.composer, self.notice = None, "draft kept"
         elif key in ENTER and not self.pasting:
-            if draft[0].strip():
-                self.composer["sending"] = True
-                c = self.composer
-                self.actions.append((c["who"], c["op"], {**c["kw"], "body": draft[0], "request_id": draft[1]}))
-        elif key in (b"\x7f", b"\x08"):
+            self._submit(draft)
+        elif key in (b"\x7f", b"\x08") and not self.pasting:
             draft[0] = draft[0][:-1]
         else:
             char = self._utf8.decode(key)
@@ -102,8 +115,11 @@ class ChatState:
                 char = "\n"
             elif key == b"\t":
                 char = " "
+            naming = self.composer["field"] == "name"
+            if naming and char == "\n":
+                char = " "
             if char == "\n" or char.isprintable():
-                draft[0] = (draft[0] + char)[:BODY]
+                draft[0] = (draft[0] + char)[:rules.TITLE + 1 if naming else rules.BODY]
 
     # --- choosing a person
     def _choose(self, purpose, title):
@@ -142,10 +158,15 @@ class ChatState:
             self._choose("identity", "Who are you?")
         elif key == b"n":
             self._choose("dm", "New direct message to")
+        elif key in CREATE:
+            op, title = CREATE[key]
+            self.compose(op, {}, (op,), title, field="name")
         elif key == b"u":
             self.want_unread, self.dirty = True, True
         elif key in (b"r", b"k", b"v"):
             self._in_thread(key)
+        elif key == b"t":
+            self._mute()
         elif key in (b"y", b"j", b"x"):
             self._membership(key)
         elif key in ENTER:
@@ -167,11 +188,25 @@ class ChatState:
         elif key == b"r":
             self.compose("send", {"ref": thread["id"]}, thread["id"], thread["name"])
         elif key == b"v":
-            self._choose("invite", "Invite to " + thread["name"])
+            if any(c["id"] == self.open and c["kind"] == "group" for c in self.data["conversations"]):
+                self._choose("invite", "Invite to " + thread["name"])
+            else:
+                self.notice = "open a private group to invite someone"
         elif self.seen is None:
             self.notice = "no message is on screen to mark"
         else:
             self.actions.append((self.data["who"], "ack", {"ref": thread["id"], "through": self.seen}))
+
+    def _mute(self):
+        row = self.current(self.pane) if self.pane != "Thread" else {"id": self.open}
+        chat = next((c for c in self.data["conversations"] if row and c["id"] == row["id"]), None)
+        if chat:
+            op = "unmute" if chat["muted"] else "mute"
+            action = (self.data["who"], op, {"ref": chat["id"]})
+            if action not in self.actions:
+                self.actions.append(action)
+        else:
+            self.notice = "choose a joined chat to toggle mute"
 
     def _membership(self, key):
         pane = "Rooms" if self.pane == "Rooms" else "Chats"
@@ -224,16 +259,18 @@ class ChatState:
 
     # --- results
     def succeeded(self, op, kw, result):
-        self.dirty, self.notice = True, {"ack": "marked read", "invite": "invited"}.get(op, "")
-        if op in ("send", "dm"):
+        self.dirty, self.notice = True, {"ack": "marked read", "invite": "invited", "mute": "muted", "unmute": "unmuted"}.get(op, "")
+        writing = op in ("send", "dm", "room_create", "group_create")
+        if writing:
             self.drafts.pop(self.composer["draft"], None)
-            self.composer, self.notice = None, "sent"
-        if op in ("send", "dm", "accept", "join"):
+            self.composer = None
+            self.notice = {"room_create": "room created", "group_create": "group created"}.get(op, "sent")
+        if writing or op in ("accept", "join"):
             self.show(result["id"])
         elif op in ("leave", "decline") and self.open == result["id"]:
             self.close()
 
     def failed(self, op, why):
         self.dirty, self.notice = True, why
-        if self.composer and op in ("send", "dm"):
+        if self.composer and self.composer["op"] == op:
             self.composer["sending"] = False

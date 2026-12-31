@@ -102,7 +102,10 @@ def navigation_footer(nav, width, height, now):
         jump = "  Enter/w window" if nav.pane == "Members" else ""
         help_text = f"{tabs}  Arrows move  Space details{jump}  PgUp/Dn  Home/End"
     room = max(0, width - len(badge) - 1)
-    hint = cut(" " + (nav.hint or help_text), room) + (" " if room else "")
+    shown = nav.hint or help_text
+    if nav.layout == "C" and not (nav.hint or nav.popup) and 1 + cells(shown + "  M chat") <= room:
+        shown += "  M chat"
+    hint = cut(" " + shown, room) + (" " if room else "")
     return [line([(hint + badge, "dim")], width)]
 
 
