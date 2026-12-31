@@ -100,7 +100,7 @@ line = partial(team_observation.line, lambda: ALLOWED, RENAME, lambda: _source.t
 describe_line = partial(team_observation.describe_line, lambda what, who: line(what, who))
 
 _tmux = lambda cfg, *words: window.tmux(cfg, *words)
-agy_state = partial(member_probe.agy_state, _tmux)
+agy_state = partial(member_probe.agy_state, _tmux, folder=lambda: _source.folder())
 codex_state = partial(member_probe.codex_state, _tmux)
 live_lead_panes = partial(team_observation.live_lead_panes, _tmux)
 _live_lead_panes = lambda cfg, server: live_lead_panes(cfg, server)

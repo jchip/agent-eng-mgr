@@ -343,8 +343,7 @@ def _agy_merge(seen, observed):
         seen.update(state="waiting", dialog=observed["dialog"])
     elif seen["state"] == "idle" and observed["state"] != "idle":
         seen["state"] = observed["state"]
-    if "user_prompt" in observed:
-        seen["user_prompt"] = observed["user_prompt"]
+    seen.update({k: observed[k] for k in ("user_prompt", "context_left", "context_window_size") if k in observed})
     if seen.get("model") and seen["model"] != observed.get("model"):
         return seen  # The footer's effort belongs to a different model.
     return {**seen, **{k: observed[k] for k in ("model", "effort") if k in observed}}

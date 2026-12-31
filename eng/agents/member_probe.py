@@ -4,6 +4,7 @@ import subprocess
 from functools import partial
 
 from agents.adapters import adapter
+from agents.agy_snapshot import with_context
 from domain.assistants import member
 
 
@@ -19,7 +20,12 @@ def _pane_state(name, tmux, /, cfg, pane):
     return adapter(name).probe(tmux, cfg, pane)
 
 
-agy_state = partial(_pane_state, "agy")
+def agy_state(tmux, /, cfg, pane, *, folder=None):
+    """`folder` returns the team folder. Without one the reading has no context use."""
+    probe = partial(_pane_state, "agy")
+    return with_context(probe, tmux, cfg, pane, folder) if folder else probe(tmux, cfg, pane)
+
+
 codex_state = partial(_pane_state, "codex")
 
 

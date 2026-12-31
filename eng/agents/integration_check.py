@@ -1,6 +1,6 @@
 """Summarize recorded project signals without treating them as live session state."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 import stat
 import time
@@ -127,20 +127,27 @@ def _count(number):
     return f"{number} session{'s' if number != 1 else ''}"
 
 
+@contextmanager
+def open_status(folder):
+    """Hold the trusted team folder and its status directory open."""
+    path = statusline.project_path(os.fspath(folder))
+    with ExitStack() as stack:
+        team = _ancestors(path, stack)[-1]
+        statusline.check_owned(os.fstat(team), stat.S_ISDIR)
+        info = os.stat("team.json", dir_fd=team, follow_symlinks=False)
+        statusline.check_owned(info, stat.S_ISREG)
+        with statusline.directory("status", team, owned=True) as status:
+            yield team, status
+
+
 def summary(agent, folder, since=0) -> str:
     """Count trusted records in this team's status directory from the given timestamp."""
     now = time.time()
     try:
         if agent not in lifecycle.HOOKS or not 0 <= since < float("inf"):
             return "status unavailable, hooks unavailable"
-        path = statusline.project_path(os.fspath(folder))
-        with ExitStack() as stack:
-            team = _ancestors(path, stack)[-1]
-            statusline.check_owned(os.fstat(team), stat.S_ISDIR)
-            info = os.stat("team.json", dir_fd=team, follow_symlinks=False)
-            statusline.check_owned(info, stat.S_ISREG)
-            with statusline.directory("status", team, owned=True) as status:
-                sessions, events = _signals(agent, team, status, since, now)
+        with open_status(folder) as (team, status):
+            sessions, events = _signals(agent, team, status, since, now)
     except FileNotFoundError:
         sessions, events = set(), []
     except _BAD:

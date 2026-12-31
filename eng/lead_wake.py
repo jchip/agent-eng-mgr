@@ -73,7 +73,7 @@ def _delivery_io():
 def _observe(cfg, name, pane, seat, server):
     source = _configured()
     return team_observation.lead_agent(window.tmux, source.probe,
-        lambda c, p: member_probe.agy_state(window.tmux, c, p),
+        lambda c, p: member_probe.agy_state(window.tmux, c, p, folder=folder),
         lambda c, p: member_probe.codex_state(window.tmux, c, p),
         process_started, cfg, name, pane, seat, server)
 
