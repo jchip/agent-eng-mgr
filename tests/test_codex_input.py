@@ -137,6 +137,14 @@ while data := os.read(0, 4096):
         draw()
 '''
 
+# A clear that never shows a new chat is watched until the deadline. Two seconds after Enter prove the same.
+SHORT_CHECK = """verify = a.Delivery.verify_submission
+def verify_soon(self, target, *, clearing):
+    self.deadline = min(self.deadline, a.time.monotonic() + 2)
+    verify(self, target, clearing=clearing)
+a.Delivery.verify_submission = verify_soon
+"""
+
 
 class FrameChecks(unittest.TestCase):
     def frame(self, above=OLD, prompt=PLACEHOLDER, below=FOOTER + "\n" + SHORTCUTS, x=2, width=240):
@@ -226,6 +234,35 @@ class FrameChecks(unittest.TestCase):
         with self.assertRaises(process.ForegroundConflict) as raised:
             job(p13=(native, 10, 10, "t"))
         self.assertNotIsInstance(raised.exception, process.ForegroundHelper)
+
+    def test_the_process_table_names_each_terminal(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        name, device, asked = os.path.basename(os.ttyname(slave)), os.fstat(slave).st_rdev, []
+
+        def run(*words):
+            asked.append(words[-1].rpartition(",")[2])
+            return f"7 1 7 7 {os.major(device)}/{os.minor(device)}\n8 1 8 0 ??\n9 1 9 0 255/999\n"
+        with patch.object(sys, "platform", "darwin"), patch.object(process, "darwin_ttys", return_value={device: name}):
+            self.assertEqual(process.process_table(run), {7: (1, 7, 7, name), 8: (1, 8, 0, "??"), 9: (1, 9, 0, "??")})
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(process.process_table(lambda *words: asked.append(words[-1].rpartition(",")[2]) or "7 1 7 7 pts/3\n"),
+                             {7: (1, 7, 7, "pts/3")})
+        self.assertEqual(asked, ["tdev=", "tty="])
+
+    def test_the_process_table_finds_a_real_terminal_as_ps_does(self):
+        pid, master = os.forkpty()
+        if not pid:
+            time.sleep(30)
+            os._exit(0)
+        self.addCleanup(os.waitpid, pid, 0)
+        self.addCleanup(os.kill, pid, 9)
+        self.addCleanup(os.close, master)
+        run = lambda *words: subprocess.run(words, capture_output=True, text=True, check=True).stdout
+        parent, group, foreground, tty = process.process_table(run)[pid]
+        self.assertEqual((parent, group, foreground), (os.getpid(), pid, pid))
+        self.assertEqual(tty, run("ps", "-p", str(pid), "-o", "tty=").strip())
 
     def test_native_executable_names(self):
         for name in ("codex", "codex-aarch64-apple-darwin", "codex-x86_64-unknown-linux-musl"):
@@ -778,7 +815,7 @@ probe.foreground = foreground
             with self.subTest(mode=mode):
                 pane = self.pane(mode=mode)
                 self.addCleanup(self.tmux, "kill-pane", "-t", pane, check=False)
-                result = self.send("/clear")
+                result = self.send("/clear", seam=SHORT_CHECK if mode.startswith("stale") else "")
                 if mode in ("low-clear", "normal"):
                     self.assertEqual(result.returncode, 0, result)
                     self.assertNotIn(OLD, self.tmux("capture-pane", "-p", "-t", pane))
@@ -973,7 +1010,7 @@ a.Delivery.send = revoke
         for mode, line in (("linger", self.line("next")), ("newline", self.line("stop")), ("newline", "/clear")):
             with self.subTest(mode=mode, line=line):
                 pane = self.pane(mode=mode)
-                result = self.send(line)
+                result = self.send(line, seam=SHORT_CHECK)
                 self.assertEqual(result.returncode, 5, result)
                 self.assertIn("Do not retry automatically", result.stdout)
                 screen = self.tmux("capture-pane", "-p", "-t", pane)

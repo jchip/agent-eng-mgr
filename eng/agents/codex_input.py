@@ -4,6 +4,7 @@ import ctypes
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from typing import NamedTuple, Optional
 
@@ -201,10 +202,31 @@ def _executable(pid):
     return os.readlink(f"/proc/{pid}/exe")
 
 
+def darwin_ttys():
+    """Match the kernel terminal device number to a real pseudoterminal node."""
+    devices = {}
+    with os.scandir("/dev") as entries:
+        for entry in entries:
+            if not re.fullmatch("ttys[0-9]+", entry.name):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISCHR(info.st_mode):
+                devices[info.st_rdev] = entry.name
+    return devices
+
+
 def process_table(run):
+    """{pid: (parent, group, foreground group, terminal name)}. On macOS ps would look up the name for each process,
+    which takes most of its time when many terminals are open. The device number costs nothing."""
+    names = darwin_ttys() if sys.platform == "darwin" else None
     table = {}
-    for row in run("ps", "-axww", "-o", "pid=,ppid=,pgid=,tpgid=,tty=").splitlines():
+    for row in run("ps", "-axww", "-o", f"pid=,ppid=,pgid=,tpgid=,{'tty' if names is None else 'tdev'}=").splitlines():
         pid, parent, group, foreground, tty = row.split()
+        if names is not None:
+            tty = names.get(os.makedev(*map(int, tty.split("/"))), "??") if "/" in tty else "??"
         table[int(pid)] = int(parent), int(group), int(foreground), tty
     return table
 

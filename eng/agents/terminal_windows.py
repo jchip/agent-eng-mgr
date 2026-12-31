@@ -72,12 +72,13 @@ def seats(pairs):
 def carriers(seat):
     """{pane: ids} of the programs that carry ENG_MEMBER=<id>. macOS: ps -E puts a program's variables behind its command.
     The plain ps gives the command alone, so that a command that only names the variable doesn't count. ps hides the
-    variables of Apple's own programs, such as the shell, but the member's tool below it shows them."""
+    variables of Apple's own programs, such as the shell, but the member's tool below it shows them.
+    Both look at all processes: on macOS a list of IDs takes ps several times longer."""
     def ps(*what):
         r = subprocess.run(["ps", "-ww", *what, "-o", "pid=,command="], capture_output=True, text=True, errors="replace", timeout=10)
         return dict(row.split(None, 1) for row in r.stdout.splitlines() if len(row.split(None, 1)) == 2)
     full = {pid: row for pid, row in ps("-ax", "-E").items() if "ENG_MEMBER=" in row}
-    bare, out = ps("-p", ",".join(full)) if full else {}, {}
+    bare, out = ps("-ax") if full else {}, {}
     for pid, row in full.items():
         pane = seat(pid)[0]
         if pane and pid in bare and row.startswith(bare[pid].rstrip()):

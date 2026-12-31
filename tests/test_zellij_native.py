@@ -228,7 +228,7 @@ class Processes(unittest.TestCase):
             master, slave = os.openpty()
             self.addCleanup(os.close, master)
             self.addCleanup(os.close, slave)
-            devices = zellij._darwin_ttys()
+            devices = zellij.darwin_ttys()
             self.assertEqual(devices[os.fstat(slave).st_rdev], os.path.basename(os.ttyname(slave)))
             with patch.object(zellij, "_darwin_processes", side_effect=OSError):
                 self.assertEqual(zellij._processes(), {})
@@ -246,7 +246,7 @@ class Processes(unittest.TestCase):
             info.ppid, info.pgid, info.tpgid, info.tdev, info.name = 12, 21, 21, 7, b"shell"
             return size - 1 if pid == 23 else size
 
-        with patch.object(zellij.ctypes, "CDLL") as load, patch.object(zellij, "_darwin_ttys", return_value={7: "ttys019"}):
+        with patch.object(zellij.ctypes, "CDLL") as load, patch.object(zellij, "darwin_ttys", return_value={7: "ttys019"}):
             lib = load.return_value
             lib.proc_listallpids.side_effect = listing
             lib.proc_pidinfo.side_effect = read

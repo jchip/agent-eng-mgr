@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from test_eng import ROOT, eng
 from test_window import Windows
+import test_codex_input
 from test_team_launch import CODEX_OPTIONS
 from agents import codex, codex_input, codex_layout, codex_provider
 from domain.notice import notice
@@ -355,8 +356,11 @@ class PlainCodex(Windows):
     def seen(self):
         return loop.codex_state(eng.team(), self.target)
 
-    def clear(self):
-        args = eng.team()["members"]["ben"]["send"]
+    def clear(self, *, refused=False):
+        python, _, *args = eng.team()["members"]["ben"]["send"]
+        seam = test_codex_input.SHORT_CHECK if refused else ""
+        args = [python, "-c", f"import sys\nsys.path.insert(0, {os.path.join(ROOT, 'eng')!r})\n"
+                "from cli import codex_input as a\n" + seam + "raise SystemExit(a.main())", *args]
         return subprocess.run(args, input="/clear", capture_output=True, text=True, timeout=20)
 
     def report(self, who, thread=A, state="ready"):
@@ -433,7 +437,7 @@ class PlainCodex(Windows):
     def test_shuffle_queues_next_without_renaming_the_verified_thread(self):
         self.declare(None)
         self.start(ready(), launched=True)
-        self.later = -200  # Keep the relay snapshot fresh for delivery at real time.
+        self.report("ben")
         cfg = eng.team()
         cfg["members"]["ben"].update(name="eve", manage_context=True)
         shuffle.apply("lead", json.dumps(cfg))
@@ -441,8 +445,8 @@ class PlainCodex(Windows):
         self.round()
         seen = eng.status()["states"]["ben"]
         self.assertEqual((seen["state"], seen["session"], seen.get("name")), ("idle", A, None))
+        self.assertEqual(self.queued(), [f"{A} (one) {loop.line('next', 'ben')}"])      # on the first idle round
 
-        self.report("ben")
         self.round(200)
         self.assertEqual(self.queued(), [f"{A} (one) {loop.line('next', 'ben')}"])
         self.assertEqual(self.queued("typed"), [])
@@ -538,7 +542,7 @@ class PlainCodex(Windows):
                 self.start(ready())
                 self.write("echo", ready(), history=menu, prompt="/clear")
                 self.write("next", footer, history=history)
-                result = self.clear()
+                result = self.clear(refused=bool(expected))
                 self.assertEqual(result.returncode, expected, result)
                 if not expected:
                     self.assertEqual(self.seen()["session"], B)

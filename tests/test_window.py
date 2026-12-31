@@ -14,12 +14,14 @@ class Windows(Case):
         p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
         self.later = 0; real = time.time
         p = mock.patch("time.time", lambda: real() + self.later); p.start(); self.addCleanup(p.stop)
-        self.addCleanup(self.tmux, "kill-server"); self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
+        self.addCleanup(self.tmux, "kill-server"); self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat", check=True)
         self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])          # they could be a test's own numbers
         self.settings(lambda c: c["members"]["ada"].update(pane=self.window("ada")))
 
-    def tmux(self, *a, server="own"):
+    def tmux(self, *a, server="own", check=False):
         r = subprocess.run(["tmux", "-S", os.path.join(self.dir, server), *a], capture_output=True, text=True, timeout=20)
+        if check and r.returncode:              # else each test waits 20 seconds for a window that never comes
+            self.fail(f"tmux gives no private server: {r.stderr.strip()}")
         return r.stdout.strip()
 
     def window(self, name, *env, server="own"):

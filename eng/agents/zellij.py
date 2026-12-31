@@ -4,12 +4,12 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 
 from domain.values import FixedLine, PLAIN
 from .claude_probe import ProcessInfo, process_started
+from .codex_input import darwin_ttys
 from .codex_layout import _invocation
 from .shell import LaunchLine
 
@@ -27,22 +27,6 @@ def _output(*cmd):
         return None
 
 
-def _darwin_ttys():
-    """Match the kernel terminal device number to a real pseudoterminal node."""
-    devices = {}
-    with os.scandir("/dev") as entries:
-        for entry in entries:
-            if not re.fullmatch("ttys[0-9]+", entry.name):
-                continue
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if stat.S_ISCHR(info.st_mode):
-                devices[info.st_rdev] = entry.name
-    return devices
-
-
 def _darwin_processes():
     """Read the same kernel process records used for birth tokens, without ps resolving every tty."""
     lib = ctypes.CDLL("/usr/lib/libproc.dylib")
@@ -53,7 +37,7 @@ def _darwin_processes():
     size = lib.proc_listallpids(pids, ctypes.sizeof(pids))
     if not 0 < size < len(pids):
         return {}  # Refuse a truncated list.
-    devices, table = _darwin_ttys(), {}
+    devices, table = darwin_ttys(), {}
     info = ProcessInfo()
     for pid in pids[:size]:
         if pid <= 0:
