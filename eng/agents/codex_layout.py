@@ -189,6 +189,16 @@ def verified_frame(frame, declaration):
         layout = declaration()
     except (OSError, ValueError):
         return frame
+    # A pasted line can hide the shortcuts. Verify the declaration again, but leave the
+    # warning in the capture so only warning_echo can validate the complete transition.
+    prompt = frame.rows[frame.y]
+    line = FixedLine.unlabelled(prompt[2:]) if prompt.startswith("› ") else ""
+    if layout and line.startswith("Run: ") and FixedLine.is_fixed(line):
+        tail = list(tail)
+        while tail and not tail[-1]:
+            tail.pop()
+        if tail and re.fullmatch(" +" + codex._WARNING, tail[-1]):
+            tail.pop()
     return frame._replace(layout=layout) if layout and layout.read(tail) else frame
 
 

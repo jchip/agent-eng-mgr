@@ -89,7 +89,7 @@ def draw():
     text = above + row + "\\r\\n\\r\\n" + visible_footer
     if not draft:
         text += "\\r\\n" + shortcuts
-    elif mode == "solo-warning":
+    elif mode == "solo-warning" or (mode == "native-welcome" and "⚠" in shortcuts):
         column = shortcuts.index("⚠")
         text += "\\r\\n" + " " * column + shortcuts[column:]
     y = 1 + above.count("\\n")
@@ -489,9 +489,15 @@ probe.process_table = observe
 """
 
     def test_first_fixed_line_in_a_native_welcome_pastes_and_submits_once(self):
+        self.check_native_welcome(FOOTER)
+
+    def test_first_fixed_line_with_only_the_warning_left_after_paste(self):
+        self.check_native_welcome("  gpt-0.1-sample high", "⚠ 2 warnings · f2 to view")
+
+    def check_native_welcome(self, model, warning=""):
         thread = "01901234-5678-7abc-8def-0123456789ab"
         self.pane(installed=True, mode="native-welcome", above=INSTALLED_HEADER,
-                  footer=f"{FOOTER} · {thread} · Ready")
+                  footer=f"{model} · {thread} · Ready", warning=warning)
         seam = """
 from agents import codex_layout, codex_queue
 a._LIMIT = 9

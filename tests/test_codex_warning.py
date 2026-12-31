@@ -200,6 +200,40 @@ class Warnings(unittest.TestCase):
             self.assertIsNotNone(before.idle())
             self.assertFalse(after.echo(before, line, echo.x))
 
+    def test_declared_warning_echo_requires_the_same_ready_thread_and_exact_capture(self):
+        warning = "⚠ 2 warnings · f2 to view"
+        status = f"  {base.MODEL} · {A} · Ready"
+        idle = frame(base.READY, status, beside(AGENTS, warning), "", history=base.BLANK)
+        self.assertTrue(idle.fresh())
+        line = FixedLine("next", "worker", program="/example/eng.py", folder="/example").labelled("example")
+
+        def capture(command=line, footer=status, row=beside("", warning), layout=idle.layout):
+            prompt = "› " + command
+            raw = frame(None, footer, row, "", history=base.BLANK, prompt=prompt, x=len(prompt))
+            return codex_layout.verified_frame(raw, lambda: layout)
+
+        echo = capture()
+        self.assertTrue(echo.echo(idle, line, echo.x))
+        self.assertIsNone(echo.footer())
+        self.assertFalse(echo.echo(idle, line, echo.x, exact_capture=False))
+        for command in (FixedLine("clear", "worker"), str(line)):
+            shown = capture(command)
+            self.assertFalse(shown.echo(idle, command, shown.x))
+        for bad in (capture(layout=None), capture(layout=codex_layout.Layout(("model", "thread", "state"))),
+                    capture(footer=status.replace(A, B)), capture(footer=status.replace("Ready", "Working")),
+                    capture(footer=status.replace("high", "low")), capture(row=beside("", WARNING)),
+                    capture(row=" " + beside("", warning)), capture(line + "x"), echo._replace(x=echo.x - 1)):
+            with self.subTest(bad=bad):
+                self.assertFalse(bad.echo(idle, line, echo.x))
+        self.assertFalse(echo.echo(idle._replace(native_placeholder=False), line, echo.x))
+        for items, footer in ((base.READY, status.replace(f" · {A}", "")), (base.REGULAR, "  " + base.regular())):
+            before = frame(items, footer, beside(AGENTS, warning), "", history=base.BLANK)
+            after = capture(footer=footer, layout=before.layout)
+            self.assertIsNotNone(before.idle())
+            self.assertFalse(after.echo(before, line, echo.x))
+        for command in ("/clear", "draft", line + "x!"):
+            self.assertIsNone(capture(command).layout)
+
     def test_warning_echo_requires_a_fixed_ordinary_command_at_the_exact_cursor(self):
         line, idle, echoed = self.startup_echo()
         for command in (FixedLine("compact", "worker"), "ordinary example text"):

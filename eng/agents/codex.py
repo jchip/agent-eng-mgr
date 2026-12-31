@@ -25,8 +25,8 @@ _EFFORT = re.compile(r"(?: (?:none|minimal|low|medium|high|xhigh|max|ultra|fast|
 _CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left)")
 _FIELDS = re.compile(r" +[·•|] +| {2,}")
 _SHORTCUTS = "? for shortcuts"
-_WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}"
-                       r"(⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view)")
+_WARNING = r"⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view"
+_WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}(" + _WARNING + ")")
 _PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
 _PANE_FIELDS = "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_width} #{history_size}"
@@ -43,8 +43,10 @@ def below_composer(rows):
 
 
 def warning_echo(previous, current, line, end_x):
-    """A fixed paste may hide only the shortcuts beside a legacy idle warning."""
-    if type(line) is not FixedLine or line.startswith("/") or previous.layout is not None or not previous.idle():
+    """A fixed paste may hide only the shortcuts beside an idle warning."""
+    if type(line) is not FixedLine or line.startswith("/") or not (idle := previous.idle()):
+        return False
+    if previous.layout and not (idle.thread_id and idle.ready and "state" in previous.layout.fields):
         return False
     rows = list(previous.rows)
     last = len(rows) - 1
@@ -55,7 +57,7 @@ def warning_echo(previous, current, line, end_x):
         return False
     rows[previous.y] = "› " + line
     rows[last] = " " * warning.start(2) + warning[2]
-    return current == previous._replace(rows=tuple(rows), x=end_x)
+    return current == previous._replace(rows=tuple(rows), x=end_x, native_placeholder=False)
 
 
 def _footer(rows, input_x):
