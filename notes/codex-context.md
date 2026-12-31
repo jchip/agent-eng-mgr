@@ -45,6 +45,28 @@ codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id
 
 With a verified layout the observer reports the thread as `session`. An empty composer is idle when the placeholder is dimmed and the run state, if shown, is `Ready`. Without a thread ID in the footer nothing changes: no `session`, guarded tmux delivery, and a clear verified by the blank view alone.
 
+## Custom footer
+
+AEM keeps a custom footer and saves the status data that Codex sends to it. Select a local MCP server in `config.toml`.
+
+```toml
+[tui]
+status_line_provider = { server = "footer", tool = "show" }
+
+[mcp_servers.footer]
+command = "/path/to/footer"
+args = ["--compact"]
+```
+
+- Each new AEM launch adds `-c` overrides for `mcp_servers.footer.command` and `mcp_servers.footer.args`. They start the original command through a small relay. `config.toml` stays unchanged.
+- The relay forwards all messages and output unchanged. It saves only the state in `params._meta["com.openai/codex-statusline-state"]` of each `resources/read`.
+- `TEAM_DIR/status/ID.json` holds the latest state under the stable team ID. It can include the thread ID, model and token use. Only your user can read it.
+- Running sessions and sessions you start yourself keep their settings. Restart a member through AEM to add the relay.
+- AEM needs Python 3.11 or later to parse the file. It uses its own Python or one in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`. The footer still works without one, and AEM saves no snapshot.
+- AEM also skips the relay for a URL server, a disabled server, a profile or a malformed file.
+- A custom footer does not establish a trustworthy thread identity for the native queue. The snapshot never authorizes input.
+- AEM may be unable to verify a blank composer above an arbitrary custom footer. The member can then stay waiting.
+
 ## Native delivery
 
 For an eligible fixed message, the adapter checks that the foreground executable supports `queue --thread … --message …` and rechecks the placement, empty composer, and UUID before submission. A missing thread ID or unavailable queue support uses guarded tmux delivery. `/clear` and `/compact` use the guarded composer route. A successful native response confirms enqueueing. [Codex CLI queue reference](https://learn.chatgpt.com/docs/cli/reference#codex-queue)
