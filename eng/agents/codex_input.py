@@ -165,19 +165,19 @@ class Frame(NamedTuple):
         if not (footer := self.footer()):
             return exact_capture and codex.warning_echo(previous, self, line, end_x)
         before = previous.idle()
+        rows, kept = (codex.separated(frame.rows, frame.y, frame.width) for frame in (self, previous))     # rules in both or none
         if (not before or footer._replace(shortcuts=before.shortcuts) != before or self.width != previous.width
-                or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line):
+                or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line
+                or (rows == list(self.rows)) != (kept == list(previous.rows))):
             return False
         top = self.y
         if line.startswith("/"):
-            description = re.escape(_CLEAR_DESCRIPTION) if line == "/clear" else r"\S.*"
-            selected = _PROMPT + re.escape(line) + r" {2,}" + description
-            if top < 2 or self.rows[top - 1] or not re.fullmatch(selected, self.rows[top - 2]):
+            selected = _PROMPT + re.escape(line) + r" {2,}" + (re.escape(_CLEAR_DESCRIPTION) if line == "/clear" else r"\S.*")
+            if top < 2 or rows[top - 1] or not re.fullmatch(selected, rows[top - 2]):
                 return False
             top -= 2
         # A menu may displace rows at the top; its remaining transcript must agree.
-        old = tuple(r for r in previous.rows[:previous.y] if r)
-        new = tuple(r for r in self.rows[:top] if r)
+        old, new = [r for r in kept[:previous.y] if r], [r for r in rows[:top] if r]
         return new == old or bool(new and len(new) < len(old) and new == old[-len(new):]
                                  and len(old) - len(new) <= abs(self.y - previous.y) + self.y - top)
 
