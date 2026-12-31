@@ -186,7 +186,7 @@ def declared(pid, env):
 
 def verified_frame(frame, declaration):
     """Attach the declared layout when the row below the composer fits it. Most footers need no declaration."""
-    tail = frame.rows[frame.y + 1:]
+    tail = codex.separated(frame.rows, frame.y, frame.width)[frame.y + 1:]
     if not any(re.search(THREAD_ID, row) or "Ready" in row for row in tail):
         return frame
     try:
@@ -243,7 +243,7 @@ def captured_frame(screen, geometry, lead, declaration, recheck):
     return frame
 
 
-def observed_frame(tmux, cfg, pane, text, y, x):
+def observed_frame(tmux, cfg, pane, text, y, x, width):
     """The verified frame of the foreground Codex in this pane, or None. The capture must not have changed since."""
     rows = tuple(row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n"))
     if not any(re.search(THREAD_ID, row) or "Ready" in row for row in rows[y + 1:]):
@@ -253,7 +253,7 @@ def observed_frame(tmux, cfg, pane, text, y, x):
         table = codex_input.process_table(
             lambda *words: subprocess.run(words, capture_output=True, text=True, check=True, timeout=10).stdout)
         found = codex_input.foreground(int(root), tty.replace("/dev/", "", 1), table)
-        frame = found and verified_frame(codex_input.Frame(rows, y, x, 0, 0), lambda: declared(found[0], os.environ))
+        frame = found and verified_frame(codex_input.Frame(rows, y, x, width, 0), lambda: declared(found[0], os.environ))
         styled = frame and frame.layout and tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
         return None

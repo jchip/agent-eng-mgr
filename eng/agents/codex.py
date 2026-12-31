@@ -30,6 +30,31 @@ _WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}(" + _W
 _PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
 _PANE_FIELDS = "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_width} #{history_size}"
+_TIPS_INTRO = "To get started, describe a task or try one of these commands:"
+_TIPS_CMDS = ("/init", "/status", "/permissions", "/model", "/review")
+
+
+def separated(rows, cursor_y, width):
+    """The rows with the full-width rules around the composer as blank separators. Only an exact pair with a footer
+    below counts. Every other row, a draft too, keeps its text and place."""
+    rows, rule = list(rows), "─" * (width or 0)
+    prompt = _prompt(rows, cursor_y) if rule and 0 <= cursor_y < len(rows) else None
+    if prompt and prompt[0] and rows[prompt[0] - 1] == rule and rule in rows[cursor_y + 1:]:
+        below = rows.index(rule, cursor_y + 1)
+        if any(rows[below + 1:]):
+            rows[prompt[0] - 1] = rows[below] = ""
+    return rows
+
+
+def tips_welcome(rows):
+    """True when rows (above the composer/rule) match the 0.180.0 first-launch tips layout."""
+    if not rows or rows[-1] != "":
+        return False
+    header = [r.strip() for r in rows if r.strip()]
+    return (len(header) == 8 and header[0].startswith(">_ ")
+            and (header[1] == "~" or header[1].startswith(("~/", "/")))
+            and header[2] == _TIPS_INTRO
+            and all(re.fullmatch(rf"{re.escape(cmd)}\s+\S.*", line) for cmd, line in zip(_TIPS_CMDS, header[3:])))
 
 
 def below_composer(rows):
@@ -139,7 +164,7 @@ def _draft_kind(marker, rows):
     return {"draft": TEXT}
 
 
-def observe(text, cursor_y, cursor_x, in_mode):
+def observe(text, cursor_y, cursor_x, in_mode, *, width=None):
     """Classify one capture using zero-based cursor coordinates. None means no pane."""
     if text is None:
         return {"state": "gone"}
@@ -151,6 +176,7 @@ def observe(text, cursor_y, cursor_x, in_mode):
         if len(choices) >= 2 and any(m[1] for m in choices):
             return {"state": "waiting"}
         return {"state": "unreadable"}
+    rows = separated(rows, cursor_y, width)
     if cursor_y >= len(rows) or (prompt := _prompt(rows, cursor_y)) is None:
         return {"state": "unreadable"}
     y, input_x, marker, input_text = prompt
@@ -229,10 +255,10 @@ def _clean_composer(rows, y, x):
     return marker != "!" and not draft and x == input_x and (not input_text or input_text == _PLACEHOLDER)
 
 
-def _hook_activity(tmux, cfg, pane, folder, text, y, x, where):
+def _hook_activity(tmux, cfg, pane, folder, text, y, x, where, width):
     from agents import codex_hook
 
-    rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
+    rows = separated([row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")], y, width)
     if any(_CONFIRM.search(row) or _CHOICE.match(row) for row in rows[y:]):
         return {}
     # An unanswered prompt on the screen may already be newer than the saved Stop.
@@ -258,14 +284,14 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
         if dead:
             return dict(state="gone")
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        seen = observe(text, y, x, mode)
+        seen = observe(text, y, x, mode, width=size[0])
         if seen["state"] in ("idle", "busy", "waiting"):
-            frame = observe_frame(tmux, cfg, pane, text, y, x)
+            frame = observe_frame(tmux, cfg, pane, text, y, x, size[0])
             seen.update(_identity(frame, seen["state"]))
             if seen["state"] != "waiting":
                 seen.pop("draft", None)
         if activity and seen["state"] in ("idle", "busy", "waiting"):
-            rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
+            rows = separated([row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")], y, size[0])
             if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):
                 history = rows[:prompt[0]]
                 start = _history_start(history, size[0]) if seen["state"] == "idle" and size[1:] == [0] else None
@@ -277,7 +303,7 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
             seen = {key: item for key, item in seen.items() if item is not None}
         if (folder and screen_state in ("idle", "busy") and seen["state"] in ("idle", "busy")
                 and not (mode or seen.get("session") or metrics_added or seen.get("draft") or seen.get("dialog"))):
-            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, x, where))
+            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, x, where, size[0]))
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")
@@ -290,7 +316,7 @@ def codex_empty(screen, width=None):
                    if rows[i].strip() in ("›", "› Ask Codex to do anything")), None)
     if prompt is None:
         return False
-    return _startup_header(rows[:prompt], width)
+    return _startup_header(separated(rows, prompt, width)[:prompt], width)
 
 
 def _startup_header(rows, width):
@@ -305,4 +331,4 @@ def _startup_header(rows, width):
     old = all(row.lower().startswith(("model:", "directory:")) for row in header[1:])
     new = (len(header) == 3 and (header[1] == "~" or header[1].startswith(("~/", "/")))
            and header[2].lower() == "local  ⌃x b cycle")
-    return old or new
+    return old or new or tips_welcome(prefix)

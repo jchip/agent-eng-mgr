@@ -70,13 +70,13 @@ class Frame(NamedTuple):
 
     def footer(self):
         """Read known status fields immediately below the composer."""
-        if self.layout and (declared := self.layout.read(self.rows[self.y + 1:])):
+        tail = codex.separated(self.rows, self.y, self.width)[self.y + 1:]
+        if self.layout and (declared := self.layout.read(tail)):
             return declared
         if not 0 <= self.y < len(self.rows):
             return None
-        tail = codex.below_composer(self.rows[self.y + 1:])
-        if tail and not tail[0]:
-            tail.pop(0)
+        tail = codex.below_composer(tail)
+        tail = tail[1:] if tail and not tail[0] else tail
         if not 1 <= len(tail) <= 3 or any(not row for row in tail):
             return None
         fields = [field for row in tail for field in codex._FIELDS.split(row.strip())]
@@ -106,8 +106,7 @@ class Frame(NamedTuple):
         contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
         if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
             return Footer(models[0], contexts[0], location, bool(shortcuts), unverified=thread)
-        if (self.lead is True and len(fields) == len(models) == 1 and not contexts
-                and _AGENTS_HINT not in hints):
+        if self.lead is True and len(fields) == len(models) == 1 and not contexts and _AGENTS_HINT not in hints:
             return Footer(models[0], None, (), bool(shortcuts), unverified=thread)
         return None
 
@@ -121,24 +120,25 @@ class Frame(NamedTuple):
         if footer.ready and self.rows[self.y] == _PLACEHOLDER and not self.native_placeholder:
             return None
         # Only the UI directly above the composer can describe an active job.
-        above = [row.strip() for row in self.rows[max(0, self.y - 3):self.y] if row.strip()]
+        rows = codex.separated(self.rows, self.y, self.width)
+        above = [row.strip() for row in rows[max(0, self.y - 3):self.y] if row.strip()]
         if above and above[-1].startswith("└ Tip: "):
             above.pop()
         if above and _ACTIVE_STATUS.fullmatch(above[-1]):
             return None
-        rows = (*self.rows[:self.y], "›", *self.rows[self.y + 1:]) if footer.ready else self.rows
+        rows = (*rows[:self.y], "›", *rows[self.y + 1:]) if footer.ready else rows
         return footer if codex.observe("\n".join(rows), self.y, self.x, False)["state"] == "idle" else None
 
     def submitted(self):
         if not self._empty_composer():
             return False
-        return bool(self.idle()) or codex.observe("\n".join(self.rows), self.y, self.x, False)["state"] == "busy"
+        return bool(self.idle()) or codex.observe("\n".join(self.rows), self.y, self.x, False, width=self.width)["state"] == "busy"
 
     def fresh(self):
         footer = self.idle()
         if not footer or self.rows[self.y] != _PLACEHOLDER:
             return False
-        rows = without_art(self.rows[:self.y], self.width)
+        rows = without_art(codex.separated(self.rows, self.y, self.width)[:self.y], self.width)
         if rows is None:
             return False
         if len(rows) != self.y and not any(_AGENTS_HINT in row for row in self.rows[self.y + 1:]):
@@ -154,7 +154,7 @@ class Frame(NamedTuple):
         if not header or not _BANNER.fullmatch(header[0]):
             return False
         labels = [r.partition(":")[0] for r in header[1:]]
-        return labels in ([], ["model"], ["directory"], ["model", "directory"])
+        return codex.tips_welcome(rows) or labels in ([], ["model"], ["directory"], ["model", "directory"])
 
     def cleared(self, previous):
         """A blank startup view. A thread seen before must have given way to another one."""

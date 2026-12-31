@@ -31,5 +31,5 @@ class CodexProbe(unittest.TestCase):
         frame.idle.return_value = False
         observer = Mock(return_value=frame)
         result = codex.codex_state(tmux, cfg, pane, observe_frame=observer)
-        observer.assert_called_once_with(tmux, cfg, pane, text, 0, 2)
+        observer.assert_called_once_with(tmux, cfg, pane, text, 0, 2, 80)
         self.assertEqual(result, {"state": "busy", "session": "thread", "context_left": 42})
