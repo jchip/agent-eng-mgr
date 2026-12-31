@@ -173,6 +173,7 @@ class LeadWake:
         now = time.time()
         with _configured().data() as db:
             lead_items.record_reads(db, notices, now)
+            lead_cache.mark_events(db, notices)
             notice_store.mark_read(db, (n.get("id") for n in notices), now)
             value(db, "lead_notice_uncertain", {})
             st = dict(read(db, "lead_wake") or {})

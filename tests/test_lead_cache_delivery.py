@@ -21,7 +21,7 @@ class LeadCacheDelivery(unittest.TestCase):
         self.t = 1000
         self.calls = []
         self.patches = [patch.object(lead_cache, "read", lambda db, name: copy.deepcopy(db.get(name))),
-                        patch.object(lead_cache, "value", self.value)]
+                        patch.object(lead_cache, "value", self.value), patch("store.notices.retire_key")]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -79,7 +79,7 @@ class LeadCacheDelivery(unittest.TestCase):
         self.t += 1200
         self.assertIsNotNone(self.claim("alert"))
 
-    def test_regular_notice_response_does_not_rearm_an_alert(self):
+    def test_regular_notice_response_restarts_the_age_and_rearms(self):
         self.round()
         self.db["lead_cache_episodes"]["lead"]["alerted"] = True
         lead_cache.mark_wake(self.db, "lead", self.t)
@@ -89,8 +89,10 @@ class LeadCacheDelivery(unittest.TestCase):
         self.t += 120
         self.seen["state"] = "idle"
         self.round()
-        self.t += 1200
+        self.t += 1199
         self.assertIsNone(self.claim("alert"))
+        self.t += 1
+        self.assertIsNotNone(self.claim("alert"))
 
     def test_the_ping_response_does_not_rearm_the_alert(self):
         self.seen["context_left"] = 80

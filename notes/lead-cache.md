@@ -11,12 +11,20 @@ most one third of the lifetime.
 The loop tracks an observed idle episode in the team database. A verified,
 nonempty idle lead can receive one fixed `aem notices` command in its alert
 window. Empty, busy, waiting, unverified and expired episodes do not receive
-this alert. A new observed turn rearms it; restarting the loop does not.
-The estimate starts with the first observation when earlier activity is not
-available. Cache-only notices do not trigger regular notice retries. The
-immediate response to an AEM-issued ping is treated as part of that ping, so
-it does not create an alert loop. Activity observed shortly afterward may be
-indistinguishable from that response.
+this alert. Restarting the loop does not repeat it.
+
+The estimate starts when the latest observed turn ended, whoever started it: the
+person, a regular `aem notices` wake, the alert itself or a compaction. A line
+that AEM sent also counts, so a turn too short to be seen is not missed. Without
+an earlier turn the estimate starts with the first observation. A finished turn
+or a new session retracts an alert that was not read.
+
+A turn allows another alert, unless it only answers a cache alert or compacts.
+Otherwise alerts would cause each other. If the lead reads new events in the
+answer to an alert, that turn counts as work and allows another one. An item
+that is only still open does not. Cache-only notices do not trigger regular
+notice retries. Other activity right after an alert may be indistinguishable
+from the answer to it.
 
 The Codex adapter accepts a missing usage field only for a lead whose idle
 composer has a recognized named model and shortcut footer. If it cannot verify

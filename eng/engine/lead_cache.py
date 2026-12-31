@@ -37,7 +37,8 @@ def request(data, team, observe, server, seats, now, who):
 
 
 def update_episode(old, seen, now):
-    """Only verified activity starts a new episode, not a process restart of AEM."""
+    """Every finished turn restarts the age, but not a process restart of AEM. A turn that only answers a cache
+    alert or compacts (wake_until, wake_busy) does not allow another alert, or alerts would cause each other."""
     if not seen or seen["state"] not in ("idle", "busy"):
         return old
     agent = seen.get("agent")
@@ -53,8 +54,8 @@ def update_episode(old, seen, now):
     if seen["state"] == "busy" and now <= item.get("wake_until", 0):
         item["wake_busy"] = True
     own_wake = now <= item.get("wake_until", 0) or (item.get("wake_busy") and item.get("state") == "busy")
-    if activity and not own_wake:
-        item.update(at=now, alerted=False)
+    if activity:
+        item.update(at=now, alerted=bool(own_wake and item.get("alerted")))
     if item.get("wake_busy") and item.get("state") == "busy" and seen["state"] == "idle":
         item.pop("wake_busy", None)
         item.pop("wake_until", None)
@@ -83,6 +84,8 @@ def observe_round(data, cfg, server, seats, observe, now):
                 if (episodes[name].get("pin") != previous.get("pin")
                         or episodes[name].get("at") != previous.get("at")):
                     unavailable.pop(name, None)
+                    if seen["state"] == "idle" or not episodes[name].get("wake_until"):     # its own turn may still read it
+                        retire_alerts(db, name, now)
         value(db, "lead_cache_unavailable", unavailable)
         value(db, "lead_cache_episodes", episodes)
     return readings
@@ -117,7 +120,7 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
             request["status"] = "sending"
             value(db, "lead_compact_requests", requests)
         else:
-            start = episode.get("at", now)
+            start = update_episode(episode, seen, now).get("at", now)       # a turn may have ended since the last look
             expiry = min(start + ttl, seen.get("cache_ends") or float("inf"))
             if episode.get("pin") != seen["pin"] or not alert_due(start, now,
                     ttl / 60, seen["state"], seen["nonempty"], episode.get("alerted"), expiry):
@@ -161,7 +164,7 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
                     item["alerted"] = False
                     value(db, "lead_cache_episodes", episodes)
             elif result == "sent":
-                mark_wake(db, who, now())
+                mark_wake(db, who, now(), upkeep=True)
                 state = dict(read(db, "lead_wake") or {})
                 state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
                 value(db, "lead_wake", state)
@@ -171,6 +174,8 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
             if item.get("status") == "sending" and item.get("pin") == claim["seen"]["pin"]:
                 item["status"] = "pending" if result == "blocked" else "done"
                 value(db, "lead_compact_requests", requests)
+            if result == "sent":
+                mark_turn(db, who, now(), upkeep=True)
         value(db, "lead_send_active", {})
     return result
 
@@ -291,9 +296,40 @@ def retire_notice(db, key, now):
     value(db, "lead_cache_notices", deadlines)
 
 
-def mark_wake(db, who, now):
+def retire_alerts(db, who, now):
+    for key in read(db, "lead_cache_notices") or {}:
+        if key.startswith(f"lead cache {who} "):
+            retire_notice(db, key, now)
+
+
+def mark_wake(db, who, now, upkeep=False):
     value(db, "last_lead_prompt", now)
+    mark_turn(db, who, now, upkeep)
+
+
+def mark_turn(db, who, now, upkeep):
+    """A sent line starts a turn, even if it is too short for a round to see. Upkeep is an alert or a compaction."""
     episodes = dict(read(db, "lead_cache_episodes") or {})
-    if who in episodes:
-        episodes[who]["wake_until"] = now + 30
+    if item := episodes.get(who):
+        item["at"] = now
+        if upkeep:
+            item["wake_until"] = now + 30
+        else:
+            _real_work(item)
+        value(db, "lead_cache_episodes", episodes)
+
+
+def _real_work(item):
+    item["alerted"] = False
+    item.pop("wake_until", None)
+    item.pop("wake_busy", None)
+
+
+def mark_events(db, shown):
+    """New events in the answer to an alert make its turn real work. An item that is only still open does not."""
+    if any(n.get("id") and not n["key"].startswith("lead cache ") for n in shown):
+        episodes = dict(read(db, "lead_cache_episodes") or {})
+        for item in episodes.values():
+            if item.get("wake_until"):
+                _real_work(item)
         value(db, "lead_cache_episodes", episodes)
