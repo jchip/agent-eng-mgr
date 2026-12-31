@@ -2,6 +2,7 @@
 A fake member (fake_member.py --external) sits in a real tmux window."""
 import io, json, os, sys, time, unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 from test_eng import ROOT, eng
 import test_send
@@ -14,6 +15,8 @@ class AnswerLine(test_send.SendStandIn):
     test_external_standin_full_lifecycle_ready_start_done_next = test_send_runs_concurrently_without_blocking_other_members_or_db = None
     def setUp(self):
         super().setUp()
+        self.later = 0; real = time.time
+        p = mock.patch("time.time", lambda: real() + self.later); p.start(); self.addCleanup(p.stop)
         self.idle = [sys.executable, "-c", "print('idle 50000 90.0')"]
 
     def got(self):
@@ -46,7 +49,7 @@ class AnswerLine(test_send.SendStandIn):
         """The task is handed out, the member reports kind, the lead answers. The member is idle then."""
         a = self.add("a job", only=["ada"])
         loop.mode("lead", "live")
-        self.round(); self.round(130)
+        self.round()                                # a ready task goes out in the first round
         line = loop.line("next", "ada")
         self.until(lambda: len(self.lines(line)) == 1, "no first handout")
         self.until(lambda: self.task(a)["state"] == "RUNNING", "the member did not start it")
@@ -109,7 +112,7 @@ class AnswerLine(test_send.SendStandIn):
         a = self.add("a job", only=["ada"])
         b = self.add("another job", only=["ada"])
         loop.mode("lead", "live")
-        self.round(); self.round(130)
+        self.round()                                # a ready task goes out in the first round
         line = loop.line("next", "ada")
         self.until(lambda: len(self.lines(line)) == 1, "no first handout")
         self.until(lambda: self.task(a)["state"] == "RUNNING", "the member did not start it")

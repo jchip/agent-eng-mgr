@@ -129,10 +129,10 @@ class Env(Names):
         self.assertEqual(self.lost("ben"), "no pane has ENG_MEMBER=ben"); eng.config("lead", json.dumps(eng.team())); self.assertEqual(self.where("ben"), old)
 
     def test_it_moved_in_the_middle_of_a_round(self):
-        old = self.tool("-e", "ENG_MEMBER=ben"); self.ben(); self.add(only=["ben"]); self.live(); self.round(60); real = loop.judge
-        def judge(db, *a): out = real(db, *a); self.tmux("kill-pane", "-t", old); self.tool("-e", "ENG_MEMBER=ben"); return out
-        with mock.patch("loop.judge", judge): self.round(200)
-        self.assertEqual(self.lines(self.sent), []); self.round(200); self.assertEqual(len(self.lines(self.sent)), 1)
+        old = self.tool("-e", "ENG_MEMBER=ben"); self.ben(); self.add(only=["ben"]); self.live(); real, moved = loop.judge, []
+        def judge(db, *a): out = real(db, *a); self.tmux("kill-pane", "-t", old); moved.append(self.tool("-e", "ENG_MEMBER=ben")); return out
+        with mock.patch("loop.judge", judge): self.round()                # the round that would send
+        self.assertEqual(self.lines(self.sent), []); self.round(200); self.assertEqual(self.lines(self.sent), [f"{moved[0]} {loop.line('next', 'ben')}"])
 
     def test_one_pane_with_the_signs_of_two(self):
         pane = self.window("ada", "-e", "ENG_MEMBER=ben"); self.call("ada", pane); self.ben()

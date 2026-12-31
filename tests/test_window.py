@@ -61,8 +61,8 @@ class Windows(Case):
 class Live(Windows):
     def test_next(self):
         a = self.add(); self.assertIn("It types to ada. Not found: ben (no pane has the session name ben)", self.live())
-        self.round(60); self.assertEqual(self.got(), [])
-        self.round(70); self.assertEqual(self.got(), [self.line("next")]); self.assertRegex(self.log(), f'TYPED to ada task {a}: "Run: python3 .* next --dir .* --from ada": idle for 2 min')
+        self.round(); self.assertEqual(self.got(), [self.line("next")]); self.assertRegex(self.log(), f'TYPED to ada task {a}: "Run: python3 .* next --dir .* --from ada": idle for 0 min, this task fits')
+        self.round(130); self.assertEqual(self.got(), [self.line("next")])      # once
         self.assertNotIn("WOULD", self.log()); self.assertEqual([n["text"] for n in loop.wait("lead", hours=0) if n["types"]], [])
         words = self.got()[0].split()[1:]; out = subprocess.run(words, capture_output=True, text=True, cwd="/").stdout       # what it typed works anywhere
         self.assertIn(f"YOUR TASK\nTask {a} ", out)
@@ -287,7 +287,8 @@ class Live(Windows):
 
     def test_another_tool_is_the_leads(self):
         say = [sys.executable, "-c", "print('idle ? ?')"]; self.settings(lambda c: c["members"]["ada"].update(state=say)); self.add(); self.live()
-        self.round(); self.assertIn("AEM types only to Claude Code", self.round(130)[0]); self.assertEqual(self.tmux("capture-pane", "-p", "-t", self.pane()).count("Run"), 0)
+        told = self.round(); self.assertEqual(len(told), 1, told); self.assertIn("AEM types only to Claude Code", told[0])
+        self.assertEqual(self.round(130), []); self.assertEqual(self.tmux("capture-pane", "-p", "-t", self.pane()).count("Run"), 0)
 
     def test_never_types_when_hold_question_or_done_arrives_mid_round(self):
         for kind in ("hold", "question", "done_running", "done"):
