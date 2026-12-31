@@ -5,6 +5,7 @@ from enum import Enum
 from .errors import ValidationError
 
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PANE = re.compile(r"%[0-9]+")
 PATH = re.compile(r"/[\w./-]+")
 _LABEL = re.compile(rf"\({PLAIN.pattern}\) (?=Run: )")

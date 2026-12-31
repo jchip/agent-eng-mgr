@@ -13,7 +13,7 @@ from agents.claude_probe import process_started
 from agents.codex_input import Footer, THREAD_ID
 from agents.codex_startup import AGENTS_HINT, LOCAL_MODE
 from domain.model_roles import MODEL_ID, blocked
-from domain.values import ActionKind, FixedLine
+from domain.values import ActionKind, FixedLine, SESSION_ID
 
 
 LAUNCH_OPTIONS = ("-c", 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]')
@@ -112,14 +112,20 @@ def _absolute(path):
 
 
 def _launch_tail(args, scope, env):
-    """Only the model and initial notices command emitted by the launcher may follow its override."""
+    """Only the model and initial notices command emitted by the launcher may follow its override.
+    A resume instead names its folder and one session, and carries no command."""
+    resumed = args[:1] == ["resume"]
+    if resumed:
+        if len(args) < 4 or args[1] != "-C" or not _absolute(args[2]) or not SESSION_ID.fullmatch(args[-1]):
+            return False
+        args = args[3:-1]
     if args[:1] == ["--model"]:
         if len(args) < 2 or not MODEL_ID.fullmatch(args[1]) or blocked(args[1]):
             return False
         args = args[2:]
     if not args:
         return True
-    if len(args) != 1 or len(scope["ENG_DIR"]) != 1 or scope["ENG_MEMBER"] not in ([], [""]):
+    if resumed or len(args) != 1 or len(scope["ENG_DIR"]) != 1 or scope["ENG_MEMBER"] not in ([], [""]):
         return False
     folder = scope["ENG_DIR"][0]
     if not _absolute(folder) or os.path.realpath(env.get("ENG_DIR", folder)) != folder:

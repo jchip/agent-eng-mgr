@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Callable, Mapping, Optional
 
-from agents import agy_lead, terminal_read, tool_calls
+from agents import agy_lead, resume, terminal_read, tool_calls
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
 from agents.codex_layout import LAUNCH_OPTIONS, observed_frame
@@ -118,6 +118,8 @@ class Adapter:
     reset_sender: Optional[Callable] = None
     reset_observer: Optional[Callable] = None
     pending_call: Optional[Callable] = None
+    resume: Optional[Callable] = None        # (launch args, session, folder) -> args that resume exactly it
+    unsaved: Optional[Callable] = None       # (session, team folder, process) -> why it cannot be resumed
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -194,14 +196,17 @@ def _interactive(name, model, prompt, *, executable, named=False, options=(), in
 
 ADAPTERS = {
     "claude": Adapter(PROFILES["claude"], message=_claude_message, pending_call=tool_calls.claude,
+                      resume=resume.claude_args, unsaved=resume.claude_unsaved,
                       launch=partial(_interactive, executable="claude", named=True)),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity,
                                                   metrics=observed_metrics),
                      lambda screen, width: not codex_empty(screen, width), pending_call=tool_calls.codex,
+                     resume=resume.codex_args, unsaved=resume.codex_unsaved,
                      launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
                      launch_overrides=provider_overrides, member_sender=("agents/codex_input.py",),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
+                   resume=resume.agy_args, unsaved=resume.agy_unsaved,
                    launch=partial(_interactive, executable="agy", initial=("-i",)), member_sender=("type_line.py", "--prompt", ">"),
                    lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure),
                    reset_sender=agy_lead.deliver, reset_observer=agy_lead.reset_observation),
@@ -238,4 +243,6 @@ def adapter(name=None):
         script, *options = member_sender
         if not _sender_args_valid(script, tuple(options)) or "--lead" in options:
             raise ValidationError(f"invalid member sender for assistant: {name}")
+    if (registered.resume is None) != (registered.unsaved is None):
+        raise ValidationError(f"invalid resume adapter for assistant: {name}")
     return registered

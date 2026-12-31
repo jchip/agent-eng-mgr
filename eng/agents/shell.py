@@ -12,7 +12,7 @@ import uuid
 from domain.assistants import member as assistant
 from domain.errors import No
 from domain.team import called
-from domain.values import ActionKind, FixedLine, PLAIN
+from domain.values import ActionKind, FixedLine, PLAIN, SESSION_ID
 from .codex_input import _executable
 from .codex_layout import _invocation
 
@@ -34,7 +34,8 @@ def interpreter():
     return [sys.executable]
 
 
-def command(cfg, who, folder, *, notice=True):
+def command(cfg, who, folder, *, notice=True, resume=None):
+    """With `resume`, the launch of that cleared session. It carries no prompt, so nothing is replayed."""
     from .adapters import adapter
     from domain.model_roles import MODEL_ID, blocked, configured_model
 
@@ -47,7 +48,7 @@ def command(cfg, who, folder, *, notice=True):
         agent, prompt = member.get("agent"), None
     elif who in meta["lead"]:
         agent = meta.get("lead_agents", {}).get(who)
-        prompt = FixedLine(ActionKind.WAKE_LEAD, who, program=PROGRAM, folder=folder) if notice else None
+        prompt = FixedLine(ActionKind.WAKE_LEAD, who, program=PROGRAM, folder=folder) if notice and resume is None else None
     else:
         raise No(f"unknown assistant {who}")
     tool = adapter(agent)
@@ -60,6 +61,10 @@ def command(cfg, who, folder, *, notice=True):
     if model is not None and (not isinstance(model, str) or not MODEL_ID.fullmatch(model) or blocked(model)):
         raise No(f"{who}: invalid or reserved model")
     args = build(called(cfg, who), model, prompt)
+    if resume is not None:
+        if not SESSION_ID.fullmatch(resume) or not tool.resume:
+            raise No(f"{who}: cannot resume that session")
+        args = tool.resume(args, resume, cfg["meta"]["repo"])
     if tool.launch_overrides:
         args[1:1] = tool.launch_overrides(Path(folder, "status", who + ".json"))
     path = shutil.which(args[0])
@@ -76,11 +81,11 @@ def loop_command(folder, dashboard):
 class LaunchLine(str):
     """No caller-supplied shell source. Rebuild even a preflighted command before typing.
     A lead whose wakes are held starts without its notices line. Only an explicit notice=False allows that."""
-    def __new__(cls, cfg, who, folder, args, token=None, *, notice=True):
-        if who == LOOP:
+    def __new__(cls, cfg, who, folder, args, token=None, *, notice=True, resume=None):
+        if who == LOOP and resume is None:
             expected = loop_command(folder, args[-1:] == [str(Path(PROGRAM).with_name("team_start.py"))])
         else:
-            expected = command(cfg, who, folder, notice=notice)
+            expected = command(cfg, who, folder, notice=notice, resume=resume)
         if args != expected or (token is not None and not re.fullmatch("[0-9a-f]{32}", token)):
             raise No("expected a fixed launch command")
         marker = who if who in cfg["members"] else ""
