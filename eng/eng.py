@@ -100,8 +100,9 @@ def rest_reason(db, cfg, t, who, reservations=None, now=None):
     return member_choice.rest_reason(rest_until, loop.value, answered_own_task, hm, db, cfg, t, who, reservations, now)
 def member_free(db, cfg, who, t, states, reservations):
     return member_choice.member_free(rest_until, running, side_running, loop.external, db, cfg, who, t, states, reservations)
-def preferred_free(db, cfg, t, states, reservations, who, *, rank_only=False):
-    return member_choice.preferred_free(misfit, member_free, db, cfg, t, states, reservations, who, rank_only=rank_only)
+def preferred_free(db, cfg, t, states, reservations, who, *, rank_only=False, quota=None):
+    return member_choice.preferred_free(misfit, member_free, db, cfg, t, states, reservations, who,
+                                        rank_only=rank_only, quota=quota)
 
 picker = Picker(loop.value, hm, running, side_running, blocked, misfit, rest_reason,
                 lambda *a, **kw: preferred_free(*a, **kw), loop.TELL)

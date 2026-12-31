@@ -139,7 +139,7 @@ def _reset(bucket, stamp):
 
 
 def _quota(payload, stamp):
-    """Both display windows are independent of the active model and the scheduler's quota."""
+    """Both Gemini windows are independent of the active model and generic quota."""
     buckets = payload.get("quota")
     if not isinstance(buckets, dict):
         return {}

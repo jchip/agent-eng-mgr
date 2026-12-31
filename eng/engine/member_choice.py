@@ -1,9 +1,11 @@
 """Member eligibility, rest periods and preference among available peers."""
 import time
 
+from domain.assistants import member as assistant
 from domain.member import Member, rank_order
 from domain.team import called
 from store import assignment, queue, reports, tasks as task_store
+from store.state import value
 from . import ready_assignment
 
 
@@ -50,11 +52,13 @@ def occupied(picker, dead, timeout, held, /, db, cfg, t):
         if saved is None:
             saved = picker.value(db, ready_assignment.KEY) or {}
             states = picker.value(db, "states") or {}
+            exhausted, _ = ready_assignment.quota_status(db, cfg, states, time.time())
         item = saved.get(owner)
         if not item or item["task"] == t["id"]:
             return False
         t = queue.ready_task(db, item["task"])
-        if not ready_assignment.valid(picker, db, cfg, owner, item, t, states, time.time(), check_return=False):
+        if not ready_assignment.valid(picker, db, cfg, owner, item, t, states, time.time(),
+                                      check_return=False, exhausted=exhausted):
             return False
         if t["member"] in (None, owner):
             return True
@@ -151,17 +155,33 @@ def member_free(rest_until, running, side_running, external, /, db, cfg, who, t,
     return True
 
 
-def preferred_free(misfit, member_free, /, db, cfg, t, states, reservations, who, *, rank_only=False):
+def preferred_free(misfit, member_free, /, db, cfg, t, states, reservations, who, *, rank_only=False, quota=None):
     """One-line reason why READY task t is left for a free preferred member instead of who, or None."""
     if reservations.get(str(t["id"]), {}).get("member") == who:
         return None
     level = t["level"]
     me = cfg["members"][who]
     score = rank_order(cfg, level, who)
+    states_view = states or {}
+    exhausted, warned = ((), ()) if rank_only else (quota if quota is not None else
+                                                    ready_assignment.quota_status(db, cfg, states, time.time()))
+    soft = warned and ready_assignment.transferable_new(db, t, reservations, value(db, "deferred") or {})
+
+    def healthy_idle(n):
+        s, m = states_view.get(n, {}), cfg["members"][n]
+        return (n not in warned and s.get("state") == "idle" and ready_assignment.available(s)
+                and (not assistant(m).external or m.get("send")))
+
+    if soft and who in warned:
+        alternatives = [n for n in cfg["members"] if n not in exhausted and healthy_idle(n)
+                        and misfit(db, cfg, t, n) is None and member_free(db, cfg, n, t, states, reservations)]
+        if alternatives:
+            best = min(alternatives, key=lambda n: rank_order(cfg, level, n))
+            return f"left for {called(cfg, best)} (Gemini weekly quota forecast)"
     peers = []
     for n, m in cfg["members"].items():
         other = rank_order(cfg, level, n)
-        if n == who or other > score:
+        if n == who or n in exhausted or other > score or (soft and n in warned and healthy_idle(who)):
             continue
         if other == score and (rank_only or not (m.get("first") or level in m.get("takes_first", ()))):
             continue

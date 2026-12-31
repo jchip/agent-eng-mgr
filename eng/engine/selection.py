@@ -21,7 +21,7 @@ class Picker:
     preferred_free: Callable
     assignment_grace: int
 
-    def reservation(self, db, cfg, who, no, my_res, reservations, states, now):
+    def reservation(self, db, cfg, who, no, my_res, reservations, states, now, exhausted=()):
         if my_res is not None and no != my_res:
             when = self.hm(reservations.get(str(my_res), {}).get("not_before"))
             return f"reserved for task {my_res} at {when}"
@@ -31,39 +31,44 @@ class Picker:
             return None
         if (r.get("not_before") or 0) > now:
             return f"reserved for {called(cfg, holder)}"
-        if self.running(db, holder) is None and not cfg["members"].get(holder, {}).get("out"):
+        if holder not in exhausted and self.running(db, holder) is None and not cfg["members"].get(holder, {}).get("out"):
             state = (states or {}).get(holder)
             if state is None or (state.get("state") in ("idle", "shell")
                                  and (state.get("quota") is None or state["quota"] >= 1)):
                 return f"reserved for {called(cfg, holder)}"
         return None
 
-    def reason(self, db, cfg, who, t, aside, my_res, reservations, states, now, *, check_return=True):
+    def reason(self, db, cfg, who, t, aside, my_res, reservations, states, now, *, check_return=True, exhausted=()):
         reason = (self.blocked(db, cfg, t) or self.misfit(db, cfg, t, who, check_return=check_return)
                   or self.rest_reason(db, cfg, t, who, reservations, now))
         if not reason and t["side"] and aside:
             return "one side task at a time"
         if not reason and not t["side"]:
-            return self.reservation(db, cfg, who, t["id"], my_res, reservations, states, now)
+            return self.reservation(db, cfg, who, t["id"], my_res, reservations, states, now, exhausted)
         return reason
 
-    def options(self, db, cfg, who, side_only=False, *, assigned=None, prefer=True, tasks=None):
+    def options(self, db, cfg, who, side_only=False, *, assigned=None, prefer=True, tasks=None, quota=None):
         fits, why, aside = [], [], self.side_running(db, who)
         reservations = self.value(db, "reservations") or {}
         deferred = self.value(db, "deferred") or {}
         states = self.value(db, "states")
+        now = time.time()
+        if quota is None:
+            quota = ready_assignment.quota_status(db, cfg, states, now)
+        exhausted, _ = quota
         if assigned and states is not None:
             states = {w: s for w, s in states.items() if w == who or w not in assigned}
         others = {t["id"]: w for w, t in (assigned or {}).items() if w != who}
         mine = (assigned or {}).get(who)
         my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)
-        now = time.time()
         for t in queue.ready(db) if tasks is None else tasks:
-            reason = self.reason(db, cfg, who, t, aside, my_res, reservations, states, now)
+            reason = self.reason(db, cfg, who, t, aside, my_res, reservations, states, now, exhausted=exhausted)
+            if not reason and who in exhausted and (mine is None or t["id"] != mine["id"]):
+                reason = "Gemini quota exhausted"
             if not reason and t["id"] in others:
                 reason = f"left for {called(cfg, others[t['id']])} (assigned)"
             if not reason and prefer and (mine is None or t["id"] != mine["id"]):
-                reason = self.preferred_free(db, cfg, t, states, reservations, who)
+                reason = self.preferred_free(db, cfg, t, states, reservations, who, quota=quota)
             if reason:
                 why.append(f"  {t['id']}: {reason}")
             else:

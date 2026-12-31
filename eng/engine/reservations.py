@@ -9,6 +9,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running
 from store.state import value
+from . import ready_assignment
 from store.tasks import names
 
 
@@ -55,21 +56,22 @@ class Reservations:
         # Find timed READY tasks within prepare window.
         timed = loop_tasks.timed_ready(db, now + prep_sec, main_only=True)
         deferred = value(db, "deferred") or {}
+        exhausted, _ = ready_assignment.quota_status(db, cfg, states, now)
         for t in timed:
             tid_s = str(t["id"])
             if self.blocked(db, cfg, t):
                 continue
             if tid_s not in res:
-                chosen = self.choose(db, cfg, states, t, now, res, (deferred.get(tid_s) or {}).get("prefer"))
+                chosen = self.choose(db, cfg, states, t, now, res, (deferred.get(tid_s) or {}).get("prefer"), exhausted)
                 if chosen:
                     res[tid_s] = {"member": chosen, "not_before": t["not_before"], "at": now, "warned_late": False}
-        self.notify(db, cfg, states, now, tell, res)
+        self.notify(db, cfg, states, now, tell, {tid: r for tid, r in res.items() if r["member"] not in exhausted})
         if is_live and res != orig:
             value(db, "reservations", res)
 
 
-    def choose(self, db, cfg, states, t, now, res, prefer):
-        taken = {r["member"] for r in res.values()}
+    def choose(self, db, cfg, states, t, now, res, prefer, exhausted=()):
+        taken = {r["member"] for r in res.values()}.union(exhausted)
         eligible = [w for w in cfg["members"] if w not in taken and self.eligible(db, cfg, states, t, w)]
         free = [w for w in eligible if running(db, w) is None and not self.rest_until(db, cfg, w, now)]
         if any("seniority" in cfg["members"][w] for w in free):

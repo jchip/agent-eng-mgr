@@ -1,5 +1,6 @@
 """Round logs, notices and observed wait and timer state."""
 
+from domain import agy_quota
 from domain.assistants import member as assistant
 
 import os
@@ -15,6 +16,15 @@ from store.reports import message
 from store.state import SERVER_PIN, discard, value
 from views.timed import terminal_text
 from views.timers import timer_deadline
+
+
+def record_quota(db, seen, current, states, before, replaced):
+    if not seen.server or seen.server != value(db, SERVER_PIN):
+        return
+    for who, state in states.items():
+        pane = seen.cfg["members"].get(who, {}).get("pane")
+        if state.get("agent") == "agy" and current["members"].get(who, {}).get("agent") == "agy" and pane:
+            agy_quota.retain(state, before.get(who, {}), [seen.server, pane, replaced.get(who)], seen.now)
 
 
 def log_round(folder, rest_until, blocked, misfit, rounds_keep, /, db, cfg, states, acts_found, d, out, now):

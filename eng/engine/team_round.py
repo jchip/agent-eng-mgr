@@ -18,7 +18,7 @@ from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
 from .progress import completed
 from .round_delivery import Dispatcher
-from .round_support import apply_untils, record_timers
+from .round_support import apply_untils, record_quota, record_timers
 
 
 @dataclass(frozen=True)
@@ -131,6 +131,7 @@ class Recorder:
         self._busy_transitions(db, seen, before)
         observe_clear_contexts(db, states)
         session_activity.observe(db, states, now)
+        record_quota(db, seen, current, states, before, replaced)
         value(db, "states", record_timers(states, before, seen.timers, now))
         value(db, "lead_context", seen.lead_context)
         apply_untils(db, seen.waits, now)
