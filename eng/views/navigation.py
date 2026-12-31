@@ -34,6 +34,11 @@ class Row(list):
         self.details = [str(d) for d in details if d not in (None, "")]
 
 
+def has_window(key):
+    """Members and leads have a terminal window. Any other tuple key is a summary row."""
+    return not isinstance(key, tuple) or key[0] == "lead"
+
+
 def wrap(text, width):
     for paragraph in text.splitlines() or [""]:
         row, used = [], 0
@@ -177,9 +182,10 @@ class Navigation:
             if not self.popup and self.pane not in self.panes:
                 continue
             if key in (b"\r", b"\n", b"w"):
-                if self.popup or self.pane != "Members" or not jump:
+                if (self.popup or self.pane != "Members" or not jump
+                        or not has_window(row_key := self.panes[self.pane][self.index()].key)):
                     continue
-                if not jump(self.panes[self.pane][self.index()].key):
+                if not jump(row_key):
                     self.hint = "No window in this session"
                 return False
             delta = _motion_delta(key, self.page)

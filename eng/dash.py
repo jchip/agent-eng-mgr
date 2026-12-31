@@ -18,7 +18,7 @@ from views import chat, dashboard_layout, dashboard_parts
 from views.cells import ago, cells, clean, cut, line
 from views.dashboard_layout import COLOURS, MODES, TALL, WIDE, focused_index, navigation_footer, panel, plain, share
 from views.dashboard_parts import GROUPS, STATES, TYPED, group, lead_part, lead_rows, typed_part
-from views.navigation import POPUP_HELP, Navigation, Row, Rows
+from views.navigation import POPUP_HELP, Navigation, Row, Rows, has_window
 from views.plugins import plugins_part
 from views.timed import dashboard_item
 from views.timers import stamp, timers_part
@@ -190,7 +190,7 @@ class Screen:
         if self.nav.chat.dirty or self.nav.layout != layout and self.nav.layout in ("A", "D"):
             self.read, self.nav.chat.dirty = 0, False
         row = self.nav.popup
-        if row and row is not before and self.nav.pane == "Members":
+        if row and row is not before and self.nav.pane == "Members" and has_window(row.key):
             location = (member_window(row.key) or "").strip() or "unavailable"
             terminal = (self.data or {}).get("terminal", "terminal")
             self.nav.popup = Row(row, row.key, row.title, terminal + "   " + location, *row.details)
