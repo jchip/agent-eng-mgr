@@ -1,4 +1,8 @@
-"""Drive the adapter through a synthetic terminal on a disposable tmux server."""
+"""Drive the adapter through a synthetic terminal on a disposable tmux server.
+
+The stand-in needs tmux only. Run each test_codex_input*.py module separately
+when the runner limits wall time. Each one exercises the real paste delay.
+"""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -275,7 +279,7 @@ class FrameChecks(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is required for terminal fixtures")
-class TmuxDelivery(unittest.TestCase):
+class DeliveryCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
@@ -362,23 +366,21 @@ a._LIMIT = 6
     def received(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
-    def missing_process(self, observations, *panes, children=False):
-        pids = tuple(int(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")) for pane in panes)
-        return f"""process_table = probe.process_table
-observations = 0
-def observe(run):
-    global observations
-    observations += 1
-    (a._LOCK_DIR.parent / 'observations').write_text(str(observations))
-    table = process_table(run)
-    if observations in {observations!r}:
-        pids = [pid for pid, row in table.items() if row[0] in {pids!r}] if {children!r} else {pids!r}
-        for pid in pids:
-            table.pop(pid, None)
-    return table
-probe.process_table = observe
-"""
+    def refuses_enter(self, result, line, *reasons):
+        """The text stands in the composer, and Enter never came."""
+        self.assertEqual(result.returncode, 5, result)
+        for reason in (*reasons, "before Enter"):
+            self.assertIn(reason, result.stdout)
+        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
+        self.assertFalse((self.path / "enter-events").exists())
 
+    def enters_once(self, result, line):
+        self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+        for events in ("paste-events", "enter-events"):
+            self.assertEqual((self.path / events).read_text().splitlines(), [line])
+
+
+class TmuxDelivery(DeliveryCase):
     def test_checkpoint_rechecks_thread_draft_and_authorization_before_enter(self):
         from agents.claude_probe import process_started
         from agents.codex_layout import Layout
@@ -480,343 +482,6 @@ a.Delivery.run = fixture_run
             self.assertEqual((self.path / name).read_text().splitlines(), [line])
         self.assertEqual(self.tmux("capture-pane", "-p", "-t", pane).splitlines()[-1], idle_row)
 
-    def test_missing_member_process_is_observed_once_more_before_input(self):
-        pane = self.pane(mode="paste-burst")
-        line = self.line("next")
-        result = self.send(line, seam=self.missing_process((1, 3, 5), pane))
-        self.assertEqual(result.returncode, 0, result)
-        self.assertEqual((self.path / "observations").read_text(), "6")
-        self.assertEqual(self.received(), [line])
-        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
-
-    def test_missing_native_child_is_observed_again_before_enter(self):
-        pane = self.pane(wrapper=True)
-        line = self.line("next")
-        result = self.send(line, seam=self.missing_process((3,), pane, children=True))
-        self.assertEqual(result.returncode, 0, result)
-        self.assertEqual((self.path / "observations").read_text(), "4")
-        self.assertEqual(self.received(), [line])
-        self.assertEqual((self.path / "enter-events").read_text().splitlines(), [line])
-
-    def test_persistent_missing_member_process_refuses_after_one_fresh_observation(self):
-        for missing, count, code in (((1, 2), 2, 4), ((3, 4), 4, 5)):
-            with self.subTest(missing=missing):
-                pane = self.pane()
-                line = self.line("next")
-                result = self.send(line, seam=self.missing_process(missing, pane))
-                self.assertEqual(result.returncode, code, result)
-                self.assertIn("no unique foreground", result.stdout)
-                self.assertEqual((self.path / "observations").read_text(), str(count))
-                screen = self.tmux("capture-pane", "-p", "-t", pane)
-                self.assertIn(PLACEHOLDER if code == 4 else "› " + line, screen)
-                self.assertEqual(self.received(), [])
-                self.assertFalse((self.path / "enter-events").exists())
-                self.tmux("kill-pane", "-t", pane)
-
-    def test_ambiguous_member_placement_refuses_on_either_observation(self):
-        other = self.pane()
-        pane = self.pane()
-        for seam, count in ((self.missing_process((2,), pane), "1"),
-                            (self.missing_process((1,), other, pane), "2")):
-            with self.subTest(count=count):
-                result = self.send(self.line("next"), seam=seam)
-                self.assertEqual(result.returncode, 4, result)
-                self.assertIn("no unique foreground", result.stdout)
-                self.assertEqual((self.path / "observations").read_text(), count)
-                self.assertEqual(self.received(), [])
-                self.assertFalse((self.path / "enter-events").exists())
-
-    def test_missing_member_process_does_not_retry_past_probe_errors(self):
-        other = self.pane(marker="other")
-        pane = self.pane()
-        pid = self.tmux("display-message", "-p", "-t", other, "#{pane_pid}")
-        for error in ("PermissionError", "probe.ForegroundConflict"):
-            with self.subTest(error=error):
-                seam = self.missing_process((1,), pane) + f"""foreground = probe.foreground
-def inspect(root, tty, table):
-    if observations == 1 and root == {pid}:
-        raise {error}
-    return foreground(root, tty, table)
-probe.foreground = inspect
-"""
-                result = self.send(self.line("next"), seam=seam)
-                self.assertEqual(result.returncode, 4, result)
-                self.assertIn("no unique foreground", result.stdout)
-                self.assertEqual((self.path / "observations").read_text(), "1")
-                self.assertEqual(self.received(), [])
-
-    def refuses_enter(self, result, line, *reasons):
-        """The text stands in the composer, and Enter never came."""
-        self.assertEqual(result.returncode, 5, result)
-        for reason in (*reasons, "before Enter"):
-            self.assertIn(reason, result.stdout)
-        self.assertEqual((self.path / "paste-events").read_text().splitlines(), [line])
-        self.assertFalse((self.path / "enter-events").exists())
-
-    def enters_once(self, result, line):
-        self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
-        for events in ("paste-events", "enter-events"):
-            self.assertEqual((self.path / events).read_text().splitlines(), [line])
-
-    def failing(self, pane, looks, body, name="member_markers", native=False):
-        """Make one probe of a pane's process fail in the numbered process listings."""
-        pid = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
-        return self.missing_process((), pane) + f"""real_{name} = probe.{name}
-def fail_{name}(pid):
-    if pid == {pid} and observations in {looks!r}:
-        {body}
-    return real_{name}(pid)
-probe.{name} = fail_{name}
-"""
-
-    def test_a_short_helper_in_the_codex_job_does_not_lose_enter(self):
-        for wrapper in (False, True):
-            with self.subTest(wrapper=wrapper):
-                pane = self.pane(mode="helper 1.2", wrapper=wrapper)
-                line = self.line("next")
-                self.enters_once(self.send(line), line)
-                self.tmux("kill-pane", "-t", pane)
-                for events in ("paste-events", "enter-events"):
-                    (self.path / events).unlink()
-
-    def test_a_helper_that_stays_refuses_enter(self):
-        self.pane(mode="helper 5")
-        line = self.line("next")
-        self.refuses_enter(self.send(line), line, "no unique foreground", "A child of Codex shares its foreground job")
-
-    def test_one_failed_read_of_the_pinned_process_does_not_lose_enter(self):
-        for name, body in (("member_markers", "raise OSError('process arguments changed')"), ("member_markers", "return set()"),
-                           ("_executable", "raise OSError('foreground executable unavailable')")):
-            with self.subTest(name=name, body=body):
-                pane = self.pane()
-                line = self.line("next")
-                self.enters_once(self.send(line, seam=self.failing(pane, (3,), body, name)), line)
-                self.assertEqual((self.path / "observations").read_text(), "4")
-                self.tmux("kill-pane", "-t", pane)
-                for events in ("paste-events", "enter-events"):
-                    (self.path / events).unlink()
-
-    def test_one_failed_read_of_the_wrapper_or_birth_does_not_lose_enter(self):
-        for wrapper in (True, False):
-            with self.subTest(wrapper=wrapper):
-                pane = self.pane(wrapper=wrapper)
-                line = self.line("next")
-                seam = self.failing(pane, (3,), "raise OSError('process arguments changed')")
-                if not wrapper:
-                    seam = self.missing_process((), pane) + """started = a.process_started
-a.process_started = lambda pid: None if observations == 3 else started(pid)
-"""
-                self.enters_once(self.send(line, seam=seam), line)
-                self.tmux("kill-pane", "-t", pane)
-                for events in ("paste-events", "enter-events"):
-                    (self.path / events).unlink()
-
-    def test_an_unreadable_unrelated_pane_does_not_stop_the_second_look(self):
-        other = self.pane(marker="other")
-        pane = self.pane()
-        line = self.line("next")
-        seam = self.failing(other, range(9), "raise PermissionError('unrelated')")
-        miss = self.missing_process((3,), pane).replace("def observe", "def observe_pinned").replace("= observe\n", "= observe_pinned\n")
-        self.enters_once(self.send(line, seam=miss + seam.partition("probe.process_table = observe\n")[2]), line)
-
-    def test_a_slow_second_look_does_not_lose_enter(self):
-        pane = self.pane()
-        line = self.line("next")
-        seam = self.missing_process((3,), pane) + """listed = probe.process_table
-def slow(run):
-    if observations == 3:
-        import time
-        time.sleep(0.4)
-    return listed(run)
-probe.process_table = slow
-"""
-        self.enters_once(self.send(line, seam=seam), line)
-
-    def test_a_second_failed_look_names_its_reason(self):
-        for name, body, reason in (("member_markers", "raise OSError('changed')", "changed"),
-                                   ("member_markers", "return set()", "shows no name"),
-                                   ("_executable", "raise OSError('unavailable')", "unavailable")):
-            with self.subTest(name=name, body=body):
-                pane = self.pane()
-                line = self.line("next")
-                self.refuses_enter(self.send(line, seam=self.failing(pane, (3, 4), body, name)), line, "no unique foreground", reason)
-                self.assertEqual((self.path / "observations").read_text(), "4")
-                self.tmux("kill-pane", "-t", pane)
-                (self.path / "paste-events").unlink()
-
-    def test_a_denied_or_conflicting_look_is_not_repeated_before_enter(self):
-        for name, body, reason in (("member_markers", "raise PermissionError('denied')", "denied"),
-                                   ("member_markers", "return {'other'}", "no unique foreground"),
-                                   ("member_markers", "return {'worker', 'other'}", "conflicting environment")):
-            with self.subTest(body=body):
-                pane = self.pane()
-                line = self.line("next")
-                self.refuses_enter(self.send(line, seam=self.failing(pane, (3,), body, name)), line, reason)
-                self.assertEqual((self.path / "observations").read_text(), "3")
-                self.tmux("kill-pane", "-t", pane)
-                (self.path / "paste-events").unlink()
-
-    def test_a_second_claim_during_the_second_look_refuses_enter(self):
-        other = self.pane(marker="other")
-        pane = self.pane()
-        line = self.line("next")
-        seam = self.missing_process((3,), pane) + self.failing(other, (4,), "return {'worker'}").partition("probe.process_table = observe\n")[2]
-        self.refuses_enter(self.send(line, seam=seam), line, "2 panes show its name")
-
-    def test_changed_member_process_after_a_missing_observation_refuses_enter(self):
-        pane = self.pane()
-        seam = self.missing_process((3,), pane) + """started = a.process_started
-def identity(pid):
-    return started(pid) if observations < 4 else ['replacement']
-a.process_started = identity
-"""
-        line = self.line("next")
-        result = self.send(line, seam=seam)
-        self.assertEqual(result.returncode, 5, result)
-        self.assertIn("placement or process changed", result.stdout)
-        self.assertIn("before Enter", result.stdout)
-        self.assertEqual((self.path / "observations").read_text(), "4")
-        self.assertIn("› " + line, self.tmux("capture-pane", "-p", "-t", pane))
-        self.assertEqual(self.received(), [])
-        self.assertFalse((self.path / "enter-events").exists())
-
-    def test_next_save_and_stop_once_each_through_a_wrapper(self):
-        pane = self.pane(wrapper=True)
-        root = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
-        wrong = self.send(self.line("next"), "--pid", root)
-        self.assertEqual(wrong.returncode, 4, wrong)
-        for action in ("next", "save", "stop"):
-            line = self.line(action)
-            result = self.send(line + "\n")
-            self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
-        self.assertEqual(self.received(), [self.line(a) for a in ("next", "save", "stop")])
-
-    def test_the_project_stands_before_run_only_when_it_is_safe_and_fits(self):
-        plain = f"Run: python3 {ENG}/eng.py next --dir {self.path} --from worker"
-        fits = 2 + len("(example) " + plain) + 2
-        for project, width, shown in (("example", 240, "(example) " + plain), ("a" * 40, 240, f"({'a' * 40}) {plain}"),
-                                      ("a" * 41, 240, plain), ("two words", 240, plain), ("x) rm; '#{pid}' (y", 240, plain),
-                                      ("example", fits, "(example) " + plain), ("example", fits - 1, plain)):
-            with self.subTest(project=project, width=width):
-                self.cfg["meta"]["project"] = project
-                self.configure()
-                self.log.unlink(missing_ok=True)
-                pane = self.pane(width=width)
-                result = self.send(plain)
-                self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
-                self.assertEqual(self.received(), [shown])
-                self.tmux("kill-pane", "-t", pane)
-
-    def test_a_label_on_stdin_is_refused(self):
-        self.pane()
-        for text in (f"({name}) {FixedLine.unlabelled(self.line('next'))}" for name in ("example", "other")):
-            seam = f"import io; os.read = lambda fd, size, rows=[{text!r}.encode(), b'']: rows.pop(0)"
-            self.assertEqual(self.send("", seam=seam).returncode, 6)
-        self.assertEqual(self.received(), [])
-
-    def test_rejects_foreign_raw_approval_and_multiline_input(self):
-        self.pane()
-        for line in (self.line("next", "other"), "yes", "Enter", "/approve", " /clear", "/clear ",
-                     "/compact", "/clear\n\n", "/clear\r\n", "/clear\x00", self.line("later")):
-            with self.subTest(line=line):
-                result = self.send(line, fixture=False)
-                self.assertEqual(result.returncode, 6, result)
-        self.assertEqual(self.received(), [])
-
-    def test_pid_pin_and_actual_foreground_executable(self):
-        pane = self.pane()
-        pid = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
-        result = self.send(self.line("next"), "--pid", pid, fixture=False)
-        self.assertEqual(result.returncode, 4, result)
-        self.assertIn("foreground Codex", result.stdout)
-        result = self.send(self.line("next"), "--pid", pid)
-        self.assertEqual(result.returncode, 0, result)
-        self.assertEqual(self.received(), [self.line("next")])
-
-    def test_duplicate_marker_and_numeric_fallback_refuse(self):
-        pane = self.pane(marker="")
-        self.cfg["members"]["worker"]["pane"] = pane
-        self.configure()
-        self.assertEqual(self.send("/clear").returncode, 4)
-        self.pane()
-        self.pane()
-        self.assertEqual(self.send("/clear").returncode, 4)
-        self.assertEqual(self.received(), [])
-
-    def test_member_skips_unrelated_shell_environment_and_inaccessible_codex(self):
-        shell = self.tmux("display-message", "-p", "-t", "example:0", "#{pane_pid}")
-        unrelated = self.pane(marker="other")
-        other_pid = self.tmux("display-message", "-p", "-t", unrelated, "#{pane_pid}")
-        self.pane()
-        seam = f"""markers = probe.member_markers
-def inspect(pid):
-    if pid == {shell}:
-        raise AssertionError('unrelated shell environment was read')
-    if pid == {other_pid}:
-        raise PermissionError('unrelated Codex environment is inaccessible')
-    return markers(pid)
-probe.member_markers = inspect
-"""
-        line = self.line("next")
-        result = self.send(line, seam=seam)
-        self.assertEqual(result.returncode, 0, result)
-        self.assertEqual(self.received(), [line])
-
-    def test_inaccessible_target_and_conflicting_wrapper_refuse(self):
-        pane = self.pane()
-        native = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
-        seam = f"""markers = probe.member_markers
-def inspect(pid):
-    if pid == {native}:
-        raise PermissionError('target environment is inaccessible')
-    return markers(pid)
-probe.member_markers = inspect
-"""
-        result = self.send(self.line("next"), seam=seam)
-        self.assertEqual(result.returncode, 4, result)
-        self.assertIn("no unique foreground", result.stdout)
-        self.tmux("kill-pane", "-t", pane)
-
-        pane = self.pane(wrapper=True)
-        root = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
-        seam = ("markers = probe.member_markers; "
-                f"probe.member_markers = lambda pid: {{'other'}} if pid == {root} else markers(pid); ")
-        result = self.send(self.line("next"), seam=seam)
-        self.assertEqual(result.returncode, 4, result)
-        self.assertIn("conflicting environment", result.stdout)
-        self.assertEqual(self.received(), [])
-
-    def test_pinned_lead_checks_only_its_own_pane(self):
-        other = self.pane(marker="other", installed=True)
-        other_pid = self.tmux("display-message", "-p", "-t", other, "#{pane_pid}")
-        pane = self.pane(marker="", installed=True)
-        self.cfg["meta"]["lead_panes"] = {"owner": pane}
-        self.configure()
-        seam = f"""inspect = probe.foreground
-def foreground(pid, tty, table):
-    if pid == {other_pid}:
-        raise AssertionError('unrelated pane was probed')
-    return inspect(pid, tty, table)
-probe.foreground = foreground
-"""
-        line = self.line("notices", "owner")
-        result = self.send(line, "--lead", who="owner", seam=seam)
-        self.assertEqual(result.returncode, 0, result)
-        self.assertEqual(self.received(), [line])
-
-    def test_missing_server_pin_copy_mode_and_wrap_refuse_before_typing(self):
-        pane = self.pane(width=80)
-        result = self.send(self.line("next"))
-        self.assertIn("wrap", result.stdout)
-        self.tmux("copy-mode", "-t", pane)
-        self.assertNotEqual(self.send("/clear").returncode, 0)
-        self.tmux("send-keys", "-X", "-t", pane, "cancel")
-        self.pin(["1", "2"])
-        result = self.send("/clear")
-        self.assertIn("does not match", result.stdout)
-        self.assertIn(PLACEHOLDER, self.tmux("capture-pane", "-p", "-t", pane))
-        self.assertEqual(self.received(), [])
-
     def test_clear_needs_a_new_blank_chat(self):
         for mode in ("stale-clear", "low-clear", "stale-transcript", "normal"):
             with self.subTest(mode=mode):
@@ -833,145 +498,6 @@ probe.foreground = foreground
                 self.log.unlink()
                 self.tmux("kill-pane", "-t", pane)
 
-    def test_missing_percentage_is_allowed_only_for_the_pinned_lead(self):
-        footer = "  gpt-0.1-sample high"
-        pane = self.pane(marker="", footer=footer)
-        self.cfg["meta"]["lead_panes"] = {"owner": pane}
-        self.configure()
-        for line in (self.line("notices", "owner"), "/compact"):
-            result = self.send(line, "--lead", who="owner")
-            self.assertEqual(result.returncode, 0, result)
-        expected = [self.line("notices", "owner"), "/compact"]
-        self.assertEqual(self.received(), expected)
-        self.pane(marker="worker", footer=footer)
-        result = self.send(self.line("next"))
-        self.assertEqual(result.returncode, 2, result)
-        self.assertEqual(self.send("/compact", "--lead", who="worker").returncode, 4)
-        self.assertEqual(self.received(), expected)
-
-    def managed_member(self):
-        self.cfg["members"]["worker"].update(agent="codex", manage_context=True, send=["send"], answer_send=["answer"])
-        self.configure()
-
-    def test_only_managed_member_gets_exact_compact_once(self):
-        self.pane(mode="paste-burst")
-        self.managed_member()
-        for value in (False, 1, "true"):
-            self.cfg["members"]["worker"]["manage_context"] = value
-            self.configure()
-            self.assertNotEqual(self.send("/compact").returncode, 0)
-        self.managed_member()
-        for bad in (" /compact", "/compact ", "/compact extra", "/compact\n/clear", "/compact\n\n"):
-            self.assertEqual(self.send(bad).returncode, 6)
-        self.cfg["members"]["other"].update(agent="codex", manage_context=True, send=["send"], answer_send=["answer"])
-        self.configure()
-        self.assertEqual(self.send("/compact", who="other").returncode, 4)
-        self.assertFalse((self.path / "paste-events").exists())
-        self.enters_once(self.send("/compact\n"), "/compact")
-        self.assertEqual(self.received(), ["/compact"])
-
-    def test_managed_member_compact_rechecks_composer_and_pin(self):
-        self.managed_member()
-        for active in ("• Working (3s • esc to interrupt)", "Press enter to confirm or esc to cancel"):
-            pane = self.pane(above=active)
-            self.assertEqual(self.send("/compact").returncode, 2)
-            self.assertFalse((self.path / "paste-events").exists())
-            self.tmux("kill-pane", "-t", pane)
-        pane = self.pane()
-        self.tmux("send-keys", "-l", "-t", pane, "draft")
-        self.assertEqual(self.send("/compact").returncode, 2)
-        self.assertFalse((self.path / "enter-events").exists())
-        self.tmux("kill-pane", "-t", pane)
-        (self.path / "paste-events").unlink()
-        self.pane(mode="dialog")
-        self.refuses_enter(self.send("/compact"), "/compact", "approval dialog is open")
-        with sqlite3.connect(self.path / "eng.db") as db:
-            state.discard(db, state.SERVER_PIN)
-        self.assertEqual(self.send("/compact").returncode, 4)
-        self.assertEqual(self.received(), [])
-
-    def test_revoked_management_stops_member_compact_before_enter(self):
-        self.managed_member()
-        self.pane()
-        seam = """
-import json
-original = a.Delivery.send
-def revoke(self, target, frame=None, line=None):
-    original(self, target, frame, line)
-    path = Path(self.folder, 'team.json')
-    cfg = json.loads(path.read_text())
-    cfg['members'][self.who]['manage_context'] = False
-    path.write_text(json.dumps(cfg))
-a.Delivery.send = revoke
-"""
-        self.refuses_enter(self.send("/compact", seam=seam), "/compact", "team placement or process changed")
-
-    def test_compact_only_to_pinned_lead(self):
-        pane = self.pane(marker="")
-        self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)
-        self.cfg["meta"]["lead_panes"] = {"owner": pane}
-        self.configure()
-        self.assertEqual(self.send("/clear", "--lead", who="owner").returncode, 6)
-        self.assertEqual(self.received(), [])
-        pane = self.pane(marker="other")
-        self.cfg["meta"]["lead_panes"]["owner"] = pane
-        self.configure()
-        self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)
-        pane = self.pane(marker="")
-        self.cfg["meta"]["lead_panes"]["owner"] = pane
-        self.configure()
-        result = self.send("/compact", "--lead", who="owner")
-        self.assertEqual(result.returncode, 0, result)
-        until = time.monotonic() + 3
-        while not self.received():
-            self.assertLess(time.monotonic(), until)
-            time.sleep(0.02)
-        self.assertEqual(self.received(), ["/compact"])
-
-    def test_installed_footer_delivers_next_and_verifies_clear_through_wrapper(self):
-        pane = self.pane(above=HISTORICAL_WORK, installed=True, wrapper=True)
-        for line in (self.line("next"), "/clear"):
-            result = self.send(line)
-            self.assertEqual(result.returncode, 0, result)
-        screen = self.tmux("capture-pane", "-p", "-t", pane)
-        self.assertNotIn(HISTORICAL_WORK, screen)
-        self.assertIn(INSTALLED_HEADER.strip(), screen)
-        self.assertIn("Context 100% left", screen)
-        self.assertEqual(self.received(), [self.line("next"), "/clear"])
-
-    def test_only_the_pinned_lead_receives_exact_fixed_notices(self):
-        pane = self.pane(marker="", installed=True)
-        line = self.line("notices", "owner")
-        self.assertEqual(self.send(line, "--lead", who="owner").returncode, 4)
-        self.cfg["meta"]["lead_panes"] = {"owner": pane}
-        self.configure()
-        for bad in (self.line("notices"), self.line("next", "owner"), line + " --json", "notices"):
-            with self.subTest(bad=bad):
-                self.assertEqual(self.send(bad, "--lead", who="owner").returncode, 6)
-        self.assertEqual(self.send(self.line("notices")).returncode, 6)
-        result = self.send(line + "\n", "--lead", who="owner")
-        self.assertEqual(result.returncode, 0, result)
-        until = time.monotonic() + 3
-        while not self.received():
-            self.assertLess(time.monotonic(), until)
-            time.sleep(0.02)
-        self.assertEqual(self.received(), [line])
-
-    def test_paste_burst_settles_before_enter_for_member_and_lead_lines(self):
-        self.pane(mode="paste-burst", installed=True)
-        member = [self.line(action) for action in ("next", "save", "stop")] + ["/clear"]
-        lead = [self.line("notices", "owner"), "/compact"]
-        for i, line in enumerate(member, 1):
-            result = self.send(line)
-            self.assertEqual(result.returncode, 0, result)
-            self.assertEqual(self.received(), member[:i])
-        self.cfg["meta"]["lead_panes"] = {"owner": self.pane(marker="", mode="paste-burst", installed=True)}
-        self.configure()
-        for i, line in enumerate(lead, 1):
-            result = self.send(line, "--lead", who="owner")
-            self.assertEqual(result.returncode, 0, result)
-            self.assertEqual(self.received(), member + lead[:i])
-
     def test_existing_draft_is_left_alone(self):
         pane = self.pane(width=190)
         line = self.line("save")
@@ -984,34 +510,6 @@ a.Delivery.send = revoke
         self.assertEqual(result.returncode, 2, result)
         self.assertEqual("".join((self.path / "paste-events").read_text().splitlines()), line)
         self.assertFalse((self.path / "enter-events").exists())
-
-    def test_enter_comes_once_whatever_the_composer_shows(self):
-        """No text, cursor, menu, transcript or footer after typing can hold Enter back."""
-        for mode in ("bad-echo", "partial", "hidden", "selected", "cursor-changed", "changed", "no-menu", "unselected", "wrong-menu"):
-            for lead, lines in ((False, (self.line("next"), "/clear")), (True, (self.line("notices", "owner"), "/compact"))):
-                pane = self.pane(marker="" if lead else "worker", mode=mode, installed=True, width=190)
-                self.cfg["meta"]["lead_panes"] = {"owner": pane} if lead else {}
-                self.configure()
-                for line in lines:
-                    if mode.endswith("menu") and not line.startswith("/"):
-                        continue
-                    with self.subTest(mode=mode, line=line):
-                        result = self.send(line, *(["--lead"] if lead else []), who="owner" if lead else "worker")
-                        self.enters_once(result, line)
-                        self.assertEqual(self.received(), [line])
-                        for name in (self.log, self.path / "paste-events", self.path / "enter-events"):
-                            name.unlink()
-                self.tmux("kill-pane", "-t", pane)
-
-    def test_an_approval_dialog_after_typing_never_gets_enter(self):
-        for mode in ("dialog", "dialog-without-hint"):
-            for line in (self.line("next"), "/clear"):
-                with self.subTest(mode=mode, line=line):
-                    pane = self.pane(mode=mode)
-                    self.refuses_enter(self.send(line), line, "approval dialog is open")
-                    self.assertEqual(self.received(), [])
-                    self.tmux("kill-pane", "-t", pane)
-                    (self.path / "paste-events").unlink()
 
     def test_lingering_draft_and_paste_newline_are_uncertain_without_retry(self):
         for mode, line in (("linger", self.line("next")), ("newline", self.line("stop")), ("newline", "/clear")):
