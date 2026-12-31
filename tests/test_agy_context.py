@@ -29,6 +29,11 @@ AUTO_TEXT = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
 LABEL = "auto · Example Model · high"
 AUTO_FOOTER = "? for shortcuts    " + LABEL
 IDLE = "? for shortcuts".ljust(len(RULE) - len(LABEL)) + LABEL
+WELCOME = ("\n      ▄▀▀▄        Antigravity CLI 2.3.4\n"
+           "     ▀▀▀▀▀▀       account (Sample Plan)\n"
+           "    ▀▀▀▀▀▀▀▀      Example Model (High)\n"
+           "   ▄▀▀    ▀▀▄     ~/project\n"
+           "  ▄▀▀      ▀▀▄\n")
 CLEAR = ("> /clear  Clear conversation and start a new one\n\n"
          "  ↑/↓ Navigate · enter Select · tab Complete\n"
          + "esc to cancel".ljust(len(RULE) - len(LABEL)) + LABEL)
@@ -74,7 +79,8 @@ int main(int argc, char **v) {
 
 
 def screen(history="old conversation", prompt="", footer=FOOTER, divider=RULE):
-    return f"\033[2J\033[H{history}\r\n{RULE}\r\n> {prompt}\r\n{divider}\r\n{footer}\033[3;{3 + len(prompt)}H"
+    row = 3 + history.count("\n")
+    return f"\033[2J\033[H{history}\r\n{RULE}\r\n> {prompt}\r\n{divider}\r\n{footer}\033[{row};{3 + len(prompt)}H"
 
 
 def auto_screen(prompt=AUTO_TEXT, color=90, footer=AUTO_FOOTER, column=3):
@@ -85,7 +91,7 @@ def auto_screen(prompt=AUTO_TEXT, color=90, footer=AUTO_FOOTER, column=3):
 class Proof(unittest.TestCase):
     def frame(self, prompt="", footer=FOOTER, history="old conversation", divider=RULE):
         rows = "\n".join((history, RULE, "> " + prompt, divider, footer))
-        return Capture(("12", "34", "%9", "56", "$0", "@1"), 2, 2 + len(prompt), 240, rows)
+        return Capture(("12", "34", "%9", "56", "$0", "@1"), 2 + history.count("\n"), 2 + len(prompt), 240, rows)
 
     def test_pinned_capture_rejects_changed_or_unavailable_target(self):
         header = "12 34 %9 56 $0 @1 2 2 240 0 0 agy"
@@ -144,6 +150,45 @@ class Proof(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.frame("/clear", CLEAR.replace("  " + LABEL, " " + LABEL + " ")).check_echo(
                 self.frame(footer=IDLE.replace("  " + LABEL, " " + LABEL + " ")), "/clear")
+
+    def test_welcome_requires_a_changed_history_and_the_same_target_and_model(self):
+        old = self.frame(footer=IDLE)
+        fresh = self.frame(history=WELCOME, footer=IDLE)
+        self.assertTrue(fresh.fresh_chat(old))
+        self.assertTrue(fresh.welcome())
+        other = WELCOME.replace("2.3.4", "10.0.1").replace("account (Sample Plan)", "user (Plan)")
+        other = other.replace("~/project", "/sample").replace("Example Model (High)", "Another Model (Low)")
+        self.assertTrue(self.frame(history=other, footer=IDLE.replace(LABEL, " auto · Another Model · low")).welcome())
+        self.assertFalse(fresh.fresh_chat(fresh))
+        self.assertFalse(fresh.fresh_chat(self.frame(footer=IDLE.replace("Example", "Another"))))
+        self.assertFalse(fresh.fresh_chat(self.frame(footer=IDLE.replace("high", "low"))))
+        for changed in (replace(fresh, identity=("other",)), replace(fresh, width=239)):
+            with self.assertRaises(ValueError):
+                changed.fresh_chat(old)
+        frames = iter((fresh, old))
+        self.assertFalse(cleared(lambda: next(frames), old, lambda: None))
+
+    def test_welcome_requires_only_the_exact_banner_and_empty_native_prompt(self):
+        fresh = self.frame(history=WELCOME, footer=IDLE)
+        rows = fresh.screen.split("\n")
+        for i in range(len(rows)):
+            with self.subTest(missing=i):
+                self.assertFalse(replace(fresh, screen="\n".join(rows[:i] + rows[i + 1:])).welcome())
+        for before, after in (("▄▀▀▄", "▀▀▀▀"), ("2.3.4", "version"), ("account (Sample Plan)", "account"),
+                              ("Sample Plan", " "), ("~/project", "old conversation"), ("(High)", "(Low)"),
+                              ("Example", "Another"), ("  ▄▀▀      ▀▀▄", "old conversation"),
+                              ("auto · ", " " * 7), ("high", "low "), ("? for shortcuts ", "? for shortcuts"),
+                              (RULE, RULE[:-1]), ("> ", "> draft"), ("2.3.4", "2.3.4 extra")):
+            with self.subTest(before=before, after=after):
+                self.assertFalse(replace(fresh, screen=fresh.screen.replace(before, after, 1)).welcome())
+        for changed in (self.frame(history="old conversation" + WELCOME, footer=IDLE),
+                        self.frame(history=WELCOME + "old conversation", footer=IDLE),
+                        self.frame(history=WELCOME, footer=IDLE + "\n" + CONFIRM),
+                        self.frame(history=WELCOME, footer=IDLE, divider=RULE[:-7] + " ctx 0%"),
+                        self.frame(history=WELCOME, footer=IDLE.replace("auto · ", " " * 7).replace(" · high", "")),
+                        replace(fresh, x=3), replace(fresh, y=7), replace(fresh, width=241)):
+            self.assertFalse(changed.welcome())
+            self.assertFalse(changed.fresh_chat(replace(self.frame(footer=IDLE), width=changed.width)))
 
     def test_fresh_requires_changed_empty_chat_and_stable_pane(self):
         idle, fresh = self.frame(), self.frame(history="New chat")
@@ -378,6 +423,11 @@ class Adapter(test_window.Windows):
 
     def test_clear_completion_submits_once_and_checks_for_new_chat(self):
         self.launch(first=auto_screen(footer=IDLE), echo=CLEAR, after=screen("New chat", footer=IDLE))
+        self.delivered("/clear", manage=True)
+
+    def test_clear_submits_once_and_accepts_the_native_welcome(self):
+        after = screen(WELCOME.replace("\n", "\r\n"), footer=IDLE)
+        self.launch(first=auto_screen(footer=IDLE), echo=CLEAR, after=after)
         self.delivered("/clear", manage=True)
 
     def test_clear_completion_with_changed_model_blocks_enter(self):

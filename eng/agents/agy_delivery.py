@@ -104,12 +104,34 @@ class Capture:
         if footer != expected:
             raise ValueError("agy footer changed")
 
+    def welcome(self):
+        """Recognize only the native startup screen, without a prior capture."""
+        rows = self.screen.split("\n")
+        if len(rows) != 11 or self.y != 8 or rows[8] not in (">", "> "):
+            return False
+        try:
+            status = self.idle()
+        except ValueError:
+            return False
+        model, effort = status["model"], status.get("effort")
+        if not effort:
+            return False
+        label = f"auto · {model} · {effort}"
+        return bool(rows[0] == rows[6] == ""
+                    and re.fullmatch(r"      ▄▀▀▄        Antigravity CLI [0-9]+\.[0-9]+\.[0-9]+", rows[1])
+                    and re.fullmatch(r"     ▀▀▀▀▀▀       \S+ \([^\s()]+(?: [^\s()]+)*\)", rows[2])
+                    and rows[3] == f"    ▀▀▀▀▀▀▀▀      {model} ({effort.capitalize()})"
+                    and re.fullmatch(r"   ▄▀▀    ▀▀▄     ~?/\S+", rows[4])
+                    and rows[5] == "  ▄▀▀      ▀▀▄"
+                    and rows[7] == rows[9] == "─" * self.width
+                    and rows[10] == "? for shortcuts".ljust(self.width - agy.cells(label)) + label)
+
     def fresh_chat(self, original):
         if (self.identity, self.width) != (original.identity, original.width):
             raise ValueError("agy target changed after clear")
         rows = self.screen.split("\n")
         history = [s.strip() for s in rows[:self.y - 1] if s.strip()]
-        if history not in (["New chat"], ["New conversation"]):
+        if history not in (["New chat"], ["New conversation"]) and not self.welcome():
             return False
         old = [s.strip() for s in original.screen.split("\n")[:original.y - 1] if s.strip()]
         if history == old or not re.fullmatch(r"─+(?: *ctx 0% *─*)?", rows[self.y + 1], re.I):
