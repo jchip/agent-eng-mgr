@@ -22,6 +22,7 @@ from views.navigation import POPUP_HELP, Navigation, Row, Rows, has_window
 from views.plugins import plugins_part
 from views.timed import dashboard_item
 from views.timers import stamp, timers_part
+from views.usage import usage_part
 
 import window
 
@@ -73,6 +74,7 @@ def snapshot():
         s["machine_plugin_state"] = read(db, "machine_plugins") or {}
         s["done"] = done_since(db, day)
         s["typed"] = typed_history(db)
+        s["token_use"], s["lead_wakes"] = read(db, "token_use"), read(db, "lead_wakes")
         s["lead"] = open_items(db, s["tasks"])
     s["folder"] = folder()
     s["terminal"] = window.terminal_name(cfg)
@@ -134,6 +136,8 @@ def picture(s, width, height, now, nav=None):
     frame = wide and height >= TALL
     primary = [members_part(s, now, left, frame=frame), tasks_part(s, now, left)]
     side = [timers_part(s, now), machines_part(s), typed_part(s), plugins_part(s, now)]
+    if (usage := usage_part(s, now))[4]:
+        side.append(usage)
     return dashboard_layout.picture(
         lead, primary, side, width, height, nav, wide=wide, full=full, frame=frame,
         header=heading, footer=lambda: navigation_footer(nav, width, height, now),

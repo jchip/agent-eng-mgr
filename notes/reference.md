@@ -163,7 +163,7 @@ Press Ctrl-C in the original `aem run` terminal or use `aem run --stop` for that
 
 Both `aem dash` and the terminal view of `aem run` support keyboard navigation. Viewing details leaves the team unchanged.
 
-The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows only Timers, Machines, Typed, and Plugins. If **B** is empty, press `L` or `l` to return to **C**.
+The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows only Timers, Machines, Typed, Plugins, and Usage. If **B** is empty, press `L` or `l` to return to **C**.
 
 Use `a` through `f` to focus a pane directly, even if it has no rows. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
 
@@ -199,6 +199,37 @@ Press `b` to focus Tasks and scroll through all open work and today's completion
 Timers brings together member timers, deferred tasks, log watches, enabled project checks, schedules and hosted commands. Ordinary log and command monitors appear only in Timers. Select a row and press Space for its timing, owner and action. Commands show arguments, inline scripts show their body and script files show the path and arguments. A timer observed on a member's screen may only expose its end time.
 
 `[f] Plugins` is the sixth dashboard pane and appears in layouts **B** and **C**. Select a check and press Space to see its configuration, whether it is enabled, its status, its last and next run times, and its five most recent run summaries. AEM stores those summaries across restarts. Enter does nothing on a check row.
+
+### Usage
+
+`[h] Usage` shows today's lead wake-ups and each member's token use, in layouts **B** and **C**. It appears once the loop has counted something. The window is the local calendar day, from 00:00. The title shows when tracking started today. Space shows exact numbers.
+
+A lead wake-up is a fixed line that AEM delivered to a lead:
+
+| Kind | Meaning |
+| --- | --- |
+| `notice` | The first `notices` line for waiting notices |
+| `retry` | A repeat because the notices were still unread |
+| `cache` | A cache expiry alert |
+| `chat` | An `inbox` line for unread chat |
+
+Polls, `aem wait`, compaction commands, and blocked or unconfirmed sends don't count. A send that AEM couldn't confirm may still have reached the lead.
+
+Token columns are in tokens, from counters that the assistant wrote itself:
+
+| Column | Meaning |
+| --- | --- |
+| `in` | New input, including cache writes |
+| `cached` | Input read from the cache |
+| `out` | Output, including reasoning |
+
+- Claude Code: the session transcript and its subagent transcripts. Each answer counts once, by its message ID.
+- Codex: the cumulative `token_count` of the session rollout, under `$CODEX_HOME` or `~/.codex`. AEM reads the loop's `CODEX_HOME`, so a member with another one reads as unknown.
+- Other assistants, including agy, have no counter that AEM reads. They show `?`, which is not zero.
+
+`+` marks a lower bound. The file may still be loading, have unreadable records, have been rewritten, or be missing for the current session. Percentages and context sizes are never used.
+
+A session is counted once the loop has seen it. A session that started and was cleared before that, or while the loop was stopped, is missing without a mark. A forked Codex session may count copied history again. Lead token use isn't shown.
 
 ## Timed requests
 

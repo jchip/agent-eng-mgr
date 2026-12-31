@@ -4,8 +4,8 @@ from .cells import cells, clean, cut, line
 from .chat_state import PASTE, ChatState
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
-_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins")}
-_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
+_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins", "Usage")}
+_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f", b"h"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
 
 
 class Rows:

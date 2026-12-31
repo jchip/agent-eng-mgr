@@ -6,6 +6,7 @@ from agents import lead_input
 from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
+from domain.usage import counted
 from store.state import SERVER_PIN, read, value
 from . import lead_low_context
 
@@ -163,6 +164,7 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
                 state = dict(read(db, "lead_wake") or {})
                 state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
                 value(db, "lead_wake", state)
+                _count(db, who, now(), "cache")
         else:
             lead_low_context.finish(db, who, claim["seen"]["pin"], result, current)
             if result == "sent":
@@ -211,12 +213,17 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
             state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane,
                          gone=False, blocked_since=0, blocked_why="")
             value(db, "lead_wake", state)
+            _count(db, who, now(), "retry" if state["tries"] > 1 else "notice")
         elif result == "uncertain":
             value(db, "lead_notice_uncertain", {"who": who})
         value(db, "lead_send_active", {})
     if result == "unavailable":
         checks.record_blocked(now(), f"no trusted lead sender for {seen['agent']}")
     return result
+
+
+def _count(db, who, now, kind):
+    value(db, "lead_wakes", counted(read(db, "lead_wakes"), now, who, kind))
 
 
 def recover(data, alive):

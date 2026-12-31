@@ -7,6 +7,7 @@ import re
 from agents.session_delivery import UNCERTAIN
 from agents.terminal_observe import name as terminal_name
 from domain.assistants import PROFILES, profile
+from domain.usage import counted
 from domain.values import ActionKind, FixedLine, PLAIN
 from store.state import SERVER_PIN, read, value
 from .lead_policy import pane_obstacle, reset_attempts
@@ -162,4 +163,6 @@ class LeadDelivery:
             return None, why
         if not recorded:
             record()
+        kind = "retry" if recorded[0] > 1 else "notice"
+        value(db, "lead_wakes", counted(read(db, "lead_wakes"), now, name, kind))
         return (text, recorded[0]), ""

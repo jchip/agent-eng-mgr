@@ -4,6 +4,7 @@ import os
 from typing import Callable
 
 from domain.assistants import member as assistant
+from domain.usage import counted
 from domain.values import ActionKind, FixedLine
 from store import chat_eligible
 from store.state import SERVER_PIN, value
@@ -159,6 +160,9 @@ def step(io, cfg, seat, now, *, busy_members=()):
             outcome = "uncertain"
         if _record_outcome(io, who, token, outcome, now):
             delivered.append(who)
+            if is_lead:
+                with io.data() as db:
+                    value(db, "lead_wakes", counted(value(db, "lead_wakes"), now, who, "chat"))
     return delivered
 
 
