@@ -1,36 +1,28 @@
-# Shared status line
+# Status lines and lifecycle hooks
 
-One script can save status data from Claude and agy for AEM. It then runs your own status line command, so the line you see stays the same. Install it once per assistant for all projects.
-
-The script starts at `workspace.project_dir` in the JSON and looks up the nearest `.temp/eng-mgr/team.json` within that repository. Changing the working directory leaves the destination unchanged. Each project keeps the latest raw JSON for each session in its own private files.
-
-| Assistant | File in the team directory |
-| --- | --- |
-| Claude Code | `status/claude-<session_id>.json` |
-| agy | `status/agy-<conversation_id>.json` |
-
-If the session has no ID, the project has no team, or a directory is linked or unsafe, the original command still receives the input. Teams stored outside the standard project directory need their own routing.
-
-## Setup and removal
-
-The lead can install the wrapper for either assistant.
+The AEM lead can preview, install, or restore the user-level integration for the assistants on the team. The same installation serves all projects on that machine.
 
 ```sh
-python3 examples/statusline_setup.py install claude
-python3 examples/statusline_setup.py install agy
+aem team integrate --from LEAD
+aem team integrate --apply --from LEAD
+aem team integrate --restore --from LEAD
+aem team integrate --apply --restore --from LEAD
 ```
 
-To restore the original command, the lead uses the corresponding restore command.
+Without `--apply`, the command shows the plan. Apply installs the integration, or removes the AEM entries when used with `--restore`. Repeating apply leaves an existing installation in place and retries deferred member restarts. Run apply again after moving the AEM checkout to update the installed command paths. Resolve any reported configuration conflicts and rerun the command.
 
-```sh
-python3 examples/statusline_setup.py restore agy
-python3 examples/statusline_setup.py restore claude
-```
+The command reports status and lifecycle signals seen in this project. Automatic restarts are limited to AEM-owned member sessions that pass the live ownership and safety checks. Busy or unverifiable members may need a later retry or a manual restart. Leads use the changes at their next launch. AEM leaves Codex user TOML intact. Review and trust newly installed Codex hooks in Codex before expecting events. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
-- `install` changes `statusLine` in `~/.claude/settings.json` or `~/.gemini/antigravity-cli/settings.json`. Nothing changes until you run it.
-- Your command becomes one quoted argument of the shared script. `restore` puts back the exact command and keeps your later edits to other settings.
-- If you have no custom line, `restore` removes the added settings. For agy, `install` also sets `stack_with_default` so the built-in line stays visible.
-- A second `install` changes nothing. After you move the AEM checkout, run it again to update the path.
-- The helper refuses a disabled line, an unknown setting or an installed command that you edited. The file then stays as it was.
-- The file is written as JSON with two-space indentation, so custom spacing is lost.
-- A project can set its own Claude `statusLine`. That one replaces the user setting, and the shared script does not run there.
+## Files and routing
+
+| Assistant | User settings | Signals |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json` | Wrapped status line and lifecycle hooks |
+| agy | `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/hooks.json` | Wrapped status line and lifecycle hooks |
+| Codex | `hooks.json` in `$CODEX_HOME` or `~/.codex` | Lifecycle hooks and the existing [Codex status integration](codex-context.md) |
+
+The status-line wrapper saves the latest raw JSON to `status/<assistant>-<session>.json` and forwards the same bytes to the original command. It keeps that command's output and exit status even if capture fails. The wrapper uses `workspace.project_dir` from the JSON. The lifecycle recorder uses the hook's `cwd` or a single declared agy workspace. It writes only validated IDs, the event and timestamp, and optional flags or counts to `status/<assistant>-<session>.event.json`. Its response is `{}`, with no hook decision. Both routes use the nearest `.temp/eng-mgr/team.json` within the repository and skip unsafe paths. Teams outside that layout need their own routing.
+
+Restore reinstates the exact original status command and preserves other populated entries and later edits. JSON is reformatted with two-space indentation. A file created during setup may remain as `{}`. Restore can also remove an originally empty hook group or an empty list for an installed event. agy settings and hooks are separate writes, so retry apply or restore if one write fails. A project-level Claude `statusLine` can override the user wrapper.
+
+The status-line-only helper remains available as `python3 examples/statusline_setup.py install claude` or `python3 examples/statusline_setup.py install agy`. Use `restore` in place of `install` to remove just that wrapper.
