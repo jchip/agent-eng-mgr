@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 from test_eng import Case, eng
+from agents import session_delivery
 from domain.values import ActionKind, FixedLine
 from engine import chat, chat_wake
 from store import chat as chat_store
@@ -113,6 +114,32 @@ class ChatWakeRealServiceTests(Case):
         self.assertEqual(self._step(10), [])
         self.lead_outcome = "sent"
         self.assertEqual(self._step(25), ["lead"])
+
+    def test_only_an_error_before_delivery_is_retried(self):
+        cfg = eng.team()
+        with eng.data() as db:
+            chat.run(db, cfg, "ben", "dm", target="ada", body="check")
+            chat.run(db, cfg, "ada", "dm", target="lead", body="check")
+        for bad, status, later in ((1, "backoff", ["ada", "lead"]), (2, "uncertain", [])):
+            with self.subTest(status):
+                reads = {}
+
+                def team():        # the settings change at this read, for each recipient
+                    who = "lead" if self.wake("ada") != "sending" else "ada"
+                    reads[who] = reads.get(who, 0) + 1
+                    if reads[who] == bad:
+                        raise session_delivery.Changed
+                    return eng.team()
+
+                self.assertEqual(self._step(team=team), [])
+                self.assertEqual((reads, self.wake("ada"), self.wake("lead")), ({"ada": bad, "lead": bad}, status, status))
+                self.assertEqual(self.delivered, [])
+                self.assertEqual(self._step(10), [])        # still backing off
+                self.assertEqual(self._step(600), later)
+                self.delivered.clear()
+                with eng.data() as db:        # new messages for the next case
+                    chat.run(db, cfg, "ben", "dm", target="ada", body="more")
+                    chat.run(db, cfg, "ada", "dm", target="lead", body="more")
 
     def wake(self, who):
         with eng.data() as db:

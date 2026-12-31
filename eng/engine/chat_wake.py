@@ -185,8 +185,11 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
                 return not (value(db, "lead_send_active") or value(db, "lead_notice_uncertain"))
             return _member_ready(db, current, who, fresh, now)
 
-    if not still_ready():
-        return "blocked"
+    try:
+        if not still_ready():
+            return "blocked"
+    except Exception:
+        return "blocked"        # no delivery has started, so a retry is safe
     if is_lead:
         return io.deliver_lead(cfg, who, seen, line, still_ready)
     return io.deliver_member(cfg, member, pane, seen, line, still_ready)
