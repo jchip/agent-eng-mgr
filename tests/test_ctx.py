@@ -1,5 +1,6 @@
 """946: /compact while waiting in a task, and clean context between unrelated tasks."""
 import glob, json, os, shutil, sqlite3, subprocess, sys, time, unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from test_eng import ROOT, Case, eng
@@ -20,7 +21,8 @@ class FakeLive(Loop):
         self.fake_server = [4242, 1000]
         for target, new in (
             ("window.server", lambda cfg: self.fake_server),
-            ("window.seats", lambda cfg: (lambda pid: (None, 0))),
+            ("window.seats", lambda cfg: lambda pid, *, same_terminal=False: (None, 0)),
+            ("agents.terminal_windows.subprocess", SimpleNamespace(run=self._process_listing)),
             ("window.type_line", self._type_line),
         ):
             p = mock.patch(target, new)
@@ -29,6 +31,13 @@ class FakeLive(Loop):
         with eng.data() as db:
             loop.value(db, "tmux", self.fake_server)
             loop.value(db, "mode", "live")
+
+    def _process_listing(self, args, **kwargs):
+        if args[:2] == ["ps", "-ww"] and args[-1] == "pid=,command=":
+            # A marked process outside the fake team's panes exercises the seat callback.
+            marker = " ENG_MEMBER=fixture" if "-E" in args else ""
+            return subprocess.CompletedProcess(args, 0, f"991 fixture{marker}\n")
+        return subprocess.run(args, **kwargs)
 
     def _type_line(self, cfg, pane, text, before_enter=None):
         if before_enter:
