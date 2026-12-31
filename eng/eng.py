@@ -50,8 +50,8 @@ The lead:
   aem team add MEMBER --agent ASSISTANT --model MODEL [--apply] [--lead-pane %N --from LEAD]
                                   add one assistant using a pinned lead pane. Without --apply: only the plan
   aem team back                   the team before the last apply or set
-  aem team reshuffle [--apply] [--loop-pane %N]
-                                  the team's windows first: leads, loop, members. Without --apply: only the plan
+  aem team reshuffle [--apply] [--loop-pane %N]  the team's windows first: leads, loop, members. Without --apply: only the plan
+  aem team integrate [--apply] [--restore]  sets up the team's assistants, restarts idle members that need it. Without --apply: only the plan
   aem init                        makes the team's folder
   aem config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
   aem start                       start or restore this team in tmux. Live if no mode was set. See notes/start-team.md
@@ -101,13 +101,13 @@ from store.tasks import LINKS, OPEN, LOOK, names, set_lists
 from store.queue import last_task, running, side_running
 from store.reports import message
 
-import dash, lead_wake, loop, shuffle, team_resize, team_start
+import dash, lead_wake, loop, shuffle, team_launch, team_resize, team_start
 from engine import workspace
 from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
-from engine import admin_read, lease_admin, supervisor, task_answer, task_edit, team_status
+from engine import admin_read, integration, lease_admin, supervisor, task_answer, task_edit, team_status
 from engine.lease_admin import free_hint
 from cli import dispatch
 from cli.dispatch_bindings import DispatchBindings
@@ -282,8 +282,9 @@ _dispatch = DispatchBindings(
     placed=lambda *a, **kw: loop.placed(*a, **kw), team_back=lambda *a, **kw: team_resize.back(*a, **kw),
     team_set=lambda *a, **kw: team_resize.team_set(*a, **kw), team_add=lambda *a, **kw: team_start.add_member(team, data, write, *a, **kw),
     team_plan=lambda *a, **kw: shuffle.plan(*a, **kw), team_apply=lambda *a, **kw: shuffle.apply(*a, **kw),
-    team_reshuffle=lambda *a, **kw: shuffle.reshuffle(*a, **kw),
-    task_owner=lambda *a, **kw: task_store.owner(*a, **kw), now=lambda *a, **kw: time.time(*a, **kw),
+    team_reshuffle=lambda *a, **kw: shuffle.reshuffle(*a, **kw), task_owner=lambda *a, **kw: task_store.owner(*a, **kw),
+    team_integrate=lambda *a: integration.run(integration.IntegrationIO(team, data, folder, loop.placed, team_launch.records,
+        team_launch.owned, lambda who: team_resize.restart_integration(who)), *a), now=lambda *a, **kw: time.time(*a, **kw),
     whole=lambda *a, **kw: whole(*a, **kw), program=lambda: os.path.abspath(__file__),
 )
 

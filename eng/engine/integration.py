@@ -1,0 +1,161 @@
+"""Set up this team's assistants with one lead command. Only members that run without the change restart."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+import fcntl
+import os
+import subprocess
+from typing import Callable
+
+from domain.assistants import member as assistant, profile
+from domain.errors import No
+from domain.team import called, lead_only
+from store.state import read, value
+
+PENDING = "integration_restarts"    # {member: the launch record of the process that needs a restart}
+FAILURES = (No, OSError, ValueError, subprocess.SubprocessError)
+STATES = {"ready": "configured", "change": "would change", "changed": "changed", "absent": "not configured"}
+
+
+def _configure(agent, apply, restore):
+    from agents.integration_setup import configure
+    return configure(agent, apply=apply, restore=restore)
+
+
+def _summary(agent, folder, since):
+    from agents.integration_check import summary
+    return summary(agent, folder, since=since)
+
+
+def _overrides(status_file):
+    from agents.codex_provider import provider_overrides
+    return provider_overrides(status_file)
+
+
+def _relayed(pid):
+    """Whether this process was launched with AEM's status relay. None when ps can't tell."""
+    from agents.codex_provider import RELAY
+    ps = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, errors="replace", timeout=10)
+    return RELAY.name in ps.stdout if ps.returncode == 0 and ps.stdout.strip() else None
+
+
+@dataclass(frozen=True)
+class IntegrationIO:
+    team: Callable
+    data: Callable
+    folder: Callable
+    placed: Callable
+    records: Callable       # the verified launch records of team_launch
+    owned: Callable
+    restart: Callable       # member -> "restarted" or "deferred: why"
+    configure: Callable = _configure
+    summary: Callable = _summary
+    overrides: Callable = _overrides
+    relayed: Callable = _relayed
+
+
+@contextmanager
+def _alone(folder, apply):
+    if not apply:
+        yield
+        return
+    with open(os.path.join(folder, "integrate.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise No("another aem team integrate is running") from None
+        yield
+
+
+def run(io, who, apply=False, restore=False):
+    lead_only(io.team(), who, "set up the assistants")
+    with _alone(io.folder(), apply):
+        job = Integration(io, apply, restore)
+        lines = [line for agent in job.agents() for line in job.agent(agent)]
+        lines += [f"{called(job.cfg, i)} ({i}): manual, a custom assistant" for i in job.custom]
+    if job.refused:
+        raise No("\n  ".join(["some assistants were refused" + (", the others are done" if apply else ""), *lines]))
+    return "\n".join(lines if apply else ["PLAN, nothing was changed. To do it: --apply", *lines])
+
+
+class Integration:
+    def __init__(self, io, apply, restore):
+        self.io, self.apply, self.restore = io, apply, restore
+        self.cfg, self.refused = io.placed(io.team()), False
+        members = self.cfg["members"]
+        self.custom = [i for i, m in members.items()
+                       if not assistant(m).external and any(m.get(k) for k in ("state", "send", "restart"))]
+        self.members = {i: m for i, m in members.items() if i not in self.custom}
+        self.records = io.records().get("panes", {})
+        self.owned = {i for i, m in self.members.items() if m.get("pane") and io.owned(self.cfg, i, m["pane"])}
+        with io.data() as db:
+            saved = read(db, PENDING) or {}
+        # A new process already has the change. An ended one keeps its record until its next launch.
+        self.pending = {i: r for i, r in saved.items() if i in self.members and self.records.get(i) == r}
+
+    def leads(self):
+        agents = self.cfg["meta"].get("lead_agents", {})
+        return {who: profile(agents.get(who)).name for who in self.cfg["meta"]["lead"]}
+
+    def agents(self):
+        return list(dict.fromkeys([*self.leads().values(), *(assistant(m).name for m in self.members.values())]))
+
+    def save(self):
+        with self.io.data() as db:
+            value(db, PENDING, self.pending)
+
+    def agent(self, agent):
+        mine = [i for i, m in self.members.items() if assistant(m).name == agent]
+        running = {i: self.records[i] for i in mine if i in self.owned}
+        try:
+            state, since = self.io.configure(agent, False, self.restore)
+            affected = dict(running) if state == "change" else {}
+            provider, unwrapped = self.provider(running) if agent == "codex" else ([], {})
+            affected.update(unwrapped)
+            if self.apply:
+                self.pending.update(affected)
+                self.save()         # before the settings change: a crash must not lose a restart
+                if state == "change":
+                    state, since = self.io.configure(agent, True, self.restore)
+        except FAILURES as e:
+            self.refused = True
+            return [f"{agent}: refused, {e}"]
+        wanted = {**self.pending, **affected}
+        lines = [f"{agent}: {STATES.get(state, state)}", *provider, f"  signals of this project: {self.signals(agent, since)}"]
+        lines += [f"  {called(self.cfg, i)} ({i}): {self.member(i, i in wanted)}" for i in mine
+                  if i in wanted or self.members[i].get("pane") and i not in self.owned]
+        lines += [f"  {who}: a lead, not restarted. A change starts with its next launch"
+                  for who, kind in self.leads().items() if kind == agent]
+        if agent == "codex" and not self.restore:
+            lines.append("  Codex may ask to trust the hooks. Decide that yourself in Codex, AEM never approves it")
+        return lines
+
+    def provider(self, running):
+        """A custom status provider needs AEM's relay, which only a launch can add."""
+        if self.restore:
+            return [], {}
+        wrapped = [i for i in self.members if assistant(self.members[i]).name == "codex"
+                   and self.io.overrides(os.path.join(self.io.folder(), "status", i + ".json"))]
+        text = "custom provider selected, AEM relays it" if wrapped else "Codex's own setting is kept"
+        return [f"  status line: {text}"], {i: r for i, r in running.items() if i in wrapped and self.io.relayed(r["pid"]) is False}
+
+    def signals(self, agent, since):
+        try:
+            return self.io.summary(agent, self.io.folder(), since)
+        except FAILURES as e:
+            return f"unknown, {e}"
+
+    def member(self, who, wanted):
+        if who not in self.owned:
+            return ("manual, AEM cannot verify that it started this session. Restart it yourself if it is older than the change"
+                    if self.members[who].get("pane") else "deferred: it is not running. A change starts with its next launch")
+        if not self.apply:
+            return "would restart when it is idle"
+        try:
+            fresh = self.io.records().get("panes", {}).get(who) != self.pending[who]
+            result = "restarted" if fresh else self.io.restart(who)
+        except FAILURES as e:
+            result = f"deferred: {e}"
+        if result == "restarted":
+            del self.pending[who]
+            self.save()
+        return result

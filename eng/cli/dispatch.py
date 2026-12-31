@@ -83,6 +83,12 @@ def work(b, cmd, who, a):
     if cmd == "answer":
         return b.answer(who, a["task"], a["line"], a["file"], to=a["to"])
     if cmd == "team":
+        if a["what"] == "integrate":
+            if any(a.get(k) is not None for k in ("file", "count", "model", "agent", "loop_pane")):
+                raise No("aem team integrate takes only --apply and --restore")
+            return b.team_integrate(who, a["apply"], a["restore"])
+        if a.get("restore"):
+            raise No("--restore is only for aem team integrate")
         if a["what"] == "add":
             if not a["file"] or not a["agent"] or not a["model"] or a["count"] is not None or a["loop_pane"] is not None:
                 raise No("aem team add needs MEMBER --agent ASSISTANT --model MODEL [--apply]")

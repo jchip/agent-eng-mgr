@@ -62,6 +62,7 @@ class DispatchBindings:
     team_plan: Callable
     team_apply: Callable
     team_reshuffle: Callable
+    team_integrate: Callable
     task_owner: Callable
     now: Callable
     whole: Callable
