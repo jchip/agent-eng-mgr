@@ -148,6 +148,8 @@ stays registered for recovery. AEM waits for a fresh session in the same
 verified process, then sends one fixed `lead-restore` command. Run that
 command to locate the handoff and release the held wakes. A verified
 replacement session can use the same command for explicit recovery.
+If the lead ended first, run `aem start`. It opens the lead without the
+notices command, so that `lead-restore` can come first.
 
 Chat wakes and notices wait for the resetting lead. Schedule, job and
 monitor notices owned by that lead are held in the inbox. Other leads can

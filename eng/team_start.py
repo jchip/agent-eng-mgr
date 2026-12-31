@@ -203,10 +203,10 @@ def prepare(cfg, pin, who=None, *, quiet_leads=()):
     for who, args in missing.items():
         if who in returned:
             state = launch.records()
-            _, line = launch._program(cfg, who, args)
+            _, line = launch._program(cfg, who, args, notice=who not in quiet_leads)
             found[who] = launch._run(cfg, state, who, returned[who], line, state["panes"][who]["shell"])
         else:
-            found[who] = launch._spawn(cfg, who, session, args, initial, caller=here if adopting else None)
+            found[who] = launch._spawn(cfg, who, session, args, initial, caller=here if adopting else None, notice=who not in quiet_leads)
         if not session:
             session = launch.records()["session"][2]
     for who in members:

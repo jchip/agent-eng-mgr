@@ -74,12 +74,13 @@ def loop_command(folder, dashboard):
 
 
 class LaunchLine(str):
-    """No caller-supplied shell source. Rebuild even a preflighted command before typing."""
-    def __new__(cls, cfg, who, folder, args, token=None):
+    """No caller-supplied shell source. Rebuild even a preflighted command before typing.
+    A lead whose wakes are held starts without its notices line. Only an explicit notice=False allows that."""
+    def __new__(cls, cfg, who, folder, args, token=None, *, notice=True):
         if who == LOOP:
             expected = loop_command(folder, args[-1:] == [str(Path(PROGRAM).with_name("team_start.py"))])
         else:
-            expected = command(cfg, who, folder)
+            expected = command(cfg, who, folder, notice=notice)
         if args != expected or (token is not None and not re.fullmatch("[0-9a-f]{32}", token)):
             raise No("expected a fixed launch command")
         marker = who if who in cfg["members"] else ""

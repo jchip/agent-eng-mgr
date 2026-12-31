@@ -215,7 +215,7 @@ def launch(cfg, who, session):
     return _spawn(cfg, who, session, command(cfg, who))
 
 
-def _spawn(cfg, who, session, args, initial=None, *, caller=None):
+def _spawn(cfg, who, session, args, initial=None, *, caller=None, notice=True):
     state = records() or initial or {}
     name = state.get("name", session_name(cfg)) if session else session_name(cfg)
     if session is not None:
@@ -226,7 +226,7 @@ def _spawn(cfg, who, session, args, initial=None, *, caller=None):
         if any(row[4] == prior and row[6] == "0" for row in rows):
             raise No(f"{who} already has a live pane")
     title = "loop" if who == LOOP else called(cfg, who)
-    repo, line = _program(cfg, who, args)
+    repo, line = _program(cfg, who, args, notice=notice)
     pin = state["session"] if session else None
     row = _new_window(cfg, caller, (pin, name, title, repo), {who, title})
     if session is None:
@@ -252,12 +252,12 @@ class PromptTimeout(No):
     """The initial shell prompt has not appeared. Nothing has been typed."""
 
 
-def _program(cfg, who, args, token=None):
+def _program(cfg, who, args, token=None, *, notice=True):
     prompt_timeout()
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     if not os.path.isdir(repo) or "#" in repo or ";" in repo or not repo.isprintable():
         raise No("invalid project directory")
-    return repo, shell.LaunchLine(cfg, who, folder(), args, token)
+    return repo, shell.LaunchLine(cfg, who, folder(), args, token, notice=notice)
 
 
 def _prompt(cfg, state, row, parent, driver, typed="", *, initial=False):
