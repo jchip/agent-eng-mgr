@@ -1,6 +1,23 @@
 """Context readings for display, independent of context management policy."""
+import re
 
 COUNTS = (("used", "context_used_tokens"), ("input", "context_input_tokens"), ("output", "context_output_tokens"))
+EFFORTS = "low|medium|high|xhigh"     # "max" can also be part of a name, so it counts only in parentheses or when it matches
+
+
+def model_parts(model, effort):
+    """The model's name and one effort in parentheses. An effort that the name already ends with is kept."""
+    model, effort = str(model or "").strip(), str(effort or "").strip()
+    if not model or not effort:
+        return model, ""
+    word = f"{EFFORTS}|{re.escape(effort)}"
+    if named := re.fullmatch(rf"(.+?)(?:[\s_:-]*\((max|{word})\)|[\s_:-]+({word}))", model, re.I):
+        model, effort = named[1], named[2] or named[3]
+    return model, f"({effort})"
+
+
+def model_label(model, effort):
+    return " ".join(part for part in model_parts(model, effort) if part)
 
 
 def context_metrics(seen):

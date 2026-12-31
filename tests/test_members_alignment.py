@@ -1,4 +1,5 @@
 """Display-cell column alignment across leads and members in every dashboard layout."""
+import re
 import unittest
 from unittest.mock import patch
 
@@ -96,18 +97,17 @@ class MembersAlignment(Case):
 
     def _assert_aligned(self, lines, *, full_models=True):
         self.assertEqual(len(lines), 6, lines)
-        # Icon, name, model, effort, state, brain icon, battery icon, and tail start must all align.
+        # Icon, name, model with effort, state, brain icon, battery icon, and tail start must all align.
         names = ("manag", "lead", "staff-1", "senior-1", "junior-1", "out-1")
         models = ("gpt-0.1", "Sample", "test-4-6", "gpt-0.1", "Sample", None) if not full_models else (
             "gpt-0.1", "Sample Nova", "test-4-6", "gpt-0.1-mini", "Sample Helios", None)
-        efforts = ("xhigh", "high", "medium", "low", None, None)
+        efforts = (" (xhigh) ", " (high) ", " (medium) ", " (low) ", None, None)
         states = ("idle ", "idle ", "working ", "idle ", "waiting ", "out ")
         tails = ("2 unread", "2 unread", "#1 Verify", "free", "#2 Check", "out: break") if full_models else (
             "2 unread", "2 unread", "#1 Veri…", "free", "#2 Chec…", "out: br…")
 
         name_cols = {_col(ln, tok) for ln, tok in zip(lines, names)}
         model_cols = {_col(ln, tok, start=6) for ln, tok in zip(lines, models) if tok}
-        effort_cols = {_col(ln, tok, start=12) for ln, tok in zip(lines, efforts) if tok}
         state_cols = {_col(ln, tok, start=12) for ln, tok in zip(lines, states)}
         brain_cols = {_col(ln, "🧠") for ln in lines}
         battery_cols = {_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}
@@ -115,15 +115,17 @@ class MembersAlignment(Case):
 
         self.assertEqual(len(name_cols), 1, (name_cols, lines))
         self.assertEqual(len(model_cols), 1, (model_cols, lines))
-        self.assertEqual(len(effort_cols), 1, (effort_cols, lines))
+        for ln, model, effort in zip(lines, models, efforts):
+            if effort:
+                self.assertRegex(ln, re.escape(model) + "[^(]*" + re.escape(effort))
         self.assertEqual(len(state_cols), 1, (state_cols, lines))
         self.assertEqual(len(brain_cols), 1, (brain_cols, lines))
         self.assertEqual(len(battery_cols), 1, (battery_cols, lines))
         self.assertEqual(len(tail_cols), 1, (tail_cols, lines))
         # Ensure strict left-to-right order without excessive gaps.
-        cols = [next(iter(s)) for s in (name_cols, model_cols, effort_cols, state_cols, brain_cols, battery_cols, tail_cols)]
+        cols = [next(iter(s)) for s in (name_cols, model_cols, state_cols, brain_cols, battery_cols, tail_cols)]
         self.assertEqual(cols, sorted(cols))
-        self.assertLess(cols[3] - cols[1], 32)  # model + effort gap stays bounded
+        self.assertLess(cols[2] - cols[1], 32)  # model + effort stays bounded
 
     def test_columns_align_across_leads_and_members_at_regular_wide_and_190(self):
         now, data = _mixed_snapshot()
@@ -241,10 +243,10 @@ class MembersAlignment(Case):
                     self.assertIn("🧠68% left", selected)
                     screen.keys(b" ")
                     self.assertEqual(screen.nav.popup.key, ("lead", "manager"))
-                    self.assertIn("Effort   xhigh", dash.plain(screen.lines(width, 24)))
+                    self.assertIn("gpt-0.1 (xhigh)", dash.plain(screen.lines(width, 24)))
                     screen.keys(b"\x1b\x1b[B\x1b[B ")
                     self.assertEqual(screen.nav.popup.key, "m1")
-                    self.assertIn("Effort   medium", dash.plain(screen.lines(width, 24)))
+                    self.assertIn("test-4-6 (medium)", dash.plain(screen.lines(width, 24)))
                     screen.keys(b"\x1b")
 
     def test_selected_unread_count_fits_with_cache_badge_and_alarm(self):

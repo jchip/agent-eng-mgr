@@ -37,14 +37,14 @@ class DashboardViews(Case):
                     for key, level in ((("lead", "lead"), "xhigh"), ("ada", "low")):
                         line = selected_row(screen.lines(width, 24))
                         if width >= 80:
-                            self.assertIn("gpt-0.1-sample " + level, line)
+                            self.assertIn(f"gpt-0.1-sample ({level}) ", line)
                             self.assertIn("🔋 70%", line)
                         self.assertIn("🧠0% left", line)
                         if key != "ada":
                             self.assertIn("2 unread", line)
                         screen.keys(b" ")
                         self.assertEqual(screen.nav.popup.key, key)
-                        self.assertIn("Effort   " + level, dash.plain(screen.lines(width, 24)))
+                        self.assertIn(f"gpt-0.1-sample ({level})", dash.plain(screen.lines(width, 24)))
                         screen.keys(b"\x1b\x1b[B")
 
     def test_lead_and_member_share_metrics_and_leave_room_for_delivery_status(self):
@@ -82,9 +82,9 @@ class DashboardViews(Case):
                         self.assertIn("🆘  2%", line)
                         self.assertIn("blocked", line)
                     if agent == "codex" and width == 110:
-                        self.assertIn("… medium", line)
+                        self.assertIn("… (medium) ", line)
                     self.assertNotIn("%89", line)
-                    self.assertIn(seen["model"], lead.details)
+                    self.assertIn(seen["model"] + (" (medium)" if agent == "codex" else ""), lead.details)
 
     def test_dashboard_and_renderers_stay_within_the_size_limits(self):
         for module in (dash, dashboard_layout, dashboard_parts):

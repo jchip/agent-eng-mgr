@@ -21,7 +21,7 @@ def snapshot(**metrics):
 
 class ContextView(unittest.TestCase):
     def test_cli_member_state_has_at_least_one_space_before_context(self):
-        for agent, context in (("agy", "82% left  agy  Sample  high  quota 7.25%"), ("codex", "82% left")):
+        for agent, context in (("agy", "82% left  agy  Sample (high)  quota 7.25%"), ("codex", "82% left")):
             for name, label in (("idle", "idle    "), ("waiting", "waiting "),
                                 ("inactive", "inactive "), ("unreadable", "unreadable ")):
                 with self.subTest(agent=agent, state=name):
@@ -44,10 +44,10 @@ class ContextView(unittest.TestCase):
                 self.assertIn(f"🧠{left}% left", dash.plain([row]))
                 self.assertIn("🔋  7%", dash.plain([row]))
                 for detail in (f"Context remaining   {left}%", "Context window   128,000 tokens",
-                               "Sample", "Effort   high", "Quota   7.25%"):
+                               "Sample (high)", "Quota   7.25%"):
                     self.assertIn(detail, row.details)
                 line = status.members(data, {}, None)[0]
-                for text in (f"{left}% left", "128,000 tokens", "agy", "Sample", "high", "quota 7.25%"):
+                for text in (f"{left}% left", "128,000 tokens", "agy", "Sample (high)", "quota 7.25%"):
                     self.assertIn(text, line)
 
     def test_partial_readings_do_not_imply_usage(self):
@@ -91,7 +91,7 @@ class ContextView(unittest.TestCase):
             data["lead_context"] = loop.visible_lead_context(cfg, server, observed)
             line = status.members(data, {}, None)[0]
             self.assertIn("0% context left", line)
-            for part in ("64,000 tokens", "Example", "low", "quota 80%"):
+            for part in ("64,000 tokens", "Example (low)", "quota 80%"):
                 self.assertIn(part, line)
             data["lead_context"] = loop.visible_lead_context(cfg, server, observed, detailed=True)
         for width in (72, 80, 140):

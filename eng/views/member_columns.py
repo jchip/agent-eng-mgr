@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from .cells import cells, clean, cut
-from .context import compact_count, context_counts, context_metrics
+from .context import compact_count, context_counts, context_metrics, model_label
 from .navigation import Row
 
 TAIL = 12       # cells that token counts leave for the task text, beside the width of the leads' inbox
@@ -41,13 +41,13 @@ class RowSpec:
 class Columns:
     name: int
     badge: int
-    base: int
-    effort: int
+    base: int           # the model with its effort
     age: int
     brain: int
     count: int
     quota: int
     compact_lead: bool
+    whole_model: bool   # an exact model drops its effort before it is cut
 
 
 def name_cap(width):
@@ -71,25 +71,32 @@ def context_value(seen, agent):
     return used, f"{used // 1000:>4}k" if used is not None and not agent.percent else "   -"
 
 
-def model_widths(specs, room, width):
+def fit_model(spec, width, whole):
+    """The model and its effort as one label. A cut keeps the whole effort or none of it."""
+    effort = " " + spec.effort if spec.effort else ""
+    room = width - cells(effort)
+    if cells(spec.model) > room and (room < 4 or whole and spec.exact):
+        effort, room = "", width
+    model = cut(spec.model, min(room, cells(spec.model)))
+    if model.count("(") > model.count(")") and model != spec.model:
+        model = model[:model.rindex("(")].rstrip() + "…"
+    return model + effort
+
+
+def model_width(specs, room, width):
+    """Cells for the longest model with its effort. 0 hides the column."""
     show = (any(r.model for r in specs) if width >= 100
             else any(r.model and (r.exact or r.effort) for r in specs) if width >= 60
             else any(r.model and r.exact for r in specs))
     if not show or room <= 0:
-        return 0, 0
+        return 0
+    cap = 32 if width >= 100 else 28
     shown = [r for r in specs if r.model]
-    base_cap = 32 if width >= 100 else 28
-    max_base = min(max(cells(r.model) for r in shown), base_cap)
-    max_effort = max((cells(r.effort) for r in shown), default=0)
-    if max_effort:
-        if width < 80 and any(r.exact and r.effort for r in shown) and max_base + 1 + max_effort > room:
-            return min(max_base, room), 0
-        if max_base + 1 + max_effort <= room:
-            return max_base, max_effort
-        if room >= max_effort + 5:
-            return room - 1 - max_effort, max_effort
-        return 0, 0
-    return min(max_base, room), 0
+    widest = max(min(cells(r.model), cap) + (1 + cells(r.effort) if r.effort else 0) for r in shown)
+    effort = max(cells(r.effort) for r in shown)
+    if effort and room < min(widest, effort + 5) and not (width < 80 and any(r.exact for r in shown)):
+        return 0
+    return max(cells(fit_model(r, min(widest, room), width < 80)) for r in shown)
 
 
 def columns(specs, width, *, frame=False, min_name=4):
@@ -108,25 +115,18 @@ def columns(specs, width, *, frame=False, min_name=4):
         unread = max(cells(r.tail[0][0]) for r in leads)
         name_w = min(name_w, max(1, inner - fixed - unread))
     lead_tail = max((r.tail_cells for r in leads), default=0)
-    base_w, effort_w = model_widths(specs, inner - fixed - name_w - lead_tail - 1, width)
-    spare = inner - fixed - name_w - lead_tail - 1 - (base_w + 1 if base_w else 0) - (effort_w + 1 if effort_w else 0)
+    base_w = model_width(specs, inner - fixed - name_w - lead_tail - 1, width)
+    spare = inner - fixed - name_w - lead_tail - 1 - (base_w + 1 if base_w else 0)
     count_w = max((cells(compact_count(r.seen)) for r in specs), default=0)
     if width < 80 or spare < count_w + 1 + TAIL:
         count_w = 0
-    return Columns(name_w, badge_w, base_w, effort_w, age_w, brain_w, count_w, quota_w, compact)
+    return Columns(name_w, badge_w, base_w, age_w, brain_w, count_w, quota_w, compact, width < 80)
 
 
 def render_model(spec, cols):
     if not cols.base:
         return None
-    total = cols.base + (1 + cols.effort if cols.effort else 0)
-    if not spec.model:
-        return " " * (total + 1), ""
-    base = cut(spec.model, cols.base)
-    if cols.effort:
-        eff = cut(spec.effort, cols.effort) if spec.effort else " " * cols.effort
-        return f"{base} {eff} ", "blue"
-    return f"{base} ", "blue"
+    return cut(fit_model(spec, cols.base, cols.whole_model), cols.base) + " ", "blue" if spec.model else ""
 
 
 def render_row(spec, cols):
@@ -158,5 +158,5 @@ def render_row(spec, cols):
                f"Context remaining   {left}%" if left is not None else "",
                *(f"Context {label}   {n:,} tokens" for label, n in context_counts(seen).items()),
                f"Context window   {size:,} tokens" if size else "",
-               f"Quota   {spec.quota}%" if spec.quota is not None else "", model,
-               f"Effort   {clean(effort)}" if effort and (agent.token_adapter or model) else "", seen.get("why"))
+               f"Quota   {spec.quota}%" if spec.quota is not None else "", model_label(model, effort),
+               f"Effort   {clean(effort)}" if effort and agent.token_adapter and not model else "", seen.get("why"))

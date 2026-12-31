@@ -8,6 +8,7 @@ from domain.pane_wait import unsent
 from domain.task import is_dependency_reason, review_status
 from .agy_quota import quota_rows
 from .cells import ago, cells, clean
+from .context import model_parts
 from .dashboard_layout import share
 from .member_columns import RowSpec, cap_label, columns, context_value, name_cap, render_row
 from .navigation import Row, Rows
@@ -86,7 +87,7 @@ def _row_spec(key, title, label, seen, status, tail, details, *, at, now, quota,
     raw_model = clean(seen.get("model") or "")
     exact = agent.token_adapter or seen.get("model_source") == "state"
     model = raw_model if exact else raw_model.removeprefix(assistants.profile().name + "-")
-    effort = clean(seen["effort"]) if raw_model and seen.get("effort") else ""
+    model, effort = model_parts(model, clean(seen.get("effort") or ""))
     tail_cells = sum(cells(clean(t)) for t, _ in tail) if lead else 0
     return RowSpec(key, title, lead, "🧭" if lead else sign, label, badge, model, effort, exact,
                    word, colour, since, used, "🧠", brain_val, brain_colour, left, low, battery_sign,

@@ -2,13 +2,13 @@
 from domain import assistants
 from domain.machine import holder_label
 from domain.model_roles import UNKNOWN
-from .context import context_counts, context_metrics
+from .context import context_counts, context_metrics, model_label
 from .timed import terminal_text
 
 
 def _model_effort(seen):
-    return " ".join(terminal_text(seen[key]).replace("\n", " ").replace("\t", " ")
-                    for key in ("model", "effort") if seen.get(key))
+    model, effort = (terminal_text(seen.get(key) or "").replace("\n", " ").replace("\t", " ") for key in ("model", "effort"))
+    return model_label(model, effort) or effort
 
 
 def _exact(seen):
@@ -20,6 +20,9 @@ def _exact(seen):
 def _member_context(seen, role, *, lead=False):
     used = None if seen.get("context_unknown") else seen.get("used")
     agent = assistants.member(seen)
+    planned = role and not seen.get("model")
+    if planned:
+        seen = {**seen, "model": role["model"]}
     remaining, _ = context_metrics(seen)
     if agent.percent:
         context = "  ".join([f"{remaining}% left" if remaining is not None else "-", *_exact(seen)])
@@ -28,19 +31,17 @@ def _member_context(seen, role, *, lead=False):
         if remaining is not None:
             metric = f"{remaining}% context left" if lead else f"{remaining}% left"
         items = [metric, *_exact(seen), agent.label]
-        items.extend(terminal_text(seen[key]) for key in ("model", "effort") if seen.get(key))
+        if label := _model_effort(seen):
+            items.append(label)
         if (quota := seen.get("quota")) is not None:
             items.append(f"quota {quota:g}%")
         context = "  ".join(items)
     else:
         context = "  ".join([f"{used // 1000:>4}k" if used is not None else "-",
                              *([f"{remaining}% left"] if remaining is not None else []), *_exact(seen)])
-    if seen.get("model_source") == "state" and not agent.token_adapter:
-        context += "  " + terminal_text(seen["model"])
-    elif (not agent.external or (agent.percent and role)) and seen.get("model"):
+    shown = planned or seen.get("model_source") == "state" or not agent.external or (agent.percent and role)
+    if shown and seen.get("model") and not agent.token_adapter:
         context += "  " + _model_effort(seen)
-    if role and not seen.get("model"):
-        context += "  " + terminal_text(role["model"])
     return context
 
 

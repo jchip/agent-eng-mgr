@@ -156,7 +156,7 @@ class DashboardIdleEffort(Windows):
             state = eng.status()["states"]["ada"]
             self.assertEqual((state.get("model"), state.get("effort")), (model, level))
             short_model = model.removeprefix("claude-")
-            self.assertIn(f"{short_model} {level}", dash.plain(dash.Screen(False).lines(100, 24)))
+            self.assertIn(f"{short_model} ({level})", dash.plain(dash.Screen(False).lines(100, 24)))
             return path
 
         old = session()

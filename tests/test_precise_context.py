@@ -111,7 +111,7 @@ class PreciseContext(unittest.TestCase):
                     line = status.members(data, {1: "1", 2: "2"}, None)[0]
                     self.assertIn(f"{COUNTS[agent]['context_left']}% context left", line)
                     self.assertIn("  ".join(f"context {text} tokens" for text in LINES[agent]), line)
-                    self.assertEqual("example low" in line or "example  low" in line, agent != "codex")
+                    self.assertEqual("example (low)" in line, agent != "codex")
                     data["lead_context"] = detailed
                     row = dash.members_part(data, now, 130)[4][0]
                     self.assertIn(COMPACT[agent], dash.plain([row]))

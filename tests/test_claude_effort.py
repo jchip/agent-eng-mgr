@@ -100,10 +100,10 @@ class ClaudeEffortViews(test_window.Windows):
                             self.assertIn("0 unread", line)
                         if width >= 80:
                             self.assertIn(label, line)
-                            self.assertIn(" " + level, line)
+                            self.assertIn(f"({level})", line)
                         screen.keys(b" ")
                         self.assertEqual(screen.nav.popup.key, key)
-                        self.assertIn("Effort   " + level, dash.plain(screen.lines(width, 24)))
+                        self.assertIn(f"({level})", dash.plain(screen.lines(width, 24)))
                         screen.keys(b"\x1b\x1b[B")
 
     def test_effort_reaches_both_views_and_disappears_on_next_turn_or_new_session(self):
@@ -116,8 +116,8 @@ class ClaudeEffortViews(test_window.Windows):
         data = json.loads(self.status("--json"))
         self.assertEqual(data["states"]["ada"].get("effort"), "low")
         self.assertEqual(data["lead_context"]["lead"].get("effort"), "xhigh")
-        self.assertIn("claude-sample-member low", self.status())
-        self.assertIn(data["lead_context"]["lead"]["model"] + " xhigh", self.status())
+        self.assertIn("claude-sample-member (low)", self.status())
+        self.assertIn(data["lead_context"]["lead"]["model"] + " (xhigh)", self.status())
         self.show_rows(dash.snapshot())
 
         session = self.session(member)
@@ -129,8 +129,8 @@ class ClaudeEffortViews(test_window.Windows):
         self.assertEqual(data["states"]["ada"].get("model"), "claude-sample-member")
         self.assertNotIn("effort", data["states"]["ada"])
         self.assertEqual(data["lead_context"]["lead"], {"model": "claude-sample-next"})
-        self.assertNotIn(" low", self.status())
-        self.assertNotIn(" xhigh", self.status())
+        self.assertNotIn("(low", self.status())
+        self.assertNotIn("(xhigh", self.status())
 
         self.record(lead, answer(2, "claude-sample-next", effort="max"))
         self.round()

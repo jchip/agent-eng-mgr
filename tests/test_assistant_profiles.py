@@ -78,10 +78,10 @@ class AssistantProfiles(unittest.TestCase):
                 self.assertIn("Agent   Codex", lead.details)
                 self.assertIn("Context remaining   7%", lead.details)
                 self.assertIn("Agent   Sample", row.details)
-                self.assertIn("Effort   low", row.details)
+                self.assertIn("sample (low)", row.details)
                 self.assertNotIn("Context   0 tokens", row.details)
                 text = "".join(t for t, _ in row)
                 self.assertIn("🧠0% left", text)
-                self.assertIn("sample low" if percent else "sample", text)
+                self.assertIn("sample (low)" if percent else "sample", text)
                 line = status.members(data, {}, None)[1]
-                self.assertIn("0% left" if percent else "0% left  Sample  sample  low  quota 8%", line)
+                self.assertIn("0% left" if percent else "0% left  Sample  sample (low)  quota 8%", line)

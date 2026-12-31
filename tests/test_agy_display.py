@@ -23,10 +23,10 @@ class AgyDashboard(TestCase):
                 selected = row({"agent": "agy", "model": MODEL, "effort": "high", "quota": 7}, width)
                 frame = dash.panel(("", "Members", "blue", "", [selected]), 1, width, 2, False)
                 member = dash.plain(frame).splitlines()[1]
-                self.assertIn(MODEL, member)
+                self.assertIn(MODEL + " (high) ", member)
                 self.assertIn("🔋  7%", member)
                 self.assertNotIn("0k", member)
-                for detail in ("Agent   agy", MODEL, "Effort   high", "Quota   7%"):
+                for detail in ("Agent   agy", MODEL + " (high)", "Quota   7%"):
                     self.assertIn(detail, selected.details)
                 self.assertNotIn("Context   0 tokens", selected.details)
 
@@ -47,10 +47,10 @@ class AgyDashboard(TestCase):
             for name, line, selected in self.rows(width):
                 with self.subTest(width=width, name=name):
                     self.assertIn(name, line)
-                    self.assertIn("Gemini Neon high ", line)
+                    self.assertIn("Gemini Neon (high) ", line)
                     for part in ("🧠   4k", "🔋 70%", "2 unread" if name == "lead" else "free"):
                         self.assertIn(part, line)
-                    for detail in ("Gemini Neon", "Effort   high", "Context   4,200 tokens"):
+                    for detail in ("Gemini Neon (high)", "Context   4,200 tokens"):
                         self.assertIn(detail, selected.details)
         for _, line, _ in self.rows(100, effort=None):
             self.assertIn("Gemini Neon idle", line)
@@ -61,15 +61,15 @@ class AgyDashboard(TestCase):
         for width in range(40, 80):
             for (name, line, _), (_, plain, _) in zip(self.rows(width), self.rows(width, effort=None)):
                 with self.subTest(width=width, name=name):
-                    if "Gemini Neon high " not in line:
+                    if "Gemini Neon (high) " not in line:
                         self.assertEqual(line, plain)
 
     def test_a_long_model_is_cut_before_its_effort_at_standard_width(self):
         for name, line, selected in self.rows(100, model="Example " + "x" * 100):
             with self.subTest(name=name):
-                self.assertRegex(line, r"Example x+… high ")
+                self.assertRegex(line, r"Example x+… \(high\) ")
                 self.assertIn("🔋 70%", line)
-                self.assertIn("Example " + "x" * 100, selected.details)
+                self.assertIn("Example " + "x" * 100 + " (high)", selected.details)
 
     def test_long_model_leaves_room_for_metrics_and_keeps_full_details(self):
         model = "Example " + "x" * 100
@@ -106,7 +106,7 @@ class AgyStatus(Case):
                 output = subprocess.check_output([sys.executable, str(Path(ROOT, "eng", "eng.py")),
                                                   "status", "--dir", self.team], text=True, timeout=10)
                 member = next(line for line in output.splitlines() if line.lstrip().startswith("ada "))
-                for word in ("agy", MODEL, "high", "quota 7.5%"):
+                for word in ("agy", MODEL + " (high)", "quota 7.5%"):
                     self.assertIn(word, member)
                 self.assertEqual("4k" in member, bool(usage.get("used")))
                 self.assertNotIn("0k", member)

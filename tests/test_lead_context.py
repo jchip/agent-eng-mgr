@@ -159,7 +159,7 @@ class LeadContext(Case):
                 self.assertNotIn("% left", text)
                 self.assertIn(("unanswered", "red"), row)
                 if agent == "agy":
-                    self.assertIn("Effort   high", row.details)
+                    self.assertIn("Example (high)", row.details)
                     self.assertIn("🧠   -", text)
                     self.assertIn("🔋   -", text)
                 else:
@@ -190,7 +190,7 @@ class LeadContext(Case):
             loop.one_round()
             self.assertEqual(json.loads(self.status("--json"))["lead_context"],
                              {"lead": {"state": "shell", "model": "claude-example", "effort": "high", "used": 4200}})
-            self.assertIn("idle (background command running)  4k context  claude-example high", self.status())
+            self.assertIn("idle (background command running)  4k context  claude-example (high)", self.status())
             data = dash.snapshot()
             self.assertEqual(data["lead_context"]["lead"]["state"], "shell")
             for width in (40, 80, 140):
@@ -202,9 +202,9 @@ class LeadContext(Case):
                     self.assertIn("🧠   4k", visible)
                     self.assertIn(("idle", "cyan"), [(text.strip(), colour) for text, colour in row])
                     self.assertIn("Background command running", row.details)
-                    self.assertIn("Effort   high", row.details)
+                    self.assertIn("claude-example (high)", row.details)
                     if width >= 80:
-                        self.assertIn("example high", visible)
+                        self.assertIn("example (high)", visible)
 
             reading.update(state="shell", model=None, effort=None, used=0, context_unknown=True)
             loop.one_round()
