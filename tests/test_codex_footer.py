@@ -141,7 +141,7 @@ class FooterServer(unittest.TestCase):
 
     def test_malformed_lines_do_not_break_the_stream(self):
         replies = self.talk(
-            b'{"jsonrpc":\n', b'\xff\n', b'[' * 2000 + b']' * 2000 + b'\n',
+            b'{"jsonrpc":\n', b'\xff\n', b'[' * 100000 + b'\n',     # too deep or unfinished for every Python
             b'[]\n', b'{"jsonrpc":"1.0","method":"ping","id":8}\n',
             b'{"jsonrpc":"2.0","method":"ping","id":true}\n',
             b'{"jsonrpc":"2.0","method":"ping","id":9,"params":null}\n',

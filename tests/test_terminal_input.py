@@ -234,7 +234,12 @@ class PrivateZellij(unittest.TestCase):
                           "sh", self.binary, str(got), start + end, start, end, start + end, start + end).strip()
         self.cli("--session", self.name, "action", "close-pane", "--pane-id", "terminal_0")
         pane = "%" + target.split("_")[1]
-        self.until(lambda: "Example Model" in (term.capture(pane) or ""))
+        def composed():
+            try:                # The footer is drawn before the cursor reaches the composer.
+                return Capture.read(ambient, cfg, pane, term.server()).idle()
+            except ValueError:
+                return False
+        self.until(composed)
         args = SimpleNamespace(lead=True, who="lead", prompt=">")
         with patch("window.tmux", ambient), patch("window.server", ambient), patch("type_line.check_lead"), \
                 patch("type_line.server_pin", return_value=term.server()):
