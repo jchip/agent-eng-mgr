@@ -241,7 +241,7 @@ def _new_window(cfg, caller, argv, names):
         if not re.fullmatch(r"[$@%]?[0-9]+", expected):
             raise No("cannot verify the tmux caller")
         gate = f"#{{&&:{gate},#{{==:#{{{name}}},{expected}}}}}"
-    for name in sorted(names):
+    for name in sorted(names - {LOOP}):
         if not PLAIN.fullmatch(name):
             raise No("invalid launch name")
         duplicates = f"#{{W:#{{?#{{==:#{{window_name}},{name}}},1,}}}}"
