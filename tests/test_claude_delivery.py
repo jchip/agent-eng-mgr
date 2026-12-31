@@ -16,7 +16,7 @@ import agents
 from agents import adapters, claude_input, session_delivery
 from domain.errors import ValidationError
 from domain.notice import notice
-from engine import idle_rotation
+from engine import idle_rotation, lead_reset_state
 from store import loop_notices
 from store.state import read
 import lead_wake
@@ -290,7 +290,6 @@ class ClaudeDelivery(Sessions):
         self.assertEqual(got.read_text().splitlines(), ["/clear"])
 
     def test_checkpoint_recognizes_the_save_turn_and_recovers_into_the_new_session(self):
-        from engine import lead_reset
         pane = self.window("lead", "-e", "SESSION_NAME=lead")
         self.tmux("resize-window", "-t", pane, "-x", "240")
 
@@ -311,19 +310,32 @@ class ClaudeDelivery(Sessions):
         self.assertTrue(lead_wake._cache_step(cfg, time.time()))
         self.until(lambda: observed().get("lead_checkpoint_prompt") and observed()["state"] == "busy")
         with eng.data() as db:
-            item = read(db, lead_reset.STATE)["lead"]
+            item = lead_reset_state.item(db, "lead")
         file = Path(item["file"])
         file.write_text("Example handoff\n")
         self.assertIn("registered", eng.do("lead-save", "lead", {"file": str(file)}))
-        self.how("", "lead")
+        self.how("hold-clear", "lead")
         registration = Path(self.dir, ".claude", "sessions", str(observed()["_model_identity"][0]) + ".json")
         session = json.loads(registration.read_text())
         registration.write_text(json.dumps(dict(session, status="idle")))
         self.assertTrue(lead_wake._cache_step(cfg, time.time()))
-        self.until(lambda: observed()["session"] != session["sessionId"])
+        self.until(lambda: (seen := observed()) and seen["session"] != session["sessionId"])
+        self.assertIsNone(lead_wake._cache_step(cfg, time.time()))
+        with eng.data() as db:
+            self.assertEqual(lead_reset_state.item(db, "lead")["phase"], "clearing")
+            self.assertTrue(lead_reset_state.blocks_wakes(db, "lead", time.time()))
+        self.how("", "lead")
+        self.until(lambda: (seen := observed()) and seen["session"] != session["sessionId"]
+                   and seen["state"] == "idle" and lead_reset_state.blank(seen) and window.input_line(cfg, pane) == "")
         self.assertTrue(lead_wake._cache_step(cfg, time.time()))
+        got = Path(self.dir, "lead.got")
+        self.until(lambda: " lead-restore " in got.read_text())
+        self.assertIsNone(lead_wake._cache_step(cfg, time.time()))
         self.assertIn(str(file), eng.do("lead-restore", "lead", {}))
-        self.until(lambda: " lead-restore " in Path(self.dir, "lead.got").read_text())
+        with eng.data() as db:
+            self.assertEqual(lead_reset_state.item(db, "lead")["phase"], "restored")
+            self.assertFalse(lead_reset_state.blocks_wakes(db, "lead", time.time()))
+        self.assertEqual(sum(" lead-restore " in line for line in got.read_text().splitlines()), 1)
 
     def test_manual_clear_from_the_cli_with_automatic_clear_off(self):
         pane = self.window("lead", "-e", "SESSION_NAME=lead")

@@ -4,7 +4,8 @@ Default mode mimics Claude Code ($HOME/.claude, input line, $HOME/NAME.got).
 idle 0 on /clear and runs 'Run: ...' lines, reading the job file and report command from line 1 of the output.
 The file $HOME/NAME.how says how it behaves:
 SOCKET in the environment: it takes messages there and records them, unless it is mute.
-dialog: a menu instead of an input line. deaf: Enter does nothing. slip: it adds a letter to what is typed."""
+dialog: a menu instead of an input line. deaf: Enter does nothing. slip: it adds a letter to what is typed.
+hold-clear: publish the replacement session as busy until the flag is removed."""
 import json, os, re, shlex, socket, subprocess, sys, termios, threading, time, tty, uuid
 
 name, home = sys.argv[1], os.environ["HOME"]
@@ -116,7 +117,15 @@ while True:
             run_external(text)
         else:
             if text.startswith("/rename "): keep(name=text.split()[1])
-            elif text == "/clear": keep(sessionId=str(uuid.uuid4()))
+            elif text == "/clear":
+                s["sessionId"] = str(uuid.uuid4())
+                if "hold-clear" in how():
+                    keep(status="busy")
+                    deadline = time.monotonic() + 20
+                    while "hold-clear" in how() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                record("user", text)
+                keep(status="idle", statusUpdatedAt=int(time.time() * 1000))
             elif text == "/compact":
                 try:
                     with open(os.path.join(base, "sessions", f"{os.getpid()}.json")) as sf:
@@ -137,8 +146,8 @@ while True:
                 time.sleep(0.1)
                 keep(status=prev, statusUpdatedAt=int(time.time() * 1000))
             else: keep(status="busy", statusUpdatedAt=int(time.time() * 1000))
-            if text[0] != "/" or text == "/clear": record("user", text)
             if text[0] != "/":
+                record("user", text)
                 record("assistant", [], usage={"input_tokens": int(os.environ.get("CLAUDE_TOKENS", "200000"))}); time.sleep(0.3)
                 keep(status="busy" if "busy" in how() else "idle", statusUpdatedAt=int(time.time() * 1000))
         text = ""
