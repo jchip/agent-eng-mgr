@@ -68,3 +68,4 @@ class DispatchBindings:
     now: Callable
     whole: Callable
     program: Callable
+    chat_run: Callable = None

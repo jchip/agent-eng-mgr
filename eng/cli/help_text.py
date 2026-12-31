@@ -27,6 +27,10 @@ Members:
   aem free TASK "WHY"             hands a running task back: READY again, never for you
   aem status [--json] [--last N]    aem show TASK
   aem stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
+  aem inbox [--json]              earliest unread team chat messages and pending invites
+  aem chat <subcommand>           people | inbox | list | rooms | members REF | dm TARGET | send REF | read REF |
+                                  ack REF --through N | group create NAME [--invite ID] | room create NAME [--topic T] |
+                                  invite REF TARGET | accept|decline|join|leave|mute|unmute REF
 The lead:
   aem add "TITLE" --kind K [--priority 1-3] [--before N] [--level L] [--seniority RANK] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]

@@ -5,6 +5,7 @@ import sys
 
 from domain.errors import No
 from store.db import DatabaseError
+from . import chat as chat_cli
 
 
 def me(b, given):
@@ -193,6 +194,8 @@ def do(b, cmd, who, a):
     who = b.me(who)
     if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):
         return work(b, cmd, who, a)
+    if cmd in ("chat", "inbox"):
+        return chat_cli.run(b, cmd, who, a)
     if cmd in ("take", "until", "free", "open"):
         return resource(b, cmd, who, a)
     if cmd in ("out", "idle-ok", "hold-machine", "compact", "checkpoint", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):

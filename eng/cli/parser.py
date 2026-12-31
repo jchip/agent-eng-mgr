@@ -44,6 +44,58 @@ def member_commands(add):
     c = add("answer", "task", "line")
     c.add_argument("--file", default="", help="attach a file with more detail")
     c.add_argument("--to", metavar="MEMBER", help="hand the task and its machines to a free fitting member")
+    add("inbox").add_argument("--json", action="store_true")
+    _chat_commands(add)
+
+
+def _chat_commands(add):
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--from", dest="who", default=argparse.SUPPRESS)
+    common.add_argument("--dir", default=argparse.SUPPRESS)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    chat = add("chat")
+    chat.add_argument("--json", action="store_true")
+    sub = chat.add_subparsers(dest="chat_cmd", required=True)
+
+    for name in ("inbox", "list", "people", "rooms"):
+        sub.add_parser(name, parents=[common])
+
+    for name in ("members", "accept", "decline", "join", "leave", "mute", "unmute"):
+        p = sub.add_parser(name, parents=[common])
+        p.add_argument("ref")
+
+    inv = sub.add_parser("invite", parents=[common])
+    inv.add_argument("ref")
+    inv.add_argument("target")
+
+    rd = sub.add_parser("read", parents=[common])
+    rd.add_argument("ref")
+    rd.add_argument("--after", type=whole, default=None)
+    rd.add_argument("--before", type=whole, default=None)
+    rd.add_argument("--limit", type=whole, default=None)
+
+    ack = sub.add_parser("ack", parents=[common])
+    ack.add_argument("ref")
+    ack.add_argument("--through", type=whole, required=True)
+
+    for name, target_arg in (("dm", "target"), ("send", "ref")):
+        p = sub.add_parser(name, parents=[common])
+        p.add_argument(target_arg)
+        p.add_argument("text", nargs="?", default=None)
+        p.add_argument("--stdin", action="store_true")
+        p.add_argument("--task", type=whole, default=None)
+        p.add_argument("--request-id", default=None)
+
+    grp = sub.add_parser("group", parents=[common]).add_subparsers(dest="group_cmd", required=True)
+    gc = grp.add_parser("create", parents=[common])
+    gc.add_argument("name")
+    gc.add_argument("--invite", action="append", default=[])
+
+    rm = sub.add_parser("room", parents=[common]).add_subparsers(dest="room_cmd", required=True)
+    rc = rm.add_parser("create", parents=[common])
+    rc.add_argument("name")
+    rc.add_argument("--topic", default="")
 
 
 def management_commands(add):
