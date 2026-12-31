@@ -59,12 +59,15 @@ class Home(Case):
     def claude(self, records, session=SESSION, **k):
         return self.write(f".claude/projects/p/{session}.jsonl", records, **k)
 
-    def codex(self, records):
-        return self.write(f"codex/sessions/2026/06/10/rollout-x-{OTHER}.jsonl", records)
+    def codex(self, records, session=OTHER):
+        return self.write(f"codex/sessions/2026/06/10/rollout-x-{session}.jsonl", records)
 
     def sample(self, now=NOON, **sessions):
         states = {who: {"state": "idle", "session": s} for who, s in
                   (sessions or {"ada": SESSION, "ben": OTHER, "cyn": "agy-session"}).items()}
+        return self.observed(states, now)
+
+    def observed(self, states, now=NOON):
         with eng.data() as db:
             value(db, "states", states)
         usage.sample(eng.data, lambda: self.cfg, now)
@@ -93,6 +96,48 @@ class Tokens(Home):
     def test_a_resumed_codex_thread_does_not_count_its_history(self):
         self.codex([count(NOON, (9000, 8000, 900), last=(100, 80, 9))])
         self.assertEqual(self.sample()["ben"]["total"], [20, 80, 9])
+
+    def test_busy_codex_needs_current_proof_even_after_a_restart_or_rotation(self):
+        self.codex([count(NOON, (100, 80, 9))])
+        busy = dict(state="busy", model="sample", context_used_tokens=123, last_session=OTHER)
+        self.assertNotIn("total", self.observed({"ben": busy})["ben"])
+        self.assertEqual(self.sample(ben=OTHER)["ben"]["total"], [20, 80, 9])
+        self.codex([count(NOON, (150, 90, 12))])
+        gap = self.observed({"ben": busy})["ben"]
+        self.assertTrue(gap["why"])
+        self.assertEqual(gap["total"], [20, 80, 9])
+        self.codex([count(NOON, (7, 2, 1))], SESSION)
+        rotated = dict(busy, _usage_session=SESSION)
+        self.assertEqual(self.observed({"ben": rotated})["ben"], {"total": [25, 82, 10], "why": ""})
+        self.assertNotIn("total", self.observed({"ben": busy}, NOON + 86400)["ben"])
+
+    def test_an_off_round_cannot_reuse_a_previous_reading(self):
+        self.codex([count(NOON, (100, 80, 9))])
+        self.sample(ben=OTHER)
+        with eng.data() as db:
+            value(db, "mode", "off")
+        self.codex([count(NOON, (150, 90, 12))])
+        usage.sample(eng.data, lambda: self.cfg, NOON)
+        with eng.data() as db:
+            self.assertEqual(value(db, "token_use")["members"]["ben"]["total"], [20, 80, 9])
+
+    def test_codex_requires_one_owner_and_one_rollout(self):
+        self.codex([count(NOON, (100, 80, 9))])
+        self.cfg["members"]["cyn"]["agent"] = "codex"
+        busy = dict(state="busy", _usage_session=OTHER)
+        for thread in ("", SESSION):
+            conflict = dict(busy, session=OTHER, _usage_session=thread)
+            self.assertNotIn("total", self.observed({"ben": conflict})["ben"])
+        got = self.observed({"ben": busy, "cyn": dict(state="idle", session=OTHER)})
+        for who in ("ben", "cyn"):
+            self.assertNotIn("total", got[who])
+        self.assertEqual(self.observed({"ben": busy})["ben"]["total"], [20, 80, 9])
+        self.codex([count(NOON, (150, 90, 12))])
+        self.assertNotIn("total", self.observed({"cyn": busy})["cyn"])
+        self.write(f"codex/sessions/2026/06/11/rollout-y-{OTHER}.jsonl", [count(NOON, (10, 1, 2))])
+        gap = self.observed({"ben": busy})["ben"]
+        self.assertEqual(gap["total"], [20, 80, 9])
+        self.assertTrue(gap["why"])
 
     def test_unknown_is_never_zero(self):
         got = self.sample()

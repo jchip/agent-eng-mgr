@@ -224,7 +224,7 @@ Token columns are in tokens, from counters that the assistant wrote itself:
 | `out` | Output, including reasoning |
 
 - Claude Code: the session transcript and its subagent transcripts. Each answer counts once, by its message ID.
-- Codex: the cumulative `token_count` of the session rollout, under `$CODEX_HOME` or `~/.codex`. AEM reads the loop's `CODEX_HOME`, so a member with another one reads as unknown.
+- Codex: the cumulative `token_count` of the session rollout, under `$CODEX_HOME` or `~/.codex`. AEM uses the verified footer or a fresh status snapshot from the member's process to identify one thread and one rollout. If that proof lapses, today's earlier counts show `+` until AEM can verify the current thread again. AEM reads the loop's `CODEX_HOME`, so a member with another one reads as unknown.
 - Other assistants, including agy, have no counter that AEM reads. They show `?`, which is not zero.
 
 `+` marks a lower bound. The file may still be loading, have unreadable records, have been rewritten, or be missing for the current session. Percentages and context sizes are never used.

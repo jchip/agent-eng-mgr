@@ -15,8 +15,10 @@ from unittest.mock import patch
 import test_codex_identity as base
 from test_eng import eng
 from test_team_launch import CODEX_OPTIONS
+from test_usage import count
 from agents import codex_layout, codex_provider, codex_snapshot
 from engine import model_roles
+from store.state import read
 
 A, B, MODEL = base.A, base.B, base.MODEL
 FOUND = {"model": "sample/other-1", "effort": "low", "context_left": 58, "context_used_tokens": 420, "context_window_size": 1000}
@@ -230,7 +232,9 @@ class Trust(unittest.TestCase):
     def test_a_replaced_process_or_bad_file_gives_nothing(self):
         start = [int(time.time()) - 60, 0]
         first = (7, start, self.argv(), ["ENG_MEMBER=ben", "ENG_DIR=" + self.folder])
-        self.assertEqual(self.observe([first, first])[0], {**FOUND, "model_source": "snapshot"})
+        self.assertEqual(self.observe([first, first])[0], {**FOUND, "model_source": "snapshot", "_usage_session": A})
+        conflict = self.observe([first, first], dict(state="busy", session=B))[0]
+        self.assertEqual(conflict.get("_usage_session"), "")
         for other in ((8, *first[1:]), (7, [start[0] + 1, 0], *first[2:]), (*first[:2], self.argv("ann"), first[3])):
             self.assertEqual(self.observe([first, other])[0], {})
         self.assertEqual(self.observe([OSError()])[0], {})
@@ -415,7 +419,8 @@ class Panes(base.PlainCodex):
                 before = self.seen()
                 self.assertNotIn("context_left", before)
                 self.save()
-                self.assertEqual(self.seen(), {**before, **FOUND, "model_source": "snapshot"})
+                usage = {} if lead else {"_usage_session": A}
+                self.assertEqual(self.seen(), {**before, **FOUND, **usage, "model_source": "snapshot"})
                 self.save(age=30)
                 self.assertEqual(self.seen(), before)
                 self.tmux("kill-pane", "-t", self.target)
@@ -427,7 +432,7 @@ class Panes(base.PlainCodex):
         self.save(snapshot(B))
         self.assertEqual(self.seen(), before)
         self.save()
-        self.assertEqual(self.seen(), {**before, **FOUND, "model_source": "snapshot"})
+        self.assertEqual(self.seen(), {**before, **FOUND, "model_source": "snapshot", "_usage_session": A})
 
     def test_startup_snapshot_from_launched_lead(self):
         self.launch(lead=True)
@@ -473,7 +478,7 @@ class Panes(base.PlainCodex):
         self.assertEqual({key: before.get(key) for key in ("state", "model", "effort", "context_left")},
                          {"state": "waiting", "model": "gpt-0.1-sample", "effort": "high", "context_left": 37})
         self.save(snapshot(id="gpt-0.1-Sample"))
-        same = {**before, **FOUND, "model": "gpt-0.1-sample"}
+        same = {**before, **FOUND, "_usage_session": A, "model": "gpt-0.1-sample"}
         self.assertEqual(self.seen(), same)             # the screen confirms the model, so it stays the source
         data = snapshot()
         del data["thread"]["model"]["reasoning_level"]
@@ -547,6 +552,32 @@ class Panes(base.PlainCodex):
         self.round()
         seen = eng.status()["states"]["ben"]
         self.assertEqual({key: seen.get(key) for key in ("state", *FOUND)}, {"state": "busy", **FOUND})
+
+    def test_busy_snapshot_counts_on_the_first_round_without_authorizing_a_session(self):
+        self.launch(above=("• Working (7s • esc to interrupt)",))
+        folder = Path(self.dir, ".codex/sessions/2026/06/10")
+        folder.mkdir(parents=True)
+        for thread, tokens in ((A, (100, 80, 9)), (B, (200, 70, 6))):
+            (folder / f"rollout-x-{thread}.jsonl").write_text(json.dumps(count(time.time(), tokens)) + "\n")
+
+        def sample(age):
+            self.save(age=age)
+            # Each round starts a fresh loop process while the member keeps working.
+            subprocess.run([sys.executable, "-B", "-c", "import eng, loop; loop.one_round()"],
+                           cwd=Path(eng.__file__).parent, check=True, timeout=30)
+            with eng.data() as db:
+                state = read(db, "states")["ben"]
+                self.assertEqual(state["state"], "busy")
+                self.assertFalse(state.get("session"))
+                return read(db, "token_use")["members"]["ben"]
+
+        self.assertEqual(sample(0), {"total": [20, 80, 9], "why": ""})
+        with (folder / f"rollout-x-{A}.jsonl").open("a") as file:
+            file.write(json.dumps(count(time.time(), (150, 90, 12))) + "\n")
+        gap = sample(30)
+        self.assertTrue(gap["why"])
+        self.assertEqual(gap["total"], [20, 80, 9])
+        self.assertEqual(sample(0), {"total": [60, 90, 12], "why": ""})
 
     def test_the_lead_context_reaches_the_team_view(self):
         self.launch(lead=True)

@@ -237,6 +237,11 @@ def observed_metrics(tmux, cfg, pane, seen, below):
             thread = found[0]
             added = prefer(seen, *found, below)
             signals.append((saved[1], _RUN_STATES.get(saved[0]["thread"]["agent"]["state"])))
+            # Keep the member's counter separate from session, which can authorize delivery and rotation.
+            if "session" not in seen and "ENG_MEMBER=" not in process[3]:
+                added["_usage_session"] = thread
+        elif found and seen.get("session") and "ENG_MEMBER=" not in process[3]:
+            added["_usage_session"] = ""    # conflicting thread evidence
         if thread and (event := _event(cfg, pane, process[3], os.environ, thread, started)):
             signals.append(event)
         if seen["state"] in ("idle", "busy") and (state := _latest(signals)):
