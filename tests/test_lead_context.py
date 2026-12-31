@@ -84,7 +84,7 @@ class LeadContext(Case):
             self.assertEqual(row.key, ("lead", "lead"))
             for width in (40, 80, 140):
                 screen = dash.Screen(False)
-                screen.keys(b"L")
+                screen.keys(b"LL")
                 line = selected_row(screen.lines(width, 24))
                 self.assertNotIn(pane, line)
                 for text in ("lead", "0 unread", "🧠0% left"):
