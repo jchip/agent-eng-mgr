@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
+from private_tmux import PrivateTmux
 from agents import codex, codex_hook, codex_layout, lifecycle
 from engine.team_observation import display_reading
 import window
@@ -182,20 +183,15 @@ class Project(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tmux") and shutil.which("cc"), "needs tmux and a native stand-in")
     def test_native_hook_under_a_shell_reaches_the_private_panes_status_view(self):
-        binary, payload, socket = (self.root / name for name in ("codex", "event.json", "socket"))
+        binary, payload = self.root / "codex", self.root / "event.json"
         subprocess.run(["cc", "-x", "c", "-", "-o", str(binary)], input=PROGRAM, text=True,
                        capture_output=True, check=True, timeout=20)
         payload.write_text(json.dumps({"session_id": THREAD, "hook_event_name": "UserPromptSubmit", "cwd": str(self.root)}))
-        scope = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE", "ENG_DIR", "ENG_MEMBER")}
-        scope["HOME"] = str(self.root)
-
-        def tmux(*args, check=True):
-            return subprocess.run(["tmux", "-S", str(socket), *args], env=scope, capture_output=True,
-                                  text=True, check=check, timeout=8).stdout.strip()
-
-        self.addCleanup(tmux, "kill-server", check=False)
-        pane = tmux("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-c", str(self.root),
-                    "/bin/bash", "--noprofile", "--norc", "-i")
+        server = PrivateTmux(env={"HOME": self.root, "ENG_DIR": None, "ENG_MEMBER": None})
+        self.addCleanup(server.close)
+        tmux = server.run
+        pane = tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-c", str(self.root),
+                    "/bin/bash", "--noprofile", "--norc", "-i").strip()
         words = (str(binary), sys.executable, str(ENG / "agents" / "lifecycle.py"), str(payload))
         tmux("send-keys", "-t", pane, "-l", shlex.join(words))
         tmux("send-keys", "-t", pane, "Enter")
@@ -203,7 +199,7 @@ class Project(unittest.TestCase):
         while "? for shortcuts" not in tmux("capture-pane", "-pt", pane):
             self.assertLess(time.monotonic(), deadline, "the stand-in did not draw its composer")
             time.sleep(.03)
-        cfg = {"meta": {"tmux": str(socket)}}
+        cfg = {"meta": {"tmux": server.socket}}
         root = int(tmux("display-message", "-pt", pane, "#{pane_pid}"))
         pid, birth = codex_hook._foreground(window.tmux, cfg, pane)[0]
         self.assertNotEqual(pid, root)

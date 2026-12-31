@@ -6,6 +6,7 @@ import termios
 import time
 from unittest.mock import patch
 
+from private_tmux import PrivateTmux
 from test_eng import Case, eng
 import test_dash_1140
 from test_dashboard_views import selected_row
@@ -396,17 +397,19 @@ class Terminal(Case):
 
 
 class TmuxNavigation(Case):
+    def setUp(self):
+        super().setUp()
+        self.server = PrivateTmux()
+        self.addCleanup(self.server.close)
+
     def test_member_and_lead_windows_and_stale_targets(self):
         import json
-        import subprocess
 
-        socket = os.path.join(self.dir, "windows")
+        socket = self.server.socket
         def tmux(*args):
-            return subprocess.run(["tmux", "-S", socket, *args], text=True,
-                                  capture_output=True, timeout=5, check=True).stdout.strip()
+            return self.server.run(*args).strip()
 
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "home", "cat")
-        self.addCleanup(tmux, "kill-server")
+        tmux("new-session", "-d", "-s", "home", "cat")
         here = tmux("display-message", "-p", "-t", "home:", "#{pane_id}")
         local = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "home:", "-n", "worker", "cat")
         lead = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "home:", "-n", "lead", "cat")
@@ -448,13 +451,10 @@ class TmuxNavigation(Case):
 
     def test_detail_and_escape_on_private_server(self):
         import json
-        import subprocess
         import sys
         from test_eng import ROOT
 
-        def tmux(*args):
-            return subprocess.run(["tmux", "-S", os.path.join(self.dir, "dash"), *args],
-                                  text=True, capture_output=True, timeout=5, check=True).stdout
+        tmux = self.server.run
 
         def wait_for(text):
             end = time.monotonic() + 8
@@ -467,15 +467,14 @@ class TmuxNavigation(Case):
 
         self.add("first")
         self.add("second", done_when="popup marker")
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "dash", "-x", "100", "-y", "26",
+        tmux("new-session", "-d", "-s", "dash", "-x", "100", "-y", "26",
              sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
-        self.addCleanup(tmux, "kill-server")
         local = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "dash:", "-n", "worker", "cat").strip()
         lead = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "dash:", "-n", "lead", "cat").strip()
         tmux("new-session", "-d", "-s", "other", "cat")
         remote = tmux("new-window", "-dP", "-F", "#{pane_id}", "-t", "other:", "-n", "remote", "cat").strip()
         cfg = eng.team()
-        cfg["meta"].update(tmux=os.path.join(self.dir, "dash"), lead_panes={"lead": lead})
+        cfg["meta"].update(tmux=self.server.socket, lead_panes={"lead": lead})
         for m in cfg["members"].values():
             m.pop("pane", None)
         first, second = list(cfg["members"].values())[:2]

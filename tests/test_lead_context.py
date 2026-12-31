@@ -4,11 +4,11 @@ import io
 import json
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import time
 from unittest.mock import patch
 
+from private_tmux import PrivateTmux
 from test_eng import Case, eng
 from domain.errors import No
 from domain.notice import notice
@@ -23,16 +23,15 @@ import window
 class LeadContext(Case):
     def setUp(self):
         super().setUp()
-        self.socket = str(Path(self.dir, "lead-server"))
+        self.server = PrivateTmux()
+        self.addCleanup(self.server.close)
         self.start_server()
-        self.addCleanup(self.tmux, "kill-server")
 
     def tmux(self, *args):
-        return subprocess.run(["tmux", "-S", self.socket, *args], check=True, capture_output=True,
-                              text=True, timeout=10).stdout.strip()
+        return self.server.run(*args).strip()
 
     def start_server(self):
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "-x", "100", "-y", "26", "cat")
+        self.tmux("new-session", "-d", "-s", "test", "-x", "100", "-y", "26", "cat")
 
     def composer(self, footer, pane=None, prompt="›"):
         screen = f"{prompt} \r\n\r\n{footer}\x1b[1;3H"
@@ -49,7 +48,7 @@ class LeadContext(Case):
 
     def pin(self, pane):
         cfg = eng.team()
-        cfg["meta"].update(tmux=self.socket, lead_panes={"lead": pane})
+        cfg["meta"].update(tmux=self.server.socket, lead_panes={"lead": pane})
         for member in cfg["members"].values():
             member.pop("pane", None)
         eng.config("lead", json.dumps(cfg))
@@ -268,7 +267,7 @@ class LeadContext(Case):
         loop.one_round()
         self.assertEqual(eng.status()["lead_context"], {"lead": {"context_left": 64}})
 
-        self.tmux("kill-server")
+        self.server.restart()
         self.start_server()
         self.assertEqual(self.composer("gpt-0.1-sample · Context 19% left"), first)
         self.assertEqual(self.composer("gpt-0.1-sample · Context 87% left"), second)

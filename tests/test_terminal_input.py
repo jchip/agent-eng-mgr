@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from agents import claude_input, terminal_input
 from agents.agy_delivery import Capture, dismiss_survey
 from domain.values import ActionKind, FixedLine
+from private_tmux import PrivateTmux as TmuxServer
 from test_agy_context import FIXTURE
 import type_line
 import window
@@ -170,25 +171,19 @@ class Selection(unittest.TestCase):
 @unittest.skipUnless(shutil.which("tmux"), "requires tmux")
 class PrivateTmux(unittest.TestCase):
     def test_explicit_socket_reads_and_types_without_the_runner(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-            socket = os.path.join(folder, "own")
-            tmux = lambda *words: subprocess.run(["tmux", "-S", socket, *words], capture_output=True, text=True,
-                                                 timeout=10, check=True).stdout.strip()
-            tmux("-f", "/dev/null", "new-session", "-d", "-x", "90", "-y", "20", "cat")
-            try:
-                term = terminal_input.driver({"meta": {"terminal": {"adapter": "tmux", "socket": socket}}}, ambient)
-                pane = tmux("display-message", "-p", "#{pane_id}")
-                (pid, mode), _ = term.snapshot(pane, ("pid", "pane_in_mode"))
-                self.assertEqual(mode, "0")
-                self.assertFalse(term.send(pane, COMPACT, [("pid", pid + "0")]))
-                self.assertTrue(term.send(pane, COMPACT, [("pid", pid), ("pane_in_mode", "0")]))
-                self.assertTrue(term.send(pane, None, {"pid": pid}))
-                until = time.monotonic() + 5
-                while term.capture(pane).split("\n")[:2] != ["/compact", "/compact"]:
-                    self.assertLess(time.monotonic(), until)
-                    time.sleep(.05)
-            finally:
-                tmux("kill-server")
+        with TmuxServer() as server:
+            server.run("new-session", "-d", "-x", "90", "-y", "20", "cat")
+            term = terminal_input.driver({"meta": {"terminal": {"adapter": "tmux", "socket": server.socket}}}, ambient)
+            pane = server.run("display-message", "-p", "#{pane_id}").strip()
+            (pid, mode), _ = term.snapshot(pane, ("pid", "pane_in_mode"))
+            self.assertEqual(mode, "0")
+            self.assertFalse(term.send(pane, COMPACT, [("pid", pid + "0")]))
+            self.assertTrue(term.send(pane, COMPACT, [("pid", pid), ("pane_in_mode", "0")]))
+            self.assertTrue(term.send(pane, None, {"pid": pid}))
+            until = time.monotonic() + 5
+            while term.capture(pane).split("\n")[:2] != ["/compact", "/compact"]:
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.05)
 
 
 @unittest.skipUnless(shutil.which("zellij") and shutil.which("cc"), "requires zellij and cc")

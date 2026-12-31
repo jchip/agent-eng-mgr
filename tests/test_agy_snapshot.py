@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
+from private_tmux import PrivateTmux
 from agents import adapters, agy, agy_owner, agy_snapshot, codex_input, lifecycle, member_probe
 from agents.claude_probe import process_started
 from agents.codex_snapshot import _started_at
@@ -476,14 +477,11 @@ class Paired(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tmux"), "tmux is required for terminal fixtures")
     def test_an_interactive_shell_in_private_tmux_pairs_its_actual_foreground_process(self):
-        socket = self.root / "socket"
-        cfg = {"meta": {"tmux": str(socket)}}
-
-        def tmux(*words):
-            return window.tmux(cfg, *words)
-
-        self.addCleanup(tmux, "kill-server")
-        pane = tmux("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}",
+        server = PrivateTmux()
+        self.addCleanup(server.close)
+        cfg = {"meta": {"tmux": server.socket}}
+        tmux = server.run
+        pane = tmux("new-session", "-d", "-P", "-F", "#{pane_id}",
                     "-e", "ENV=/dev/null", "/bin/sh", "-i").strip()
         root = tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip()
         tmux("send-keys", "-t", pane, "sleep 60", "Enter")
