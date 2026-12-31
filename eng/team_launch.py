@@ -252,12 +252,12 @@ class PromptTimeout(No):
     """The initial shell prompt has not appeared. Nothing has been typed."""
 
 
-def _program(cfg, who, args, token=None, *, notice=True):
+def _program(cfg, who, args, token=None, *, notice=True, resume=None):
     prompt_timeout()
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     if not os.path.isdir(repo) or "#" in repo or ";" in repo or not repo.isprintable():
         raise No("invalid project directory")
-    return repo, shell.LaunchLine(cfg, who, folder(), args, token, notice=notice)
+    return repo, shell.LaunchLine(cfg, who, folder(), args, token, notice=notice, resume=resume)
 
 
 def _prompt(cfg, state, row, parent, driver, typed="", *, initial=False):
