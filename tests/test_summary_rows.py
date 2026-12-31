@@ -51,6 +51,20 @@ class SummaryRows(unittest.TestCase):
                 window.assert_called_once_with(key)
                 self.assertEqual(screen.nav.popup.details, ["terminal   example", "sample detail"])
 
+    def test_footer_offers_the_window_only_where_the_keys_work(self):
+        for key, offered in ((LEAD, True), (MEMBER, True), *((key, False) for key in SUMMARIES)):
+            for height in (36, 10):
+                with self.subTest(key=key, height=height):
+                    text = dash.plain(dash.navigation_footer(self.screen(key).nav, 120, height, 0))
+                    self.assertIn("Space details", text)
+                    self.assertEqual("Enter/w window" in text, offered)
+
+    def test_footer_follows_the_arrows(self):
+        screen = self.screen(MEMBER)
+        for press, offered in ((b"\x1b[B", False), (b"\x1b[A", True)):
+            screen.keys(press)
+            self.assertEqual("Enter/w window" in dash.plain(dash.navigation_footer(screen.nav, 120, 36, 0)), offered)
+
 
 if __name__ == "__main__":
     unittest.main()
