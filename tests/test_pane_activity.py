@@ -141,9 +141,12 @@ class PaneActivity(unittest.TestCase):
         for agent in HEADER:
             with self.subTest(agent=agent):
                 plain, styled = turn(agent, "Review the sample")
-                self.assertEqual(pane(agent, plain, styled=styled, mode=1), {"state": "unreadable"})
+                # agy also marks an explicit block, so that saved signals cannot give the pane a state.
+                blocked = {"state": "unreadable", **({"_blocked": True} if agent == "agy" else {})}
+                self.assertEqual(pane(agent, plain, styled=styled, mode=1), blocked)
                 self.assertEqual(pane(agent, plain, styled=styled, approval=True), {"state": "waiting"})
-        for foreground in ("sh", "agy extra", "agy\t0"):
+        self.assertEqual(pane("agy", ("New chat",), foreground="sh"), {"state": "unreadable", "_blocked": True})
+        for foreground in ("agy extra", "agy\t0"):             # fields that cannot be read at all, so no marker
             self.assertEqual(pane("agy", ("New chat",), foreground=foreground), {"state": "unreadable"})
 
     def test_agy_member_keeps_prompt_evidence_from_a_different_model(self):

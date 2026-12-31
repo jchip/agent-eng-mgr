@@ -263,29 +263,7 @@ def _hook_activity(tmux, cfg, pane, folder, text, y, x, where, width):
     return codex_hook.observed(tmux, cfg, pane, folder, "\n".join(rows[y + 1:]), allow_stop=allow_stop, same_screen=same_screen)
 
 
-def _unique_native_prompt(tmux, cfg, pane, text):
-    """Verify an exact native unique placeholder prompt via styled capture when cursor is omitted."""
-    from agents import codex_input, codex_layout
-
-    if not text:
-        return None
-    rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
-    candidates = [i for i in range(len(rows))
-                  if (p := _prompt(rows, i)) is not None and p[2] == "›" and p[3] == _PLACEHOLDER]
-    if len(candidates) != 1:
-        return None
-    y = candidates[0]
-    prompt = _prompt(rows, y)
-    styled = terminal_read.capture(tmux, cfg, pane, styled=True)
-    if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
-        return None
-    styled_rows = styled.split("\n")
-    if y >= len(styled_rows) or not codex_layout.dim_placeholder(rows[y], styled_rows[y].rstrip(" \r")):
-        return None
-    return y, prompt[1]
-
-
-def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=None, folder=None):
+def codex_state(tmux, /, cfg, pane, *, observe_frame, native_prompt=None, activity=None, metrics=None, folder=None):
     """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
     if not pane:
         return dict(state="gone")
@@ -302,7 +280,7 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
         if mode:
             return dict(state="unreadable")
         if y is None or x is None:
-            found = _unique_native_prompt(tmux, cfg, pane, text)
+            found = native_prompt and native_prompt(tmux, cfg, pane, text)
             if not found:
                 return dict(state="unreadable")
             y, x = found

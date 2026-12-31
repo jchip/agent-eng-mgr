@@ -246,6 +246,26 @@ def captured_frame(screen, geometry, lead, declaration, recheck):
     return frame
 
 
+def native_prompt(tmux, cfg, pane, text):
+    """(y, x) of the one placeholder prompt that a styled capture proves, for a pane that reports no cursor. Else None."""
+    if not text:
+        return None
+    rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
+    candidates = [i for i in range(len(rows))
+                  if (p := codex._prompt(rows, i)) is not None and p[2] == "›" and p[3] == codex._PLACEHOLDER]
+    if len(candidates) != 1:
+        return None
+    y = candidates[0]
+    prompt = codex._prompt(rows, y)
+    styled = terminal_read.capture(tmux, cfg, pane, styled=True)
+    if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
+        return None
+    styled_rows = styled.split("\n")
+    if y >= len(styled_rows) or not dim_placeholder(rows[y], styled_rows[y].rstrip(" \r")):
+        return None
+    return y, prompt[1]
+
+
 def observed_frame(tmux, cfg, pane, text, y, x, width):
     """The verified frame of the foreground Codex in this pane, or None. The capture must not have changed since."""
     rows = tuple(row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n"))
