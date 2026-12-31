@@ -13,7 +13,7 @@ from unittest.mock import patch
 from test_eng import ROOT, eng
 from test_window import Windows
 from test_team_launch import CODEX_OPTIONS
-from agents import codex, codex_input, codex_layout
+from agents import codex, codex_input, codex_layout, codex_provider
 from domain.notice import notice
 from engine import idle_rotation
 from store import loop_notices
@@ -147,38 +147,68 @@ class Layouts(unittest.TestCase):
                 invocation = list(map(os.fsencode, argv)), list(map(os.fsencode, entries))
                 with patch.object(codex_layout, "_invocation", return_value=invocation):
                     return codex_layout.declared(1, expected)
-            with patch("team_launch.folder", return_value=home), patch("team_launch.shutil.which", return_value=home + "/codex"):
+            with patch("team_launch.folder", return_value=home), patch("team_launch.shutil.which", return_value=home + "/codex"), \
+                    patch.dict(os.environ, {"HOME": home, "CODEX_HOME": ""}):
                 for model in (None, "sample/one:2"):
                     if model:
                         cfg["meta"]["model_defaults"] = {"codex": model}
                     for who in ("worker", "lead"):
                         argv = team_launch.command(cfg, who)
-                        self.assertEqual(argv[1:3], CODEX_OPTIONS)
+                        builtin = codex_provider.builtin_overrides(Path(home, "status", who + ".json"))
+                        self.assertEqual(argv[1:9], builtin + CODEX_OPTIONS)
                         self.assertEqual(read(argv), codex_layout._configured(config(READY)))
-            binary, flag, status, option, model, prompt = argv
-            base = [binary, flag, status]
-            for args in (["resume"], ["--profile", "sample"], ["--remote", "sample"], [flag, status],
-                         [option], [option, model, option, model], [option, "--profile"], [option, "bad;model"],
-                         [option, "codex-auto-review"], [option, "x" * 257], [option, model, "draft"], [prompt, prompt],
-                         [prompt.replace(" notices ", " next ")], [prompt.replace("eng.py", "other/eng.py")],
-                         [prompt.replace("--dir " + home, "--dir /other")], [prompt + " && more"]):
-                with self.subTest(args=args):
-                    self.assertIsNone(read(base + args))
-            for changed in ([binary, option, model, flag, status], [binary, "--config", status, option, model],
-                            [binary, flag, status.replace("thread-id", "session-id"), option, model],
-                            ["../codex", *argv[1:]], [home + "/other", *argv[1:]],
-                            [home + "/../codex", *argv[1:]], [home + "/bad\n/codex", *argv[1:]]):
-                with self.subTest(argv=changed):
-                    self.assertIsNone(read(changed))
-            for entries in (mine + ["ENG_MEMBER=worker"], mine + ["ENG_DIR=" + home], ["HOME=" + home, "ENG_DIR=/other"],
-                            mine + ["CODEX_HOME=/other"], mine + ["CODEX_SQLITE_HOME=/other"]):
-                with self.subTest(entries=entries):
-                    self.assertIsNone(read(argv, entries))
-            for unsafe in ("", "relative", home + "/../other", home + "/bad\npath"):
-                with self.subTest(unsafe=unsafe):
-                    self.assertIsNone(read(base + [option, model], ["HOME=" + unsafe], {"HOME": unsafe}))
-            self.assertIsNone(read(base + [option, model], [], {}))
-            self.assertIsNone(read(argv, mine, dict(env, ENG_DIR=home + "/different")))
+                        self.assertEqual(read(argv[:1] + argv[7:]), codex_layout._configured(config(READY)))
+                Path(home, ".codex").mkdir()
+                Path(home, ".codex", "config.toml").write_text("[mcp_servers.aem_status]\ncommand = 'sample'\n")
+                legacy = team_launch.command(cfg, "lead")
+                self.assertEqual(legacy, argv[:1] + argv[7:])
+            binary, flag, status, option, model, prompt = legacy
+            for lead in ([], builtin):
+                base = [binary, *lead, flag, status]
+                self.assertIsNotNone(read([*base, option, model, prompt]))
+                for args in (["resume"], ["--profile", "sample"], ["--remote", "sample"], [flag, status],
+                             [option], [option, model, option, model], [option, "--profile"], [option, "bad;model"],
+                             [option, "codex-auto-review"], [option, "x" * 257], [option, model, "draft"], [prompt, prompt],
+                             [prompt.replace(" notices ", " next ")], [prompt.replace("eng.py", "other/eng.py")],
+                             [prompt.replace("--dir " + home, "--dir /other")], [prompt + " && more"]):
+                    with self.subTest(builtin=bool(lead), args=args):
+                        self.assertIsNone(read(base + args))
+                tail = [*lead, *legacy[1:]]
+                for changed in ([binary, *lead, option, model, flag, status], [binary, *lead, "--config", status, option, model],
+                                [binary, *lead, flag, status.replace("thread-id", "session-id"), option, model],
+                                ["../codex", *tail], [home + "/other", *tail],
+                                [home + "/../codex", *tail], [home + "/bad\n/codex", *tail]):
+                    with self.subTest(builtin=bool(lead), argv=changed):
+                        self.assertIsNone(read(changed))
+                for entries in (mine + ["ENG_MEMBER=worker"], mine + ["ENG_DIR=" + home], ["HOME=" + home, "ENG_DIR=/other"],
+                                mine + ["CODEX_HOME=/other"], mine + ["CODEX_SQLITE_HOME=/other"]):
+                    with self.subTest(builtin=bool(lead), entries=entries):
+                        self.assertIsNone(read([binary, *tail], entries))
+                for unsafe in ("", "relative", home + "/../other", home + "/bad\npath"):
+                    with self.subTest(builtin=bool(lead), unsafe=unsafe):
+                        self.assertIsNone(read(base + [option, model], ["HOME=" + unsafe], {"HOME": unsafe}))
+                self.assertIsNone(read(base + [option, model], [], {}))
+                self.assertIsNone(read([binary, *tail], mine, dict(env, ENG_DIR=home + "/different")))
+            self.reject_changed_provider(read, binary, builtin, [flag, status, option, model])
+
+    def reject_changed_provider(self, read, binary, builtin, tail):
+        """Only the exact words of the launcher, once and in front, are AEM's own footer provider."""
+        def swap(at, old, new):
+            self.assertIn(old, builtin[at])
+            return [*builtin[:at], builtin[at].replace(old, new), *builtin[at + 1:]]
+        self.assertIsNotNone(read([binary, *builtin, *tail]))
+        for name, args in {
+                "alone": builtin, "no layout": [*builtin, *tail[2:]], "after the layout": [*tail[:2], *builtin, *tail[2:]],
+                "at the end": [*tail, *builtin], "twice": [*builtin, *builtin, *tail], "no provider": [*builtin[:4], *tail],
+                "no server": [*builtin[4:], *tail], "no command": [*builtin[2:], *tail],
+                "order": [*builtin[2:4], *builtin[:2], *builtin[4:], *tail],
+                "interpreter": [*swap(1, sys.executable, "/other/python"), *tail],
+                "relay": [*swap(3, "codex_relay.py", "other.py"), *tail], "footer": [*swap(3, "codex_footer.py", "other.py"), *tail],
+                "extra word": [*swap(3, '"]', '", "more"]'), *tail], "malformed": [*swap(3, '"]', '"'), *tail],
+                "server name": [*swap(5, "aem_status", "other"), *tail], "tool": [*swap(5, "statusline", "other"), *tail],
+                "long flag": ["--config", *builtin[1:], *tail]}.items():
+            with self.subTest(name):
+                self.assertIsNone(read([binary, *args]))
 
 
 class Resets(unittest.TestCase):
@@ -328,21 +358,45 @@ class PlainCodex(Windows):
         args = eng.team()["members"]["ben"]["send"]
         return subprocess.run(args, input="/clear", capture_output=True, text=True, timeout=20)
 
+    def report(self, who, thread=A, state="ready"):
+        """What the relay of a launched Codex saves."""
+        file = Path(self.team, "status", who + ".json")
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(json.dumps({"thread": {"id": thread, "agent": {"state": state}, "usage": {"context": {}},
+                                               "model": {"id": "gpt-0.1-sample", "display_name": "Sample"}}}))
+
     def test_launched_lead_and_member_queue_without_global_configuration(self):
+        for relayed, settings in ((True, ""), (False, "[mcp_servers.aem_status]\ncommand = 'sample'\n")):
+            Path(self.dir, ".codex", "config.toml").write_text(settings)
+            for lead in (False, True):
+                with self.subTest(lead=lead, relayed=relayed):
+                    who, action = ("lead", "notices") if lead else ("ben", "next")
+                    Path(self.team, "status", who + ".json").unlink(missing_ok=True)
+                    self.start(ready(), lead=lead, launched=True)
+                    if relayed:
+                        self.report(who)
+                    args = [sys.executable, os.path.join(ROOT, "eng", "agents", "codex_input.py"), "--dir", self.team,
+                            "--from", who, *(["--lead"] if lead else [])]
+                    line = f"Run: {eng.command(action, who)}"
+                    result = subprocess.run(args, input=line, capture_output=True, text=True, timeout=20)
+                    self.assertEqual((result.returncode, result.stdout.strip()), (0, "queued"), result.stderr)
+                    self.assertEqual(self.seen()["session"], A)
+                    self.assertEqual(self.queued()[-1], f"{A} (one) {line}")
+                    self.assertFalse(self.queued("typed"))
+                    Path(self.dir, "queued").unlink()
+                    self.tmux("kill-pane", "-t", self.target)
+            self.assertEqual(Path(self.dir, ".codex", "config.toml").read_text(), settings)
+
+    def test_a_relayed_launch_never_queues_to_a_thread_that_its_report_denies(self):
         self.declare(None)
-        for lead in (False, True):
-            with self.subTest(lead=lead):
-                who, action = ("lead", "notices") if lead else ("ben", "next")
-                self.start(ready(), lead=lead, launched=True)
-                args = [sys.executable, os.path.join(ROOT, "eng", "agents", "codex_input.py"), "--dir", self.team,
-                        "--from", who, *(["--lead"] if lead else [])]
-                line = f"Run: {eng.command(action, who)}"
-                result = subprocess.run(args, input=line, capture_output=True, text=True, timeout=20)
-                self.assertEqual((result.returncode, result.stdout.strip()), (0, "queued"), result.stderr)
-                self.assertEqual(self.seen()["session"], A)
-                self.assertEqual(self.queued()[-1], f"{A} (one) {line}")
-                self.assertFalse(self.queued("typed"))
-        self.assertEqual(Path(self.dir, ".codex", "config.toml").read_text(), "")
+        self.start(ready(), launched=True)
+        for thread, state in ((B, "ready"), (A, "working")):
+            with self.subTest(thread=thread, state=state):
+                self.report("ben", thread, state)
+                result = subprocess.run(eng.team()["members"]["ben"]["send"], input=f"Run: {eng.command('next', 'ben')}",
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual((self.queued(), self.queued("typed")), ([], []))
 
     def test_launch_without_a_visible_thread_uses_the_guarded_composer(self):
         self.declare(None)

@@ -21,6 +21,7 @@ command = "other"
 command = "provider"
 """
 RELAY = str(Path(ROOT, "eng", "agents", "codex_relay.py").resolve())
+FOOTER = str(Path(ROOT, "eng", "agents", "codex_footer.py").resolve())
 needs_toml = unittest.skipUnless(codex_provider._reader(), "needs a trusted Python with tomllib")
 
 
@@ -44,8 +45,12 @@ class Provider(unittest.TestCase):
     def command(self, who="one"):
         return team_launch.command(self.cfg, who)
 
+    def plain(self, who="one"):
+        base = [str(self.root / "codex"), *CODEX_OPTIONS, "--model", "sample"]
+        return base if who == "one" else [*base, self.command(who)[-1]]
+
     def test_unavailable_reader_or_oversized_file(self):
-        plain = self.command()
+        plain = self.plain()
         self.config.write_text(SELECTED)
         with patch.object(codex_provider, "_reader", return_value=None):
             self.assertEqual(self.command(), plain)
@@ -62,7 +67,7 @@ class Provider(unittest.TestCase):
         args = ["a b", '"quoted"', "a\\b", "🌱", "--flag", ""]
         text = SELECTED + 'cwd = "here"\nenv = {KEY="value"}\nargs = ' + json.dumps(args, ensure_ascii=False)
         for who in ("one", "lead"):
-            plain = self.command(who)
+            plain = self.plain(who)
             self.config.write_text(text)
             actual = self.command(who)
             expected = ["-u", RELAY, str(self.root / "status" / (who + ".json")), "provider", *args]
@@ -88,10 +93,28 @@ class Provider(unittest.TestCase):
             self.cfg["members"]["one"]["agent"] = agent
             self.assertNotIn("-c", self.command())
 
+    def test_builtin_default_when_no_provider_configured(self):
+        self.assertEqual(str(codex_provider.FOOTER), FOOTER)
+        for text in (None, "", "[tui]\n", "[mcp_servers.other]\ncommand = 'other'\n"):
+            with self.subTest(text=text):
+                if text is None and self.config.exists():
+                    self.config.unlink()
+                elif text is not None:
+                    self.config.write_text(text)
+                for who in ("one", "lead"):
+                    status = self.root / "status" / f"{who}.json"
+                    actual = self.command(who)
+                    expected = codex_provider.builtin_overrides(status)
+                    self.assertEqual(len(expected), 6)
+                    self.assertEqual(actual[1:7], expected)
+                    self.assertEqual([actual[0], *actual[7:]], self.plain(who))
+
     def test_unsupported_keeps_existing_launch(self):
-        plain = [str(self.root / "codex"), *CODEX_OPTIONS, "--model", "sample"]
-        self.assertEqual(self.command(), plain)
-        for text in ("", "[tui]", SELECTED + "[", 'profile="a"\n' + SELECTED, SELECTED + "[profiles.a]",
+        plain = self.plain()
+        for text in (SELECTED + "[", 'profile="a"\n' + SELECTED, SELECTED + "[profiles.a]",
+                     '[tui]\nstatus_line_provider = "default"\n',
+                     '[mcp_servers.aem_status]\ncommand = "other"\n',
+                     '[tui]\nstatus_line_provider = {server="aem_status", tool="statusline"}\n[mcp_servers.aem_status]\ncommand = "other"\n',
                      SELECTED.replace('"footer"', '"unknown"'), SELECTED.replace('"footer"', '"x.y"').replace('.footer]', '."x.y"]'),
                      SELECTED.replace('tool="show"', 'tool=false'), SELECTED.replace('tool="show"', 'tool=""'),
                      SELECTED.replace('"provider"', '""'), SELECTED.replace('"provider"', '["x"]'),

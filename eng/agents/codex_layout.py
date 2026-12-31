@@ -1,5 +1,6 @@
 """Trust a Codex footer only in the layout that its own process declares."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -7,7 +8,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from agents import codex, codex_input
+from agents import codex, codex_input, codex_provider
 from agents.codex_input import Footer, THREAD_ID
 from domain.model_roles import MODEL_ID, blocked
 from domain.values import ActionKind, FixedLine
@@ -124,8 +125,18 @@ def _launch_tail(args, scope, env):
         return False
 
 
-def declared(pid, env):
-    """The layout of a plain local Codex in this user's home, or None. Other arguments can change the layout."""
+def builtin(args):
+    """Whether AEM's own footer provider leads these arguments. Any difference from the launcher's words counts as another one."""
+    if len(args) < 6 or args[4] != "-c" or not args[5].startswith("tui.status_line_provider="):
+        return False
+    try:
+        return args[:6] == codex_provider.builtin_overrides(json.loads(args[3].partition("=")[2])[2])
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return False
+
+
+def local(pid, env):
+    """The arguments, launch scope and home of a local Codex that uses this user's home, or None."""
     argv, entries = _invocation(pid)
     if not argv:
         return None
@@ -142,17 +153,26 @@ def declared(pid, env):
         if values != ([] if expected is None else [expected]) or (expected is not None and not _absolute(expected)):
             return None
     home = env.get("CODEX_HOME") or (env.get("HOME") and os.path.join(env["HOME"], ".codex"))
-    if not home:
+    return (list(map(os.fsdecode, argv[1:])), scope, home) if home else None
+
+
+def declared(pid, env):
+    """The layout of a plain local Codex in this user's home, or None. Other arguments can change the layout."""
+    found = local(pid, env)
+    if not found:
         return None
-    if len(argv) > 3:
-        args = list(map(os.fsdecode, argv[1:]))
+    args, scope, home = found
+    ours = builtin(args)
+    if ours:                        # its footer has the launch layout, so the launch options must follow
+        args = args[6:]
+    if ours or len(args) > 2:
         if tuple(args[:2]) != LAUNCH_OPTIONS or not _launch_tail(args[2:], scope, env):
             return None
-        argv = argv[:3]
-    if len(argv) == 3 and argv[1] in (b"-c", b"--config"):
-        option = re.fullmatch(rf"\s*tui\.status_line\s*=\s*{_ARRAY}", os.fsdecode(argv[2]).rstrip())
+        args = args[:2]
+    if len(args) == 2 and args[0] in ("-c", "--config"):
+        option = re.fullmatch(rf"\s*tui\.status_line\s*=\s*{_ARRAY}", args[1].rstrip())
         return _layout(option[1]) if option else None
-    if len(argv) != 1:
+    if args:
         return None
     file = Path(home, "config.toml")
     if not file.is_file() or file.stat().st_size > _CONFIG_LIMIT:

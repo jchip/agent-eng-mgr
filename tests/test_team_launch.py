@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from agents import codex_provider
 from agents.codex_input import _executable
 from engine import supervisor
 from domain.values import FixedLine
@@ -132,8 +133,9 @@ class Startup(Case):
             self.assertNotEqual(after["pid"], before["pid"])
             self.assertEqual(self.tmux("show-options", "-pv", "-t", pane, "remain-on-exit").strip(), prior)
             self.ready(count, pane)
+            builtin = codex_provider.builtin_overrides(Path(self.team).resolve() / "status" / "one.json")
             self.assertEqual(self.calls()[-1], [pane, "one", str(Path(self.team).resolve()),
-                             [str(self.root / "codex"), *CODEX_OPTIONS, "--model", new["members"]["one"]["model"]]])
+                             [str(self.root / "codex"), *builtin, *CODEX_OPTIONS, "--model", new["members"]["one"]["model"]]])
             cfg, new = new, cfg
         self.assertEqual(len(self.calls()), 3)
         self.assertTrue(team_launch.stop_owned(cfg, "one", pane))
@@ -326,8 +328,9 @@ class Startup(Case):
         line = send.call_args_list[0].args[1]
         self.assertGreater(len(line), 2 * width)
         self.assertEqual(self.tmux("display-message", "-pt", pane, "#{pane_width}").strip(), str(width))
+        builtin = codex_provider.builtin_overrides(Path(team_launch.folder()) / "status" / "one.json")
         self.assertEqual(self.calls()[0], [pane, "one", team_launch.folder(),
-                                         [str(self.root / "codex"), *CODEX_OPTIONS, "--model", model]])
+                                         [str(self.root / "codex"), *builtin, *CODEX_OPTIONS, "--model", model]])
         record = team_launch.records()["panes"]["one"]
         parent = record["shell"]
         self.assertEqual((parent["image"], record["image"], record["prompt"]), ("/bin/zsh", PYTHON, "❯ "))
@@ -391,7 +394,8 @@ class Startup(Case):
         calls = {pane: (who, where, argv) for pane, who, where, argv in self.calls()}
         for pane in (lead, worker, second, meta["loop_pane"]):
             self.assertIn(pane, text)
-        self.assertEqual(calls[worker], ("one", str(Path(self.team).resolve()), [str(self.root / "codex"), *CODEX_OPTIONS, "--model", "small"]))
+        builtin = codex_provider.builtin_overrides(Path(self.team).resolve() / "status" / "one.json")
+        self.assertEqual(calls[worker], ("one", str(Path(self.team).resolve()), [str(self.root / "codex"), *builtin, *CODEX_OPTIONS, "--model", "small"]))
         self.assertEqual(cfg["members"]["two"]["name"], "staff-1")
         self.assertEqual(calls[second][2], [str(self.root / "claude"), "--name", "staff-1", "--model", "claude-opus-5-6"])
         self.assertFalse(calls[lead][0])
@@ -542,7 +546,8 @@ class Startup(Case):
         calls = self.calls()
         lead = next(call for call in calls if call[0] == cfg["meta"]["lead_panes"]["lead"])
         self.assertEqual(lead[3][1:4], ["--model", "lead-default", "-i"])
-        self.assertIn([*CODEX_OPTIONS, "--model", "member-default"], [call[3][1:] for call in calls])
+        builtin = codex_provider.builtin_overrides(Path(self.team).resolve() / "status" / "one.json")
+        self.assertIn([*builtin, *CODEX_OPTIONS, "--model", "member-default"], [call[3][1:] for call in calls])
         self.assertIn("live", self.start())
         self.assertEqual(rows(), now)
         self.assertEqual(self.calls(), calls)

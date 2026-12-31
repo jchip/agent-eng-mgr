@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
 from test_team_launch import CODEX_OPTIONS, PYTHON
+from agents import codex_provider
 from engine import lead_cache
 from store.state import read, value
 import lead_wake
@@ -45,6 +46,7 @@ class AddMember(Case):
         home = patch.dict(os.environ, HOME=self.dir)
         home.start()
         self.addCleanup(home.stop)
+        os.environ.pop("CODEX_HOME", None)          # the launch reads the Codex settings of this home only
         self.root = Path(self.dir).resolve()
         (self.root / ".zshrc").write_text("unset HISTFILE\n")
         self.program = str(Path(ROOT, "eng", "eng.py"))
@@ -288,8 +290,17 @@ class AddMember(Case):
         self.assertEqual(external["send"], external["answer_send"])
         self.assertTrue(external["manage_context"])
         self.assertEqual(external["send"][1], str(Path(ROOT, "eng", "agents", "codex_input.py")))
-        self.assertEqual(self.calls(2), [[native["pane"], "native", ["--name", native["name"], "--model", "sample"]],
-                                         [external["pane"], "external", [*CODEX_OPTIONS, "--model", "sample"]]])
+        builtin = codex_provider.builtin_overrides(Path(self.team).resolve() / "status" / "external.json")
+        calls = [[native["pane"], "native", ["--name", native["name"], "--model", "sample"]],
+                 [external["pane"], "external", [*builtin, *CODEX_OPTIONS, "--model", "sample"]]]
+        self.assertEqual(self.calls(2), calls)
+
+        (self.root / ".codex").mkdir()
+        (self.root / ".codex" / "config.toml").write_text("[mcp_servers.aem_status]\ncommand = 'sample'\n")
+        code, _, err = self.request("legacy", "--agent", "codex", "--model", "sample", "--apply")
+        self.assertEqual(code, 0, err)
+        legacy = eng.team()["members"]["legacy"]
+        self.assertEqual(self.calls(3), [*calls, [legacy["pane"], "legacy", [*CODEX_OPTIONS, "--model", "sample"]]])
 
     def test_existing_settings_and_quoted_project_directory_are_preserved(self):
         project = self.root / "sample's project"

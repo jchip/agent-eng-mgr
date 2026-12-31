@@ -158,6 +158,28 @@ class Trust(unittest.TestCase):
         self.assertIsNone(self.path("%3", cfg=placed))
         self.assertEqual(self.path("%2", self.argv("lead"), [""]), f"{self.folder}/status/lead.json")
 
+    def test_builtin_overrides_are_recognized_and_validated_in_relay_and_path(self):
+        status_file = str(self.file)
+        builtin = codex_provider.builtin_overrides(status_file)
+        argv = ["/sample/codex", *builtin, *CODEX_OPTIONS, "--model", "sample"]
+        self.assertEqual(codex_snapshot._relay(argv[1:]), (status_file, [*CODEX_OPTIONS, "--model", "sample"]))
+        self.assertEqual(self.path(argv=argv), status_file)
+        self.assertEqual(codex_snapshot._relay(builtin[:-2]), (None, builtin[:-2]))
+        bad_footer = [*builtin[:3], "mcp_servers.aem_status.args=" + json.dumps(
+            ["-u", str(codex_provider.RELAY), status_file, sys.executable, "-u", "/tmp/evil.py"]), *builtin[4:]]
+        self.assertEqual(codex_snapshot._relay(bad_footer), (None, bad_footer))
+
+    def test_builtin_relay_requires_the_exact_override_prefix(self):
+        builtin = codex_provider.builtin_overrides(self.file)
+        for name, prefix in (
+            ("reordered overrides", builtin[2:4] + builtin[:2] + builtin[4:]),
+            ("different JSON spelling", [*builtin[:3], builtin[3].replace("=", "= ", 1), *builtin[4:]]),
+        ):
+            with self.subTest(name=name):
+                args = [*prefix, *CODEX_OPTIONS, "--model", "sample"]
+                self.assertEqual(codex_snapshot._relay(args), (None, args))
+                self.assertIsNone(self.path(argv=["/sample/codex", *args]))
+
     def test_another_owner_team_or_launch_gives_no_file(self):
         twice = copy.deepcopy(self.cfg)
         twice["members"]["ann"]["pane"] = "%1"
@@ -212,7 +234,6 @@ class Trust(unittest.TestCase):
         for other in ((8, *first[1:]), (7, [start[0] + 1, 0], *first[2:]), (*first[:2], self.argv("ann"), first[3])):
             self.assertEqual(self.observe([first, other])[0], {})
         self.assertEqual(self.observe([OSError()])[0], {})
-        self.assertEqual(self.observe([], dict(state="idle", session=A, model="m", effort="low", context_left=1)), ({}, 0))
         self.assertEqual(self.observe([], dict(state="gone")), ({}, 0))
         for text in ("", "{", "[" * 30000, "null", "\ud800".encode("utf-8", "surrogatepass")):
             self.file.write_bytes(text if isinstance(text, bytes) else text.encode())
@@ -252,7 +273,7 @@ class Trust(unittest.TestCase):
         lead = dict(pane="%2", argv=self.argv("lead"), entries=["ENG_MEMBER=", "ENG_DIR=" + self.folder])
         self.file = Path(self.folder, "status", "lead.json")
         self.reported("working")
-        self.assertEqual(self.state("idle", **lead), "busy")
+        self.assertEqual(self.state("idle", session=A, **lead), "busy")
 
     def test_an_unknown_old_or_foreign_snapshot_leaves_the_screen_state(self):
         for name, more, how in (("idle", {}, {}), ("Ready", {}, {}), ("", {}, {}), ("ready", dict(age=17), {}), ("ready", {}, dict(age=0)),
@@ -308,12 +329,27 @@ class Trust(unittest.TestCase):
                 self.event(event, age=when)
                 self.assertEqual(self.state(seen), expected)
 
-    def test_a_process_replaced_meanwhile_proves_no_state(self):
+    def test_verified_footer_uses_only_the_same_process_and_keeps_a_draft(self):
         self.reported("ready")
         first = (7, [int(time.time()) - 60, 0], self.argv(), ["ENG_MEMBER=ben", "ENG_DIR=" + self.folder])
-        shown = dict(state="busy", model="m", effort="low", context_left=1)
+        shown = dict(state="busy", session=A, model="m", effort="low", context_left=1)
+        self.event("UserPromptSubmit", age=30)
         self.assertEqual(self.observe([first, first], shown)[0], {**FOUND, "model_source": "snapshot", "state": "idle"})
+        draft = dict(shown, state="waiting", draft="text")
+        self.assertEqual(self.observe([first, first], draft)[0], {**FOUND, "model_source": "snapshot"})
         self.assertEqual(self.observe([first, (8, *first[1:])], shown)[0], {})
+        del self.cfg["members"]["ben"]["pane"]
+        self.assertEqual(self.observe([first, first], shown)[0].get("state"), "idle")
+
+    def test_complete_footer_skips_the_probe_without_a_recent_signal_for_this_pane(self):
+        shown = dict(state="idle", session=A, model="m", effort="low", context_left=1)
+        self.reported("working", age=30)
+        self.event(age=30)
+        self.file.with_name("ann.json").write_text(json.dumps(snapshot()))
+        self.assertEqual(self.observe([], shown), ({}, 0))
+        self.file.unlink()
+        del self.cfg["members"]["ann"]["pane"]
+        self.assertEqual(self.observe([], shown), ({}, 0))
 
     def test_no_status_directory_skips_the_process_probe(self):
         self.file.unlink()
@@ -473,6 +509,21 @@ class Panes(base.PlainCodex):
         self.assertFalse(self.queued())
         self.assertFalse(self.queued("typed"))
         self.assertEqual((seen["state"], seen.get("draft")), ("waiting", "text"))
+
+    def test_builtin_snapshot_wins_with_a_complete_verified_footer_and_no_recent_event(self):
+        self.declare(None)
+        with patch.object(codex_provider, "_config", return_value={}):
+            self.start(base.ready(), launched=True)
+        before = self.seen()
+        self.assertEqual({key: before.get(key) for key in ("state", "session", "model", "effort", "context_left")},
+                         dict(state="idle", session=A, model="gpt-0.1-sample", effort="high", context_left=37))
+        self.file = Path(self.team, "status", "ben.json")
+        self.file.parent.mkdir(exist_ok=True)
+        data = snapshot(id=before["model"], reasoning_level="high")
+        data["thread"]["agent"]["state"] = "working"
+        self.save(data)
+        self.assertEqual(self.seen(), {**before, "state": "busy", "context_left": 58,
+                                       "context_used_tokens": 420, "context_window_size": 1000})
 
     def test_an_event_of_the_verified_thread_wins_on_a_live_pane(self):
         self.declare(None)

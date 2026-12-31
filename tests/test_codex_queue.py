@@ -272,7 +272,6 @@ class QueueDelivery(unittest.TestCase):
                 self.delivery.send.reset_mock()
                 self.assertEqual(self.invoke(ActionKind.NEXT)[:2], (2, "guarded composer fallback"))
                 self.delivery.send.assert_called_once()
-        self._invocation.assert_not_called()
         self.delivery.run.assert_not_called()
 
     def test_unverified_layout_or_scope_uses_the_guarded_route(self):

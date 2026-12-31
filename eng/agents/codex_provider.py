@@ -8,6 +8,9 @@ import sys
 
 
 RELAY = Path(__file__).resolve().with_name("codex_relay.py")
+FOOTER = RELAY.with_name("codex_footer.py")
+BUILTIN_PROVIDER = 'tui.status_line_provider={server="aem_status",tool="statusline"}'
+_BUILTIN_SERVER = "aem_status"
 _LIMIT = 1 << 20
 
 
@@ -23,16 +26,20 @@ def _reader():
 
 def _config():
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    if not home.is_absolute():
+        raise ValueError("relative CODEX_HOME")
     path = home / "config.toml"
-    if not home.is_absolute() or not path.is_file() or path.stat().st_size > _LIMIT:
+    if not path.exists():
         return {}
+    if not path.is_file() or path.stat().st_size > _LIMIT:
+        raise ValueError("unreadable config.toml")
     with path.open("rb") as stream:
         data = stream.read(_LIMIT + 1)
-    if len(data) > _LIMIT or b"status_line_provider" not in data:
-        return {}
+    if len(data) > _LIMIT:
+        raise ValueError("oversized config.toml")
     reader = _reader()
     if not reader:
-        return {}
+        raise ValueError("no trusted TOML reader")
     parse = "import json,sys,tomllib; print(json.dumps(tomllib.load(sys.stdin.buffer), default=lambda _: None))"
     result = subprocess.run([reader, "-I", "-S", "-c", parse], input=data, capture_output=True, timeout=2, check=True)
     return json.loads(result.stdout)
@@ -47,15 +54,33 @@ def _enabled(spec, tool):
             and tool in allow and tool not in deny)
 
 
+def builtin_overrides(status_file):
+    """Process-scoped overrides enabling AEM's built-in Codex statusline footer via the relay."""
+    wrapped = ["-u", str(RELAY), str(status_file), sys.executable, "-u", str(FOOTER)]
+    key = "mcp_servers." + _BUILTIN_SERVER
+    return ["-c", key + ".command=" + json.dumps(sys.executable, ensure_ascii=False),
+            "-c", key + ".args=" + json.dumps(wrapped, ensure_ascii=False),
+            "-c", BUILTIN_PROVIDER]
+
+
 def provider_overrides(status_file):
     """Leave the rest of the server definition (including cwd and env) to Codex."""
     try:
         config = _config()
-        if "profile" in config or "profiles" in config:
+        if not isinstance(config, dict) or "profile" in config or "profiles" in config:
             return []
-        provider = config["tui"]["status_line_provider"]
+        tui = config.get("tui")
+        if tui is not None and not isinstance(tui, dict):
+            return []
+        servers = config.get("mcp_servers")
+        if servers is not None and not isinstance(servers, dict):
+            return []
+        if not tui or "status_line_provider" not in tui:
+            return [] if servers and _BUILTIN_SERVER in servers else builtin_overrides(status_file)
+        provider = tui["status_line_provider"]
         server, tool = provider["server"], provider["tool"]
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", server) or not re.fullmatch(r"[A-Za-z0-9_.-]+", tool):
+        if (server == _BUILTIN_SERVER or not re.fullmatch(r"[A-Za-z0-9_-]+", server)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", tool)):
             return []
         spec = config["mcp_servers"][server]
         command, args = spec["command"], spec.get("args", [])

@@ -9,7 +9,7 @@ import time
 
 from agents import codex_input, codex_layout
 from agents.claude_probe import process_started, process_started_at as _started_at
-from agents.codex_provider import RELAY
+from agents.codex_provider import RELAY, builtin_overrides
 from domain.model_roles import MODEL_ID
 
 
@@ -53,16 +53,25 @@ def _relay(args):
             or not isinstance(words, list) or len(words) < 4 or not all(isinstance(word, str) for word in words)
             or words[:2] != ["-u", _RELAY] or not codex_layout._absolute(words[2])):
         return None, args
+    if names == {"aem_status"}:
+        prefix = builtin_overrides(words[2])
+        if args[:len(prefix)] != prefix:
+            return None, args
+        return words[2], args[len(prefix):]
     return words[2], rest
+
+
+def _claims(cfg, pane):
+    claims = [name for name, member in cfg["members"].items() if member.get("pane") == pane]
+    claims.extend(name for name, at in cfg["meta"].get("lead_panes", {}).items() if at == pane)
+    return claims
 
 
 def _owns(cfg, pane, who, markers):
     """This pane is of `who` alone. AEM finds a member without a configured pane by its process marker."""
-    members = {name: m.get("pane") for name, m in cfg["members"].items()}
-    leads = cfg["meta"].get("lead_panes", {})
-    claims = [name for at in (members, leads) for name in at if at[name] == pane]
-    if who in members:
-        return markers == [who] and claims == ([who] if members[who] else [])
+    claims = _claims(cfg, pane)
+    if who in cfg["members"]:
+        return markers == [who] and claims == ([who] if cfg["members"][who].get("pane") else [])
     return markers == [""] and claims == [who]
 
 
@@ -187,7 +196,14 @@ def _latest(signals):
     return max(signals, key=lambda signal: signal[0])[1] if signals else None
 
 
-def _needed(seen, folder):
+def _recent(path):
+    try:
+        return 0 <= time.time() - os.lstat(path).st_mtime <= MAX_AGE
+    except OSError:
+        return False
+
+
+def _needed(seen, folder, cfg, pane):
     """Reading the process is worth it if a snapshot or an event may say more than the screen."""
     if not {"model", "effort", "context_left"} <= seen.keys():
         return True
@@ -195,21 +211,20 @@ def _needed(seen, folder):
         return False
     if "session" not in seen:
         return True
-    if seen["state"] not in ("idle", "busy"):
-        return False
-    try:        # with a verified thread there is no relay, so only its own recent event can say more
-        return time.time() - os.stat(_event_file(folder, seen["session"])).st_mtime <= MAX_AGE
-    except OSError:
-        return False
+    if seen["state"] in ("idle", "busy") and _recent(_event_file(folder, seen["session"])):
+        return True
+    # The built-in relay can draw a verified footer. Only the process can identify an unplaced member.
+    owners = _claims(cfg, pane) or [name for name, member in cfg["members"].items() if not member.get("pane")]
+    return any(_recent(os.path.join(folder, "status", name + ".json")) for name in owners)
 
 
 def observed_metrics(tmux, cfg, pane, seen, below):
     """The reported state in place of idle or busy, and the reported metrics. {} without a fresh signal of the same process.
     Drafts, dialogs, copy mode, a shell and an unreadable screen keep their state."""
     folder = os.environ.get("ENG_DIR")
-    if seen["state"] == "gone" or not _needed(seen, folder):
-        return {}
     try:
+        if seen["state"] == "gone" or not _needed(seen, folder, cfg, pane):
+            return {}
         if folder and not os.path.isdir(os.path.join(folder, "status")):
             return {}
         process = _process(tmux, cfg, pane)
