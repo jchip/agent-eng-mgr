@@ -71,10 +71,10 @@ class Rules(Loop):
         got = self.round()
         self.assertTrue(any("AEM types no save: a command of its own still runs" in n[3] for n in got), got)
         # a task in WAITS from its own QUESTION no longer blocks the next line, also in shell
-        self.gets("ben", a); eng.report("ben", a, "QUESTION", "?"); b = self.add()
+        self.gets("ben", a); eng.report("ben", a, "QUESTION", "?"); b = self.add(only=["ben"])
         self.set("ben", "shell", 400)
         got = self.round()
-        self.assertIn(("ACT", "ben", b), [n[:3] for n in got], got)
+        self.one([n for n in got if n[0] == "ACT"], "ACT", "ben", b, "Run: eng next")
 
     def test_nothing_is_typed_to_a_member_that_waits(self):
         cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg))
@@ -187,10 +187,13 @@ class Rules(Loop):
         hold(used=49_000, cache_ends=self.now + 100); self.assertEqual(self.round(), [])            # under default 50k limit
         hold(used=200_000, cache_ends=self.now - 1)
         self.one(self.round(), "NOW", None, None, "Cache expired (observed)")
-        cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); self.add()
+        cfg = eng.team(); cfg["members"]["ada"]["context"] = 150_000; eng.config("lead", json.dumps(cfg)); a = self.add()
         self.assertEqual(self.round(70), [])  # A new task cannot trigger a save after expiry.
         hold(used=200_000, cache_ends=self.now + 3600)
-        self.one(self.round(70), "ACT", "ada", None, "its limit is 150k")
+        self.one(self.round(70), "ACT", "ada", a, f"Run: eng save: idle with 200k context, task {a} is new work")
+        self.gets("ada", a)
+        hold(used=200_000, cache_ends=self.now + 3600)
+        self.one(self.round(70), "ACT", "ada", None, "Run: eng save: idle with 200k context, its limit is 150k")
 
     def test_a_machine_of_another_team(self):
         self.new_team("a", machines_db="../s.db"); a = self.add(machines=["bench"], minutes=10); self.gets("ada", a)
