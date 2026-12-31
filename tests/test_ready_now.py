@@ -31,6 +31,28 @@ class ReadyNow(IdleCtxBase):
         self.assertEqual(self.typed_to("ada"), [loop.line("next", "ada")])
         self.gets("ada", task)
 
+    def test_a_reserved_task_is_not_delivered_before_its_time(self):
+        task = self.add(only=["ada", "ben"])
+        due = int(self.now) + 90
+        with eng.data() as db:
+            eng.put(db, task, not_before=due)
+        self.set("ada", ago=600, session="s-ada")
+        self.round()
+        with eng.data() as db:
+            self.assertEqual(loop.value(db, "reservations")[str(task)]["member"], "ada")
+        self.set("ada", ago=600, session="s-ada")
+        self.set("ben", ago=600, session="s-ben")
+        self.round(due - self.now - 0.001)
+        self.assertEqual((self.wakes(), self.typed_to("ada"), self.typed_to("ben")), ([], [], []))
+        for who in ("ada", "ben"):
+            with self.assertRaisesRegex(eng.No, "not before"):
+                eng.next_task(who, task)
+        self.round(due - self.now)
+        self.assertEqual(self.wakes(), [("ada", task)])
+        self.assertEqual((self.typed_to("ada"), self.typed_to("ben")), ([loop.line("next", "ada")], []))
+        self.assertIn("reserved for", eng.next_task("ben"))
+        self.gets("ada", task)
+
     def test_multi_member_and_new_member_addition_dispatch_on_first_round(self):
         first = self.add(priority=1)
         second = self.add(priority=2)

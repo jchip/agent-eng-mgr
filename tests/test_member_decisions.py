@@ -29,11 +29,12 @@ class MemberDecisions(Case):
             loop.of_member(db, eng.team(), "ada", {**s, **state}, now, lambda *args: events.append(args))
         return events
 
-    def test_due_reservation_skips_idle_delay_only_when_due(self):
+    def test_reserved_task_is_delivered_only_when_due(self):
         no = self.add()
         with eng.data() as db:
+            eng.put(db, no, not_before=100)     # a reservation copies the task's own time
             loop.value(db, "reservations", {str(no): dict(member="ada", not_before=100)})
-            self.assertEqual(self.decisions(db, 99), [])
+            self.assertEqual(self.decisions(db, 99.999), [])
             events = self.decisions(db, 100)
             self.assertEqual([(e[0], e[3], e[-1]) for e in events], [("ACT", no, loop.NEXT)])
 
