@@ -20,6 +20,7 @@ from engine.checkpoint import Checkpoint
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
 from engine import host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
+from engine import chat_delivery
 from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
                                    _emit_clear, record_clear_context, clear_progressed)
@@ -252,14 +253,17 @@ def _dispatcher():
 
 
 def one_round():
+    inbox = chat_delivery.InboxRound(_dispatcher(), lead_wake.LeadWake().step, _source, placed,
+                                     window.server, window.seats, look, lead_wake._observe,
+                                     lead_wake.deliver_line, invoke_send)
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
         observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer,
                                      partial(agy_model.reading, _tmux)),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
-        recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=_dispatcher(),
-        wake_lead=lambda cfg, seat, now: lead_wake.LeadWake().step(cfg, seat, now), log=log_round).run()
+        recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,
+        wake_lead=inbox.wake, log=log_round).run()
 
 
 def _delivery():
