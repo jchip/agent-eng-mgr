@@ -47,10 +47,12 @@ Codex can report its own state. AEM prefers it when the screen reads as idle or 
 | Signal | Idle | Busy |
 | --- | --- | --- |
 | Snapshot `thread.agent.state` | `ready` | `starting`, `working`, `thinking`, `waiting` |
-| Lifecycle event of the current thread | `Stop` | `UserPromptSubmit` |
+| Lifecycle event (`codex-<thread>.event.json` or `codex-<pid>.owner.json`) | `Stop` | `UserPromptSubmit` |
 
-- Both files must be at most 15 seconds old and newer than the Codex process. The process must belong to the member or lead of that pane, in this team.
-- An event counts only for the thread in a verified footer or a good snapshot.
+- AEM checks each available signal separately. It must be at most 15 seconds old and newer than the Codex process. The process must belong to the member or lead of that pane, in this team.
+- With a verified footer or good snapshot, only the thread lifecycle file counts alongside the snapshot, and the relay or thread result stays authoritative.
+- Without a footer or snapshot, a main Codex hook still pairs to the live foreground process by its process ID and start time, provided no different thread ID appears below the composer and no newer thread event supersedes it.
+- Owner-paired hooks feed status views and ordinary team-round scheduling, while delivery still uses the native screen reading. A manual `Stop` counts as idle only when the composer is clean with no busy footer hints (`esc to interrupt` or `tab to queue message`), no unanswered prompt, and no dialog, letting views and scheduling treat stale working text above a clean composer as idle while delivery still sees busy.
 - The newest signal decides. If it is unknown, AEM uses the screen. `SessionStart` counts as unknown because Codex also sends it for a compaction.
 - An old event proves nothing. An interrupted turn sends no `Stop`, so its `UserPromptSubmit` would otherwise look busy forever.
 - Drafts, dialogs, copy mode, a shell and unreadable screens keep their state. Each delivery still checks the live composer.
@@ -77,7 +79,7 @@ codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id
 - For manual launches, any other argument, such as `resume`, `--profile` or a second `-c`, gives no identity. So do a `profile` or `status_line_provider` setting and multi-line strings in the file.
 - Restart Codex after changing the setting. The adapter reads the file as it is now, not as it was at the start. It does not read project settings either. In both cases the visible footer must still fit the declared layout.
 
-With a verified layout the observer reports the thread as `session`. An empty composer is idle when the placeholder is dimmed and the run state, if shown, is `Ready`. Without a thread ID in the footer nothing changes: no `session`, guarded tmux delivery, and a clear verified by the blank view alone.
+With a verified layout the observer reports the thread as `session`. An empty composer is idle when the placeholder is dimmed and the run state, if shown, is `Ready`. Without a thread ID in the footer there is no `session`, delivery uses guarded tmux input, and a clear is verified by the blank view alone, though owner-paired hooks can still report idle or busy activity for views and scheduling.
 
 ## Custom footer
 
