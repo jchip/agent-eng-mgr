@@ -428,14 +428,15 @@ class SendStandIn(Case):
     def test_send_runs_concurrently_without_blocking_other_members_or_db(self):
         # ada is Claude; ben has a slow send (1.5s); cleo has a fast send (0.05s).
         ada_pane = self.claude_window("ada")
+        slow_start = os.path.join(self.dir, "slow-start.t")
         slow_log = os.path.join(self.dir, "slow.t")
         fast_log = os.path.join(self.dir, "fast.t")
         slow_py = os.path.join(self.dir, "slow_send.py")
         fast_py = os.path.join(self.dir, "fast_send.py")
         with open(slow_py, "w") as f:
-            f.write(f"import time; time.sleep(1.5); open({slow_log!r}, 'w').write(str(time.monotonic())); print('started')\n")
+            f.write(f"import time; open({slow_start!r}, 'w').write(str(time.time())); time.sleep(1.5); open({slow_log!r}, 'w').write(str(time.time())); print('started')\n")
         with open(fast_py, "w") as f:
-            f.write(f"import time; time.sleep(0.05); open({fast_log!r}, 'w').write(str(time.monotonic())); print('started')\n")
+            f.write(f"import time; time.sleep(0.05); open({fast_log!r}, 'w').write(str(time.time())); print('started')\n")
         idle_cmd = [sys.executable, "-c", "print('idle 0 90.0')"]
         self.settings(lambda c: (
             c["members"]["ada"].update(pane=ada_pane),
@@ -452,22 +453,24 @@ class SendStandIn(Case):
         db_ok = []
         import threading
         def probe_db():
-            time.sleep(0.4)
+            self.until(lambda: os.path.exists(slow_start))
             t_start = time.monotonic()
+            with eng.data():             # takes the write lock
+                pass
             eng.status()
-            db_ok.append(time.monotonic() - t_start)
+            db_ok.append((time.monotonic() - t_start, time.time()))
         p = threading.Thread(target=probe_db)
         p.start()
         loop.one_round()
         p.join()
         total = time.monotonic() - t0
 
-        slow_end = float(self.read_text(slow_log))
-        fast_end = float(self.read_text(fast_log))
-        self.assertLess(fast_end - t0, 0.8)
+        # Each process can count its monotonic clock from another zero, so these are wall clock times.
+        slow_began, slow_end, fast_end = (float(self.read_text(p)) for p in (slow_start, slow_log, fast_log))
+        self.assertLess(fast_end - slow_began, 0.8)
         self.assertGreater(slow_end - fast_end, 0.7)
         self.assertLess(total, 3.0)
-        self.assertTrue(db_ok and db_ok[0] < 0.3, f"DB blocked during send: {db_ok}")
+        self.assertTrue(db_ok and db_ok[0][0] < 0.3 and db_ok[0][1] < slow_end, f"DB blocked during send: {db_ok}")
         self.until(lambda: os.path.exists(os.path.join(self.dir, "ada.got")))
         self.assertEqual(self.read_text(os.path.join(self.dir, "ada.got")).splitlines(), [loop.line("next", "ada")])
 
