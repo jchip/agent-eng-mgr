@@ -13,12 +13,12 @@ LENGTHS = (8, 20, 23, 27, 29, 30, 32, 32, 33, 30, 30, 28, 24, 20, 11)
 WIDTH = 190
 
 
-def screen():
+def screen(width=WIDTH):
     rows = [""] * 43
     rows[1], rows[2] = ">_ generic client", "~/sample"
     for i, length in enumerate(LENGTHS):
         pattern = "".join(chr(0x2801 + (i * 37 + j * 17) % 254) for j in range(length))
-        rows[14 + i] = " " * ((WIDTH - length) // 2) + pattern
+        rows[14 + i] = " " * ((width - length) // 2) + pattern
     rows[36], rows[39] = "Local  ⌃x b cycle", _PLACEHOLDER
     rows[41] = "  gpt-0.1-sample · ~/sample · main · Context 100% left"
     rows[42] = "  ← for agents · ? for shortcuts"

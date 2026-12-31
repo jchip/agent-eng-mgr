@@ -1,10 +1,13 @@
 """A passive warning count beside the shortcuts must not hide an idle or new chat, and nothing else may pass with it."""
 import unittest
+from unittest.mock import Mock
 
 import test_codex_identity as base
 import test_codex_startup_art as art
 from agents import codex, codex_layout
-from agents.codex_input import Frame
+from agents.codex_input import Frame, Refused, wait_for_echo
+from domain.values import FixedLine
+from views.cells import cells
 
 A, B = base.A, base.B
 PROMPT = "› " + base.PLACEHOLDER
@@ -114,6 +117,82 @@ class Warnings(unittest.TestCase):
                     self.assertFalse(echo._replace(rows=other).echo(idle, "/clear", 8))
             bad = frame(items, status, beside(AGENTS, MALFORMED[0]), history=menu, prompt="› /clear", x=8)
             self.assertEqual(bad.echo(idle, "/clear", 8), False)
+
+    def startup_echo(self, warning=WARNING):
+        rows = art.screen()
+        rows[1] = base.BLANK[0]
+        rows[-1] = beside(AGENTS, warning)
+        idle = Frame(tuple(rows), 39, 2, art.WIDTH, len(rows))
+        self.assertTrue(idle.fresh())
+        line = FixedLine("next", "worker", program="/example/eng.py", folder="/example").labelled("example")
+        rows[idle.y] = "› " + line
+        rows[-1] = beside("", warning)
+        return line, idle, idle._replace(rows=tuple(rows), x=2 + len(line))
+
+    def test_startup_echo_accepts_only_the_same_warning_and_exact_frame(self):
+        for warning, changed_count in ((WARNING, "⚠ 2 warnings · f2 to view"),
+                                       ("⚠ 10 warnings · f2 to view", "⚠ 11 warnings · f2 to view")):
+            line, idle, echoed = self.startup_echo(warning)
+            with self.subTest(warning=warning):
+                self.assertTrue(echoed.echo(idle, line, echoed.x))
+                changed = echoed._replace(rows=(*echoed.rows[:-1], beside("", changed_count)))
+                self.assertFalse(changed.echo(idle, line, echoed.x))
+        line, idle, echoed = self.startup_echo()
+        for status in (echoed.rows[-1][1:], " " + echoed.rows[-1], echoed.rows[-1] + " more",
+                       beside("  ← for agents"), WARNING, beside("", MALFORMED[0])):
+            with self.subTest(status=status):
+                bad = echoed._replace(rows=(*echoed.rows[:-1], status))
+                self.assertFalse(bad.echo(idle, line, echoed.x))
+        for y, text in ((16, "⠁"), (37, "Press enter to confirm or esc to cancel"), (40, "  more"),
+                        (41, echoed.rows[41].replace("100%", "99%")), (41, echoed.rows[41] + " "),
+                        (39, echoed.rows[39] + " more"), (38, "• New reply")):
+            with self.subTest(row=y, text=text):
+                bad = echoed._replace(rows=(*echoed.rows[:y], text, *echoed.rows[y + 1:]))
+                self.assertFalse(bad.echo(idle, line, echoed.x))
+        for bad in (echoed._replace(width=191), echoed._replace(height=44),
+                    echoed._replace(layout=codex_layout._configured(base.config(base.READY))),
+                    echoed._replace(rows=(*echoed.rows[:-1], "", echoed.rows[-1]))):
+            self.assertFalse(bad.echo(idle, line, echoed.x))
+        for row in (AGENTS, SHORT, beside(SHORT), echoed.rows[-1]):
+            with self.subTest(previous=row):
+                before = idle._replace(rows=(*idle.rows[:-1], row))
+                self.assertFalse(echoed.echo(before, line, echoed.x))
+        before, after = (f._replace(rows=(*f.rows[:38], "• Earlier reply", *f.rows[39:])) for f in (idle, echoed))
+        self.assertFalse(after.echo(before, line, echoed.x))
+        before, after = (f._replace(rows=tuple(r.replace("~/sample", "~/sample ← for agents") for r in f.rows))
+                         for f in (idle, echoed))
+        before = before._replace(rows=(*before.rows[:-1], beside(SHORT)))
+        self.assertFalse(after.echo(before, line, echoed.x))
+        no_art = ("",) * 15
+        self.assertFalse(echoed._replace(rows=(*echoed.rows[:14], *no_art, *echoed.rows[29:])).echo(
+            idle._replace(rows=(*idle.rows[:14], *no_art, *idle.rows[29:])), line, echoed.x))
+        solo = idle._replace(rows=(*idle.rows[:-1], echoed.rows[-1]))
+        self.assertIsNone(solo.idle())
+        self.assertFalse(solo.submitted())
+
+    def test_startup_warning_echo_requires_a_fixed_ordinary_command_at_the_exact_cursor(self):
+        line, idle, echoed = self.startup_echo()
+        for command in (FixedLine("compact", "worker"), "ordinary example text"):
+            composer = "› " + command
+            rows = (*echoed.rows[:39], composer, *echoed.rows[40:])
+            self.assertFalse(echoed._replace(rows=rows, x=len(composer)).echo(idle, command, len(composer)))
+        partial = echoed._replace(rows=(*echoed.rows[:39], echoed.rows[39][:-1], *echoed.rows[40:]))
+        for bad in (echoed._replace(x=idle.x), echoed._replace(x=echoed.x - 1), partial):
+            with self.subTest(cursor=bad.x, prompt=bad.rows[bad.y]):
+                self.assertFalse(bad.echo(idle, line, echoed.x))
+                delivery = Mock(deadline=9)
+
+                def capture(_target, selection_y=None):
+                    if selection_y is not None:
+                        row = bad.rows[selection_y]
+                        return bad, row[:bad.x] + "\x1b[7m" + row[bad.x:] + "\x1b[0m"
+                    return bad if delivery.capture.call_count == 1 else echoed
+
+                delivery.capture.side_effect = capture
+                with self.assertRaises(Refused):
+                    wait_for_echo(delivery, "pane", idle, line, echoed.x, cells)
+                delivery.capture.assert_called_once()
+                delivery.send.assert_not_called()
 
 
 if __name__ == "__main__":

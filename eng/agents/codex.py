@@ -26,7 +26,7 @@ _CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left
 _FIELDS = re.compile(r" +[·•|] +| {2,}")
 _SHORTCUTS = "? for shortcuts"
 _WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}"
-                       r"⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view")
+                       r"(⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view)")
 _PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
 
@@ -39,6 +39,23 @@ def below_composer(rows):
     if rows and (match := _WARNINGS.fullmatch(rows[-1])):
         rows[-1] = match[1]
     return rows
+
+
+def startup_warning_echo(previous, current, line, end_x):
+    """Verify a legacy startup paste that hides only the shortcuts beside a warning."""
+    y = current.y
+    if (type(line) is not FixedLine or line.startswith("/") or previous.layout is not None
+            or current.x != end_x or not 0 <= y < len(current.rows) - 1 or current.rows[y] != "› " + line):
+        return False
+    top = previous.rows[:previous.y]
+    if not previous.fresh() or without_art(top, previous.width) == top:
+        return False
+    warning = _WARNINGS.fullmatch(previous.rows[-1])
+    if (not warning or warning[1].lstrip(" ") == _SHORTCUTS
+            or current.rows[-1] != " " * warning.start(2) + warning[2]):
+        return False
+    restored = (*current.rows[:y], previous.rows[previous.y], *current.rows[y + 1:-1], previous.rows[-1])
+    return current._replace(x=previous.x, rows=restored) == previous
 
 
 def _footer(rows, input_x):

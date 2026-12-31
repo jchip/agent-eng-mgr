@@ -24,6 +24,7 @@ from cli import codex_input as adapter
 from domain.values import FixedLine
 from store import state
 from views.cells import cells
+from test_codex_startup_art import screen as startup_screen
 
 
 BANNER = ">_ OpenAI Codex (v0.1.0)"
@@ -86,6 +87,9 @@ def draw():
     text = above + row + "\\r\\n\\r\\n" + visible_footer
     if not draft:
         text += "\\r\\n" + shortcuts
+    elif mode == "solo-warning":
+        column = shortcuts.index("⚠")
+        text += "\\r\\n" + " " * column + shortcuts[column:]
     y = 1 + above.count("\\n")
     if continuation:
         text = above + row + "\\r\\n  \\r\\n\\r\\n" + footer
@@ -496,6 +500,24 @@ probe.process_table = observe
         self.pane(installed=True, warning="⚠ 1 warnings · f2 to view")
         self.assertEqual(self.send(self.line("next")).returncode, 2)
         self.assertEqual(self.received(), [])
+
+    def test_fixed_next_submits_when_the_startup_warning_stays_without_shortcuts(self):
+        startup = startup_screen(width=240)
+        above = "\n".join(("", BANNER, startup[2], *startup[14:29], startup[36]))
+        warning = "⚠ 1 warning · f2 to view"
+        pane = self.pane(above=above, footer=startup[41], installed=True, warning=warning, mode="solo-warning")
+        idle_row = self.tmux("capture-pane", "-p", "-t", pane).splitlines()[-1]
+        self.assertTrue(idle_row.startswith(INSTALLED_SHORTCUTS))
+        self.assertTrue(idle_row.endswith(warning))
+
+        line = self.line("next")
+        result = self.send(line)
+        self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+        self.assertEqual(self.received(), [line])
+        for name in ("paste-events", "enter-events"):
+            self.assertEqual((self.path / name).read_text().splitlines(), [line])
+        self.assertFalse((self.path / "end-events").exists())
+        self.assertEqual(self.tmux("capture-pane", "-p", "-t", pane).splitlines()[-1], idle_row)
 
     def test_missing_member_process_is_observed_once_more_before_input(self):
         pane = self.pane(mode="paste-burst")

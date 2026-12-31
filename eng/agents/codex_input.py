@@ -161,9 +161,11 @@ class Frame(NamedTuple):
         before = previous.footer().thread_id
         return self.fresh() and (before is None or self.footer().thread_id not in (None, before))
 
-    def echo(self, previous, line, end_x):
-        footer, before = self.footer(), previous.idle()
-        if (not footer or not before or footer._replace(shortcuts=before.shortcuts) != before or self.width != previous.width
+    def echo(self, previous, line, end_x, *, exact_capture=True):
+        if not (footer := self.footer()):
+            return exact_capture and codex.startup_warning_echo(previous, self, line, end_x)
+        before = previous.idle()
+        if (not before or footer._replace(shortcuts=before.shortcuts) != before or self.width != previous.width
                 or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line):
             return False
         top = self.y
@@ -182,7 +184,7 @@ class Frame(NamedTuple):
     def recoverable_echo(self, previous, line, end_x):
         return (not line.startswith("/") and 2 < self.x < end_x and self.y == previous.y
                 and self.rows[:self.y] == previous.rows[:previous.y]
-                and self._replace(x=end_x).echo(previous, line, end_x))
+                and self._replace(x=end_x).echo(previous, line, end_x, exact_capture=False))
 
     def redrawing_echo(self, previous, line, end_x):
         """Recognize an incomplete paste redraw with unchanged surroundings."""
@@ -190,9 +192,9 @@ class Frame(NamedTuple):
                 or self.rows[:self.y] != previous.rows[:previous.y] or self.layout != previous.layout):
             return False
         if self.x == previous.x:
-            return self._replace(x=end_x).echo(previous, line, end_x)
+            return self._replace(x=end_x).echo(previous, line, end_x, exact_capture=False)
         prefix = self.rows[self.y][len(_PROMPT):]
-        return 0 < len(prefix) < len(line) and line.startswith(prefix) and self.echo(previous, prefix, end_x)
+        return 0 < len(prefix) < len(line) and line.startswith(prefix) and self.echo(previous, prefix, end_x, exact_capture=False)
 
     def selection_prefix(self, styled_row):
         """Return the text before a reverse-video suffix that extends to the end."""
