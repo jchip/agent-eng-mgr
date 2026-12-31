@@ -128,7 +128,7 @@ def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, serv
         if path := seen.get("_continuation"):
             pin.append(path)
         return {"agent": selected.profile.name, "pane": pane, "pin": [*pin, identity], "_continuation": path,
-                "state": seen.get("state"), "nonempty": nonempty, "asked": seen.get("asked"),
+                "state": seen.get("state"), "session": seen.get("session"), "nonempty": nonempty, "asked": seen.get("asked"),
                 "context_left": seen.get("context_left") if selected.profile.percent else None, "used": seen.get("used"),
                 "cache_ends": seen.get("cache_ends"), "message_channel": seen.get("message_channel")}
     except (OSError, ValueError, TypeError, IndexError, subprocess.TimeoutExpired):

@@ -1,6 +1,7 @@
 """One early warning when a verified lead has little context left. The idle cache alert is separate."""
 import uuid
 
+from agents import lead_input
 from domain.notice import notice
 from store import loop_notices, notices
 from store.state import read, value
@@ -30,7 +31,9 @@ def track(db, cfg, readings, now):
         item, seen, pane = before.get(who), readings.get(who), _pane(cfg, who)
         if not pane:
             continue
-        if item and (item["pin"][1] != pane or (seen and seen["pin"] != item["pin"])):
+        session = seen and seen.get("session")
+        if item and (item["pin"][1] != pane or (seen and seen["pin"] != item["pin"])
+                     or (session and item.get("session") and session != item["session"])):
             item = None
         left = _left(seen)
         if item and left is not None:
@@ -41,12 +44,26 @@ def track(db, cfg, readings, now):
                     "Then compact, or continue in a fresh session with a handoff.")
             loop_notices.insert(db, now, notice("NOW", item["key"], None, None, text, "lead"))
         if item:
-            low[who] = item
+            low[who] = dict(item, session=session) if session else item
     for who, item in before.items():
         if low.get(who, {}).get("key") != item["key"]:
             notices.retire_key(db, item["key"], now)
     if low != before:
         value(db, STATE, low)
+
+
+def automatic(db, cfg, who, seen, prior):
+    """Only claim against the same low episode and a fresh critical reading. Never queue while busy."""
+    limit = cfg.get("limits", {}).get("lead_compact_percent", {}).get(who)
+    if not limit or prior.get("status") in ("sending", "uncertain") or read(db, "lead_notice_uncertain"):
+        return False
+    if prior.get("uncertain") and prior.get("pin") == seen["pin"]:
+        return False
+    item = (read(db, STATE) or {}).get(who)
+    left = _left(seen)
+    return (item and not item.get("compacted") and item["pin"] == seen["pin"]
+            and item.get("session") == seen.get("session") and item["left"] <= limit
+            and left is not None and left <= limit and lead_input.available(seen["agent"]))
 
 
 def visible(db, cfg):

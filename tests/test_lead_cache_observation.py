@@ -33,6 +33,7 @@ class LeadObservation(unittest.TestCase):
             episode = update_episode(None, self.observe(), 1)
             self.state["context_left"] = 5
             seen = self.observe()
+            self.assertEqual(seen["session"], "sample")
             self.assertEqual(seen["used"], 10000)
             self.assertEqual(seen["context_left"], 5 if agent == "codex" else None)
             episode = update_episode(episode, seen, 2)

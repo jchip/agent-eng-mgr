@@ -1,4 +1,4 @@
-"""Durable cache episodes and explicitly requested lead compaction."""
+"""Durable cache episodes and guarded lead compaction."""
 import os
 import uuid
 
@@ -7,6 +7,7 @@ from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
 from store.state import read, value
+from . import lead_low_context
 
 
 def request(data, team, observe, server, seats, now, who):
@@ -111,7 +112,9 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
         ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
         if kind == "compact":
             if request.get("status") != "pending":
-                return None
+                if not lead_low_context.automatic(db, cfg, who, seen, request):
+                    return None
+                request = requests[who] = dict(pin=seen["pin"], at=now, automatic=True)
             expiry = min(request["at"] + ttl, seen.get("cache_ends") or float("inf"))
             if request.get("pin") != seen["pin"] or now < request["at"] or expiry - now <= 10:
                 request["status"] = "expired"
@@ -141,7 +144,8 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
         pane = cfg["meta"].get("lead_panes", {}).get(who)
         current = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
         if current and current.get("cache_ends"): claim["expiry"] = min(claim["expiry"], current["cache_ends"])
-        unchanged = current and all(current.get(k) == claim["seen"].get(k) for k in ("asked", "used", "context_left"))
+        unchanged = current and all(current.get(k) == claim["seen"].get(k) for k in ("asked", "used", "context_left", "session"))
+        unchanged = unchanged and type(current.get("context_left")) is type(claim["seen"].get("context_left"))
         ready = (cfg["meta"] == claim["cfg"]["meta"] and cfg.get("limits") == claim["cfg"].get("limits")
                  and read(db, "mode") == "live" and read(db, "tmux") == claim["pin"]
                  and server(cfg) == claim["pin"] and current and current["pin"] == claim["seen"]["pin"]
@@ -169,15 +173,26 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
                 state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
                 value(db, "lead_wake", state)
         else:
-            requests = dict(read(db, "lead_compact_requests") or {})
-            item = requests.get(who, {})
-            if item.get("status") == "sending" and item.get("pin") == claim["seen"]["pin"]:
-                item["status"] = "pending" if result == "blocked" else "done"
-                value(db, "lead_compact_requests", requests)
+            _finish_compact(db, who, claim["seen"]["pin"], result)
             if result == "sent":
                 mark_turn(db, who, now(), upkeep=True)
         value(db, "lead_send_active", {})
     return result
+
+
+def _finish_compact(db, who, pin, result):
+    requests = dict(read(db, "lead_compact_requests") or {})
+    item = requests.get(who, {})
+    if item.get("status") == "sending" and item.get("pin") == pin:
+        if result == "blocked":
+            item["status"] = "blocked" if item.get("automatic") else "pending"
+        else:
+            item.update(status="done", uncertain=result == "uncertain")
+            low = read(db, lead_low_context.STATE) or {}
+            if low.get(who, {}).get("pin") == item["pin"]:
+                low[who]["compacted"] = True
+                value(db, lead_low_context.STATE, low)
+        value(db, "lead_compact_requests", requests)
 
 
 def claim_notice(data, team, server, seats, observe, checks, now, who):
@@ -242,7 +257,7 @@ def recover_in_db(db, alive):
         requests = dict(read(db, "lead_compact_requests") or {})
         item = requests.get(active.get("who"), {})
         if item.get("status") == "sending":
-            item["status"] = "done"
+            item.update(status="done", uncertain=True)
             value(db, "lead_compact_requests", requests)
     if active.get("kind") == "notice":
         value(db, "lead_notice_uncertain", {"who": active.get("who")})

@@ -59,7 +59,7 @@ class ConfigValidator:
         self._machine_plugins(c)
         meta = self._meta(c)
         self._members(c, meta)
-        self._limits(c)
+        self._limits(c, meta)
         self._model_roles(c.get("model_roles", {}))
         return self.errors
 
@@ -264,13 +264,19 @@ class ConfigValidator:
             if m.get("pane") and panes.setdefault(m["pane"], name) != name:
                 self.errors.append(f"members.{name}.pane: {panes[m['pane']]} has it too")
 
-    def _limits(self, c):
+    def _limits(self, c, meta):
         limits = self.fields("limits", c.get("limits", {}), {},
                         {"running_at_most": dict, "machine_groups": dict,
                          "free_wait_minutes": int, "free_again_minutes": int, "open_again_minutes": int,
                          "prepare_minutes": int, "quiet": str, "nogo_now": list,
                          "cache_minutes": dict, "idle_context": dict, "idle_warning": dict,
-                         "idle_context_percent": dict})
+                         "idle_context_percent": dict, "lead_compact_percent": dict})
+        for who, percent in limits.get("lead_compact_percent", {}).items():
+            place = f"limits.lead_compact_percent.{who}"
+            if who not in meta.get("lead", []):
+                self.errors.append(f"{place}: is not in meta.lead")
+            if self.check(place, percent, int) and not 1 <= percent <= 20:
+                self.errors.append(f"{place}: must be 1 to 20")
         for part in ("running_at_most", "machine_groups", "cache_minutes", "idle_context", "idle_warning", "idle_context_percent"):
             for k, v in limits.get(part, {}).items():
                 if self.check(f"limits.{part}.{k}", v, int):

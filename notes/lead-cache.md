@@ -36,10 +36,9 @@ session. For a member, use [`aem checkpoint`](idle-rotation.md#a-checkpoint-on-r
 waits until the same pinned lead is idle, checks the current server and pane,
 and uses the appropriate guarded input path. Requests expire with the lead's
 configured cache lifetime and are not transferred to another pane or session.
-No compaction is automatic. If a delivery may have happened but cannot be
-verified, it is not automatically retried. A new request can be made after
-checking the lead pane. An uncertain regular notice delivery is held until the
-lead reads its notices.
+By default, only an explicit request starts compaction. If delivery is
+uncertain, AEM waits for a new request after the lead checks the pane.
+An uncertain regular notice delivery is held until the lead reads its notices.
 
 Notice reads and sends use the same durable fence. The `aem notices` command
 waits briefly for an active send before reading; mode and team configuration
@@ -54,7 +53,7 @@ for the lead inbox in the same round, also while the lead is busy. The first
 observation counts too. The dashboard shows the lead and its current percentage
 under Needs the Lead until it recovers, even after the notice was read. The
 usual fixed `aem notices` command goes to the lead at the next safe idle moment.
-Nothing is typed into a busy or unverified pane, and nothing is compacted.
+Nothing is typed into a busy or unverified pane.
 
 The warning is stored in the team database. It is not repeated while the
 context stays low, through new turns, missing readings or a restart of AEM. A
@@ -68,3 +67,22 @@ adapter that supplies `context_left` gets it without other changes.
 The inbox is shared. With several leads, an idle lead may receive the notice
 about another one. The notice names the lead with little context. This warning
 and the idle cache notice above are independent.
+
+## Optional automatic compaction
+
+Set `limits.lead_compact_percent` to a map of lead IDs to whole percentages
+from 1 to 20. For example, `{"lead": 10}` enables automatic compaction for
+`lead` at 10% remaining or less. Other leads still receive just the 20% warning.
+
+At the first verified idle opportunity, the loop checks the percentage again
+and uses the guarded `/compact` path before the usual notice wake. It never
+interrupts work or sends `/clear`. A missing reading, a percentage above
+the configured limit, a changed pane or session, or a live waiter prevents
+delivery. A blocked attempt can
+retry only after fresh verification. No automatic request waits in the queue.
+
+A pending manual request takes priority. Either kind of compaction counts
+for the current warning episode, even after a loop restart. Recovery to 25%
+allows another episode. If compaction might have been delivered, check the
+pane and make an explicit request to resume compaction on that pin. Read
+the inbox to resolve an uncertain notice delivery.
