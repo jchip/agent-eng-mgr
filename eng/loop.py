@@ -19,7 +19,7 @@ from engine.checks import parse_check_output
 from engine.checkpoint import Checkpoint
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
-from engine import host_power, loop_runtime, loop_session, round_delivery, round_support, team_round
+from engine import host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
 from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
                                    _emit_clear, record_clear_context, clear_progressed)
@@ -310,7 +310,8 @@ def run(rounds=None, every=EVERY, *, lock=None, progress=None):
                             rounds, every, lock=lock, progress=progress)
 
 
-engine_child = partial(loop_runtime.engine_child, _data, lambda db, ns, now: keep(db, ns, now), lambda **kw: run(**kw))
+engine_child = partial(loop_runtime.engine_child, _data, lambda db, ns, now: keep(db, ns, now), lambda **kw: run(**kw),
+                       startup=lambda: integration.startup(_source.integration(), log, keep))
 mode = partial(loop_session.mode, _data, _team, _folder, lambda: _source.program(), lambda cfg: placed(cfg),
                lambda cfg: window.seats(cfg), lambda m, seat: look(m, seat), external, lambda cfg: window.server(cfg), numbered)
 wait = partial(loop_session.wait, _data, _team, ME, DEAD, LATER, lambda db, ns, now: keep(db, ns, now),

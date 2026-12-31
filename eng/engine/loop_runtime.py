@@ -101,7 +101,7 @@ def run_events(team, check_ttl, check_loop_lock, one_round, run_timed, round_fai
                 progress()
 
 
-def engine_child(data, keep, run, /, lock_fd, beat, recovery):
+def engine_child(data, keep, run, /, lock_fd, beat, recovery, *, startup=None):
     """Run under the supervisor's inherited lock and report progress after each finished step."""
     def progress():
         nonlocal recovery
@@ -127,6 +127,11 @@ def engine_child(data, keep, run, /, lock_fd, beat, recovery):
     try:
         with os.fdopen(lock_fd, "rb") as lock, reporting(progress, lambda: os.write(beat, b".")):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if startup and not recovery:    # a startup that hung or crashed must not do it again
+                try:
+                    startup()
+                except Exception as e:
+                    print("the startup check failed:", e, flush=True)
             run(lock=lock, progress=progress)
     except (KeyboardInterrupt, BrokenPipeError):
         return

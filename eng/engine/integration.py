@@ -3,15 +3,20 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
 import os
+from pathlib import Path
 import subprocess
+import time
 from typing import Callable
 
 from domain.assistants import member as assistant, profile
 from domain.errors import No
+from domain.notice import notice
 from domain.team import called, lead_only
-from store.state import read, value
+from engine.progress import completed
+from store.state import discard, read, value
 
 PENDING = "integration_restarts"    # {member: the launch record of the process that needs a restart}
+OPTED = "integration_opt_in"          # {lead, agents, place}: a live loop of this place sets up these assistants again
 FAILURES = (No, OSError, ValueError, subprocess.SubprocessError)
 STATES = {"ready": "configured", "change": "would change", "changed": "changed", "absent": "not configured"}
 
@@ -36,6 +41,13 @@ def _relayed(pid):
     from agents.codex_provider import RELAY
     ps = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, errors="replace", timeout=10)
     return RELAY.name in ps.stdout if ps.returncode == 0 and ps.stdout.strip() else None
+
+
+def _place(folder):
+    """What must be the same when the loop repeats the lead's choice."""
+    home = Path.home()
+    return dict(folder=os.path.realpath(folder), checkout=str(Path(__file__).resolve().parents[2]), user=os.getuid(),
+                home=str(home.resolve()), codex=os.path.realpath(os.environ.get("CODEX_HOME") or home / ".codex"))
 
 
 @dataclass(frozen=True)
@@ -69,18 +81,62 @@ def _alone(folder, apply):
 def run(io, who, apply=False, restore=False):
     lead_only(io.team(), who, "set up the assistants")
     with _alone(io.folder(), apply):
+        if apply and restore:
+            with io.data() as db:
+                discard(db, OPTED)      # first, so that a refused restore also ends it
         job = Integration(io, apply, restore)
         lines = [line for agent in job.agents() for line in job.agent(agent)]
         lines += [f"{called(job.cfg, i)} ({i}): manual, a custom assistant" for i in job.custom]
+        if apply and not restore and not job.refused:
+            with io.data() as db:
+                value(db, OPTED, dict(lead=who, agents=job.agents(), place=_place(io.folder())))
     if job.refused:
         raise No("\n  ".join(["some assistants were refused" + (", the others are done" if apply else ""), *lines]))
     return "\n".join(lines if apply else ["PLAN, nothing was changed. To do it: --apply", *lines])
 
 
+def _opted(io):
+    """The lead's saved choice, only for a live loop."""
+    with io.data() as db:
+        return read(db, OPTED) if value(db, "mode") == "live" else None
+
+
+def _again(io):
+    """What was done, and what the lead must know as (mark, text) or None."""
+    if not _opted(io):
+        return None, None
+    with _alone(io.folder(), True):
+        chosen = _opted(io)             # a restore may have ended it meanwhile
+        if not chosen:
+            return None, None
+        if chosen["place"] != _place(io.folder()) or chosen["lead"] not in io.team()["meta"]["lead"]:
+            return "not checked, the lead, checkout, team folder, user or home is another one now", None
+        job = Integration(io, True, False)
+        lines = [line for agent in job.agents() if agent in chosen["agents"] for line in job.agent(agent)]
+    wrong = job.refused + job.deferred
+    return "\n".join(lines), ("NOW" if job.refused else "LATER", "; ".join(wrong)) if wrong else None
+
+
+def startup(io, log, keep):
+    """Repeat the lead's aem team integrate --apply once, before the first round. Only problems become a notice."""
+    try:
+        done, problem = _again(io)
+    except Exception as e:              # the loop must start
+        done, problem = None, ("NOW", f"{type(e).__name__}: {e}")
+    now = time.time()
+    if done:
+        log(now, f"integrations: {done}")
+    if problem:
+        mark, text = problem
+        with io.data() as db:
+            keep(db, [notice(mark, f"integration startup {now}", None, None,
+                             f"assistant setup at loop start: {text}. See aem team integrate", "lead")], now)
+
+
 class Integration:
     def __init__(self, io, apply, restore):
         self.io, self.apply, self.restore = io, apply, restore
-        self.cfg, self.refused = io.placed(io.team()), False
+        self.cfg, self.refused, self.deferred = io.placed(io.team()), [], []
         members = self.cfg["members"]
         self.custom = [i for i, m in members.items()
                        if not assistant(m).external and any(m.get(k) for k in ("state", "send", "restart"))]
@@ -117,8 +173,8 @@ class Integration:
                 if state == "change":
                     state, since = self.io.configure(agent, True, self.restore)
         except FAILURES as e:
-            self.refused = True
-            return [f"{agent}: refused, {e}"]
+            self.refused.append(f"{agent}: refused, {e}")
+            return self.refused[-1:]
         wanted = {**self.pending, **affected}
         lines = [f"{agent}: {STATES.get(state, state)}", *provider, f"  signals of this project: {self.signals(agent, since)}"]
         lines += [f"  {called(self.cfg, i)} ({i}): {self.member(i, i in wanted)}" for i in mine
@@ -158,4 +214,7 @@ class Integration:
         if result == "restarted":
             del self.pending[who]
             self.save()
+        else:
+            self.deferred.append(f"{called(self.cfg, who)} ({who}): {result}")
+        completed()
         return result

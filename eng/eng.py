@@ -252,6 +252,8 @@ def screen(s):
     return render_status(s, hm, loop.away_line(team(), s.get("idle_ok", {})))
 
 # --- the command line
+def _integration(): return integration.IntegrationIO(
+    team, data, folder, loop.placed, team_launch.records, team_launch.owned, lambda who: team_resize.restart_integration(who))
 _dispatch = DispatchBindings(
     init=lambda *a, **kw: init(*a, **kw), team=lambda *a, **kw: team(*a, **kw),
     folder=lambda *a, **kw: folder(*a, **kw), as_json=lambda *a, **kw: as_json(*a, **kw),
@@ -283,8 +285,7 @@ _dispatch = DispatchBindings(
     team_set=lambda *a, **kw: team_resize.team_set(*a, **kw), team_add=lambda *a, **kw: team_start.add_member(team, data, write, *a, **kw),
     team_plan=lambda *a, **kw: shuffle.plan(*a, **kw), team_apply=lambda *a, **kw: shuffle.apply(*a, **kw),
     team_reshuffle=lambda *a, **kw: shuffle.reshuffle(*a, **kw), task_owner=lambda *a, **kw: task_store.owner(*a, **kw),
-    team_integrate=lambda *a: integration.run(integration.IntegrationIO(team, data, folder, loop.placed, team_launch.records,
-        team_launch.owned, lambda who: team_resize.restart_integration(who)), *a), now=lambda *a, **kw: time.time(*a, **kw),
+    team_integrate=lambda *a: integration.run(_integration(), *a), now=lambda *a, **kw: time.time(*a, **kw),
     whole=lambda *a, **kw: whole(*a, **kw), program=lambda: os.path.abspath(__file__),
 )
 
@@ -303,11 +304,10 @@ def _bind_entry_points():
     loop.bind(LoopBindings(
         team=lambda: team(), data=lambda: data(), folder=lambda: folder(), program=lambda: __file__, write=lambda cfg: write(cfg),
         hm=lambda *a, **k: hm(*a, **k), pick=lambda *a, **k: pick(*a, **k), misfit=lambda *a, **k: misfit(*a, **k),
-        picker=picker,
         blocked=lambda *a, **k: blocked(*a, **k), no_machine=lambda *a, **k: no_machine(*a, **k), rest_until=lambda *a, **k: rest_until(*a, **k),
         member_free=lambda *a, **k: member_free(*a, **k), pending_stop=lambda *a, **k: pending_stop(*a, **k),
         continues_work=lambda *a, **k: continues_work(*a, **k), drop_until=lambda *a, **k: drop_until(*a, **k),
-        command=lambda *a, **k: command(*a, **k), checked=lambda *a, **k: checked(*a, **k),
+        command=lambda *a, **k: command(*a, **k), checked=lambda *a, **k: checked(*a, **k), picker=picker, integration=lambda: _integration(),
     ))
     dash.bind(dash.DashboardSource(
         team=lambda: team(), status=lambda source: status(source),

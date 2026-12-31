@@ -25,3 +25,4 @@ class LoopBindings:
     team: Callable
     write: Callable
     program: Callable
+    integration: Callable
