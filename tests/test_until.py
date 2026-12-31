@@ -332,7 +332,7 @@ class UntilTest(test_send.SendStandIn):
         self.round(60)
         self.assertEqual(self.got(), [])
         self.assertIn("draft", self.tmux("capture-pane", "-p", "-t", pane))
-        self.assertTrue(any("not typed until" in n["key"] for n in self.lead_notices()), self.lead_notices())
+        self.assertTrue(any("refused until" in n["key"] for n in self.lead_notices()), self.lead_notices())
 
     # --- Point 5: next prints one line explaining until for kinds run and steps only
     def test_next_explains_until_for_run_and_steps_only(self):

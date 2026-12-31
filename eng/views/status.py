@@ -121,6 +121,11 @@ def loop_state(loop):
     return words.get(process.get("state"), f"loop process unverified (mode {loop['mode']})")
 
 
+def undelivered_line(row, name, hm):
+    task = f" task {row['task']}" if row["task"] else ""
+    return terminal_text(f"not delivered since {hm(row['since'])}: {row['line']} to {name}{task}: {row['why']}")
+
+
 def render(s, hm, away):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
     out = [f"{s['project']}, {loop_state(s['loop'])}, last round {hm(s['loop']['beat']) or 'never'}"]
@@ -130,6 +135,7 @@ def render(s, hm, away):
     out += members(s, title, hm)
     if away:
         out.append(away)
+    out += [f"  {undelivered_line(row, s['names'], hm)}" for row in s.get("undelivered", ())]
     out.append("TASKS")
     for t in s["tasks"]:
         if t["state"] != "RUNNING":

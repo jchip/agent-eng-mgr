@@ -7,9 +7,10 @@ from domain.notice import notice
 from domain.terminal import endpoint
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
+from store.notices import retire_key
 from store.queue import running, side_running
 from store.state import SERVER_PIN, value
-from . import idle_rotation, ready_assignment, side_wait
+from . import idle_rotation, ready_assignment, side_wait, undelivered
 from .delivery import previous, reopen_boundary
 from .eligibility import external_send_allowed, target_paused, uses_send, wake_target
 from .member_context import external_clear_blocked
@@ -127,7 +128,8 @@ def _task_current(db, n, must_run, stop_key):
 
 
 def invoke_send(cmd, text, bound, retry_busy, run_cmd):
-    """Run the send command. With retry_busy, a guarded exit 2 returns (None, detail)."""
+    """Run the send command. With retry_busy, a guarded exit 2 returns (None, detail).
+    A detail of the type Refusal says that a built-in sender pressed no Enter."""
     rc, out, err, fail = run_cmd(cmd, text + "\n", bound)
     if fail:
         return False, f"send {fail}"
@@ -136,7 +138,7 @@ def invoke_send(cmd, text, bound, retry_busy, run_cmd):
         return True, msg or "started"
     if retry_busy and rc == 2:
         return None, msg
-    return False, msg or f"send exited {rc}"
+    return False, undelivered.refusal(cmd, rc, out, msg) or msg or f"send exited {rc}"
 
 
 def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
@@ -285,9 +287,16 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     who, key = job["who"], job["key"]
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
+    retried = undelivered.retried(n, flow.timed_wake)
+    if retried and not undelivered.claim(data, n):
+        return
     ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side or n["types"] == Action.COMPACT)
     with data() as db:
-        if ok is None and waiting_side:
+        if retried and not ok:
+            loop_notices.mark_typed(db, n["id"], None)
+        if retried and isinstance(detail, undelivered.Refusal):
+            undelivered.refuse(db, n, job["text"], detail, keep, now)
+        elif ok is None and waiting_side:
             side_wait.release(db, key)
         elif ok is None and n["types"] == Action.COMPACT:
             loop_notices.mark_typed(db, n["id"], None)
@@ -298,6 +307,7 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
         elif key.startswith(idle_rotation.CLEAR):
             _finish_rotation(db, job, n, flow, ok, typed_acts)
         elif ok:
+            loop_notices.settle(db, undelivered.REFUSED, time.time(), key=key)
             flow.record(db, n, job.get("clear_info"), job.get("defer_timer"))
             if typed_acts is not None:
                 typed_acts.append(n)
@@ -310,6 +320,7 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
             text = f"{detail}. It should get \"{cmd_desc}\": {n['text']}"
             if key.startswith(idle_rotation.SAVE):
                 text += ". Not sent again. Check the member's session and resend manually only if the command never arrived."
+            retire_key(db, undelivered.REFUSED + key, time.time())      # it says that AEM tries again
             keep(db, [notice("NOW", f"not typed {job['key']}", job["who"], n["task"], text, "lead")], now)
 
 

@@ -8,12 +8,12 @@ import time
 from domain.errors import No
 from domain.task import Task
 from domain.team import called
-from store import assignment, chains, queue, reports, tasks as task_store
+from store import assignment, chains, loop_notices, queue, reports, tasks as task_store
 from store.db import get, note, put
 from store.queue import running, side_running
 from store.state import value
 from store.tasks import LINKS, names
-from . import ready_assignment, session_activity
+from . import ready_assignment, session_activity, undelivered
 
 NAMES = ("only", "never", "look_by")
 
@@ -78,6 +78,7 @@ class WorkHandoff:
 
     def clear_messages(self, db, who):
         reports.clear_messages(db, who)
+        loop_notices.settle(db, undelivered.REFUSED, time.time(), who=who)
         wakes = value(db, "timed_wakes") or {}
         if who in wakes:
             del wakes[who]

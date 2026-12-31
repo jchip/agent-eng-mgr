@@ -1,6 +1,6 @@
 """Deliver one fixed member line or an explicit agy lead command from stdin.
-Exit 2 means blocked, 3 no quota, 4 no target, 5 unconfirmed clear, 6 invalid line.
-A block after typing leaves a draft. An unconfirmed clear has already received Enter.
+Exit 2 means blocked, 3 no quota, 4 no target, 5 unconfirmed, 6 invalid line. After 2, 3 or 4 the last line states that
+no Enter was sent, so AEM may repeat the line. A block after typing leaves a draft. After 5, Enter may have been pressed.
 """
 import argparse
 from functools import partial
@@ -13,13 +13,18 @@ import eng, loop, window
 from agents.agy_delivery import Capture, cleared, dismiss_survey, settle
 from agents.terminal_input import driver
 from domain.errors import No
-from domain.values import ActionKind, FixedLine
+from domain.values import ActionKind, FixedLine, NO_ENTER
 from store.db import DatabaseError
 from store.state import SERVER_PIN
 
 
+ENTER = "could not send Enter"      # the terminal did not confirm the key, so it may have arrived
+
+
 def stop(code, why):
     print(why)
+    if code in (2, 3, 4):
+        print(NO_ENTER)
     sys.exit(code)
 
 
@@ -79,6 +84,15 @@ def confirm_custom(args, cfg, member, pane):
     return seen["state"] == "idle" and seen.get("_empty_composer")  # Paired activity signal.
 
 
+def press_enter(term, pane, original):
+    try:
+        entered = term.send(pane, None, original.gate(cursor=False))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        entered = False
+    if not entered:
+        stop(5, ENTER)
+
+
 def deliver_agy(args, cfg, member, pane, text):
     if args.prompt != ">" or not (args.lead or member.get("send")):
         stop(6, "agy requires its configured send and prompt")
@@ -120,8 +134,7 @@ def deliver_agy(args, cfg, member, pane, text):
     current.check_target(original)
     if current.approval(original):
         stop(2, "an approval opened after typing")
-    if not term.send(pane, None, original.gate(cursor=False)):
-        stop(2, "could not send Enter")
+    press_enter(term, pane, original)
     if text == "/clear":
         try:
             if cleared(read, original, verify):
@@ -129,6 +142,18 @@ def deliver_agy(args, cfg, member, pane, text):
         except (IndexError, ValueError, OSError, No, DatabaseError, subprocess.SubprocessError):
             pass
         stop(5, "clear submitted but fresh chat unconfirmed")
+
+
+def type_plain(cfg, pane, text, prompt):
+    pressing = []
+    try:
+        why = window.type_line(cfg, pane, text, lambda: pressing.append(True), prompt)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if pressing:
+            stop(5, ENTER)
+        raise
+    if why:
+        stop(5 if why == ENTER else 2, why)
 
 
 def main():
@@ -155,9 +180,7 @@ def main():
     if args.lead or loop.is_agy(member):
         deliver_agy(args, cfg, member, pane, text)
     else:
-        why = window.type_line(cfg, pane, text, prompt=args.prompt or window.PROMPT)
-        if why:
-            stop(2, why)
+        type_plain(cfg, pane, text, args.prompt or window.PROMPT)
     print("typed")
 
 

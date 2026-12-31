@@ -11,6 +11,7 @@ from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import SERVER_PIN, read
+from . import undelivered
 from .team_observation import display_reading
 
 
@@ -32,6 +33,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         gap = loop_notices.latest_round_gap(db)
         ended = task_store.ended_counts(db)
         mode = of_loop.get("mode", "dry")
+        waiting = undelivered.rows(db, cfg)
         risks = {w: {**risk, "message": risk["message"] + cache_advice(db, cfg, w, s, now, risk["risk"])} for w, s in seen.items()
                  if mode != "off" and not warnings and (risk := assess(cfg, w, s, now))}
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
@@ -43,7 +45,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
             **({"model_roles": roles} if roles else {}),
             "loop": {"mode": mode, "beat": of_loop.get("beat"), **({"gap": gap} if gap else {})},
             "states": {w: display_reading(s) for w, s in seen.items()}, "plain": {w: text for w, (text, _) in activity.items()},
-            "idle_cache": risks,
+            "idle_cache": risks, **({"undelivered": waiting} if waiting else {}),
             "activity_since": {w: at for w, (_, at) in activity.items()},
             "names": {i: shown(m, seen.get(i), of_loop.get("shuffled")) for i, m in cfg["members"].items()},
             "out": {w: m["out"] for w, m in cfg["members"].items() if m.get("out")},

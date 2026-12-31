@@ -67,7 +67,7 @@ class Dispatch(Case):
 
         def invoke(*args, **kwargs):
             with patch("eng.PATIENCE", 0.1), eng.data() as other:
-                self.assertFalse(loop_notices.typed_at(other, n["key"]))
+                self.assertTrue(loop_notices.typed_at(other, n["key"]))    # claimed, so nobody sends it twice
             return True, "started"
 
         job = dict(notice=n, cmd=["sample"], who="ada", key=n["key"], text=loop.line(loop.NEXT, "ada"))

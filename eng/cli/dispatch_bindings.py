@@ -57,6 +57,7 @@ class DispatchBindings:
     told: Callable
     notice_session: Callable
     read_notices: Callable
+    nothing_new: Callable
     mark_read: Callable
     placed: Callable
     team_back: Callable

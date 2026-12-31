@@ -68,7 +68,7 @@ class AnswerLine(test_send.SendStandIn):
         time.sleep(0.3)
         self.assertEqual(len(self.lines(line)), 2, self.got())
         self.assertEqual(self.got().count("/clear"), 1, self.got())     # the first handout only
-        self.assertEqual([n for n in self.notices() if n["mark"] == "NOW" and "not typed" in n["key"]], [])
+        self.assertEqual([n for n in self.notices() if n["mark"] == "NOW" and n["key"].startswith(("not typed", "refused"))], [])
 
     def test_red_answer_is_typed_once_without_a_clear(self): self.check_once("RED")
 
@@ -105,7 +105,7 @@ class AnswerLine(test_send.SendStandIn):
         self.settings(lambda c: c["members"]["ada"].update(state=self.idle))
         self.round(5)
         self.assertEqual([n for n in self.notices() if n["mark"] == "NOW"
-                          and (n["key"].startswith("not typed answer") or "nothing came of it" in n["text"])], [])
+                          and (n["key"].startswith(("not typed answer", "refused answer")) or "nothing came of it" in n["text"])], [])
 
     def test_an_answer_to_the_running_task_is_typed_while_another_task_waits(self):
         self.member()
@@ -156,7 +156,7 @@ class AnswerLine(test_send.SendStandIn):
         self.round(10); self.round(130)
         time.sleep(0.3)
         self.assertEqual(len(self.lines(line)), 1, self.got())
-        told = [n for n in self.notices() if n["mark"] == "NOW" and "not typed answer" in n["key"]]
+        told = [n for n in self.notices() if n["mark"] == "NOW" and "refused answer" in n["key"]]
         self.assertEqual(len(told), 1, self.notices())
         self.assertIn("no input line", told[0]["text"])
 
@@ -169,7 +169,7 @@ class AnswerLine(test_send.SendStandIn):
         time.sleep(0.3)
         self.assertEqual(len(self.lines(line)), 1)
         self.assertIn("half", self.tmux("capture-pane", "-p", "-t", pane))
-        self.assertEqual(len([n for n in self.notices() if "not typed answer" in n["key"]]), 1)
+        self.assertEqual(len([n for n in self.notices() if "refused answer" in n["key"]]), 1)
 
     def test_without_answer_send_the_lead_is_told_at_the_next_round(self):
         self.member(answer=False)

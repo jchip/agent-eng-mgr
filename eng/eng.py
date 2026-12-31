@@ -33,7 +33,7 @@ from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
-from engine import admin_read, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status
+from engine import admin_read, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
 from engine.lease_admin import free_hint
 from cli import dispatch
 from cli.dispatch_bindings import DispatchBindings
@@ -216,6 +216,7 @@ _dispatch = DispatchBindings(
     mode=lambda *a, **kw: loop.mode(*a, **kw), wait=lambda *a, **kw: loop.wait(*a, **kw),
     short=lambda *a, **kw: loop.short(*a, **kw), told=lambda *a, **kw: loop.told(*a, **kw),
     notice_session=lambda who: lead_wake.notice_session(who),
+    nothing_new=lambda: undelivered.nothing_new(data, team, hm),
     read_notices=lambda *a, **kw: lead_wake.LeadWake.read_notices(*a, **kw), mark_read=lambda *a, **kw: lead_wake.LeadWake.mark_read(*a, **kw),
     placed=lambda *a, **kw: loop.placed(*a, **kw), team_back=lambda *a, **kw: team_resize.back(*a, **kw),
     team_recover=lambda *a: integration_restart.recover(team_resize.restart_io(), shuffle._configured, *a),

@@ -21,7 +21,7 @@ from agents.claude_probe import pin as claude_pin, process_started
 from agents.codex_input import ForegroundConflict, ForegroundHelper, ForegroundMissing, Refused
 from domain.config import ConfigValidator
 from domain.errors import No
-from domain.values import ActionKind, DeliveryStage, FixedLine, PANE, PLAIN
+from domain.values import ActionKind, DeliveryStage, FixedLine, NO_ENTER, PANE, PLAIN
 from engine.member_placement import pane_claims
 from store.db import DatabaseError, read_server_pin
 from views.cells import cells, clean
@@ -324,6 +324,8 @@ def main():
             print(f"Delivery could not be confirmed. Do not retry automatically. {message}")
             return 5
         print(message)
+        if code in (2, 3, 4):
+            print(NO_ENTER)
         return code
     print("queued" if queued else "typed")
     return 0

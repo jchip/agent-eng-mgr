@@ -30,6 +30,25 @@ def failed_wake(db, who, wakes):
     return tuple(row) if row else None
 
 
+def undelivered(db, refused):
+    """Untyped actions whose delivery was refused or not confirmed, with the latest reason. 'not typed' ends the tries."""
+    return db.execute("SELECT a.*, coalesce(f.text, r.text) AS why FROM notice a LEFT JOIN notice r ON r.key = ? || a.key "
+                      "LEFT JOIN notice f ON f.key = 'not typed ' || a.key WHERE a.types IS NOT NULL AND a.typed IS NULL "
+                      "AND a.told IS NULL AND coalesce(r.id, f.id) IS NOT NULL ORDER BY a.id", (refused,)).fetchall()
+
+
+def reword(db, key, text):
+    db.execute("UPDATE notice SET text = ? WHERE key = ?", (text, key))
+
+
+def settle(db, refused, at, *, who=None, key=None):
+    """Drop unread refusals once this line arrived, or once the member asked for its work itself."""
+    chosen = "member = ? AND types = 'next'" if key is None else "key = ?"
+    keys = col(db, f"SELECT key FROM notice WHERE {chosen} AND (typed IS NOT NULL OR told IS NULL) "
+                   "AND ? || key IN (SELECT key FROM notice)", who if key is None else key, refused)
+    db.executemany("UPDATE notice SET told = ? WHERE key IN (?, ?) AND told IS NULL", ((at, k, refused + k) for k in keys))
+
+
 def typed_at(db, key):
     row = db.execute("SELECT typed FROM notice WHERE key = ?", (key,)).fetchone()
     return row[0] if row else None

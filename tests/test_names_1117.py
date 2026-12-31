@@ -140,7 +140,7 @@ class Env(Names):
 
     def test_type_line_finds_the_pane_itself(self):
         run = lambda: subprocess.run([sys.executable, os.path.join(ROOT, "eng", "type_line.py"), "--dir", self.team, "--from", "ben"], input=loop.line("next", "ben"), capture_output=True, text=True, timeout=30)
-        self.ben(); self.assertEqual((run().returncode, run().stdout), (4, "no pane has ENG_MEMBER=ben\n"))
+        self.ben(); self.assertEqual((run().returncode, run().stdout), (4, "no pane has ENG_MEMBER=ben\nAEM sender: no Enter was sent\n"))
         self.window("ben", "-e", "ENG_MEMBER=ben"); self.assertEqual(run().stdout, "typed\n"); self.until(lambda: self.lines(os.path.join(self.dir, "ben.got")) == [loop.line("next", "ben")])
 
 

@@ -190,7 +190,7 @@ def member(b, cmd, who, a):
         with b.notice_session(who):
             new = b.read_notices(who)
             if not new:
-                return "[]" if a["json"] else "nothing waiting"
+                return "[]" if a["json"] else b.nothing_new()
             text, shown = (b.as_json(new), new) if a["json"] else b.short(new)
             print(text, flush=True)
             return b.mark_read(shown)

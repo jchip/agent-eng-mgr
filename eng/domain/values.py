@@ -31,6 +31,9 @@ class ActionKind(str, Enum):
         return self != ActionKind.RESTART
 
 
+NO_ENTER = "AEM sender: no Enter was sent"      # the last line of a built-in sender that refused before Enter
+
+
 class FixedLine(str):
     """An immutable string constructed from a closed list and checked operands."""
 

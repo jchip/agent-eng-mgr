@@ -39,7 +39,7 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `members.<id>.out` | no | Why this member gets nothing now, for example an empty quota. The loop leaves it alone |
 | `members.<id>.agent` | no | The assistant of this member: the ID of a registered [adapter](assistants.md), such as `claude`, `codex` or `agy`. Default: `claude`, and writing it out changes nothing. An external assistant gets its own pane reader. Codex uses its pane reader when no `state` command is configured. See below for discovery, external state, and delivery. |
 | `members.<id>.state` | no | For a tool other than Claude Code, a command as a list. It prints `STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT [MODEL]`. The three fields in `idle 120000 45.5` are enough. Any remaining text is the model name, as in `idle 120000 45.5 Example Model (High)`. States are idle, busy, waiting and gone. `?` means unknown. `{pane}` in this and the next three commands is the member's pane, filled in by AEM |
-| `members.<id>.send` | no | Optional command as a list to hand a job to this member. AEM passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice |
+| `members.<id>.send` | no | Optional command as a list to hand a job to this member. AEM passes the `next` line on stdin. Exit 0 means started; any other exit raises a NOW notice. See [refused lines](#refused-lines) |
 | `members.<id>.answer_send` | no | A command as an argument list. Needs `send`. AEM passes one fixed line on stdin for answers, ended log waits, 2-minute reminders on running tasks, timed stops, timer prompts or context maintenance. Accept `next` without clearing first, plus `save`, `/clear`, `stop`, `later` and `end-wait` as supported by the assistant. Managed Codex and agy senders must also accept bare `/compact`. Without `answer_send` the lead gets a NOW notice for answers and ended waits. |
 | `members.<id>.restart` | no | Optional command as a list to restart an external member (exit, then start again) when its context must be cleared while a timer or background command is still active. Default off |
 | `members.<id>.context` | no | Token limit for context maintenance during work and before an unrelated handoff |
@@ -199,3 +199,23 @@ AEM reads the model and, when available, reasoning effort from agy's default foo
 An optional external `state` command uses the same format as other external members. Its model takes precedence over the footer. If the command omits the model or reports `?`, AEM uses the footer model. AEM shows the footer's effort only for a matching model. Both the command and the pane must report idle before delivery.
 
 For guarded delivery, `send` and `answer_send` can both use `python3 eng/type_line.py --dir TEAM_DIR --from m1 --prompt '>'` as an argument list. Use the actual team directory and member ID. The commands accept fixed lines and check the pinned pane identity and empty prompt. Use `send` for new work and `answer_send` for follow-ups. Without the matching sender, delivery stays manual. The member manages its own context unless `manage_context` is enabled.
+
+## Refused lines
+
+AEM's own senders, `eng/type_line.py` and `eng/agents/codex_input.py`, end with this line when they refused before Enter:
+
+```
+AEM sender: no Enter was sent
+```
+
+Then AEM tries `next`, `stop`, `later` and `end-wait` again each round, while the member is idle and the line is still wanted. This needs all of the following:
+
+- the command is `python3` followed by the sender of the AEM that runs the loop, without a wrapper
+- it exits with 2, 3 or 4
+- the statement is its last line of output
+
+Any other failure is not repeated, because Enter may have been pressed. This includes each failure of your own commands and wrappers, whatever their exit or output.
+
+The lead gets one NOW notice per line. Until the line arrives or is no longer needed, `aem status` shows it. `aem notices` shows it too when there is nothing new.
+
+Timed wakes, side tasks during a wait and `/compact` are tried again after exit 2, as before. Saves, clears and restarts are not repeated after a refusal.
