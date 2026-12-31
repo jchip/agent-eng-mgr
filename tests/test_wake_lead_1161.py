@@ -287,9 +287,24 @@ class PartALeadWakeUnit(Loop):
         self.run_round()
         self.assertEqual(self.typed, [])
         self.lead_state["name"] = "lead"
-        # tmux restarted
+        # tmux restarted (before try_panes and mid-delivery inside try_panes)
         self.run_round(server=("9999", "2000"))
         self.assertEqual(self.typed, [])
+        with eng.data() as db:
+            why = (loop.value(db, "lead_wake") or {}).get("blocked_why", "")
+            loop.value(db, "lead_wake", {})
+        for text in ("tmux restarted", "aem start --from LEAD", "aem config"):
+            self.assertIn(text, why)
+        servers = iter([["1234", "1000"], ["9999", "2000"]])
+        with mock.patch("lead_wake._cache_step", return_value=False), \
+             mock.patch("loop.claude", return_value=dict(self.lead_state)), \
+             mock.patch("window.server", side_effect=lambda *a: next(servers)), \
+             mock.patch("window.seats", return_value=lambda pid: (None, 0)):
+            self.assertFalse(loop.lead_wake.LeadWake().step(eng.team(), lambda pid: (None, 0), self.now))
+        with eng.data() as db:
+            why2 = (loop.value(db, "lead_wake") or {}).get("blocked_why", "")
+        for text in ("tmux restarted", "aem start --from LEAD", "aem config"):
+            self.assertIn(text, why2)
 
 
 class PartARealTmux(Windows):

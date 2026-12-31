@@ -34,6 +34,9 @@ class WakeChecks:
     record_blocked: Callable
 
 
+TMUX_RESTARTED = "tmux restarted; run aem start --from LEAD from the live lead pane, or verify panes and run aem config"
+
+
 def member_names(cfg):
     return set(cfg["members"]) | {m["name"] for m in cfg["members"].values()}
 
@@ -62,7 +65,7 @@ class LeadDelivery:
             self.checks.record_blocked(now, "path has unsupported characters")
             return False
         if not server or server != pin:
-            self.checks.record_blocked(now, "tmux restarted")
+            self.checks.record_blocked(now, TMUX_RESTARTED)
             return False
         return self.try_panes(cfg, probed, pin, now)
 
@@ -119,7 +122,7 @@ class LeadDelivery:
                     last_why = "lead settings changed"
                     break
                 if read(db, "tmux") != pin or self.io.server(current) != pin:
-                    last_why = "tmux restarted"
+                    last_why = TMUX_RESTARTED
                     break
                 members = member_names(current)
                 delivered, last_why = self.deliver(db, cfg, name, pane, info, members, state, now)
