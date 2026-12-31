@@ -202,6 +202,63 @@ class Picture(Loop):
         self.assertEqual(log(), 2); self.now += 5; self.assertIn("🚀 live", text(s.lines(80, 24))[0])
 
 
+class Repaint(Loop):
+    def test_bursts_resize_clock_and_poll(self):
+        from contextlib import nullcontext
+
+        self.now = 100
+        down, wheel = b"\x1b[B", b"\x1b[<65;2;3M"
+        arrivals = [(100.005, down[:2]), (100.005, down[2:]), (100.005, down), (100.01, wheel),
+                    (100.2, down), (100.2, down), (100.21, b" "), (102.2, b"q")]
+        received, draws = [], []
+
+        def poll(inputs, writing, errors, timeout):
+            deadline = self.now + timeout
+            if arrivals[0][0] <= deadline:
+                self.now = max(self.now, arrivals[0][0])
+                return [3], [], []
+            self.now = deadline
+            return [], [], []
+
+        def picture(data, width, height, now, nav):
+            draws.append(now)
+            labels = ["tick" if now >= 101 else "clock", str(len(received)), data]
+            return [dash.line([(label, "")], width) for label in labels[:height]]
+
+        screen = dash.Screen(logs=False)
+        def handle(data, jump):
+            received.append(data)
+            return data == b"q"
+
+        with mock.patch("dash.sys") as terminal, mock.patch("dash.signal.signal"), \
+             mock.patch("dash.window.dashboard_title", return_value=nullcontext()), \
+             mock.patch("dash.keys_quiet", return_value=nullcontext()), mock.patch("dash.Screen", return_value=screen), \
+             mock.patch("dash.os.get_terminal_size", side_effect=lambda fd: (5, 2 if self.now < 100.5 else 3)), \
+             mock.patch("dash.os.read", side_effect=lambda *_: arrivals.pop(0)[1]), \
+             mock.patch("dash.select.select", side_effect=poll), mock.patch.object(screen.nav, "keys", side_effect=handle), \
+             mock.patch("dash.snapshot", side_effect=["a", "b"]), mock.patch("dash.picture", side_effect=picture):
+            terminal.stdin.fileno.return_value = 3
+            dash.watch()
+
+        self.assertEqual(received, [down, down, wheel, down, down, b" ", b"q"])
+        self.assertEqual(len(draws), 7)
+        for first, second in ((draws[0], draws[1]), (draws[2], draws[3])):
+            self.assertAlmostEqual(second - first, 1 / 30, places=3)
+        start, end = "\x1b[?2026h", "\x1b[?2026l"
+        frames = ["\x1b[2J\x1b[1;1Hclock\x1b[2;1H0    ", "\x1b[2;1H3    ", "\x1b[2;1H5    ", "\x1b[2;1H6    ",
+                  "\x1b[2J\x1b[1;1Hclock\x1b[2;1H6    \x1b[3;1Ha    ", "\x1b[1;1Htick ", "\x1b[3;1Hb    "]
+        expected = "\x1b[?1049h\x1b[?25l\x1b[?7l" + "".join(start + f + end for f in frames) + "\x1b[?7h\x1b[?25h\x1b[?1049l"
+        output = "".join(call.args[0] for call in terminal.stdout.write.call_args_list)
+        self.assertEqual(output.encode(), expected.encode())
+
+    def test_unchanged_frame_emits_nothing_but_colour_change_repaints(self):
+        rows = [[("same", "")], [("item", "green")]]
+        self.assertEqual(dash.painted(rows, previous=rows), "")
+        changed = [rows[0], [("item", "red")]]
+        self.assertEqual(dash.painted(changed, previous=rows),
+                         f"\x1b[?2026h\x1b[2;1H\x1b[{dash.COLOURS['red']}mitem\x1b[0m\x1b[?2026l")
+
+
 class Windows(Case):
     """Real programs in a pseudo terminal."""
     def start(self, *a, size=(80, 24), tty_in=True):

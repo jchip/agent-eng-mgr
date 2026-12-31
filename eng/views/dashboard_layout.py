@@ -174,10 +174,13 @@ def picture(lead, primary, side, width, height, nav, *, wide, full, frame, heade
     return nav.overlay(lines, width) if nav else lines
 
 
-def painted(lines, *, colours=COLOURS):
-    """The picture for a terminal: each line at its place, all in one go."""
-    rows = [f"\x1b[{i};1H" + "".join(f"\x1b[{colours[c]}m{t}\x1b[0m" if c else t for t, c in row) for i, row in enumerate(lines, 1)]
-    return "\x1b[?2026h" + "".join(rows) + "\x1b[?2026l"
+def painted(lines, *, colours=COLOURS, clear=False, previous=()):
+    """Paint changed rows at full width, including their trailing spaces."""
+    rows = [f"\x1b[{i};1H" + "".join(f"\x1b[{colours[c]}m{t}\x1b[0m" if c else t for t, c in row)
+            for i, row in enumerate(lines, 1) if clear or i > len(previous) or row != previous[i - 1]]
+    if not rows and not clear:
+        return ""
+    return "\x1b[?2026h" + ("\x1b[2J" if clear else "") + "".join(rows) + "\x1b[?2026l"
 
 
 def plain(lines):

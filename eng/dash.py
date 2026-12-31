@@ -123,8 +123,8 @@ def picture(s, width, height, now, nav=None):
     )
 
 
-def painted(lines):
-    return dashboard_layout.painted(lines, colours=COLOURS)
+def painted(lines, *, clear=False, previous=()):
+    return dashboard_layout.painted(lines, colours=COLOURS, clear=clear, previous=previous)
 
 
 # --- the window
@@ -210,25 +210,26 @@ def watch():
     try:
         with window.dashboard_title(sys.stdout), keys_quiet(sys.stdin if own else sys.stdout):
             sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
-            before = None
+            last_size = last_second = None
+            previous, next_draw = (), 0
             while True:
                 size = os.get_terminal_size(sys.stdout.fileno())
-                if (size, int(time.time())) != before:
-                    if not before or before[0] != size:
-                        sys.stdout.write("\x1b[2J")
-                    before = size, int(time.time())
-                    sys.stdout.write(painted(screen.lines(*size)))
-                    sys.stdout.flush()
-                for fd in select.select(inputs, [], [], 0.1)[0]:
-                    data = os.read(fd, 4096)
-                    if not data:
-                        return None
-                    if fd != keys:
-                        continue
-                    data = _complete_keys(fd, data)
-                    if not data or (screen.keys(data) and own):
-                        return None
-                    before = None
+                second, now = int(time.time()), time.monotonic()
+                pending = size != last_size or second != last_second
+                if pending and now >= next_draw:
+                    lines = screen.lines(*size)
+                    frame = painted(lines, clear=size != last_size, previous=previous)
+                    if frame:
+                        sys.stdout.write(frame)
+                        sys.stdout.flush()
+                    last_size, last_second, previous = size, second, lines
+                    next_draw = now + 1 / 30
+                    pending = False
+                changed = _drain(screen, inputs, keys, own, next_draw - now if pending else 0.1)
+                if changed is None:
+                    return None
+                if changed:
+                    last_second = None
     except (KeyboardInterrupt, OSError):            # OSError: the window is closed
         return None
     finally:
@@ -238,6 +239,23 @@ def watch():
             sys.stdout.flush()
         except OSError:
             pass
+
+
+def _drain(screen, inputs, keys, own, timeout):
+    """Process queued input in order. None ends the dashboard on EOF or an explicit quit."""
+    changed = False
+    while ready := select.select(inputs, [], [], timeout)[0]:
+        timeout = 0
+        for fd in ready:
+            data = os.read(fd, 4096)
+            if not data:
+                return None
+            if fd == keys:
+                data = _complete_keys(fd, data)
+                if not data or (screen.keys(data) and own):
+                    return None
+                changed = True
+    return changed
 
 
 def _complete_keys(fd, data):
