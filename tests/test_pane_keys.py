@@ -34,23 +34,23 @@ class PaneKeys(Case):
                 self.assertEqual(self.nav.layout, "C")
 
     def test_layout_switches_only_for_hidden_targets(self):
-        for keys, layout, pane in ((b"Lb", "A", "Tasks"), (b"A", "A", "Members"),
-                                   (b"e", "C", "Typed"), (b"lLC", "B", "Timers"),
+        for keys, layout, pane in ((b"LLb", "A", "Tasks"), (b"A", "A", "Members"),
+                                   (b"e", "C", "Typed"), (b"llLC", "B", "Timers"),
                                    (b"D", "B", "Machines"), (b"E", "B", "Typed"),
-                                   (b"B", "C", "Tasks"), (b"lLl", "C", "Machines")):
+                                   (b"B", "C", "Tasks"), (b"llLl", "C", "Machines")):
             with self.subTest(keys=keys):
                 self.draw(keys)
                 self.assertEqual((self.nav.layout, self.nav.pane), (layout, pane))
 
     def test_tab_moves_from_empty_in_order_and_skips_other_empty_panes(self):
         for keys, pane in ((b"b\t", "Machines"), (b"c\x1b[Z", "Members"), (b"e\t", "Members"),
-                           (b"e\x1b[Z", "Machines"), (b"\t", "Members"), (b"Lb\t", "Members")):
+                           (b"e\x1b[Z", "Machines"), (b"\t", "Members"), (b"LLb\t", "Members")):
             self.draw(keys)
             self.assertEqual(self.nav.pane, pane, keys)
 
     def test_empty_layout_and_tiny_windows(self):
         self.data["machines"] = {}
-        self.draw(b"LL")
+        self.draw(b"LLL")
         self.assertIsNone(self.nav.pane)
         for width, height in ((24, 4), (30, 3), (28, 2), (20, 1), (1, 1), (140, 36)):
             view = self.draw(b"e", width, height)
@@ -113,7 +113,7 @@ class PaneKeys(Case):
              sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
         self.addCleanup(tmux, "kill-server")
         wait_for("Members", "C L layout")
-        tmux("send-keys", "-t", "test", "L", "L", "e")
+        tmux("send-keys", "-t", "test", "L", "L", "L", "e")
         wait_for("[e]", "Typed", "No rows", "B L layout")
         tmux("send-keys", "-t", "test", "b", "Space")
         wait_for("detail marker", "C L layout")

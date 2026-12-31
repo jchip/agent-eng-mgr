@@ -1,6 +1,7 @@
-"""Read-only navigation. Selection follows item IDs across refreshes."""
+"""Navigation. Selection follows item IDs across refreshes. Only the chat layout collects actions."""
 import re
 from .cells import cells, clean, cut, line
+from .chat_state import PASTE, ChatState
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
 _LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins")}
@@ -89,6 +90,7 @@ class Navigation:
         self.hint = ""
         self.scroll = 0
         self.page = 1
+        self.chat = ChatState()
 
     def bind(self, parts):
         # A layout key and its next navigation key can arrive in the same read.
@@ -111,12 +113,12 @@ class Navigation:
             self.selected["Tasks"] = open_items[min(before, len(open_items) - 1)]["id"]
 
     def includes(self, title):
-        return (self.layout == "C" or title in _LAYOUT_PANES[self.layout]
+        return (self.layout == "C" or title in _LAYOUT_PANES.get(self.layout, ())
                 or (self.layout == "A" and title == "NEEDS THE LEAD"))
 
     def _focus_layout(self):
         self.panes = {title: rows for title, rows in self._all_panes.items() if rows and self.includes(title)}
-        if not self._direct and self.pane not in self.panes:
+        if not self._direct and self.pane not in self.panes and self.layout != "D":
             self.pane = next(iter(self.panes), None)
 
     def index(self):
@@ -126,10 +128,28 @@ class Navigation:
             return rows.positions.get(key, 0)
         return next((i for i, row in enumerate(rows) if row.key == key), 0)
 
+    def _chat_key(self, key):
+        """M goes to chat and back. In chat its own keys come first, the old shortcuts still work."""
+        if key.lower() == b"m" and not self.popup:
+            self.layout = "A" if self.layout == "D" else "D"
+            self.chat.want_unread = self.layout == "D"
+            self._direct = False
+            self._focus_layout()
+            return True
+        if self.layout != "D" or key.lower() in (b"q", b"l") or key.lower() in _SHORTCUTS:
+            return False
+        self.chat.key(key)
+        return True
+
     def keys(self, data, jump=None):
         """Return True only for an explicit quit. Never forward input to a member."""
         for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
             self.hint = ""
+            if self.chat.modal or key == PASTE:
+                self.chat.key(key)
+                continue
+            if self._chat_key(key):
+                continue
             if key.lower() == b"q":
                 return True
             if key == b"\x1b" or (key == b" " and self.popup):
@@ -137,7 +157,7 @@ class Navigation:
                 continue
             if key.lower() == b"l":
                 if not self.popup:
-                    self.layout = {"C": "A", "A": "B", "B": "C"}[self.layout]
+                    self.layout = {"A": "B", "B": "C", "C": "D", "D": "A"}[self.layout]
                     self._direct = False
                     self._focus_layout()
                 continue

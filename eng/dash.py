@@ -1,4 +1,4 @@
-"""The dashboard: a full screen picture of the team that redraws itself. It only reads.
+"""The dashboard: a full screen picture of the team that redraws itself. It only reads, but for chat actions.
 `aem run` starts it as a program of its own, so that nothing here can slow or stop the loop."""
 import os, re, select, shutil, signal, subprocess, sys, termios, time
 from contextlib import contextmanager, nullcontext
@@ -7,13 +7,14 @@ from typing import Callable
 from domain.errors import No
 from domain.machine import holder_label
 from domain.team import called
+from engine import chat_dashboard
 from engine.lead_items import open_items
 from store.dashboard import done_since
-from store.db import DatabaseError, folder, snapshot_db
+from store.db import DatabaseError, folder, snapshot_db, transaction
 from store.notices import typed_history
 from store.state import read
 from store.timed import TimedRepo
-from views import dashboard_layout, dashboard_parts
+from views import chat, dashboard_layout, dashboard_parts
 from views.cells import ago, cells, clean, cut, line
 from views.dashboard_layout import COLOURS, MODES, TALL, WIDE, focused_index, navigation_footer, panel, plain, share
 from views.dashboard_parts import GROUPS, STATES, TYPED, group, lead_part, lead_rows, typed_part
@@ -36,6 +37,7 @@ class DashboardSource:
     hm: Callable
     quota: Callable
     cadence: Callable
+    chat: Callable = None
 
 
 _source = None
@@ -78,6 +80,16 @@ def snapshot():
     return s
 
 
+def chat_source():
+    source = _configured()
+
+    @contextmanager
+    def write():
+        with transaction(folder(), source.team().get("machines_db"), 2) as db:
+            yield db
+    return chat_dashboard.Source(source.chat, source.team, copied, write)
+
+
 def members_part(s, now, width, *, frame=False):
     return dashboard_parts.members_part(s, now, width, quota=_configured().quota(), lead_rows=lead_rows, frame=frame)
 
@@ -102,16 +114,21 @@ def column(parts, width, height, frame, got=None, nav=None):
 
 def picture(s, width, height, now, nav=None):
     """Draw the team with the dashboard's current rendering entry points."""
+    if nav and nav.layout == "D":
+        return chat.picture(nav.chat, width, height)
     wide = width >= WIDE
     full = not nav or nav.layout == "C"
     left = width * 3 // 5 if full and wide else width
     lead = lead_part(s, now)
 
     def heading():
-        if nav and nav.layout == "A" and not lead[4] and width >= 80:
-            badge = f" {lead[0]} {lead[1]} "
-            return header(s, now, width - cells(badge)) + [(badge, lead[2])]
-        return header(s, now, width)
+        badges = []
+        if nav and nav.layout == "A":
+            if not lead[4] and width >= 80:
+                badges.append((f" {lead[0]} {lead[1]} ", lead[2]))
+            if summary := chat.badge(nav.chat.data, width):
+                badges.append((summary, "head"))
+        return header(s, now, width - sum(cells(text) for text, _ in badges)) + badges
 
     frame = wide and height >= TALL
     primary = [members_part(s, now, left, frame=frame), tasks_part(s, now, left)]
@@ -159,10 +176,21 @@ class Screen:
     def __init__(self, logs):
         self.nav = Navigation()
         self.logs, self.data, self.read, self.unread, self.fault = logs, None, 0, "", ""
+        self.marks = False
+
+    def paste_mode(self):
+        """While chat is shown the terminal marks a paste, so that its text isn't taken for keys."""
+        if self.marks == (self.nav.layout == "D"):
+            return ""
+        self.marks = not self.marks
+        return "\x1b[?2004h" if self.marks else "\x1b[?2004l"
 
     def keys(self, data):
-        before = self.nav.popup
+        before, layout = self.nav.popup, self.nav.layout
         quit_now = self.nav.keys(data, lambda key: member_window(key, switch=True))
+        chat_dashboard.perform(self.nav.chat, chat_source)
+        if self.nav.chat.dirty or self.nav.layout != layout and self.nav.layout in ("A", "D"):
+            self.read, self.nav.chat.dirty = 0, False
         row = self.nav.popup
         if row and row is not before and self.nav.pane == "Members":
             location = (member_window(row.key) or "").strip() or "unavailable"
@@ -177,6 +205,8 @@ class Screen:
                 self.data = snapshot()
             except Exception as e:
                 self.unread = f"{type(e).__name__}: {e}"
+            if self.nav.layout in ("A", "D"):
+                chat_dashboard.refresh(self.nav.chat, chat_source)
         fault = self.unread
         out = []
         if self.data:
@@ -218,7 +248,7 @@ def watch():
                 pending = size != last_size or second != last_second
                 if pending and now >= next_draw:
                     lines = screen.lines(*size)
-                    frame = painted(lines, clear=size != last_size, previous=previous)
+                    frame = screen.paste_mode() + painted(lines, clear=size != last_size, previous=previous)
                     if frame:
                         sys.stdout.write(frame)
                         sys.stdout.flush()
@@ -235,7 +265,7 @@ def watch():
     finally:
         # Restore keyboard input before handing the screen back.
         try:
-            sys.stdout.write("\x1b[?7h\x1b[?25h\x1b[?1049l")
+            sys.stdout.write(("\x1b[?2004l" if screen.marks else "") + "\x1b[?7h\x1b[?25h\x1b[?1049l")
             sys.stdout.flush()
         except OSError:
             pass

@@ -79,7 +79,7 @@ class Navigation(Case):
         self.new_team("empty", machines={})
         self.draw()
         with patch("dash.member_window") as resolve:
-            self.assertIn("No rows", self.draw(b"LL\r\nw "))
+            self.assertIn("No rows", self.draw(b"LLL\r\nw "))
             self.assertIsNone(self.screen.nav.popup)
             self.assertIsNone(self.screen.nav.pane)
             resolve.assert_not_called()

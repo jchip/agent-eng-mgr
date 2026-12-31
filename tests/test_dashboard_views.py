@@ -33,7 +33,7 @@ class DashboardViews(Case):
             for width in (40, 80, 140):
                 with self.subTest(width=width):
                     screen = dash.Screen(False)
-                    screen.keys(b"L")
+                    screen.keys(b"LL")
                     for key, level in ((("lead", "lead"), "xhigh"), ("ada", "low")):
                         line = selected_row(screen.lines(width, 24))
                         if width >= 80:

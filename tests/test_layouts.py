@@ -29,7 +29,7 @@ class Layouts(Case):
                        ("x" * 110 + " typed tail",))
         panes = ("Members", "Tasks", "Timers", "Machines", "Typed", "Nothing needs the lead")
         for keys, layout, visible, tail in ((b"", "C", panes, ""),
-                                            (b"L", "A", panes[:2], "task tail"),
+                                            (b"LL", "A", panes[:2], "task tail"),
                                             (b"l", "B", panes[2:5], "typed tail"),
                                             (b"L", "C", panes, "")):
             with self.subTest(layout=layout):
@@ -59,7 +59,7 @@ class Layouts(Case):
                 with self.subTest(size=(width, height)):
                     self.screen = dash.Screen(False)
                     full = self.draw(b"a", width, height)
-                    primary = self.draw(b"L", width, height)
+                    primary = self.draw(b"LL", width, height)
                     end = next(i for i, row in enumerate(primary) if "[a]" in row)
                     self.assertEqual(primary[1:end], full[1:end])
                     for text in ("NEEDS THE LEAD", "1 notice waiting", "Which format?", "Members", "Tasks"):
@@ -79,7 +79,7 @@ class Layouts(Case):
         data = dash.snapshot()
         data["dead"] = [f"alert {i}" for i in range(12)]
         with patch("dash.snapshot", return_value=data):
-            self.draw(b"L")
+            self.draw(b"LL")
             for width, height, count in ((48, 8, 1), (80, 24, 6), (180, 40, 10)):
                 rows = self.draw(b"b", width, height)
                 self.assertEqual(sum("alert " in row for row in rows), count)
@@ -95,7 +95,7 @@ class Layouts(Case):
         for i in range(8):
             self.add(f"item {i}")
         self.draw()
-        for keys, title in ((b"L", "Members"), (b"\t", "Tasks"), (b"\t", "NEEDS THE LEAD")):
+        for keys, title in ((b"LL", "Members"), (b"\t", "Tasks"), (b"\t", "NEEDS THE LEAD")):
             rows = self.draw(keys, 44, 4)
             self.assertIn(title, rows[1])
             self.assertEqual(rows[2], selected_row(self.frame).rstrip())
@@ -124,12 +124,12 @@ class Layouts(Case):
         self.add("first task")
         self.add("second task", done_when="selected detail")
         self.draw()
-        self.draw(b"l\t\x1b[B")
+        self.draw(b"ll\t\x1b[B")
         self.assertEqual(self.screen.nav.pane, "Tasks")
         self.draw(b"L\x1b[Z\t")
         self.assertEqual(self.screen.nav.pane, "Machines")
         self.assertEqual(list(self.screen.nav.panes), ["Machines"])
-        self.draw(b"lL\t", width=48, height=8)
+        self.draw(b"llL\t", width=48, height=8)
         self.assertEqual(self.screen.nav.pane, "Tasks")
         self.assertIn("selected detail", "\n".join(self.draw(b" ", width=48, height=8)))
 
@@ -145,7 +145,7 @@ class Layouts(Case):
                     self.assertEqual(self.screen.nav.layout, layout, key)
                     jump.assert_not_called()
 
-            self.draw(b"Lw")
+            self.draw(b"LLw")
             jump.assert_called_once_with(("lead", "lead"), switch=True)
             for key in (b"\r", b"\n"):
                 with self.subTest(key=key):
@@ -174,7 +174,7 @@ class Layouts(Case):
 
     def test_compact_layout_tabs_between_panes_and_expands_on_resize(self):
         self.add("example task")
-        rows = self.draw(b"L", width=34, height=4)
+        rows = self.draw(b"LL", width=34, height=4)
         self.assertRegex(rows[0], r"\d{2}:\d{2}:\d{2}")
         self.assertIn("Members", rows[1])
         self.assertNotIn("Tasks", "\n".join(rows))
@@ -190,7 +190,7 @@ class Layouts(Case):
         with patch("window.server", return_value=None):
             self.new_team("empty", machines={})
         self.draw()
-        rows = self.draw(b"Ll\t\x1b[Z", width=24, height=6)
+        rows = self.draw(b"LLl\t\x1b[Z", width=24, height=6)
         self.assertIsNone(self.screen.nav.pane)
         self.assertRegex(rows[0], r"\d{2}:\d{2}:\d{2}")
         self.assertIn("No rows", "\n".join(rows))

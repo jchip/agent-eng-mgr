@@ -232,7 +232,7 @@ class MembersAlignment(Case):
             for width in (40, 50, 60, 72):
                 with self.subTest(width=width):
                     screen = dash.Screen(False)
-                    screen.keys(b"L")
+                    screen.keys(b"LL")
                     frame = screen.lines(width, 24)
                     rendered = ["".join(t for t, _ in row) for row in frame]
                     self.assertEqual({cells(ln) for ln in rendered}, {width})

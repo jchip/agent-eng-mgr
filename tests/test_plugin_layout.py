@@ -37,7 +37,7 @@ class PluginLayout(Case):
     def test_plugins_follow_typed_in_full_and_secondary_layouts(self):
         for width, height in ((80, 24), (85, 42), (140, 24), (140, 40)):
             with self.subTest(size=(width, height)):
-                for key, layout in ((b"", "C"), (b"l", "A"), (b"L", "B"), (b"l", "C")):
+                for key, layout in ((b"", "C"), (b"ll", "A"), (b"L", "B"), (b"l", "C")):
                     frame = self.draw(key, width, height)
                     self.assertEqual(self.nav.layout, layout)
                     if layout == "A":
@@ -51,7 +51,7 @@ class PluginLayout(Case):
 
     def test_direct_keys_focus_even_empty_and_tab_skips_empty(self):
         for keys, layout, pane in ((b"f", "C", "Plugins"), (b"lF", "C", "Plugins"),
-                                   (b"llF", "B", "Plugins"), (b"\x1b[Z", "B", "Typed"),
+                                   (b"lllF", "B", "Plugins"), (b"\x1b[Z", "B", "Typed"),
                                    (b"\t", "B", "Machines"), (b"f\t", "B", "Machines")):
             with self.subTest(keys=keys):
                 frame = self.draw(keys)
@@ -75,7 +75,7 @@ class PluginLayout(Case):
         self.draw(b"aeF\tl\r")
         self.assertIs(self.nav.popup, popup)
         self.assertEqual((self.nav.layout, self.nav.pane), ("C", "Plugins"))
-        self.draw(b"\x1bllf")
+        self.draw(b"\x1blllf")
         self.assertEqual((self.nav.layout, self.nav.pane, self.nav.index()), ("B", "Plugins", 1))
         self.assertIn("inspect selected plugin", self.draw(b" "))
         self.draw(b"\x1bb ")
@@ -116,7 +116,7 @@ class PluginLayout(Case):
                     self.assertIn("Plugins", frame)
                 if height >= 2:
                     self.assertTrue(self.focus[1].startswith("plugin-23 "))
-        self.draw(b"llf")
+        self.draw(b"lllf")
         for width, height in ((28, 2), (30, 3), (32, 4), (80, 8), (130, 36)):
             with self.subTest(layout="B", size=(width, height)):
                 self.draw(width=width, height=height)
@@ -150,5 +150,5 @@ class PluginLayout(Case):
         wait_for("[f]", focused, "C L layout")
         tmux("send-keys", "-t", "sample", "Space")
         wait_for("Plugin · example-check", "fixture command")
-        tmux("send-keys", "-t", "sample", "Escape", "L", "L", "f")
+        tmux("send-keys", "-t", "sample", "Escape", "L", "L", "L", "f")
         wait_for("[f]", focused, "B L layout")
