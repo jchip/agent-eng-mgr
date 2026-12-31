@@ -1,11 +1,21 @@
 """Managed report clears with missing or late footer evidence, in a private simulated team."""
 import os
+import subprocess
+import sys
 from unittest.mock import patch
 
 import test_idle_rotation
-from test_eng import eng
+from test_eng import ROOT, eng
+from agents import codex
+from agents.claude_probe import process_started
+from test_codex_identity import BLANK, frame, ready
 from store import loop_notices
 import loop
+
+
+def thread(at):
+    stamp = f"{int(at * 1000):012x}"
+    return f"{stamp[:8]}-{stamp[8:]}-7000-8000-000000000001"
 
 
 class DelayedReset(test_idle_rotation.Rotation):
@@ -116,16 +126,10 @@ class DelayedReset(test_idle_rotation.Rotation):
         self.check_paused()
 
     def test_legacy_blocked_report_requires_a_verified_blank_start_after_the_claim(self):
-        from agents import codex
-        from test_codex_identity import BLANK, frame, ready
         self.attempt()
         legacy = {k: v for k, v in self.item.items() if k not in ("claimed", "agent")}
         legacy.update(phase="blocked", why="the reset command did not verify a context reset")
         self.store(idle_rotation={"ada": legacy})
-
-        def thread(at):
-            stamp = f"{int(at * 1000):012x}"
-            return f"{stamp[:8]}-{stamp[8:]}-7000-8000-000000000001"
 
         after = thread(self.now + 1)
         self.screen.update(codex._identity(frame(ready(after)), "idle"))
@@ -180,8 +184,7 @@ class DelayedReset(test_idle_rotation.Rotation):
         self.send.assert_called_once()
 
     def test_foreground_identity_must_survive_the_styled_capture(self):
-        from agents import codex, codex_layout
-        from test_codex_identity import frame, ready
+        from agents import codex_layout
         shown = frame(ready())
         plain = "\n".join(shown.rows)
         styled = plain.replace("› ", "› \x1b[2m") + "\x1b[0m"
@@ -218,3 +221,140 @@ class DelayedReset(test_idle_rotation.Rotation):
             loop.run_send(*prepared.call_args.args)
             send.assert_not_called()
         self.assertIsNone(self.phase())
+
+    def legacy(self, *, start=4, seen=14, work=-3600, history=None, changes=None):
+        """Reopen a pre-upgrade block, including its provisional first sighting of the new thread."""
+        self.attempt()
+        with eng.data() as db:
+            notice = loop_notices.by_key(db, self.item["key"])
+            self.assertIsNone(notice["typed"])
+            self.at = notice["at"]
+        legacy = {k: v for k, v in self.item.items() if k not in ("claimed", "agent")}
+        legacy.update(phase="blocked", at=self.at + 12, why="the reset command did not verify a context reset")
+        legacy.update(changes or {})
+        self.now = self.at + 16
+        sid = thread(self.at + start)
+        prior = dict(agent="codex", session=sid, start=self.at + seen, seen=self.now, floor=self.at,
+                     known=False, prompted=False, work=self.at + work)
+        prior.update(history or {})
+        state = dict(state="idle", agent="codex", session=sid, since=self.at + seen, used=0)
+        self.store(idle_rotation={"ada": legacy}, states={"ada": state},
+                   session_work={"members": {"ada": prior}, "worked": []})
+        self.screen.update(codex._identity(frame(ready(sid), history=BLANK), "idle"),
+                           _model_identity=[os.getpid(), process_started(os.getpid())])
+
+    def still_blocked(self):
+        self.round(1)
+        self.round(300)
+        self.assertEqual(self.phase(), "blocked")
+        self.assertEqual(len(self.alerts()), 1)
+        self.check_paused()
+
+    def test_pre_upgrade_native_start_during_send_survives_restart(self):
+        self.legacy()
+        self.assertEqual(self.screen["_codex_start"], self.at + 4)
+        self.round(1)
+        self.check_verified()
+        # A new process reads the durable notice and inbox after another round.
+        check = """
+import eng
+from store import loop_notices, reports
+from store.state import value
+with eng.data() as db:
+    rotation = value(db, "idle_rotation")["ada"]
+    assert rotation["phase"] == "cleared"
+    assert loop_notices.typed_at(db, rotation["key"]) == rotation["at"]
+    assert len(reports.messages(db, "ada")) == 1
+"""
+        subprocess.run([sys.executable, "-B", "-c", check], cwd=os.path.join(ROOT, "eng"), check=True, timeout=10)
+
+    def test_legacy_waits_for_native_proof_across_rounds(self):
+        self.legacy()
+        started = self.screen.pop("_codex_start")
+        self.screen.update(context_left=100, session_started_at=started, user_prompt=False)
+        self.round(1)
+        self.check_paused()
+        self.screen.update(_codex_start=started)
+        self.round(300)
+        self.check_verified()
+
+    def test_legacy_requires_a_verified_foreground_process(self):
+        self.legacy()
+        self.screen.pop("_model_identity")
+        self.still_blocked()
+
+    def test_legacy_rejects_a_thread_from_before_the_notice(self):
+        self.legacy(start=-1)
+        self.still_blocked()
+
+    def test_legacy_rejects_another_thread_in_saved_history(self):
+        self.legacy(history={"session": "other"})
+        self.still_blocked()
+
+    def test_legacy_rejects_prior_prompt_evidence(self):
+        self.legacy(history={"prompted": True})
+        self.still_blocked()
+
+    def test_legacy_does_not_skip_work_during_the_send(self):
+        self.legacy()
+        self.store(busy_after_idle={"ada": self.at + 2})
+        self.still_blocked()
+
+    def test_real_claim_wins_over_the_notice(self):
+        self.legacy()
+        item = self.stored("idle_rotation")["ada"]
+        self.store(idle_rotation={"ada": dict(item, claimed=self.at + 5)})
+        self.still_blocked()
+
+    def test_legacy_rejects_a_process_born_during_the_send(self):
+        self.legacy()
+        with patch("engine.codex_reset.process_started_at", return_value=self.at + 1):
+            self.still_blocked()
+
+    def test_legacy_cannot_replace_a_known_session_boundary(self):
+        self.legacy(history={"known": True})
+        self.still_blocked()
+
+    def test_legacy_rejects_recorded_work_between_notice_and_thread_start(self):
+        self.legacy(work=2)
+        self.still_blocked()
+
+    def test_legacy_rechecks_report_identity(self):
+        self.legacy()
+        with open(self.file, "a") as f:
+            f.write("more")
+        self.still_blocked()
+
+    def test_legacy_rejects_a_different_target(self):
+        self.legacy(changes={"pane": "%99"})
+        self.still_blocked()
+
+    def test_legacy_rejects_an_unrelated_block(self):
+        self.legacy(changes={"why": "no fresh handoff before the idle context deadline"})
+        self.still_blocked()
+
+    def test_legacy_requires_the_first_sighting_after_the_block(self):
+        self.legacy(seen=10)
+        self.still_blocked()
+
+    def test_legacy_rejects_a_used_thread(self):
+        self.legacy()
+        saved = self.stored("session_work")
+        saved["worked"].append(self.screen["session"])
+        self.store(session_work=saved)
+        self.still_blocked()
+
+    def test_legacy_rejects_an_unreadable_birth_token(self):
+        self.legacy()
+        self.screen["_model_identity"][1] = None
+        self.still_blocked()
+
+    def test_legacy_pins_the_first_process_even_if_it_appears_late(self):
+        self.legacy()
+        identity = self.screen.pop("_model_identity")
+        self.round(1)
+        self.screen["_model_identity"] = identity
+        with patch.dict(self.screen, draft="text"):
+            self.round(1)
+        self.screen["_model_identity"][0] += 1
+        self.still_blocked()

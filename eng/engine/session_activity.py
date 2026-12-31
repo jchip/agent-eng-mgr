@@ -53,6 +53,7 @@ def worked(db, who):
 def observe(db, states, now):
     """Keep the evidence of this round. Prompts themselves never reach the runtime state."""
     saved = _saved(db)
+    codex_reset.preserve_legacy(db, states, saved, now)
     for who, s in states.items():
         if type(s.get("user_prompt")) is not bool:
             s.pop("user_prompt", None)

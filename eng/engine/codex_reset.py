@@ -1,4 +1,5 @@
 """Evidence for a managed Codex report clear whose sender couldn't verify the result."""
+from agents.claude_probe import process_started_at
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices
 from store.state import value
@@ -36,10 +37,56 @@ def observed(m, s, item):
     return item
 
 
+def preserve_legacy(db, states, saved, now):
+    """Pin the old loop's first sighting before this round dates or replaces that session."""
+    rotations = value(db, "idle_rotation") or {}
+    for who, item in rotations.items():
+        if (who not in states or "claimed" in item or item.get("phase") != "blocked"
+                or item.get("why") != "the reset command did not verify a context reset"
+                or item.get("session") or item.get("process") or not pending(item, states[who].get("agent"))):
+            continue
+        process = states[who].get("_rotation_process")
+        if "legacy_thread" in item:
+            if item["legacy_thread"] and process and not item.get("legacy_process"):
+                item["legacy_process"] = process
+                value(db, "idle_rotation", rotations)
+            continue
+        prior = saved["members"].get(who, {})
+        old = (value(db, "states") or {}).get(who, {})
+        notice = loop_notices.by_key(db, item["key"])
+        sid = prior.get("session")
+        valid = (notice and sid and prior.get("agent") == "codex" and prior.get("known") is False
+                 and item["at"] < (prior.get("start") or 0) <= prior.get("seen", 0) <= now
+                 and (prior.get("work") or 0) < notice["at"] and sid not in saved["worked"]
+                 and old.get("session") in (None, sid) and not old.get("user_prompt") and not prior.get("prompted"))
+        item["legacy_thread"] = sid if valid else None
+        item["legacy_process"] = old.get("_rotation_process") or process
+        value(db, "idle_rotation", rotations)
+
+
+def _during_send(item, s, notice_at):
+    """Only a verified native startup in the original, long-lived process can predate a legacy block."""
+    start = s.get("_codex_start")
+    process = s.get("_rotation_process")
+    if (not item.get("legacy_thread") or item["legacy_thread"] != s.get("session")
+            or type(start) not in (int, float) or not notice_at < start < item["at"]
+            or s.get("session_started_at") not in (None, start)
+            or not process or item.get("legacy_process") != process):
+        return False
+    try:
+        pid, birth = process
+        return (type(pid) is int and pid > 0 and isinstance(birth, list) and len(birth) == 2
+                and 0 < process_started_at(birth) < notice_at)
+    except (OSError, ValueError, TypeError, OverflowError, StopIteration):
+        return False
+
+
 def eligible(db, who, item, s, now):
     """Require the original, unconsumed notice and no intervening work or commands."""
     at = item.get("claimed", item["at"])
     n = loop_notices.by_key(db, item["key"])
+    if n and "claimed" not in item and _during_send(item, s, n["at"]):
+        at = n["at"]
     if (not n or n["member"] != who or n["types"] != Action.CLEAR or n["typed"] is not None
             or not item["key"].startswith(f"idle-clear {who} ") or not item.get("file_identity")
             or not item.get("pane") or not n["at"] <= at < now or s.get("agent") != "codex"
