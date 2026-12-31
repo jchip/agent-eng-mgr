@@ -265,6 +265,7 @@ def _bind_entry_points():
         probe=lambda pane, seat: loop.claude(pane, seat), log=lambda at, text: loop.log(at, text),
         notice_age=lambda cfg: loop.summary_wait(cfg), beat_age=lambda: loop.DEAD,
         refresh_checkin=loop.refresh_checkin, command=command,
+        refresh_launch=lambda: (team_launch, team_resize._alone),
         report_notices=lambda db, cfg, now: loop.keep(db, loop.of_reports(db, cfg, now), now),
     ))
     shuffle.bind(shuffle.ShuffleSource(

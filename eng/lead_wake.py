@@ -9,7 +9,7 @@ from cli.codex_checkpoint import lead_reset as codex_reset
 from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
-from engine import lead_items, lead_low_context, lead_policy, lead_cache, lead_reset, team_observation
+from engine import lead_items, lead_low_context, lead_policy, lead_cache, lead_refresh, lead_reset, team_observation
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
 from engine import lead_reset_state
 from store import notices as notice_store
@@ -39,6 +39,7 @@ class LeadSource:
     beat_age: Callable
     report_notices: Callable
     refresh_checkin: Callable
+    refresh_launch: Callable = None
 
 
 _source = None
@@ -306,14 +307,9 @@ def _cache_step(cfg, now):
     if readings is not None:
         with source.data() as db:
             lead_low_context.track(db, source.team(), readings, now)
-            active = ("saved", *lead_reset_state.RECOVERY)
-            resets = {who for who, item in (read(db, lead_reset_state.STATE) or {}).items() if item.get("phase") in active}
-            resets.update(cfg.get("limits", {}).get("lead_clear_tokens", {}))
-        for who in (lead for lead in readings if lead in resets):
-            seen = lead_input.reset_observation(window.run, cfg, readings[who], folder())
-            if _reset().step(who, seen, time.time):
-                _reset_delivered(source, who)
-                return who
+        if who := lead_refresh.cycle(_reset(), source, cfg, readings, now, window):
+            _reset_delivered(source, who)
+            return who
     for who in cfg["meta"].get("lead_panes", {}):
         for kind in ("compact", "alert"):
             claim = lead_cache.claim(source.data, source.team, window.server, window.seats, _observe,

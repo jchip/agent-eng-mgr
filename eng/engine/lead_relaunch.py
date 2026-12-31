@@ -31,15 +31,16 @@ class RelaunchIO:
     data: Callable
     team: Callable
     observe: Callable       # (cfg, who, pane, seat, pin) -> the reset observation of this lead
+    quiet: Callable = None
 
 
 def stop(io, who):
     """End the verified process and see its original shell again. Returns the session that `start` resumes."""
     try:
         with io.data() as db:
-            first = cfg, state, row, _, seen = _ready(io, db, who)
+            first = cfg, state, row, held, seen = _ready(io, db, who)
             plan = _plan(io, *first, who)
-        record, token = state["panes"][who], uuid.uuid4().hex
+        record, token = state["panes"][who], held.get("refresh_token") or uuid.uuid4().hex
         io.launch._program(cfg, who, plan.args, token, resume=plan.session)
         item = dict(record=record, session=plan.session, token=token, stage=STOPPING)
         try:
@@ -94,6 +95,8 @@ def start(io, who):
             raise No(f"no stopped lead {who} to start")
         if io.launch.process_started(record["pid"]) == record["birth"]:
             raise No("the old lead still runs")
+        with io.data() as db:
+            _start_guard(io, db, who, item, cfg, state)
         row = io.launch._slot(cfg, state, who, pane)
         if not row:
             raise No("cannot verify the original window")
@@ -107,13 +110,25 @@ def start(io, who):
         else:
             io.launch._run(cfg, state, who, row, line, record["shell"], preview=True)
             with io.data() as db:       # the wait for the prompt can be long
-                _fenced(db, who)
+                _start_guard(io, db, who, item, cfg, state)
                 state = _mark(io, who, dict(item, stage=TYPED))
             io.launch._run(cfg, state, who, row, line, record["shell"])
         new = io.launch.records()["panes"][who]
         return dict(session=item["session"], process=[new["pid"], new["birth"]])
     except _UNVERIFIED as e:
         raise No(f"cannot verify the start of {who}: {e}") from e
+
+
+def _start_guard(io, db, who, attempt, cfg, launch):
+    _fenced(db, who)
+    held = resets.item(db, who)
+    if held.get("refresh") and (held.get("phase") != "clearing" or held.get("problem")
+                               or held.get("refresh_token") != attempt["token"]
+                               or not resets.valid_file(held) or resets.guard(db, who).get("active")):
+        raise No("the lead refresh handoff or guard changed before launch")
+    if (io.team() != cfg or io.launch.records() != launch or (io.quiet and not io.quiet(cfg))
+            or (held.get("refresh") and (read(db, "mode") != "live" or read(db, SERVER_PIN) != io.window.server(cfg)))):
+        raise No("the lead settings, launch records or terminal activity changed before launch")
 
 
 def _fenced(db, who):
@@ -134,6 +149,8 @@ def _ready(io, db, who, *, mine=False):
         raise No("no registered handoff with a submitted clear")
     if resets.guard(db, who).get("active"):
         raise No("the lead reset guard is active")
+    if io.quiet and not io.quiet(cfg):
+        raise No("the owner used the terminal recently")
     state = io.launch.records()
     if state.get("relaunch") and not (mine and list(state["relaunch"]) == [who]):
         raise No("another restart is open")
@@ -142,10 +159,14 @@ def _ready(io, db, who, *, mine=False):
     if (not row or not record.get("shell") or not record.get("prompt")
             or not io.launch.verified(cfg, state, who, pane, io.launch.panes(cfg))):
         raise No("AEM did not start this lead, or can't verify it")
+    if held.get("refresh") and held["refresh"] != [record["pid"], record["birth"]]:
+        raise No("the owned lead process changed before the stop")
     lifecycle(cfg, io.window).check_shell(row)
     seen = io.observe(cfg, who, pane, io.window.seats(cfg), pin)
     if not seen or not resets.new_session(held, seen) or not resets.blank(seen):
         raise No("no verified clear of this lead")
+    if held.get("refresh_session", seen["session"]) != seen["session"]:
+        raise No("the cleared lead session changed before the stop")
     if (seen["state"] != "idle" or seen.get("hook_state") == "busy" or seen.get("reset_idle") is False
             or any(seen.get(k) for k in ("draft", "dialog", "background"))
             or seen["agent"] == "claude" and io.window.input_line(cfg, pane) != ""):
@@ -162,6 +183,19 @@ def _below(pid, root):
             return True
         pid = agy_owner.process(pid)[1]
     return False
+
+
+def recovered(io, cfg, who, launch, held):
+    """Recover a launch recorded just before the driver went away."""
+    pane = lead_pane(cfg, who)
+    new = launch.get("panes", {}).get(who, {})
+    session = held["refresh_session"]
+    args = shell.command(cfg, who, io.launch.folder(), resume=session)
+    _, line = io.launch._program(cfg, who, args, held["refresh_token"], resume=session)
+    if (not pane or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))
+            or not shell.launched(new["pid"], line)):
+        raise No("cannot verify the lead relaunched with the saved session")
+    return dict(session=session, process=[new["pid"], new["birth"]])
 
 
 def _ended(io, record):

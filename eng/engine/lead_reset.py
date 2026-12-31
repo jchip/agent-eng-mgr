@@ -65,13 +65,15 @@ class LeadReset:
             if cmd == "clear":
                 return self._manual(db, cfg, who, item, arg, now)
             seen = self._seen(db, cfg, who)
-            if (not _limit(cfg, who) or item.get("phase") != "requested" or not _recent(item, now)
+            if (not (_limit(cfg, who) or item.get("refresh")) or item.get("phase") != "requested" or not _recent(item, now)
                     or _guard(db, who) != item["guard"] or _identity(seen) != item["identity"]
                     or not self._save_turn(who, item, seen) or seen["state"] != "busy"):
                 raise No("no current lead save request in this session")
             name = item["file"]
             if arg is None:
-                return (f"Write a new handoff to {name}. Include open work, decisions, remaining steps, "
+                wait = ("If you are waiting for an owner answer, run aem lead-guard start and end your turn.\n"
+                        if item.get("refresh") else "")
+                return (wait + f"Write a new handoff to {name}. Include open work, decisions, remaining steps, "
                         "running operations and waits. Register it with\n"
                         f"  {self.line(Action.LEAD_SAVE, who).removeprefix('Run: ')} --file {name}\n"
                         "Then end your turn.")
@@ -96,7 +98,7 @@ class LeadReset:
             raise No("no verified lead handoff to restore")
         seen = self._seen(db, cfg, who)
         active = read(db, "lead_send_active") or {}
-        if phase in RECOVERY and active.get("who") == who and active.get("kind") == "reset":
+        if phase in RECOVERY and active.get("who") == who and active.get("kind") in ("reset", "refresh"):
             raise No("lead checkpoint delivery is in progress")
         identity = _identity(seen)
         if phase in RECOVERY and identity and identity[-1] != record["identity"][-1]:
@@ -107,6 +109,7 @@ class LeadReset:
                                 last_clear=_last_clear(record, now))
                 finished.pop("problem", None)
                 _put(db, STATE, who, finished)
+                self._release_refresh(db, who, record)
                 phase = "restored"
         if phase != "restored":
             return f"Handoff at {record['file']}. Run aem lead-restore in a verified fresh lead session to resume wakes."
@@ -122,7 +125,10 @@ class LeadReset:
             cancelled = dict(record, phase="cancelled")
             cancelled.pop("problem", None)
             _put(db, STATE, who, cancelled)
+            self._release_refresh(db, who, record)
             return "Lead clear cancelled."
+        if record.get("refresh") and phase in ("requested", "saved"):
+            raise No("a lead refresh is preparing a clear. Use aem clear --cancel first")
         guard = _guard(db, who)
         if guard.get("active"):
             raise No("the lead reset guard is active")
@@ -148,15 +154,20 @@ class LeadReset:
                                  turn=turn, file=file, file_identity=identity, last_clear=record.get("last_clear", 0)))
         return "Lead clear requested. End the turn or run aem clear --cancel before delivery."
 
+    def _idle(self, db, cfg, who, seen, record, now):
+        return not (not _identity(seen) or lead_pane(cfg, who) != seen["pane"] or seen["state"] != "idle"
+                or seen.get("hook_state") == "busy" or seen.get("background")
+                or seen.get("draft") or seen.get("dialog") or _guard(db, who).get("active")
+                or ((read(db, "waiter_live") or {}).get("who") in (None, who) and self.waiter_alive(db, now))
+                or record.get("problem") or now < record.get("retry_at", 0))
+
     def _action(self, db, cfg, who, seen, record, now):
         """Choose one action from current evidence. A possible submission is never repeated."""
-        identity, guard = _identity(seen), _guard(db, who)
-        if (not identity or lead_pane(cfg, who) != seen["pane"] or seen["state"] != "idle"
-                or seen.get("hook_state") == "busy" or seen.get("background")
-                or seen.get("draft") or seen.get("dialog") or guard.get("active")
-                or ((read(db, "waiter_live") or {}).get("who") in (None, who) and self.waiter_alive(db, now))
-                or record.get("problem") or now < record.get("retry_at", 0)):
+        if record.get("refresh") and record.get("phase") in ("requested", "saved", *RECOVERY):
             return None
+        if not self._idle(db, cfg, who, seen, record, now):
+            return None
+        identity, guard = _identity(seen), _guard(db, who)
         phase, previous = record.get("phase"), record.get("identity")
         if phase in RECOVERY:
             if phase == "clearing" and _valid_file(record) and _new_session(record, seen) and _blank(seen):
@@ -211,6 +222,12 @@ class LeadReset:
         if problem:
             _put(db, STATE, who, dict(record, phase="failed", problem=problem))
         return bool(problem)
+
+    def _release_refresh(self, db, who, record):
+        if process := record.get("refresh"):
+            from . import assistant_refresh
+
+            assistant_refresh.release(db, who, process)
 
     def step(self, who, seen, now):
         """Reserve durably, reload under the write lock, and hold it through the guarded send."""

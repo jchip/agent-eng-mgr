@@ -91,7 +91,8 @@ def valid_file(record):
 
 def _holds_wakes(record, now):
     phase = record.get("phase")
-    return phase in RECOVERY or (record.get("manual") and phase == "saved" and recent(record, now))
+    return (phase in RECOVERY or (record.get("manual") and phase == "saved" and recent(record, now))
+            or (record.get("refresh") and phase in ("requested", "saved")))
 
 
 def blocks_wakes(db, who, now):
@@ -133,13 +134,18 @@ def stalled(record, now):
 def visible(db, cfg, now):
     out = {}
     for who, record in (read(db, STATE) or {}).items():
-        if who in cfg["meta"]["lead"] and (record.get("manual") or record.get("phase") in (*RECOVERY, "restored")):
+        if who in cfg["meta"]["lead"] and (record.get("manual") or record.get("refresh") or record.get("refresh_due")
+                                          or record.get("phase") in (*RECOVERY, "restored")):
             out[who] = {k: record[k] for k in ("phase", "at", "clear_at", "restore_at", "before", "after") if k in record}
+            if record.get("phase") == "clearing" and record.get("refresh_token"):
+                out[who]["phase"] = "resumed" if record.get("refresh_started") else "relaunching"
             for key in ("before", "after"):
                 if key in record:
                     out[who][key + "_text"] = format_metrics(record[key])
             if problem := stalled(record, now):
                 out[who]["problem"] = problem
+            elif reason := record.get("refresh_due"):
+                out[who]["problem"] = reason
     return out
 
 
@@ -147,6 +153,8 @@ def log_stalled(db, now):
     """Return and remember each newly stalled recovery, without consuming any wake."""
     reports = []
     for who, record in (read(db, STATE) or {}).items():
+        if record.get("refresh"):
+            continue  # The driver records one actionable reason for a stalled refresh.
         problem = stalled(record, now)
         if problem and record.get("logged_problem") != problem:
             put(db, STATE, who, dict(record, logged_problem=problem))
