@@ -214,3 +214,27 @@ class Project(unittest.TestCase):
         seen = codex.codex_state(window.tmux, cfg, pane, observe_frame=lambda *args: None, folder=self.team)
         self.assertEqual((seen["state"], seen["hook_state"], display_reading(seen)["state"]), ("idle", "busy", "busy"))
         self.assertNotIn("session", seen)
+
+    def test_verified_relay_metrics_beats_no_footer_owner_hook(self):
+        self.signal("UserPromptSubmit", thread=OTHER, when=time.time_ns() - 5 * 10**9)
+        seen = self.observe(metrics=lambda *a: {"state": "idle", "model": "gpt-0.1-sample", "context_left": 20})
+        self.assertEqual(seen["state"], "idle")
+        self.assertNotIn("hook_state", seen)
+        self.assertEqual(display_reading(seen)["state"], "idle")
+
+    def test_manual_stop_overrides_stale_working_text_for_display_only_with_clean_composer(self):
+        self.signal("Stop")
+        stale = "• Working (3s • esc to interrupt)\n" + SCREEN
+        seen = self.observe(stale, y=1, x=2)
+        self.assertEqual(seen["state"], "busy")
+        self.assertEqual(seen["hook_state"], "idle")
+        self.assertEqual(display_reading(seen)["state"], "idle")
+
+        # Draft in composer, unanswered prompt, copy mode, and approval dialog keep busy/refused.
+        draft_screen = "• Working (3s • esc to interrupt)\n› draft\n\n  gpt-0.1-sample · Context 20% left\n  ? for shortcuts"
+        self.assertNotIn("hook_state", self.observe(draft_screen, y=1, x=7))
+        unanswered = "› do work\n" + SCREEN
+        self.assertNotIn("hook_state", self.observe(unanswered, y=1, x=2))
+        self.assertNotIn("hook_state", self.observe(stale, y=1, x=2, mode=1))
+        confirm = "›\n  1. Yes\n  2. No\n  enter to confirm"
+        self.assertNotIn("hook_state", self.observe(confirm, y=0, x=2))

@@ -214,15 +214,28 @@ def _identity(frame, state):
     return {"state": state, **({"session": footer.thread_id} if footer.thread_id else {})}
 
 
-def _hook_activity(tmux, cfg, pane, folder, text, y, where, screen_state, seen):
+def _clean_composer(rows, y, x):
+    if y >= len(rows) or (prompt := _prompt(rows, y)) is None:
+        return False
+    _, input_x, marker, input_text = prompt
+    footer, hints, _ = _footer(rows, input_x)
+    if hints & _BUSY_HINTS:
+        return False
+    draft = rows[y + 1:footer]
+    if footer < len(rows) and draft and not draft[-1]:
+        draft.pop()
+    return marker != "!" and not draft and x == input_x and (not input_text or input_text == _PLACEHOLDER)
+
+
+def _hook_activity(tmux, cfg, pane, folder, text, y, x, where):
     from agents import codex_hook
 
-    rows = [row.rstrip(" \r") for row in text.split("\n")]
+    rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
     if any(_CONFIRM.search(row) or _CHOICE.match(row) for row in rows[y:]):
         return {}
     # An unanswered prompt on the screen may already be newer than the saved Stop.
     last = next((row for row in reversed(rows[:y]) if row and not row.startswith("  ")), "")
-    allow_stop = screen_state == seen["state"] == "idle" and _history_message([last], 0) is None
+    allow_stop = _clean_composer(rows, y, x) and _history_message([last], 0) is None
 
     def same_screen():
         return (tmux(cfg, "display-message", "-p", "-t", pane, _PANE_FIELDS) == where
@@ -256,12 +269,13 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
                 start = _history_start(history, size[0]) if seen["state"] == "idle" and size[1:] == [0] else None
                 seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
         screen_state = seen["state"]
-        if metrics:
-            seen.update(metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])))
+        metrics_added = metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])) if metrics else {}
+        if metrics_added:
+            seen.update(metrics_added)
             seen = {key: item for key, item in seen.items() if item is not None}
         if (folder and screen_state in ("idle", "busy") and seen["state"] in ("idle", "busy")
-                and not (mode or seen.get("session") or seen.get("draft") or seen.get("dialog"))):
-            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, where, screen_state, seen))
+                and not (mode or seen.get("session") or metrics_added or seen.get("draft") or seen.get("dialog"))):
+            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, x, where))
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")
