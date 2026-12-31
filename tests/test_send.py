@@ -418,51 +418,55 @@ class SendStandIn(TmuxCase):
         self.assertNotIn("NOW ", lg)
 
     def test_send_runs_concurrently_without_blocking_other_members_or_db(self):
-        # ada is Claude; ben has a slow send (1.5s); cleo has a fast send (0.05s).
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+
         ada_pane = self.claude_window("ada")
-        slow_start = os.path.join(self.dir, "slow-start.t")
-        slow_log = os.path.join(self.dir, "slow.t")
-        fast_log = os.path.join(self.dir, "fast.t")
-        slow_py = os.path.join(self.dir, "slow_send.py")
-        fast_py = os.path.join(self.dir, "fast_send.py")
-        with open(slow_py, "w") as f:
-            f.write(f"import time; open({slow_start!r}, 'w').write(str(time.time())); time.sleep(1.5); open({slow_log!r}, 'w').write(str(time.time())); print('started')\n")
-        with open(fast_py, "w") as f:
-            f.write(f"import time; time.sleep(0.05); open({fast_log!r}, 'w').write(str(time.time())); print('started')\n")
+        sender = Path(self.dir, "sender.py")
+        sender.write_text("""import signal, sys, time
+from pathlib import Path
+
+signal.alarm(10)
+started = Path(__file__).with_name("slow-started")
+if sys.argv[1] == "slow":
+    started.touch()
+    wait_for = started.with_name("release")
+else:
+    wait_for = started
+while not wait_for.exists():
+    time.sleep(.02)
+print("started")
+""")
         idle_cmd = [sys.executable, "-c", "print('idle 0 90.0')"]
         self.settings(lambda c: (
             c["members"]["ada"].update(pane=ada_pane),
-            c["members"]["ben"].update(state=idle_cmd, send=[sys.executable, slow_py]),
-            c["members"]["cleo"].update(state=idle_cmd, send=[sys.executable, fast_py]),
+            c["members"]["ben"].update(state=idle_cmd, send=[sys.executable, str(sender), "slow"]),
+            c["members"]["cleo"].update(state=idle_cmd, send=[sys.executable, str(sender), "fast"]),
         ))
         self.add("for ada", only=["ada"])
-        self.add("for ben", only=["ben"])
-        self.add("for cleo", only=["cleo"])
+        ben = self.add("for ben", only=["ben"])
+        cleo = self.add("for cleo", only=["cleo"])
         loop.mode("lead", "live")
 
-        # Check DB is NOT locked while slow send runs, and ada + cleo finish well before slow send!
-        t0 = time.monotonic()
-        db_ok = []
-        import threading
-        def probe_db():
-            self.until(lambda: os.path.exists(slow_start))
-            t_start = time.monotonic()
-            with eng.data():             # takes the write lock
-                pass
-            eng.status()
-            db_ok.append((time.monotonic() - t_start, time.time()))
-        p = threading.Thread(target=probe_db)
-        p.start()
-        loop.one_round()
-        p.join()
-        total = time.monotonic() - t0
-
-        # Each process can count its monotonic clock from another zero, so these are wall clock times.
-        slow_began, slow_end, fast_end = (float(self.read_text(p)) for p in (slow_start, slow_log, fast_log))
-        self.assertLess(fast_end - slow_began, 0.8)
-        self.assertGreater(slow_end - fast_end, 0.7)
-        self.assertLess(total, 3.0)
-        self.assertTrue(db_ok and db_ok[0][0] < 0.3 and db_ok[0][1] < slow_end, f"DB blocked during send: {db_ok}")
+        # The fast command cannot finish until the slow one starts. Release the slow
+        # command only after the fast send has succeeded and we can take the write lock.
+        log = Path(self.team, "loop.log")
+        fast, slow = f"SENT to cleo task {cleo}:", f"SENT to ben task {ben}:"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(loop.one_round)
+            try:
+                self.until(lambda: pending.done() or (log.exists() and fast in log.read_text()),
+                           "fast send did not finish while the slow sender waited")
+                with eng.data():
+                    pass
+                eng.status()
+                before_release = log.read_text()
+            finally:
+                sender.with_name("release").touch()
+            pending.result()
+        self.assertIn(fast, before_release)
+        self.assertNotIn(slow, before_release)
+        self.assertIn(slow, log.read_text(), "slow sender timed out before release")
         self.until(lambda: os.path.exists(os.path.join(self.dir, "ada.got")))
         self.assertEqual(self.read_text(os.path.join(self.dir, "ada.got")).splitlines(), [loop.line("next", "ada")])
 
