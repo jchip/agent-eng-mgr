@@ -25,6 +25,10 @@ The command reports status and lifecycle signals seen in this project. Automatic
 
 The status-line wrapper saves the latest raw JSON to `status/<assistant>-<session>.json` and forwards the same bytes to the original command. It keeps that command's output and exit status even if capture fails. The wrapper uses `workspace.project_dir` from the JSON. The lifecycle recorder uses the hook's `cwd` or a single declared agy workspace. It writes only validated IDs, the event and timestamp, and optional flags or counts to `status/<assistant>-<session>.event.json`. Its response is `{}`, with no hook decision. Both routes use the nearest `.temp/eng-mgr/team.json` within the repository and skip unsafe paths. Teams outside that layout need their own routing.
 
+Each agy status line also writes `status/agy-<pid>.owner.json` with the conversation ID and the start time of the agy process that ran it. The ID is empty after a clear. AEM shows context for an agy pane only if this file matches the live pane process, and `status/agy-<conversation_id>.json` names the same conversation and project and is not older than the process. It shows none if another live process claims the same conversation.
+
+These files stay valid while agy is quiet, so a long wait or an AEM restart keeps the last reading. There is no age limit. A new, resumed or cleared agy shows no context until its first status line event for the current conversation.
+
 Restore reinstates the exact original status command and preserves other populated entries and later edits. JSON is reformatted with two-space indentation. A file created during setup may remain as `{}`. Restore can also remove an originally empty hook group or an empty list for an installed event. agy settings and hooks are separate writes, so retry apply or restore if one write fails. A project-level Claude `statusLine` can override the user wrapper.
 
 The status-line-only helper remains available as `python3 examples/statusline_setup.py install claude` or `python3 examples/statusline_setup.py install agy`. Use `restore` in place of `install` to remove just that wrapper.

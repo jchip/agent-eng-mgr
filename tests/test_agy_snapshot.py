@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from agents import adapters, agy, agy_snapshot, member_probe
+from agents.claude_probe import process_started
 from domain.idle_cache import large_context
 from engine import team_observation
 from engine.idle_rotation import measurement
@@ -22,6 +24,16 @@ PID = 4242
 CONTEXT = {"context_window_size": 1048576, "remaining_percentage": 81.9435546875, "used_percentage": 18.0564453125,
            "current_usage": {"input_tokens": 9}}
 FOUND = {"context_left": 82, "context_window_size": 1048576}
+# A new AEM process, a day after the last status line. Only the pane is made up.
+RESTARTED = """
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+from agents import agy_snapshot
+now = time.time() + 86400
+time.time = lambda: now
+seen = json.loads(sys.argv[4])
+print(json.dumps(agy_snapshot.with_context(lambda *args: seen, lambda *args: sys.argv[3] + " 0 agy", {}, "%1", lambda: sys.argv[2])))
+"""
 
 
 class Metrics(unittest.TestCase):
@@ -101,6 +113,36 @@ class Paired(unittest.TestCase):
     def test_an_old_file_of_an_idle_process_still_counts(self):
         self.save(self.file.name, self.payload(), age=55)
         self.assertEqual(self.seen(), {**self.state, **FOUND})
+
+    def restarted(self, pid, state):
+        words = [sys.executable, "-c", RESTARTED, str(Path(agy_snapshot.__file__).parents[1]), str(self.team), str(pid), json.dumps(state)]
+        return json.loads(subprocess.run(words, capture_output=True, text=True, check=True, timeout=30).stdout)
+
+    def test_a_quiet_agy_keeps_its_reading_after_a_day_and_an_aem_restart(self):
+        process = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        owner = {"conversation_id": "one", "birth": process_started(process.pid)}
+        self.save(f"agy-{process.pid}.owner.json", owner)
+        self.save(self.file.name, self.payload(), age=-5)        # Linux rounds the process start up
+        for state in ({"state": "waiting", "dialog": "Sample?"}, {"state": "idle"}):
+            self.assertEqual(self.restarted(process.pid, state), {**state, **FOUND})
+        self.save(f"agy-{process.pid}.owner.json", {**owner, "conversation_id": ""})
+        self.assertEqual(self.restarted(process.pid, state), state)
+        self.save(f"agy-{process.pid}.owner.json", owner)
+        self.assertEqual(self.restarted(process.pid, state), {**state, **FOUND})
+        process.kill()
+        process.wait()
+        self.assertEqual(self.restarted(process.pid, state), state)
+
+    def test_a_cleared_agy_shows_nothing_until_the_new_conversation_reports(self):
+        self.save(self.owner.name, {"conversation_id": "", "birth": self.birth})
+        self.save("agy-.json", self.payload(""))
+        self.rejected()
+        self.save(self.owner.name, {"conversation_id": "two", "birth": self.birth})
+        self.rejected()
+        self.save("agy-two.json", {**self.payload("two"), "context_window": {"remaining_percentage": 99.9}})
+        self.assertEqual(self.seen()["context_left"], 100)
 
     def test_a_file_from_before_the_process_or_the_future_is_stale(self):
         for age in (70, -60):
