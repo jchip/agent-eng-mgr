@@ -115,8 +115,9 @@ class Rules(Loop):
         self.set("ben", "unreadable"); self.set("ada", ago=130); self.assertIn("ACT", [n[0] for n in self.round() if n[1] == "ada"])
 
     def test_idle_without_a_task(self):
-        a = self.add(); self.set("ada", ago=110); self.assertEqual(self.round(), [])
-        self.one(self.round(20), "ACT", "ada", a, "this task fits")
+        a = self.add(); self.set("ada", "busy"); self.assertEqual(self.round(), [])
+        self.set("ada")
+        self.one(self.round(), "ACT", "ada", a, "this task fits")
         self.assertEqual(self.task(a)["state"], "READY")                        # dry: nothing is given
         self.assertEqual(self.round(600), [])
         self.edit(a, state="DROPPED"); b = self.add()

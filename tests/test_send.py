@@ -228,9 +228,9 @@ class SendLoop(Case):
         a = self.add(only=["ada"])
         self.assertIn("It sends to ada", loop.mode("lead", "live"))
         self.round()
+        self.assertEqual(self.read_text(hit).splitlines(), [loop.line("next", "ada")])
         self.round(130)
-        lines = self.read_text(hit).splitlines()
-        self.assertEqual(lines, [loop.line("next", "ada")])
+        self.assertEqual(self.read_text(hit).splitlines(), [loop.line("next", "ada")])
         # Same episode: never sends again, raises NOW after TELL.
         self.assertEqual(self.round(60), [])
         got = self.round(250)
@@ -240,10 +240,10 @@ class SendLoop(Case):
         self.set_member("ada", state=self.state_cmd("busy 0 90.0"), send=[snd])
         self.round(10)
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
-        self.round(10)
-        got = self.round(130)
-        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
+        got = self.round(10)
         self.assertTrue(any(n["mark"] == "NOW" and "not sent again" in n["text"] for n in got), got)
+        self.round(130)
+        self.assertEqual(len(self.read_text(hit).splitlines()), 1)
 
     def test_send_never_sends_to_member_who_already_has_running_task(self):
         hit = os.path.join(self.dir, "hit")
@@ -268,12 +268,12 @@ class SendLoop(Case):
             self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
             self.add(only=["ada"])
             loop.mode("lead", "live")
-            self.round()
-            got = self.round(130)
+            got = self.round()
             self.assertTrue(any(n["mark"] == "NOW" and msg in n["text"] for n in got), (rc, got))
             self.assertEqual(len(self.read_text(calls).splitlines()), 1)
             # Same episode does not spam send again.
             self.round(60)
+            self.round(130)
             self.assertEqual(len(self.read_text(calls).splitlines()), 1)
 
         # Missing executable raises NOW.
@@ -281,8 +281,7 @@ class SendLoop(Case):
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=["/no/such/send/cmd"])
         self.add(only=["ada"])
         loop.mode("lead", "live")
-        self.round()
-        got = self.round(130)
+        got = self.round()
         self.assertTrue(any(n["mark"] == "NOW" and "send failed" in n["text"] for n in got), got)
 
         # After a failed send (busy), a new episode retries and succeeds.
@@ -292,16 +291,15 @@ class SendLoop(Case):
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
         self.add(only=["ada"])
         loop.mode("lead", "live")
-        self.round()
-        got = self.round(130)
+        got = self.round()
         self.assertTrue(any(n["mark"] == "NOW" and "busy" in n["text"] for n in got))
         with open(flag, "w") as f:
             f.write("1")
         self.set_member("ada", state=self.state_cmd("busy 0 90.0"), send=[snd])
         self.round(10)
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
+        self.assertNotIn("SENT to ada", self.log())
         self.round(10)
-        self.round(130)
         self.assertIn("SENT to ada task 1:", self.log())
 
     def test_send_timeout_bounds_call_and_kills_children(self):
@@ -310,10 +308,9 @@ class SendLoop(Case):
         self.set_member("ada", state=self.state_cmd("idle 0 90.0"), send=[snd])
         self.add(only=["ada"])
         loop.mode("lead", "live")
-        self.round()
         t0 = self.real_mono()
         with mock.patch("loop.SEND_TIMEOUT", 1):
-            got = self.round(130)
+            got = self.round()
         elapsed = self.real_mono() - t0
         self.assertLess(elapsed, 4.0)
         self.assertTrue(any(n["mark"] == "NOW" and "timed out" in n["text"] for n in got), got)
@@ -325,8 +322,6 @@ class SendStandIn(Case):
     def setUp(self):
         super().setUp()
         p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop)
-        self.later = 0; real = time.time
-        p = mock.patch("time.time", lambda: real() + self.later); p.start(); self.addCleanup(p.stop)
         self.addCleanup(self.tmux, "kill-server")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "cat")
         self.settings(lambda c: [m.pop("pane", None) for m in c["members"].values()])
@@ -411,8 +406,6 @@ class SendStandIn(Case):
 
         loop.mode("lead", "live")
         loop.one_round()
-        self.later += 130
-        loop.one_round()
 
         # Stand-in executes eng next -> reads job1 -> runs eng report 1 DONE -> returns to idle 50000.
         self.until(lambda: self.task(t1)["state"] == "DONE", "task 1 did not finish")
@@ -421,8 +414,6 @@ class SendStandIn(Case):
         self.assertEqual(self.task(t2)["state"], "READY")
 
         # Next episode: loop sees idle 50000, sends /clear -> idle 0 -> Run: eng next -> task 2 DONE.
-        loop.one_round()
-        self.later += 130
         loop.one_round()
         self.until(lambda: self.task(t2)["state"] == "DONE", "task 2 did not finish")
 
@@ -455,8 +446,6 @@ class SendStandIn(Case):
         self.add("for ben", only=["ben"])
         self.add("for cleo", only=["cleo"])
         loop.mode("lead", "live")
-        loop.one_round()
-        self.later += 130
 
         # Check DB is NOT locked while slow send runs, and ada + cleo finish well before slow send!
         t0 = time.monotonic()
