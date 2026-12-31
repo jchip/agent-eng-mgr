@@ -12,7 +12,7 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from agents import codex_input, codex_layout, codex_queue, terminal_codex
 from cli import codex_input as cli
-from domain.values import ActionKind, FixedLine
+from domain.values import ActionKind, FixedLine, NO_ENTER
 
 
 THREAD = "01901234-5678-7abc-8def-0123456789ab"
@@ -31,6 +31,11 @@ def frame(footer=f"{FOOTER} · {THREAD} · Ready", *, history=("• Prior answer
     if not status:
         rows += ("  ? for shortcuts",)
     return codex_input.Frame(rows, len(history) + 1, 2, 240, 24, lead, LAYOUT if status else None)
+
+
+def refused(reason, code=2):
+    """A refusal before Enter. Its last line lets AEM send the line again."""
+    return code, f"{reason}\n{NO_ENTER}"
 
 
 class QueueDelivery(unittest.TestCase):
@@ -129,7 +134,7 @@ class QueueDelivery(unittest.TestCase):
                 self.delivery.send.reset_mock()
                 action = ActionKind.WAKE_LEAD if lead else ActionKind.NEXT
                 code, output, line = self.invoke(action, lead=lead)
-                self.assertEqual((code, output), (2, "guarded composer fallback"))
+                self.assertEqual((code, output), refused("guarded composer fallback"))
                 self.delivery.send.assert_called_once_with(self.target, self.delivery.capture.return_value, line)
                 self.assertFalse(self.delivery.attempted)
         self._invocation.assert_not_called()
@@ -139,18 +144,18 @@ class QueueDelivery(unittest.TestCase):
         idle = frame(history=WELCOME, draft="Ask Codex to do anything")
         self.delivery.capture.return_value = idle
         code, output, _ = self.invoke(ActionKind.NEXT)
-        self.assertEqual((code, output), (2, "Codex composer is not recognizably idle and empty"))
+        self.assertEqual((code, output), refused("Codex composer is not recognizably idle and empty"))
         verified = idle._replace(native_placeholder=True)
         changed = frame(f"{FOOTER} · {OTHER} · Ready", history=WELCOME,
                         draft="Ask Codex to do anything")._replace(native_placeholder=True)
         self.delivery.capture.side_effect = [verified, changed]
         code, output, _ = self.invoke(ActionKind.NEXT)
-        self.assertEqual((code, output), (2, "Codex composer changed before typing"))
+        self.assertEqual((code, output), refused("Codex composer changed before typing"))
         self.delivery.capture.side_effect = [verified, verified]
         replaced = self.target._replace(processes=((30, "born"), (31, "replaced")))
         self.delivery.resolve.side_effect = [self.target, replaced]
         code, output, _ = self.invoke(ActionKind.NEXT)
-        self.assertEqual((code, output), (4, "team placement or process changed (before typing)"))
+        self.assertEqual((code, output), refused("team placement or process changed (before typing)", 4))
         self.delivery.run.assert_not_called()
         self.delivery.send.assert_not_called()
 
@@ -176,6 +181,7 @@ class QueueDelivery(unittest.TestCase):
                 code, output, _ = self.invoke(action, lead=lead)
                 self.assertEqual(code, 5)
                 self.assertIn("Do not retry automatically", output)
+                self.assertNotIn(NO_ENTER, output)
                 self.assertEqual(self.stderr, stage)
                 self.delivery.send.assert_not_called()
 
@@ -206,6 +212,8 @@ class QueueDelivery(unittest.TestCase):
                     actual, output, _ = self.invoke(ActionKind.WAKE_LEAD, lead=True)
                 self.assertEqual(actual, code)
                 self.assertIn(message, output)
+                self.assertEqual(output.splitlines()[-1] == NO_ENTER, code != 5)    # after typing nobody may repeat it
+                self.assertEqual(NO_ENTER in output, code != 5)
                 self.assertEqual(self.stderr, stage + "\n")
                 self.assertEqual(self.delivery.send.call_count, sends)
 
@@ -363,7 +371,7 @@ class QueueDelivery(unittest.TestCase):
             with self.subTest(current=current):
                 self.delivery.capture.return_value = current
                 self.delivery.send.reset_mock()
-                self.assertEqual(self.invoke(ActionKind.NEXT)[:2], (2, "guarded composer fallback"))
+                self.assertEqual(self.invoke(ActionKind.NEXT)[:2], refused("guarded composer fallback"))
                 self.delivery.send.assert_called_once()
         self.delivery.run.assert_not_called()
 
@@ -377,7 +385,7 @@ class QueueDelivery(unittest.TestCase):
         ):
             with self.subTest(argv=argv, env=env):
                 self._invocation.return_value = argv, env
-                self.assertEqual(self.invoke(ActionKind.NEXT)[:2], (2, "guarded composer fallback"))
+                self.assertEqual(self.invoke(ActionKind.NEXT)[:2], refused("guarded composer fallback"))
         self.delivery.run.assert_not_called()
 
     def test_missing_cli_capability_uses_the_guarded_route_before_any_attempt(self):
@@ -386,7 +394,7 @@ class QueueDelivery(unittest.TestCase):
             with self.subTest(help_result=help_result):
                 self.delivery.run.reset_mock()
                 self.delivery.run.side_effect = [help_result]
-                self.assertEqual(self.invoke(ActionKind.NEXT)[:2], (2, "guarded composer fallback"))
+                self.assertEqual(self.invoke(ActionKind.NEXT)[:2], refused("guarded composer fallback"))
                 self.delivery.run.assert_called_once_with(self.binary, "queue", "--help", limit=0.6)
                 self.assertFalse(self.delivery.attempted)
 
@@ -395,7 +403,7 @@ class QueueDelivery(unittest.TestCase):
         for action, lead in ((ActionKind.CLEAR, False), (ActionKind.COMPACT, False), (ActionKind.COMPACT, True)):
             with self.subTest(action=action):
                 self.delivery.capture.return_value = frame(lead=lead)
-                self.assertEqual(self.invoke(action, lead=lead)[:2], (2, "guarded composer fallback"))
+                self.assertEqual(self.invoke(action, lead=lead)[:2], refused("guarded composer fallback"))
         self._invocation.assert_not_called()
         self.delivery.run.assert_not_called()
 
@@ -463,6 +471,7 @@ class QueueDelivery(unittest.TestCase):
                 code, output, line = self.invoke(ActionKind.NEXT)
                 self.assertEqual(code, 5)
                 self.assertIn("Do not retry automatically", output)
+                self.assertNotIn(NO_ENTER, output)
                 self.assertEqual(self.delivery.run.call_args_list, [
                     call(self.binary, "queue", "--help", limit=0.6),
                     call(self.binary, "queue", "--thread", THREAD, "--message", str(line)),

@@ -17,7 +17,7 @@ from cli import codex_input as cli
 from domain.values import ActionKind
 
 THREAD, OTHER, FOOTER = base.THREAD, base.OTHER, base.FOOTER
-FALLBACK = (2, "guarded composer fallback")
+FALLBACK = base.refused("guarded composer fallback")
 OPTIONS = list(codex_layout.LAUNCH_OPTIONS)
 PLAIN = identity.MODEL + " · Context 37% left · ? for shortcuts"
 
@@ -93,7 +93,7 @@ class Relayed(base.QueueDelivery):
         for more in (dict(thread=OTHER), dict(state="working"), dict(state="waiting")):
             with self.subTest(more=more):
                 self.save(more.get("thread", THREAD), state=more.get("state", "ready"))
-                self.assertEqual(self.go(), (2, "Codex footer and status snapshot disagree"))
+                self.assertEqual(self.go(), base.refused("Codex footer and status snapshot disagree"))
                 self.delivery.run.assert_not_called()
                 self.delivery.send.assert_not_called()
 
@@ -223,7 +223,7 @@ class Panes(snapshots.Panes):
         self.assertEqual(self.queued(), [f"{identity.A} (one) {self.line}"])
         self.save(snapshot(identity.B))
         conflict = self.send()
-        self.assertEqual((conflict.returncode, conflict.stdout.strip()), (2, "Codex footer and status snapshot disagree"))
+        self.assertEqual((conflict.returncode, conflict.stdout.strip()), base.refused("Codex footer and status snapshot disagree"))
         self.write("now", footer)
         self.assertEqual((len(self.queued()), self.queued("typed")), (1, []))
 
