@@ -119,3 +119,14 @@ def configure(agent, apply=False, restore=False):
             statusline_setup.save(path, data, 0o600 if text is None else path.stat().st_mode & 0o777)
     state = ("changed" if apply else "change") if changes else "absent" if restore else "ready"
     return state, max((path.stat().st_mtime for path in paths if path.exists()), default=0.0)
+
+
+def replaced_footer(agent):
+    """The settings file whose status line takes the place of the assistant's own footer, or None. Only agy can keep both."""
+    if agent != "agy":
+        return None
+    path = files(agent)[2]
+    line = parse(read(path)).get("statusLine")
+    if isinstance(line, dict) and line.get("command") and line.get("enabled", True) and line.get("stack_with_default") is not True:
+        return path
+    return None

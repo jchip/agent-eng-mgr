@@ -23,7 +23,7 @@ class Integrate(Case):
         self.unowned, self.calls, self.restarts = set(), [], []
         self.states = dict.fromkeys(("claude", "agy", "codex"), "ready")
         self.answers, self.broken, self.since = {}, {}, []
-        self.overrides, self.relayed = [], True
+        self.overrides, self.relayed, self.replaced = [], True, None
 
     def configure(self, agent, apply, restore):
         self.calls.append((agent, apply, restore))
@@ -56,8 +56,13 @@ class Integrate(Case):
         io = integration.IntegrationIO(
             eng.team, eng.data, eng.folder, lambda cfg: cfg, lambda: {"panes": dict(self.panes)},
             lambda cfg, i, pane: i not in self.unowned and self.panes.get(i, {}).get("pane") == pane, self.restart,
-            self.configure, self.summary, lambda file: self.overrides, lambda pid: self.relayed)
+            self.configure, self.summary, lambda file: self.overrides, lambda pid: self.relayed, self.footer)
         return integration.run(io, who, *a)
+
+    def footer(self, agent):
+        if isinstance(self.replaced, Exception):
+            raise self.replaced
+        return self.replaced if agent == "agy" else None
 
     def pending(self):
         with eng.data() as db:
@@ -202,6 +207,55 @@ class Integrate(Case):
         self.assertIn("one-name (one): manual, a custom assistant", self.run_it(True))
         self.assertEqual(self.restarts, ["two"])
 
+    def custom(self, **commands):
+        cfg = eng.team()
+        cfg["members"]["one"] = dict(name="one-name", levels=["low"], group="workers", pane="%1", **commands)
+        eng.write(cfg)
+        return eng.team()
+
+    def test_agy_without_its_agent_is_named(self):
+        sender = ["python3", "/x/type_line.py", "--dir", "/x", "--from", "one", "--prompt", ">"]
+        for key, commands in (("state", dict(state=["python3", "/x/agy_state.py"], send=["tool"])),
+                              ("send", dict(state=["probe"], send=sender, answer_send=sender)),
+                              ("answer_send", dict(send=["tool"], answer_send=["/x/send-agy"])),
+                              ("restart", dict(send=["tool"], restart=["sh", "-c", "exec agy --model m"]))):
+            for apply in (False, True):
+                with self.subTest(key, apply=apply):
+                    before = self.custom(**commands)
+                    text = self.run_it(apply)
+                    self.assertIn("one-name (one): manual, a custom assistant\n  warning: its " + key + " command points to agy", text)
+                    self.assertIn('If it runs agy, add "agent": "agy" to one in the output of aem config, apply that with aem config FILE --from LEAD', text)
+                    self.assertEqual(eng.team(), before)
+        self.assertNotIn("warning", self.run_it(False, True))        # on the way back there is nothing to set up
+        self.custom(agent="agy", state=["python3", "/x/agy_state.py"], send=sender, answer_send=sender)
+        self.assertNotIn("warning", self.run_it())
+
+    def test_unrelated_custom_members_get_no_agy_warning(self):
+        for send in (["tool"], ["/agy/bin/tool"], ["imagy"], ["tool", "--from", "agy", "--dir", "/x/agy"],
+                     ["python3", "/x/type_line.py", "--from", "one"], ["python3", "/x/type_line.py", "--prompt", "$"]):
+            with self.subTest(send):
+                self.custom(send=send)
+                text = self.run_it()
+                self.assertIn("one-name (one): manual, a custom assistant", text)
+                self.assertNotIn("warning", text)
+
+    def test_replaced_agy_footer_is_a_check_not_a_verdict(self):
+        cfg = eng.team()
+        cfg["members"]["two"]["agent"] = "agy"
+        eng.write(cfg)
+        self.assertNotIn("warning", self.run_it())
+        self.replaced = "/x/settings.json"
+        for apply in (False, True):
+            text = self.run_it(apply)
+            self.assertEqual(text.count("warning"), 1)
+            self.assertIn("  warning: statusLine in /x/settings.json replaces agy's own footer", text)
+            self.assertIn("check that aem status shows other, two as idle, not unreadable", text)
+            self.assertIn('If not, set "stack_with_default": true', text)
+        self.assertEqual(eng.team(), cfg)
+        self.assertNotIn("warning", self.run_it(False, True))
+        self.replaced = ValueError("odd")
+        self.assertNotIn("warning", self.run_it())
+
     def test_one_at_a_time(self):
         with integration._alone(eng.folder(), True):
             self.no("another aem team integrate", self.run_it, True)
@@ -238,7 +292,7 @@ class Integrate(Case):
 
     def fake_io(self, io, *given):
         names = list(integration.IntegrationIO.__dataclass_fields__)
-        fakes = [self.configure, self.summary, lambda file: [], lambda pid: True]
+        fakes = [self.configure, self.summary, lambda file: [], lambda pid: True, self.footer]
         for name, item in zip(names, [*given, *fakes]):
             object.__setattr__(io, name, item)
 

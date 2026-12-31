@@ -15,6 +15,11 @@ A successful `--apply` opts this team into startup checks for the assistant type
 
 The command reports status and lifecycle signals seen in this project. Automatic restarts are limited to AEM-owned member sessions that pass the live ownership and safety checks. Busy or unverifiable members may need a later retry or a manual restart. Leads use the changes at their next launch. AEM leaves Codex user TOML intact. Review and trust newly installed Codex hooks in Codex before expecting events. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
+The preview and apply also warn about two agy setups. They change nothing in either case.
+
+- **A custom member whose commands point to agy, without `"agent": "agy"`.** AEM treats it as an unknown tool and skips it. If it runs agy, add the field with `aem config` and run the command again.
+- **A `statusLine` without `"stack_with_default": true`.** It replaces agy's own footer, which can hide that agy is idle. Check that `aem status` shows resting agy members as idle. If it shows them as unreadable, set the option.
+
 ## Files and routing
 
 | Assistant | User settings | Signals |

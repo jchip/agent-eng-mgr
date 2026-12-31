@@ -51,6 +51,24 @@ class Integration(unittest.TestCase):
     def state(self, *args, **options):
         return setup.configure(*args, **options)[0]
 
+    def test_only_a_line_without_the_default_replaces_the_agy_footer(self):
+        file = LINES["agy"]
+        self.assertIsNone(setup.replaced_footer("agy"))
+        for line, found in (({"command": "mine"}, True), ({"command": "mine", "stack_with_default": False}, True),
+                            ({"command": "mine", "stack_with_default": True}, False), ({"command": "mine", "enabled": False}, False),
+                            ({"command": ""}, False), ("odd", False)):
+            with self.subTest(line):
+                self.write(file, {"statusLine": line})
+                before = self.tree()
+                self.assertEqual(setup.replaced_footer("agy"), self.home / file if found else None)
+                self.assertEqual(self.tree(), before)
+        for line, found in ((None, False), ({"command": "mine"}, True)):        # after AEM's own wrapper
+            self.write(file, {"statusLine": line} if line else {})
+            setup.configure("agy", apply=True)
+            self.assertEqual(bool(setup.replaced_footer("agy")), found)
+        self.write(LINES["claude"], {"statusLine": {"command": "mine"}})
+        self.assertIsNone(setup.replaced_footer("claude"))
+
     def refused(self, agent, restore=False):
         before = self.tree()
         for apply in (False, True):

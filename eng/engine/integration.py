@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import fcntl
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 from typing import Callable
@@ -29,6 +30,11 @@ def _configure(agent, apply, restore):
 def _summary(agent, folder, since):
     from agents.integration_check import summary
     return summary(agent, folder, since=since)
+
+
+def _footer(agent):
+    from agents.integration_setup import replaced_footer
+    return replaced_footer(agent)
 
 
 def _overrides(status_file):
@@ -63,6 +69,7 @@ class IntegrationIO:
     summary: Callable = _summary
     overrides: Callable = _overrides
     relayed: Callable = _relayed
+    footer: Callable = _footer      # assistant -> the settings file that replaces its footer, or None
 
 
 @contextmanager
@@ -78,6 +85,17 @@ def _alone(folder, apply):
         yield
 
 
+def _agy_sign(m):
+    """The command of a member without "agent" that points to agy, or None. A sign is no proof."""
+    for key in ("state", "send", "answer_send", "restart"):
+        words = " ".join(m.get(key) or ()).split()
+        named = [os.path.basename(w) for before, w in zip(["", *words], words) if before not in ("--from", "--dir")]
+        aem_sender = "type_line.py" in named and ("--prompt", ">") in zip(words, words[1:])
+        if aem_sender or any(re.search(r"(?<![a-z0-9])agy(?![a-z0-9])", w, re.I) for w in named):
+            return key
+    return None
+
+
 def run(io, who, apply=False, restore=False):
     lead_only(io.team(), who, "set up the assistants")
     with _alone(io.folder(), apply):
@@ -85,8 +103,8 @@ def run(io, who, apply=False, restore=False):
             with io.data() as db:
                 discard(db, OPTED)      # first, so that a refused restore also ends it
         job = Integration(io, apply, restore)
-        lines = [line for agent in job.agents() for line in job.agent(agent)]
-        lines += [f"{called(job.cfg, i)} ({i}): manual, a custom assistant" for i in job.custom]
+        lines = [line for agent in job.agents() for line in [*job.agent(agent), *job.footer(agent)]]
+        lines += job.manual()
         if apply and not restore and not job.refused:
             with io.data() as db:
                 value(db, OPTED, dict(lead=who, agents=job.agents(), place=_place(io.folder())))
@@ -184,6 +202,30 @@ class Integration:
         if agent == "codex" and not self.restore:
             lines.append("  Codex may ask to trust the hooks. Decide that yourself in Codex, AEM never approves it")
         return lines
+
+    def manual(self):
+        lines = []
+        for i in self.custom:
+            lines.append(f"{called(self.cfg, i)} ({i}): manual, a custom assistant")
+            if not self.restore and (key := _agy_sign(self.cfg["members"][i])):
+                lines.append(f'  warning: its {key} command points to agy, but its "agent" is not agy. AEM does not set up, read or restart it as agy. '
+                             f'If it runs agy, add "agent": "agy" to {i} in the output of aem config, apply that with aem config FILE --from LEAD, '
+                             "and run aem team integrate again")
+        return lines
+
+    def footer(self, agent):
+        """Say what to check, not that it fails: whether AEM can read a custom footer depends on its text."""
+        try:
+            path = None if self.restore else self.io.footer(agent)
+        except FAILURES:
+            return []                   # the setup of this assistant already names an unreadable file
+        if not path:
+            return []
+        seats = [who for who, kind in self.leads().items() if kind == agent] + [
+            i for i, m in self.members.items() if assistant(m).name == agent]
+        return [f"  warning: statusLine in {path} replaces {agent}'s own footer. AEM hands over work only when it can tell that {agent} is idle, "
+                f"and a custom footer can hide that. While they rest, check that aem status shows {', '.join(seats)} as idle, not unreadable. "
+                'If not, set "stack_with_default": true in statusLine, which keeps both. AEM never sets this option on an existing status line']
 
     def provider(self, mine, running):
         """Both built-in and custom status providers need AEM's relay at launch."""
