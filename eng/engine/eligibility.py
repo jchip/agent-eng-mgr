@@ -2,6 +2,7 @@
 import subprocess
 
 from agents import terminal_observe
+from agents.adapters import adapter
 from domain.assistants import member as assistant
 from domain.errors import No
 from domain.terminal import endpoint
@@ -96,10 +97,14 @@ def agy_ready(who, cfg, member, idle, data, team, server, terminal, placed, look
                 or who not in (*current.get("env", ()), *current.get("numbered", ())) or not member.get("pane")):
             return False
         if idle:
-            if look(member, None)["state"] != "idle":
-                return False
-            # A custom state may hide a draft or dialog in the pane.
-            return not member.get("state") or look({"agent": assistant(member).name, "pane": member["pane"]}, None)["state"] == "idle"
+            seen = look(member, None)
+            if seen["state"] != "idle" or not member.get("state"):
+                return seen["state"] == "idle"
+            # Recheck the pane independently, applying the same adapter rules to the fresh capture.
+            name = assistant(member).name
+            observed = look({"agent": name, "pane": member["pane"]}, None)
+            merge = adapter(name).merge_state
+            return (merge(seen, observed) if merge else observed)["state"] == "idle"
         return terminal_observe.in_foreground(terminal, cfg, member["pane"], assistant(member).foreground)
     except (No, DatabaseError, OSError, subprocess.SubprocessError):
         return False

@@ -204,7 +204,10 @@ def with_context(probe, tmux, cfg, pane, folder):
     blocked = seen.pop("_blocked", False) or seen.get("dialog") or seen["state"] == "waiting"
     if process and seen["state"] != "gone":
         found = attempt(lambda: _saved(folder(), *process[0]))
-        if found and attempt(lambda: _process(tmux, cfg, pane)) == process:
+        if (found or seen.get("_empty_composer")) and attempt(lambda: _process(tmux, cfg, pane)) != process:
+            seen.pop("_empty_composer", None)
+            return seen
+        if found:
             if blocked:
                 found.pop("state", None)
             if "model" in found and found["model"] != seen.get("model"):

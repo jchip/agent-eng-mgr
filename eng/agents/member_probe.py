@@ -41,7 +41,7 @@ def look(io, team, asked, /, m, seat):
 def asked(command):
     """Read STATE CONTEXT-TOKENS QUOTA-LEFT-IN-PERCENT [MODEL]. A ? means unknown."""
     try:
-        words = subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.split(None, 3)
+        words = subprocess.run(command, capture_output=True, text=True, timeout=20, check=True).stdout.split(None, 3)
         number = lambda n: None if words[n] == "?" else float(words[n])
         context = number(1)
         seen = dict(state=words[0], since=None, used=int(context or 0), quota=number(2))
@@ -52,5 +52,5 @@ def asked(command):
             if model and model != "?":
                 seen.update(model=model, model_source="state")
         return seen
-    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return dict(state="unreadable", since=None, used=0)

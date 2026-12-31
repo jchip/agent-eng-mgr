@@ -3,6 +3,7 @@ Exit 2 means blocked, 3 no quota, 4 no target, 5 unconfirmed clear, 6 invalid li
 A block after typing leaves a draft. An unconfirmed clear has already received Enter.
 """
 import argparse
+from functools import partial
 import os
 import subprocess
 import sys
@@ -68,6 +69,16 @@ def check_lead(cfg, who, pane):
         raise ValueError("conflicting pane identity")
 
 
+def confirm_custom(args, cfg, member, pane):
+    """Whether agy is proven idle although its footer is unknown. Ask again before each use."""
+    if args.lead:
+        return False
+    if member.get("state"):
+        return True  # The immediately preceding verify checked the command and pane together.
+    seen = loop.agy_state(cfg, pane)
+    return seen["state"] == "idle" and seen.get("_empty_composer")  # Paired activity signal.
+
+
 def deliver_agy(args, cfg, member, pane, text):
     if args.prompt != ">" or not (args.lead or member.get("send")):
         stop(6, "agy requires its configured send and prompt")
@@ -87,14 +98,16 @@ def deliver_agy(args, cfg, member, pane, text):
     def read():
         return Capture.read(window.run, cfg, pane, pin)
 
+    confirm = partial(confirm_custom, args, cfg, member, pane)
     verify(idle=True)
-    original = dismiss_survey(read(), read, lambda: verify(idle=True), lambda key, fields: term.send(pane, key, fields))
+    original = dismiss_survey(read(), read, lambda: verify(idle=True),
+                              lambda key, fields: term.send(pane, key, fields), confirm_custom=confirm)
 
     check_state(cfg, member, pane, text, args.who)
     verify(idle=True)
     current = read()
     current.check_target(original)
-    current.idle()
+    current.idle(confirm_custom=confirm)
     if (current.y, current.x) != (original.y, original.x):
         raise ValueError("agy composer moved before typing")
     if not term.send(pane, text, original.gate()):

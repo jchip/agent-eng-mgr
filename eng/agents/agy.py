@@ -3,34 +3,26 @@
 import os
 import re
 import subprocess
-from unicodedata import category, east_asian_width
+from unicodedata import category
 
 from agents import terminal_read
+from agents.agy_approval import (
+    _ACTIVE, _CANCEL_FOOTER, cells, _CONFIRM, _DIVIDER, _FOOTER, _grant_status, _OPTION,
+    _permission_status, _PROMPT, _RULE,
+)
 from agents.agy_hint import AUTO_PROMPT, auto_hint
 from agents.agy_history import _history_message, _history_start, has_visible_history, screen_rows
-from agents.agy_status import _AD, _AUTO_PREFIX, _CUSTOM_LABEL, _PERCENT, _custom_status, _model_status
+from agents.agy_status import _AD, _AUTO_PREFIX, _CUSTOM_LABEL, _custom_status, _model_status
 from domain.assistants import PROFILES
 
 
 _INTERRUPT = "esc to interrupt"
-_CONFIRM = "press enter to confirm or esc to cancel"
-_FOOTER = re.compile(r"\s*(\? for shortcuts|esc to interrupt)\s{2,}(\S.*)", re.I)
-_CANCEL_FOOTER = re.compile(r"esc to cancel\s{2,}(\S.*)", re.I)
-_NEEDS_YOU = re.compile(r"(auto · .+) · ⚑ [1-9]\d* needs you · alt\+\[ agents")
-_COMMAND_HINT = "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
-_PERMISSION = re.compile(r"\s*Requesting permission for:\s*(.*)", re.I)
-_CHOICE = re.compile(r"(>\s+)?([1-4])\.\s+(.+)")
 _TOOL = re.compile(r"(?:^|[|│·]\s*|\s{2,})(?:(?i:status|state):\s*)?(?:TOOL|\[TOOL\])(?=$|\s*[|│·]|\s{2,})")
 _QUESTION = re.compile(r"Question [1-9]\d*/[1-9]\d*:\s*\S.*", re.I)
-_OPTION = re.compile(r"[>❯›]?\s*([1-9]\d*\.\s+.+)")
 _CONTROLS = re.compile(r"[↑↓/ ]*(?:to )?navigate[, ·]+enter (?:to )?select[, ·]+esc (?:to )?skip", re.I)
-_MOVE = r"↑|↓|\barrows?\b|\bnavigate\b"
-_MENU_KEY = r"\benter\b|↵|⏎|\btab\s+amend\b|\bctrl\+g\s+edit/expand\s+command\b"
-_NAVIGATION = re.compile(rf"{_MOVE}|{_MENU_KEY}|\besc\b", re.I)
-_ACTIVE = re.compile(r"(?:press )?esc to interrupt|.+ \((?:[^)]* )?esc to interrupt\)", re.I)
-_RULE = re.compile(r"─+")
-_DIVIDER = re.compile(rf"─+(?: *ctx {_PERCENT} *─*)?", re.I)
-_PROMPT = re.compile(r">(?: .*)?")
+_APPROVAL = re.compile(r"requesting permission for:.*|run this command\?|grant requested permission\?|"
+                       r"press enter to confirm or esc to cancel", re.I)
+_UNSAFE = re.compile(r"\b(?:busy|working|thinking|running|waiting|unknown|unreadable|needs you|esc to (?:cancel|interrupt))\b", re.I)
 _POSITION = ("#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
 _SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
 
@@ -44,89 +36,6 @@ def _status(footer):
 
 def active_survey(footer):
     return len(footer) == 2 and footer[1] == _SURVEY
-
-
-def _command_block(rows, start, inline, command):
-    rule = start - 1
-    if rule >= 0 and not rows[rule].strip():
-        rule -= 1
-    if rule > 0 and _RULE.fullmatch(rows[rule].strip()) and rows[rule - 1].strip() != "Command":
-        return False
-    # A word may wrap to column zero only if it and its separator would not fit.
-    width = cells(rows[-1])
-    previous, ended = 0, False
-    for i, row in enumerate([rows[start], *command]):
-        line = row.strip() if i else inline
-        if not line:
-            ended = bool(previous)
-            continue
-        size = cells(row)
-        if (ended or size > width
-                or (previous and not row.startswith(" ") and previous + 1 + cells(line.split(maxsplit=1)[0]) <= width)
-                or line.casefold() in ("interrupted", _CONFIRM)
-                or _PROMPT.fullmatch(line) or _DIVIDER.fullmatch(line) or _OPTION.fullmatch(line)
-                or _ACTIVE.fullmatch(line) or _FOOTER.fullmatch(line) or _CANCEL_FOOTER.fullmatch(line)):
-            return False
-        previous = size
-    return True
-
-
-def _permission_status(rows, cursor_y, label):
-    start = next((y for y in range(len(rows) - 2, -1, -1) if _PERMISSION.fullmatch(rows[y])), -1)
-    if not 0 <= start <= cursor_y:
-        return None
-    body = rows[start + 1:-1]
-    question = next((i for i, row in enumerate(body) if row.strip().casefold() == "run this command?"), -1)
-    inline = _PERMISSION.fullmatch(rows[start])[1]
-    if question < 0 or not (inline or any(row.strip() for row in body[:question])):
-        return None
-    menu = [row.strip() for row in body[question + 1:] if row.strip()]
-    matched = [_CHOICE.fullmatch(row) for row in menu]
-    split = next((i for i, match in enumerate(matched) if match is None), len(menu))
-    choices, hints = matched[:split], menu[split:]
-    numbers = [choice[2] for choice in choices]
-    if numbers != sorted(set(numbers)) or numbers[:1] != ["1"] or numbers[-1:] != ["4"]:
-        return None
-    if choices[0][3].casefold() != "yes, run command" or choices[-1][3].casefold() != "no, cancel":
-        return None
-    if sum(choice[1] is not None for choice in choices) != 1 or any(matched[split:]):
-        return None
-    if "⚑" in label:
-        match = _NEEDS_YOU.fullmatch(label)
-        yes = ("Yes, and ", "Yes, allow ", "Yes, always ")
-        if (not match or len(choices) != 4 or hints != [_COMMAND_HINT]
-                or not choices[1][3].startswith(yes)
-                or not (choices[2][3].startswith(yes) or choices[2][3] == "Change the command")
-                or not _command_block(rows, start, inline, body[:question])):
-            return None
-        result = _model_status(match[1])
-        return {"dialog": "Run this command?", **result} if result and " · " not in result["model"] else None
-    controls = " ".join(hints)
-    if (not re.search(_MOVE, controls, re.I) or not re.search(_MENU_KEY, controls, re.I)
-            or not all(_NAVIGATION.search(hint) for hint in hints)):
-        return None
-    result = _model_status(label)
-    return result if result and "effort" in result else None
-
-
-def _grant_status(rows, cursor_y, label):
-    match = _NEEDS_YOU.fullmatch(label)
-    panel = [line.strip() for line in rows[-15:]]
-    size = 15 if [i for i, line in enumerate(panel) if not line] == [2, 4, 12] else 12  # spaced or compact
-    if not match or len(rows) < size or cursor_y < len(rows) - size or not (result := _model_status(match[1])):
-        return None
-    title, rule, tool, question, *choices, hint = [line for line in panel if line][:-1] if size == 15 else panel[-12:-1]
-    if (title != "Tool" or not _RULE.fullmatch(rule) or not re.fullmatch(r"tool:[\w.-]+", tool)
-            or question != "Grant requested permission?" or hint != "↑/↓ Navigate · tab Amend"
-            or sum(line.startswith("> ") for line in choices) != 1):
-        return None
-    options = ("Yes, grant permission", r"(?:Yes, (?:and )?)?always grant\b.*\bconversation\b.*",
-               r"(?:Yes, (?:and )?)?always grant\b.*\bsettings\b.*", "No, deny permission",
-               r"(?:No, (?:and )?)?always deny\b.*\bconversation\b.*", r"(?:No, (?:and )?)?always deny\b.*\bsettings\b.*")
-    for i, (line, option) in enumerate(zip(choices, options), 1):
-        if not re.fullmatch(rf"(?:> )?{i}\. {option}", line, re.I):
-            return None
-    return {"state": "waiting", "dialog": f"{tool} {question}", **result}
 
 
 def _tool_status(rows):
@@ -156,10 +65,6 @@ def _tool_status(rows):
     return result
 
 
-def cells(text):
-    return sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in text if category(c) not in ("Mn", "Me", "Cf"))
-
-
 def _draft_status(footer, width, draft):
     if len(footer) != 1 or not footer[0].startswith("  "):
         return None
@@ -184,6 +89,29 @@ def _frame(rows, cursor_y, cursor_x):
     if not _PROMPT.fullmatch(draft[0]) or any(row and not row.startswith("  ") for row in draft[1:]):
         return None
     return top, width, draft, rows[bottom + 1:]
+
+
+def empty_custom(rows, frame, x):
+    """An unrecognized footer proves nothing. Only an independent idle reading can use this frame."""
+    if not frame or x != 2:
+        return False
+    top, width, draft, footer = frame
+    if draft not in ([">"], ["> "]) or not footer or any(cells(row) > width for row in footer):
+        return False
+    above = rows[top - 1].strip() if top else ""
+    if _UNSAFE.search(above) or _APPROVAL.fullmatch(above) or _CONTROLS.fullmatch(above) or _TOOL.search(above):
+        return False
+    if native := _status(footer[0].rstrip()):
+        if native[0] == _INTERRUPT:
+            return False
+        footer = footer[1:]
+    for line in map(str.strip, footer):
+        if (_DIVIDER.fullmatch(line) or _PROMPT.fullmatch(line) or _OPTION.fullmatch(line)
+                or _APPROVAL.fullmatch(line) or _QUESTION.fullmatch(line) or _CONTROLS.fullmatch(line)
+                or _TOOL.search(line) or _UNSAFE.search(line) or _AD.match(line) or line == _SURVEY
+                or line.casefold().startswith("? for shortcuts") or any(category(c) == "Cc" for c in line)):
+            return False
+    return True
 
 
 def _hint_only(rows, frame, model, styled):
@@ -314,8 +242,14 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
         seen = observe(text, y, x, mode, styled=styled)
         if seen["state"] in ("busy", "unreadable") and (rows := screen_rows(text)) and 0 <= y < len(rows):
             frame = _frame(rows, y, x)
-            if ((frame and (x != 2 or frame[2] not in ([">"], ["> "])))
-                    or (seen["state"] == "unreadable" and _CANCEL_FOOTER.fullmatch(rows[-1].rstrip()))):
+            if seen["state"] == "unreadable":
+                if mode == 0 and empty_custom(rows, frame, x):
+                    if terminal_read.agy_pane(tmux, cfg, pane, _POSITION) != info:
+                        return dict(state="unreadable", _blocked=True)
+                    seen["_empty_composer"] = True
+                else:
+                    seen["_blocked"] = True
+            elif frame and (x != 2 or frame[2] not in ([">"], ["> "])):
                 seen["_blocked"] = True
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
@@ -336,7 +270,7 @@ def _agy_nonempty(screen, _width):
 def _agy_merge(seen, observed):
     if observed.get("dialog"):
         seen.update(state="waiting", dialog=observed["dialog"])
-    elif seen["state"] == "idle" and observed["state"] != "idle":
+    elif seen["state"] == "idle" and not (observed["state"] == "unreadable" and observed.get("_empty_composer")):
         seen["state"] = observed["state"]
     fields = ("user_prompt", "context_left", "context_window_size", "context_input_tokens", "context_output_tokens")
     seen.update({k: observed[k] for k in fields if k in observed})

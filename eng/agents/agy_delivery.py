@@ -10,8 +10,6 @@ from .agy_hint import plain_capture
 _FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id", "cursor_y", "cursor_x",
            "pane_width", "pane_in_mode", "pane_dead", "pane_current_command")
 _HINT = re.compile(r" *\? for shortcuts {2,}(?=\S)", re.I)
-_APPROVAL = re.compile(r"requesting permission for:.*|run this command\?|grant requested permission\?|"
-                       r"press enter to confirm or esc to cancel", re.I)
 _PAUSE = 0.25
 
 
@@ -37,9 +35,12 @@ class Capture:
     def survey(self):
         return agy.active_survey(agy.screen_rows(self.screen)[self.y + 2:])
 
-    def idle(self, *, allow_survey=False):
+    def idle(self, *, allow_survey=False, confirm_custom=None):
         status = agy.observe(self.screen, self.y, self.x, 0, styled=self.styled)
-        rows = self.screen.split("\n")
+        rows = agy.screen_rows(self.screen)
+        if confirm_custom and status["state"] == "unreadable" and 0 <= self.y < len(rows):
+            if agy.empty_custom(rows, agy._frame(rows, self.y, self.x), self.x) and confirm_custom():
+                return {**status, "state": "idle"}
         if (status.get("state") != "idle" or not status.get("model") or not _HINT.match(rows[self.y + 2])
                 or (not allow_survey and self.survey())):
             raise ValueError("no default idle agy prompt")
@@ -56,7 +57,7 @@ class Capture:
 
     def approval(self, original):
         """An approval opened since the original screen. Enter would answer it. An old one in the history does not count."""
-        old, new = (sum(bool(_APPROVAL.fullmatch(row.strip())) for row in capture.screen.split("\n")) for capture in (original, self))
+        old, new = (sum(bool(agy._APPROVAL.fullmatch(row.strip())) for row in capture.screen.split("\n")) for capture in (original, self))
         return new > old or "dialog" in agy.observe(self.screen, self.y, self.x, 0)
 
     def welcome(self):
@@ -94,8 +95,8 @@ class Capture:
         return self.idle() == original.idle()
 
 
-def dismiss_survey(original, read, verify, send):
-    original.idle(allow_survey=True)
+def dismiss_survey(original, read, verify, send, *, confirm_custom=None):
+    original.idle(allow_survey=True, confirm_custom=confirm_custom)
     if not original.survey():
         return original
     verify()
