@@ -2,7 +2,6 @@
 
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
@@ -11,6 +10,7 @@ import time
 
 from agents import codex_input, codex_layout
 from agents.claude_probe import process_started
+from agents.codex_provider import RELAY
 from domain.model_roles import MODEL_ID
 
 
@@ -18,7 +18,7 @@ SOURCE = "snapshot"                 # a model with this source is for display, n
 MAX_AGE = 15
 _LIMIT = 1 << 16
 _SERVER = re.compile(r"mcp_servers\.([A-Za-z0-9_-]+)\.(command|args)=(.+)", re.S)
-_RELAY = str(Path(__file__).resolve().with_name("codex_relay.py"))
+_RELAY = str(RELAY)
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 
@@ -66,9 +66,11 @@ def _owns(cfg, pane, who, markers):
 def _path(cfg, pane, argv, entries, env):
     """The snapshot that the launch arguments name, if it belongs to the owner of this pane in this team."""
     path, rest = _relay(argv[1:])
-    markers, folders = ([e.partition("=")[2] for e in entries if e.startswith(key)] for key in ("ENG_MEMBER=", "ENG_DIR="))
+    scope = {key: [entry.partition("=")[2] for entry in entries if entry.startswith(key + "=")]
+             for key in ("ENG_MEMBER", "ENG_DIR")}
+    markers, folders = scope["ENG_MEMBER"], scope["ENG_DIR"]
     if (not path or tuple(rest[:2]) != codex_layout.LAUNCH_OPTIONS or len(folders) != 1
-            or any(word.startswith("-") and word != "--model" for word in rest[2:])):
+            or not codex_layout._launch_tail(rest[2:], scope, env)):
         return None
     where, name = os.path.split(path)
     who, extension = os.path.splitext(name)
@@ -101,35 +103,47 @@ def _number(value, kind=(int, float)):
 
 
 def metrics(data):
-    """The thread and its metrics. Any wrong type rejects the whole snapshot. The agent state is not used."""
+    """The thread and its available metrics. A malformed field rejects the snapshot."""
     try:
         thread = data["thread"]
         model, context = thread["model"], thread["usage"]["context"]
-        name, effort, used = model["id"], model["reasoning_level"], context["used_percentage"]
+        display = model["display_name"]
+        if not isinstance(display, str) or not isinstance(context, dict):
+            return None
+        name = model["id"] if "id" in model else display.replace(" ", "-")
+        effort = model.get("reasoning_level")
+        used = context.get("used_percentage")
         valid = (re.fullmatch(codex_input.THREAD_ID, thread["id"]) and MODEL_ID.fullmatch(name)
-                 and isinstance(model["display_name"], str) and isinstance(thread["agent"]["state"], str)
+                 and isinstance(thread["agent"]["state"], str)
                  and (effort is None or effort in _EFFORTS)
-                 and _number(context["used_tokens"], int) and _number(context["context_window_size"], int)
-                 and context["context_window_size"] > 0 and _number(used) and used <= 100)
+                 and ("used_tokens" not in context or _number(context["used_tokens"], int))
+                 and ("context_window_size" not in context or (_number(context["context_window_size"], int)
+                                                               and context["context_window_size"] > 0))
+                 and ("used_percentage" not in context or (_number(used) and used <= 100)))
     except (KeyError, TypeError):
         return None
     if not valid:
         return None
-    return thread["id"], {"model": name.lower(), "effort": effort, "context_left": int(100 - used)}
+    found = {"model": name.lower()}
+    if effort is not None:
+        found["effort"] = effort
+    if used is not None:
+        found["context_left"] = int(100 - used)
+    return thread["id"], found
 
 
 def fill(seen, thread, found, below):
     """Add what the screen does not show. The screen keeps the state and every value that it shows.
     A provider draws the footer, so a UUID there proves nothing. But another one may mean another thread."""
-    shown = re.findall(codex_input.THREAD_ID, below)
-    if shown and thread not in shown:
+    shown = set(re.findall(codex_input.THREAD_ID, below))
+    if seen.get("session", thread) != thread or shown - {thread}:
         return {}
     added = {}
-    if "context_left" not in seen:
+    if "context_left" in found and "context_left" not in seen:
         added["context_left"] = found["context_left"]
     if "model" not in seen:
         added.update(model=found["model"], model_source=SOURCE)
-    if "effort" not in seen and found["effort"] and seen.get("model", found["model"]) == found["model"]:
+    if "effort" in found and "effort" not in seen and seen.get("model", found["model"]) == found["model"]:
         added["effort"] = found["effort"]
     return added
 
@@ -139,6 +153,9 @@ def observed_metrics(tmux, cfg, pane, seen, below):
     if seen["state"] == "gone" or {"model", "effort", "context_left"} <= seen.keys():
         return {}
     try:
+        folder = os.environ.get("ENG_DIR")
+        if folder and not os.path.isdir(os.path.join(folder, "status")):
+            return {}
         process = _process(tmux, cfg, pane)
         path = _path(cfg, pane, *process[2:], os.environ)
         found = path and metrics(_read(path, _started_at(process[1])))

@@ -13,9 +13,8 @@ from unittest.mock import patch
 import test_codex_identity as base
 from test_eng import eng
 from test_team_launch import CODEX_OPTIONS
-from agents import codex_layout, codex_snapshot
+from agents import codex_layout, codex_provider, codex_snapshot
 from engine import model_roles
-import team_launch
 
 A, B = base.A, base.B
 FOUND = {"model": "sample/other-1", "effort": "low", "context_left": 58}
@@ -26,6 +25,11 @@ def snapshot(thread=A, used=42, **model):
     return {"thread": {"id": thread, "model": {"id": "sample/Other-1", "display_name": "Other", "reasoning_level": "low", **model},
                        "usage": {"context": {"used_tokens": 420, "used_percentage": used, "context_window_size": 1000}},
                        "agent": {"state": "idle"}}}
+
+
+def startup_snapshot():
+    return {"thread": {"id": A, "model": {"id": "sample/Other-1", "display_name": "Other One"},
+                       "usage": {"context": {}}, "agent": {"state": "ready"}}}
 
 
 def relay_options(path, *, name="sample_status", script=codex_snapshot._RELAY, original=("/sample/status", "a b")):
@@ -47,7 +51,34 @@ class Metrics(unittest.TestCase):
         self.assertEqual(codex_snapshot.metrics(snapshot()), (A, FOUND))
         for used, left in ((0, 100), (100, 0), (41.5, 58), (99.9, 0)):
             self.assertEqual(codex_snapshot.metrics(snapshot(used=used))[1]["context_left"], left)
-        self.assertIsNone(codex_snapshot.metrics(snapshot(reasoning_level=None))[1]["effort"])
+        self.assertNotIn("effort", codex_snapshot.metrics(snapshot(reasoning_level=None))[1])
+
+    def test_startup_and_individually_missing_metrics(self):
+        data = startup_snapshot()
+        self.assertEqual(codex_snapshot.metrics(data), (A, {"model": FOUND["model"]}))
+        data["thread"]["usage"]["context"]["used_percentage"] = 42
+        self.assertEqual(codex_snapshot.metrics(data), (A, {"model": FOUND["model"], "context_left": 58}))
+        del data["thread"]["usage"]["context"]["used_percentage"]
+        del data["thread"]["model"]["id"]
+        self.assertEqual(codex_snapshot.metrics(data), (A, {"model": "other-one"}))
+        for unsafe in ("", "two\nlines", "bad\x1b[2J", "a" * 257):
+            data["thread"]["model"]["display_name"] = unsafe
+            self.assertIsNone(codex_snapshot.metrics(data))
+
+        optional = {"id": ("model", "other"), "reasoning_level": ("effort", None),
+                    "used_tokens": (None, None), "context_window_size": (None, None), "used_percentage": ("context_left", None)}
+        for field, (key, replacement) in optional.items():
+            with self.subTest(field=field):
+                data = snapshot()
+                thread = data["thread"]
+                section = thread["model"] if field in thread["model"] else thread["usage"]["context"]
+                del section[field]
+                expected = FOUND.copy()
+                if replacement:
+                    expected[key] = replacement
+                elif key:
+                    del expected[key]
+                self.assertEqual(codex_snapshot.metrics(data), (A, expected))
 
     def test_any_bad_field_rejects_the_whole_snapshot(self):
         bad = {("id",): (None, 7, "", A.upper(), A + "x"), ("model",): (None, []), ("model", "id"): (None, "", "two words", "a\n"),
@@ -55,8 +86,9 @@ class Metrics(unittest.TestCase):
                ("usage",): (None,), ("usage", "context"): (None,), ("usage", "context", "used_tokens"): (None, -1, True, 1.5),
                ("usage", "context", "used_percentage"): (None, "42", True, -1, 100.1, float("nan")),
                ("usage", "context", "context_window_size"): (None, 0, -1), ("agent",): (None,), ("agent", "state"): (None, 1)}
+        required = {("id",), ("model",), ("model", "display_name"), ("usage",), ("usage", "context"), ("agent",), ("agent", "state")}
         for path, values in bad.items():
-            for value in (*values, KeyError):
+            for value in (*values, KeyError) if path in required else values:
                 data = snapshot()
                 at = data["thread"]
                 for key in path[:-1]:
@@ -78,8 +110,9 @@ class Metrics(unittest.TestCase):
                                                                       {"effort": "low", "context_left": 58})):
             with self.subTest(seen=seen):
                 self.assertEqual(codex_snapshot.fill(seen, A, FOUND, ""), expected)
-        for below, good in ((f"x {A} y", True), (B, False), (f"{B} {A}", True)):
+        for below, good in ((f"x {A} y", True), (B, False), (f"{B} {A}", False)):
             self.assertEqual(bool(codex_snapshot.fill({"state": "idle"}, A, FOUND, below)), good)
+        self.assertEqual(codex_snapshot.fill({"state": "idle", "session": B}, A, FOUND, ""), {})
 
 
 class Trust(unittest.TestCase):
@@ -122,6 +155,8 @@ class Trust(unittest.TestCase):
                            "process team": dict(folders=["/other"], argv=self.argv(folder="/other")),
                            "two teams": dict(folders=[self.folder, "/other"]), "no relay": dict(argv=plain),
                            "order": dict(argv=[self.argv()[0], *CODEX_OPTIONS, *self.argv()[1:5]]),
+                           "custom prompt": dict(argv=[*self.argv(), "extra"]),
+                           "missing model": dict(argv=self.argv()[:-1]),
                            "second override": dict(argv=[*self.argv(), *self.argv()[1:5]]),
                            "repeated": dict(argv=[*self.argv()[:5], *self.argv()[1:]])}.items():
             with self.subTest(name):
@@ -168,6 +203,11 @@ class Trust(unittest.TestCase):
         self.file.unlink()
         self.assertEqual(self.observe([first, first])[0], {})
 
+    def test_no_status_directory_skips_the_process_probe(self):
+        self.file.unlink()
+        self.file.parent.rmdir()
+        self.assertEqual(self.observe([]), ({}, 0))
+
 
 class Declaration(unittest.TestCase):
     def test_only_the_exact_relay_is_read_and_it_never_authorizes_a_footer(self):
@@ -210,12 +250,9 @@ class Panes(base.PlainCodex):
         self.who = "lead" if lead else "ben"
         self.file = Path(os.path.realpath(self.team), "status", self.who + ".json")
         self.file.parent.mkdir(exist_ok=True)
-        command = team_launch.command
-
-        def relayed(cfg, who):
-            args = command(cfg, who)
-            return [args[0], *relay_options(str(self.file)), *args[1:]]
-        with patch("team_launch.command", relayed):
+        provider = {"tui": {"status_line_provider": {"server": "sample_status", "tool": "show"}},
+                    "mcp_servers": {"sample_status": {"command": "/sample/status", "args": ["a b"]}}}
+        with patch.object(codex_provider, "_config", return_value=provider):
             self.start(footer, lead=lead, launched=True, history=("• gpt-0.1 reply", *more.pop("above", ())), **more)
 
     def save(self, data=None, age=0):
@@ -243,6 +280,13 @@ class Panes(base.PlainCodex):
         self.assertEqual(self.seen(), before)
         self.save()
         self.assertEqual(self.seen(), {**before, **FOUND, "model_source": "snapshot"})
+
+    def test_startup_snapshot_from_launched_lead(self):
+        self.launch(lead=True)
+        before = self.seen()
+        self.assertNotIn("model", before)
+        self.save(startup_snapshot())
+        self.assertEqual(self.seen(), {**before, "model": FOUND["model"], "model_source": "snapshot"})
 
     def test_a_file_older_than_the_process_or_of_a_reused_pane_is_ignored(self):
         self.launch()
