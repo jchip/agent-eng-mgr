@@ -63,6 +63,8 @@ def never_type(db, who, state, allow_shell, what, answer, stop_key, team, pendin
 
 def can_type_ctx(m):
     """True when AEM can send /clear and save to this member (Claude Code, or external member with answer_send)."""
+    if "remote" in m:
+        return False
     if m.get("manage_context") and (assistant(m).external or m.get("state") or m.get("send")):
         return bool(m.get("send") and m.get("answer_send"))
     return not assistant(m).external and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
@@ -75,6 +77,8 @@ def can_wake(m):
 
 def uses_send(m, what):
     """True when AEM delivers this action through the member's send/answer_send/restart command rather than act()."""
+    if "remote" in m:
+        return what == Action.NEXT
     if assistant(m).external and what not in (Action.NEXT.value, Action.STOP.value) and not m.get("manage_context"):
         return False
     if what == Action.RESTART.value:

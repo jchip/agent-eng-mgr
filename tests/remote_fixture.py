@@ -1,12 +1,9 @@
 """Both ends of a private test connection. The connector starts the central end as its child, as `ssh HOST` would.
 
 serve NAME TEAM | connect CENTRAL FOLDER MEMBER... | state TEAM MEMBER | send TEAM MEMBER"""
-from contextlib import nullcontext
-from dataclasses import replace
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
@@ -51,58 +48,24 @@ class StandIn:
 
     def reply(self, ok, text):
         self.add("replies", json.dumps([ok, text]))
-        if ok and (task := re.search(r"YOUR TASK\nTask (\d+) ", text)):
-            self.todo.append(("report", dict(task=int(task[1]), state="DONE", line=f"done by {self.who}", text="a remote report\n")))
+        if ok and text.startswith("{") and (tasks := json.loads(text).get("tasks")):
+            self.todo.append(("report", dict(task=tasks[0]["id"], state="DONE", line=f"done by {self.who}", text="a remote report\n")))
 
 
 def bindings(team):
-    return json.loads(Path(team, "remote.json").read_text())
-
-
-def operations(team):
-    """What a remote member may ask of the central store. The member comes from the checked request."""
     import eng
-    from engine import chat
-
-    def joined(tool, db):
-        """The same operation in the open transaction of the request."""
-        return replace(tool, data=lambda: nullcontext(db))
-
-    def report(db, who, a, no):
-        file = ""
-        if a.get("text"):
-            file = Path(team, "reports", f"remote-{who}-{a['task']}-{no}.md")
-            file.parent.mkdir(exist_ok=True)
-            file.write_text(a["text"])
-        return joined(eng._work_reports, db).report(who, a["task"], a["state"], a["line"], str(file))
-
-    def talk(op, **names):
-        def run(db, who, a, no):
-            return json.dumps(chat.run(db, eng.team(), who, op, **{names.get(k, k): v for k, v in a.items()}))
-        return run
-    return {"next": lambda db, who, a, no: joined(eng._handoff, db).next_task(who, a.get("task")), "report": report, "chat-read": talk("read", chat="ref"),
-            "chat-send": talk("send", chat="ref"), "chat-ack": talk("ack", chat="ref")}
-
-
-def portable(team):
-    program = str(Path(__file__).resolve().parents[1] / "eng" / "eng.py")
-
-    def clean(text):
-        text = text.replace(f"python3 {program}", "aem")
-        for folder in (os.path.realpath(team), str(team)):      # the longer spelling first
-            text = text.replace(f" --dir {folder}", "").replace(folder, "(central)")
-        return text
-    return clean
+    return eng.team()["remotes"]
 
 
 def serve(name, team):
     import eng
     from agents.remote_connector import Stream
     from engine.remote_hub import Link
+    from engine.remote_members import operations
     stream = Stream(0, os.dup(1))
     os.dup2(2, 1)           # nothing else may write into the connection
     try:
-        link = Link(name, bindings(team), eng.data, operations(team), stream.send, portable(team))
+        link = Link(name, bindings(team), eng.data, operations(bindings(team), eng._handoff, eng._work_reports), stream.send)
         while (messages := stream.read(.05)) is not None:
             for message in messages:
                 link.receive(message)

@@ -8,7 +8,7 @@ from domain.usage import counted
 from domain.values import ActionKind, FixedLine
 from store import chat_eligible
 from store.state import SERVER_PIN, value
-from . import idle_rotation, lead_reset_state
+from . import idle_rotation, lead_reset_state, remote_members
 
 
 STATE = "chat_wakes"
@@ -56,7 +56,10 @@ def _session_key(s):
 
 def _member_ready(db, cfg, who, s, now):
     m = cfg["members"].get(who, {})
-    if m.get("out") or not m.get("pane") or not _idle_ok_to_wake(s):
+    remote = remote_members.owner(cfg.get("remotes", {}), who)
+    if remote and "inbox" not in cfg["remotes"][remote]["members"][who]:
+        return False
+    if m.get("out") or not (remote or m.get("pane")) or not _idle_ok_to_wake(s):
         return False
     return idle_rotation.permits(db, cfg, who, s, now, ActionKind.INBOX, "inbox ")
 
@@ -74,6 +77,7 @@ class ChatWakeIO:
     observe_lead: Callable
     deliver_member: Callable
     deliver_lead: Callable
+    remote_team: Callable = None
 
 
 def _due(db, now, wakes, who, is_lead):
@@ -98,8 +102,8 @@ def _claim_recipient(io, db, cfg, now, wakes, who, is_lead, seen):
     token = _due(db, now, wakes, who, is_lead)
     if not token or not (_idle_ok_to_wake(seen) if is_lead else _member_ready(db, cfg, who, seen, now)):
         return None
-    pane = cfg["meta"]["lead_panes"][who] if is_lead else cfg["members"][who]["pane"]
-    line = FixedLine(ActionKind.INBOX, who, program=io.program(), folder=io.folder())
+    pane = cfg["meta"]["lead_panes"][who] if is_lead else cfg["members"][who].get("pane")
+    line = FixedLine(ActionKind.INBOX, who, program=io.program(), folder=io.folder()) if pane else None
     entry = wakes.get(who, {})
     tries = entry.get("tries", 0) if entry.get("token") == token else 0
     wakes[who] = {"token": token, "status": "sending", "at": now, "tries": tries,
@@ -131,7 +135,7 @@ def step(io, cfg, seat, now, *, busy_members=()):
         if value(db, "mode") != "live" or not chat_eligible.has_tables(db):
             return []
         pin = value(db, SERVER_PIN)
-        if not pin:
+        if not pin and not cfg.get("remotes"):
             return []
         recover_in_db(db)
         wakes = dict(value(db, STATE) or {})
@@ -142,7 +146,9 @@ def step(io, cfg, seat, now, *, busy_members=()):
         value(db, STATE, wakes)
 
     # Terminal reads are slow and must not hold the write lock. The claim checks everything again.
-    if not due or io.server(cfg) != pin:
+    if due and (not pin or io.server(cfg) != pin):
+        due = [(w, lead) for w, lead in due if not lead and remote_members.owner(cfg.get("remotes", {}), w)]
+    if not due:
         return []
     looks = {w: io.observe_lead(cfg, w, panes[w], seat, pin) for w, is_lead in due if is_lead}
     with io.data() as db:
@@ -169,6 +175,9 @@ def step(io, cfg, seat, now, *, busy_members=()):
 
 def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now):
     member = None if is_lead else cfg["members"][who]
+    if not pane and member:
+        ok, detail = remote_members.deliver(io.data, io.remote_team or io.team, cfg["remotes"], who, "inbox", seen.get("session"), token)
+        return "sent" if ok else "uncertain" if detail.startswith("uncertain") else "blocked"
 
     def still_ready():
         # Look first, without the write lock. What changed during the look shows in the reads after it.

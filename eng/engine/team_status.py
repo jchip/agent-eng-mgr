@@ -11,7 +11,7 @@ from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import SERVER_PIN, read
-from . import undelivered
+from . import remote_hub, undelivered
 from .team_observation import display_reading
 
 
@@ -29,6 +29,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         now = time.time()
         idle_ok_map, rest, seen, activity = member_rows(db, cfg, of_loop, now)
         busy, observations, plugins_enabled, held = machine_details(db, cfg, of_loop, now)
+        remote = remote_hub.status(db, cfg["remotes"], now) if cfg.get("remotes") else {}
         lw_status = lead_status(db, now)
         gap = loop_notices.latest_round_gap(db)
         ended = task_store.ended_counts(db)
@@ -42,6 +43,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
     roles = {who: dict(model=model, seniority=m["seniority"], family_rank=model_rank(model, cfg.get("model_roles")))
              for who, m in cfg["members"].items() if "model" in m and (model := effective_model(m))}
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
+            **({"remote": remote} if remote else {}),
             **({"model_roles": roles} if roles else {}),
             "loop": {"mode": mode, "beat": of_loop.get("beat"), **({"gap": gap} if gap else {})},
             "states": {w: display_reading(s) for w, s in seen.items()}, "plain": {w: text for w, (text, _) in activity.items()},

@@ -47,7 +47,7 @@ class InboxRound:
         io = chat_wake.ChatWakeIO(
             data=self.source.data, team=current, folder=self.source.folder, program=self.program,
             server=self.server, seats=self.seats, chat_run=chat.run, observe_member=observe,
-            observe_lead=self.observe_lead, deliver_member=self.member, deliver_lead=self.lead)
+            observe_lead=self.observe_lead, deliver_member=self.member, deliver_lead=self.lead, remote_team=self.source.team)
         try:
             return chat_wake.step(io, cfg, seat, now, busy_members=self.busy)
         except Exception:

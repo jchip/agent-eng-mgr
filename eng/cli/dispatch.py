@@ -7,7 +7,7 @@ from agents import terminal
 from domain.errors import No
 from engine import review
 from store.db import DatabaseError
-from . import batch
+from . import batch, remote
 from . import chat as chat_cli
 
 
@@ -197,6 +197,11 @@ def member(b, cmd, who, a):
 
 
 def do(b, cmd, who, a):
+    folder = os.environ.get("ENG_DIR")
+    if folder and os.path.isfile(os.path.join(folder, remote.remote_session.CLAIM)) and not os.path.isfile(os.path.join(folder, "team.json")):
+        return remote.worker(folder, who, cmd, a)
+    if cmd == "remote":
+        return b.remote(who, a["name"], a["settings"])
     if cmd in ("init", "plugin", "show", "stats"):
         return basic(b, cmd, who, a)
     if cmd in ("start", "run", "dash", "status", "config"):

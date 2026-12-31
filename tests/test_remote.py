@@ -279,14 +279,12 @@ class Processes(Case):
         super().setUp()
         self.far = Path(self.dir, "far")
         self.far.mkdir()
-        Path(self.team, "remote.json").write_text(json.dumps(BOUND))
         self.central = Path(self.dir, "central")        # what an ssh forced command would run
         self.central.write_text(f"#!/bin/sh\necho $$ >> '{self.dir}/serving'\nexec '{sys.executable}' '{fixture.__file__}' serve box-b '{self.team}'\n")
         self.central.chmod(0o700)
         cfg = eng.team()
         cfg["members"] = {who: {k: v for k, v in m.items() if k not in ("pane", "agent")} for who, m in cfg["members"].items() if who in ("ada", "ben")}
-        for who, m in cfg["members"].items():
-            m.update(state=[sys.executable, fixture.__file__, "state", self.team, who], send=[sys.executable, fixture.__file__, "send", self.team, who])
+        cfg["remotes"] = {"box-b": dict(host="second-machine", members={who: ["next"] for who in cfg["members"]})}
         eng.write(cfg)
         self.connect()
 
@@ -334,7 +332,9 @@ class Processes(Case):
                 file, line = db.execute("SELECT file, line FROM report WHERE task=?", (no,)).fetchone()
             self.assertEqual((Path(file).read_text(), line), ("a remote report\n", f"done by {who}"))
             told = fixture.StandIn(self.far, who).text("replies")
-            self.assertIn("aem report --from " + who, told)
+            ok, text = json.loads(told.splitlines()[0])
+            self.assertTrue(ok)
+            self.assertEqual(json.loads(text)["tasks"][0]["id"], no)
             for central in (self.team, os.path.realpath(self.team), "eng.py"):
                 self.assertNotIn(central, told)
         self.assertEqual(sorted(p.name for p in self.far.glob("*.db")), [])

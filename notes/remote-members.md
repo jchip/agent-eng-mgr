@@ -1,134 +1,53 @@
-# Remote members (design for review)
+# Opt-in remote members in a private test team
 
-A member's assistant can run on a second machine while the team stays central. A small process there, the **connector**, dials in to the central machine. The current prototype uses stand-in assistants and a private test transport. CLI integration is pending.
+A lead can attach one connector to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. This first connector uses the shipped Claude Code adapter for prestarted sessions. It runs on the same machine as the central team and communicates over two pipes, with a host label for display.
 
-AEM ships the Claude Code, Codex, and agy adapters and runs them in-process by default. The optional connector will use the same built-in adapters. Local and remote members can share a team.
+Use this integration in a private test team. Outbound SSH transport for a second machine is being developed separately.
 
-```
-second machine                                      central machine
-assistant  <- driver ->  connector  == stdin/stdout ==  serve  ->  eng.db  <-  AEM loop
-(shell, tmux, hooks)     (journal)     of one ssh                      (state, send commands)
-```
+## Set up a private test
 
-## Who owns what
-
-| Central | Connector |
-|---|---|
-| tasks, reports, chat, notices, timers | assistant, shell, tmux or Zellij, hooks |
-| the durable result of each action | a journal of the actions it received |
-| which connector may act for which member | worktrees, credentials, panes and local paths |
-| the name of the host in status | how an action is typed safely |
-
-The connector never opens the database. It gets no command text, only the name of a fixed action. Its sessions run already and are named one by one in its own settings.
-
-## How it fits the loop
-
-The loop does not change. A member without `agent` can have a `state` and a `send` command today. For a remote member both only use the central database:
-
-- `state` prints the last status that the connector sent.
-- `send` turns the fixed line into an action, queues it, and waits up to 25 seconds for a result.
-- `serve` runs once per connection. It passes queued actions on and answers requests.
-
-## Messages
-
-One JSON object per line, at most 256 KB. Every field and type is checked, and an unknown field is refused. `eng/domain/remote.py` has the full list.
-
-| To central | To the connector |
-|---|---|
-| `hello`: version, journal, run, boot, dial, members with session, actions and last action number | `welcome` or `refuse` |
-| `status`: state, session, tokens, quota, model | `action`: ID, number, member, session, name, arguments |
-| `outcome`: action ID, result, reason | `query`: ID and number. What happened to this action? |
-| `request`: ID, number, member, operation, arguments | `reply`: request ID, done or not or unknown, text |
-
-- **Actions:** `next`, `save`, `clear`, `compact`, `stop`, `later`, `end-wait`, `inbox`. A member can take an action only if the owner allows it and the connector offers it.
-- **Requests:** `next`, `report`, `chat-read`, `chat-send`, `chat-ack`. A report carries its text, because a remote path means nothing here.
-- **Session:** a mark made by the connector. It says "same" or "another", nothing else. The connection ID is made centrally.
-
-## One delivery at most
-
-| Result | Meaning | `send` exits with |
-|---|---|---|
-| delivered | the assistant has it | 0 |
-| refused | surely nothing was typed | 2 |
-| uncertain | it may have been typed, so it is not sent again | 3 |
-
-1. Central saves "sent" before it sends. The connector saves "uncertain" before it types, and the real result after that.
-2. A member has one open action at a time. It is bound to the session that was there when it was queued.
-3. The connector checks session and idle state again right before typing.
-4. After a lost connection central asks what happened. It never sends the action again. The next section says what the answer proves.
-
-## What a new connection can prove
-
-"I don't know this action" is no proof by itself. The action may still sit in the old connection, or another process may be typing it. So the answer to a query depends on who gives it:
-
-| The connector says | Central stores |
-|---|---|
-| a saved result | that result |
-| unknown, and it is the same process that central sent the action to | refused |
-| unknown, and it is another process, also one with the same journal | uncertain |
-| too old for the journal, or another journal | uncertain |
-
-- **Before it says unknown,** the connector saves the number of the action as used. If the action still arrives, it is not typed.
-- **Numbers:** each member has a counter for actions and one for requests. Only a number above all earlier ones is new. Both sides keep the last 20 results, but the counters stay. So an old copy never runs again, however late it comes.
-- **One live connector per journal:** the process holds a lock until it ends. Before each write it checks that lock and journal are still the files it opened. If not, it stops without typing.
-- **Newer wins:** the journal counts its starts (`boot`), and each start has a random ID (`run`) and counts its connections (`dial`). Central refuses an older start, an older connection and a journal that was replaced.
-
-## A request runs once
-
-Its effect, its number and its answer are one database commit. The connector saves the request before it sends it, and repeats it with the same ID until it has an answer, also after a restart.
-
-- Central died before the commit: nothing happened, and the repeat runs it.
-- Central died after the commit: the repeat gets the saved answer.
-- The answer is no longer saved: the reply says `unknown`. It doesn't run again, and it is not a failure.
-
-An operation gets the open database and must not commit by itself. A file that it writes is outside this promise, so it is named after the request ID.
-
-## What stays open
-
-- **Uncertain stays uncertain.** Nobody can tell afterwards whether a crashed connector had pressed Enter. The lead must look.
-- **A copied journal** on another machine can't be seen by a lock. Central accepts only the newest start, and never calls its missing entries refused. But the older process can still type the one action that it already got.
-- **A deleted journal and lock** end the protection between two local processes for the short time between the last check and the key press.
-- **The same request asked twice** by an assistant is two requests. Only repeats by the connector are recognised.
-- **An answer can arrive twice** at the assistant if the connector dies right after it passed it on.
-- **Central from an old backup** forgets answers and replaced journals. Its action numbers go on from the connector's, but a report from after the backup is gone or could be sent anew.
-- Locks and `fsync` count on a local disk. Don't put the journal on a network folder.
-
-## Away without a second assignment
-
-- No status for 15 seconds, or a closed connection: **offline**. The loop sees `unreadable`.
-- After 120 seconds: **lost**. The loop sees `gone`.
-- Neither counts as free. A running task stays with its member until the lead moves it.
-- A newer connection of the same connector replaces the older one.
-
-## Trust
-
-- **Connector:** its name comes from the login, never from a message. It can act only for the members bound to it in the central settings.
-- **Worker:** each assistant gets its own token from the connector, valid only there and only for itself. It never sees the ssh key.
-- A connector is trusted for its own members. A taken-over second machine can report and chat as them, and nothing more.
-- Task text goes to the second machine. Don't bind a member there if its tasks must not leave.
-
-## Proposed SSH deployment
-
-The connector would initiate an outbound SSH connection to the central machine. The deployment would use a dedicated connector credential and a restricted command bound to one team and connector identity. The transport and its access controls need verification before deployment.
-
-## Settings (proposal)
+1. Use a temporary team, a private terminal server and a separate, owner-only connector home on a local disk. Give the connector home mode `0700`. Use absolute paths composed of letters, digits, underscores, dots, hyphens and slashes.
+2. In a copy of the team's settings, leave local members unchanged. For each remote member, keep the usual name, group and levels. Choose `"agent": "claude"` or omit it. Remove local pane, window, state, send, answer_send, restart and manage_context settings. Add this top-level field and install the complete settings with `aem config FILE --from LEAD --dir TEAM`.
 
 ```json
-"remotes": {"box-b": {"host": "second-machine", "members": {"m3": ["next", "inbox"]}}}
+"remotes": {
+  "box": {
+    "host": "second",
+    "members": {"m2": ["next", "inbox"]}
+  }
+}
 ```
 
-AEM would derive `state` and `send` from this. The connector has its own local file with the terminal target of each member.
+3. Use a prestarted stand-in with its own private Claude messaging socket, session registration and transcript under the connector home. In `members.json` there, bind exactly the configured member IDs to their actual process IDs and session IDs. Each process may appear once. The example values are illustrative.
 
-## Next steps
+```json
+{"m2": {"pid": 1234, "session": "sample"}}
+```
 
-1. Settings: `remotes` with its checks, one connector per member, and the derived commands.
-2. Commands `remote-serve`, `remote-state` and `remote-send`, with the operations of the central store.
-3. A real driver around the existing guarded senders and readers, first for one assistant in tmux.
-4. A local `aem` for remote assistants that passes `next`, `report` and `chat` to the connector with the worker token.
-5. Status and dashboard: host, presence, open or uncertain actions. One notice when a member is lost.
-6. Structured answers for `next`. The prototype removes central paths from the text, which is fragile.
-7. Files: handoffs and task attachments are central paths today.
-8. Tables for the remote state in place of one JSON value, and fewer write locks while waiting.
-9. A trial with ssh between two real machines, including sleep and a changed network.
+4. Run `aem remote box HOME_FOLDER --from LEAD --dir TEAM` in the foreground. It starts just the connector. Use `aem status --json --dir TEAM` to check the member's host, presence, session mark, state and pending actions under `remote`. Start the loop with `aem run --dir TEAM` and choose live mode only for the disposable test team when ready to exercise delivery. Use Ctrl-C to stop the connector. Restart with the same directory after a disconnect.
+5. For a self-contained exercise with a simulated session, run `cd tests` and `python3 -m unittest test_remote_members test_remote test_remote_fencing`. The tests create the private team, registration, socket and transcript. They require no assistant account.
 
-Not planned here: starting or restarting assistants on the second machine, shared worktrees, remote leads.
+## Commands and access
+
+The connector accepts only structured actions. It constructs the fixed line locally, checks the bound process and session again, and uses the built-in Claude adapter to verify the socket peer and transcript receipt. Each member must allow `next`. Allowing `inbox` also enables automatic inbox wakes. The connector never launches, restarts, clears or stops assistants.
+
+The member's fixed line supplies its local directory, such as `HOME_FOLDER/m2`. Use that directory as `--dir` with each command below. A private claim selects the member. An explicit `--from` must agree. Each member has one outstanding command at a time.
+
+| Command | JSON result |
+| --- | --- |
+| `aem next [--task N]` | Tasks, acceptance checks, answers, timing and machine requirements. An empty tasks list means no assignment. Respect any stop or central file warning. |
+| `aem report N DONE "summary" --file LOCAL_FILE` | Stored report and any follow-on tasks. Normal report states and flags apply. Only the UTF-8 report text crosses the pipes. |
+| `aem inbox` | Conversations, unread counts and invites |
+| `aem chat read REF [--after N]` | Messages visible to this member |
+| `aem chat send REF "body"` | The conversation and message IDs |
+| `aem chat ack REF --through N` | Read acknowledgement |
+
+Central jobs, state files, handoffs and answer attachments stay on the central machine. Use self-contained tasks and plain answers. Assignment fields, chat and report content are shared as written. Keep sensitive paths and secrets out of that text. A message including its JSON encoding must fit in 256 KiB. A connector is trusted for all its bound members. Local claims prevent accidental impersonation, and the private test assumes a trusted operating system account. Separate directories under one account do not isolate hostile workers.
+
+## Disconnects
+
+Without a heartbeat for 15 seconds or on a closed connection, a member is offline. After 120 seconds without a heartbeat it is lost. A member that has never connected also appears lost. The lead gets one notice per loss. Check the named connector, registration and session. Its running work stays assigned.
+
+Version 2 journals action numbers and outcomes before acknowledging them. The team queries unresolved actions on reconnect. It never resends an uncertain delivery. Inspect the bound session before acting manually. Keep the journal and its lock on local storage. Never copy, replace or remove them while a connector is running.
+
+The team commits each operation and its saved reply together. The connector repeats an unanswered request with its original ID after restart. If the CLI reports an unknown result, check the task or chat before submitting again. A manual retry creates a fresh request. Returned replies may repeat, and restoring an old database can lose later results. An unresolved action blocks further actions for that member until its connector returns.

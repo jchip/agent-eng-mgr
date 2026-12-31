@@ -295,7 +295,12 @@ class RealStore(test_remote.Ends):
     def test_a_report_and_a_chat_message_are_stored_once_across_restarts(self):
         no, other = self.add(only=["ada"]), self.add(only=["ada"])
         self.gets("ada", no)
-        operations = fixture.operations(self.team)
+        from engine import remote_members
+        cfg = eng.team()
+        cfg["members"]["ada"].pop("pane")
+        cfg["remotes"] = {"box-b": dict(host="second", members={"ada": ["next"]})}
+        eng.write(cfg)
+        operations = remote_members.operations(cfg["remotes"], eng._handoff, eng._work_reports)
         for op, args in (("report", dict(task=no, state="DONE", line="x", text="remote")), ("chat-send", dict(chat="ben", body="hello"))):
             if op == "chat-send":
                 with eng.data() as db:

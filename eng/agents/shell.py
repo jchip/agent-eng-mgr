@@ -43,6 +43,8 @@ def command(cfg, who, folder, *, notice=True, resume=None):
     if not PLAIN.fullmatch(who) or not PLAIN.fullmatch(called(cfg, who)):
         raise No("invalid assistant id")
     if member:
+        if any(who in b["members"] for b in cfg.get("remotes", {}).values()):
+            raise No(f"{who}: remote members must be prestarted")
         if not assistant(member).external and any(member.get(k) for k in ("state", "send", "restart")):
             raise No(f"{who}: custom assistants have no launch adapter")
         agent, prompt = member.get("agent"), None

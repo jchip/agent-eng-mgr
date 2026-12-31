@@ -27,6 +27,8 @@ class Gate:
         """Yields the database and the team as it is now, or None for the team if this member gets nothing more."""
         with self.data() as db:
             now = self.placed(self.team(), db, signs) if value(db, "mode") == "live" else None
+            if now and now.get("remotes") != cfg.get("remotes"):
+                now = None
             if now and now["members"].get(who, {}).get("pane") != cfg["members"].get(who, {}).get("pane"):
                 now = None                              # it moved since the round began
             yield db, now
@@ -151,7 +153,7 @@ class TypeRoute(Route):
         self.typed = typed
 
     def takes(self, m, n):
-        return not member(m).external and not self.dispatcher.uses_send(m, n["types"])
+        return "remote" not in m and not member(m).external and not self.dispatcher.uses_send(m, n["types"])
 
     def finish(self, who, m, n):
         d, seen = self.dispatcher, self.seen

@@ -24,6 +24,7 @@ def whole(text):
 
 def member_commands(add):
     timed.register(add)
+    add("remote", "name", "settings")
     c = add("plugin")
     c.add_argument("operation", choices=("try",))
     c.add_argument("name")

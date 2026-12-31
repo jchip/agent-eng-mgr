@@ -71,6 +71,7 @@ The lead:
   aem team integrate [--apply] [--restore]  sets up the team's assistants, restarts idle members that need it. Without --apply: only the plan
   aem init                        makes the team's folder
   aem config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
+  aem remote NAME SETTINGS        connect prestarted members in a private child process. See notes/remote-members.md
   aem start                       start or restore this team in its terminal. Live if no mode was set. See notes/start-team.md
   aem run                         the supervised loop, once per team. One round every 15 seconds.
                                   In a terminal it shows the dashboard. Use aem run --stop to stop it.

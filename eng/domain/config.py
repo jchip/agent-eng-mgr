@@ -54,15 +54,36 @@ class ConfigValidator:
     def _validate(self, cfg):
         c = self.fields("", cfg, {"meta": dict, "levels": list, "kinds": dict, "members": dict},
                    {"machines": dict, "limits": dict, "machines_db": str, "queues": list, "checks": list, "machine_plugins": list,
-                    "model_roles": dict})
+                    "model_roles": dict, "remotes": dict})
         self.words("queues", c.get("queues", []))
         self._checks(c)
         self._machine_plugins(c)
         meta = self._meta(c)
         self._members(c, meta)
+        self._remotes(c, meta)
         self._limits(c, meta)
         self._model_roles(c.get("model_roles", {}))
         return self.errors
+
+    def _remotes(self, c, meta):
+        bindings = c.get("remotes", {})
+        if len(bindings) > 1:
+            self.errors.append("remotes: only one connector is supported")
+        for name, b in self.each("remotes", bindings, {"host": str, "members": dict}, {}).items():
+            if not PLAIN.fullmatch(name) or not PLAIN.fullmatch(b.get("host", "")):
+                self.errors.append("remotes: expected a plain connector name and host label")
+            if not b.get("members"):
+                self.errors.append(f"remotes.{name}: bind at least one member")
+            for who, actions in b.get("members", {}).items():
+                place = f"remotes.{name}.members.{who}"
+                m = c.get("members", {}).get(who)
+                if not isinstance(m, dict) or who in meta.get("lead", ()) or who in (".", ".."):
+                    self.errors.append(f"{place}: expected a member, never a lead")
+                elif m.get("agent", "claude") != "claude" or any(k in m for k in (
+                        "pane", "window", "state", "send", "answer_send", "restart", "manage_context")):
+                    self.errors.append(f"{place}: requires a prestarted Claude member without local controls")
+                if self.check(place, actions, list) and actions not in (["next"], ["next", "inbox"], ["inbox", "next"]):
+                    self.errors.append(f"{place}: expected next and optionally inbox")
 
     def _machine_plugins(self, c):
         items = c.get("machine_plugins", [])

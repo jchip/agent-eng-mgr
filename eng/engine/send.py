@@ -10,7 +10,7 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.notices import retire_key
 from store.queue import running, side_running
 from store.state import SERVER_PIN, value
-from . import idle_rotation, ready_assignment, side_wait, undelivered
+from . import remote_members, idle_rotation, ready_assignment, side_wait, undelivered
 from .delivery import previous, reopen_boundary
 from .eligibility import external_send_allowed, target_paused, uses_send, wake_target
 from .member_context import external_clear_blocked
@@ -54,7 +54,7 @@ def prepare_send(db, cfg, s, key, flow):
     if before and not timed and not stop_key:
         tkey = f"not typed save {who} {int(before)}" if what == Action.SAVE else None
         return trouble(f"not sent again, it came at {flow.hm(before)}", tkey=tkey)
-    if what != Action.RESTART and not flow.safe_path():
+    if "remote" not in m and what != Action.RESTART and not flow.safe_path():
         return trouble("path has unsupported characters")
     allow_shell = s["state"] == "shell" and (n["key"].startswith("side ") or what in (Action.LATER_CMD, Action.END_WAIT, Action.RESTART))
     answer = timed or waiting_side or key.startswith("answer ") or (m.get("manage_context") and what == Action.NEXT)
@@ -71,6 +71,10 @@ def prepare_send(db, cfg, s, key, flow):
 def _job(db, cfg, s, n, flow, now, stop_key, allow_shell):
     who, what, key = n["member"], n["types"], n["key"]
     m = cfg["members"][who]
+    if "remote" in m:
+        if s["state"] != "idle" or s.get("session") != m["remote"].get("session"):
+            return None, []
+        return dict(remote=cfg["remotes"], session=s.get("session"), text=what, notice=n, who=who, key=key), []
     defer_timer = flow.clear.timer(s, now)
     if what == Action.RESTART:
         if s["state"] not in ("idle", "shell"):
@@ -170,7 +174,7 @@ def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
             return False
         if not answering:
             return True
-    if answering:
+    if answering and "remote" not in job:
         return _answer_waits(job, flow, data, cfg, configured)
     if waiting_side:
         return side_wait.ready_to_send(job, flow, data, cfg, configured, look)
@@ -285,14 +289,14 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
     who, key = job["who"], job["key"]
-    timed = key.startswith(flow.timed_wake)
-    waiting_side = key.startswith(side_wait.PREFIX)
+    timed, waiting_side = key.startswith(flow.timed_wake), key.startswith(side_wait.PREFIX)
     retried = undelivered.retried(n, flow.timed_wake)
     if retried and not undelivered.claim(data, n):
         return
-    ok, detail = invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side or n["types"] == Action.COMPACT)
+    ok, detail = (remote_members.deliver(data, flow.team, job["remote"], who, n["types"], job["session"]) if "remote" in job
+                  else invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side or n["types"] == Action.COMPACT))
     with data() as db:
-        if retried and not ok:
+        if retried and not ok and "remote" not in job:
             loop_notices.mark_typed(db, n["id"], None)
         if retried and isinstance(detail, undelivered.Refusal):
             undelivered.refuse(db, n, job["text"], detail, keep, now)

@@ -166,6 +166,8 @@ class Member:
     def decide(self):
         db, who, s, now = self.db, self.who, self.s, self.now
         idle, state = now - s["since"], s["state"]
+        if s.get("presence") in ("offline", "lost"):
+            return self.away()
         managed = self.cfg["members"][who].get("manage_context")
         if state in ("idle", "shell", "busy"):
             self.health()
@@ -211,6 +213,12 @@ class Member:
                 self.waiting_side()
         elif not clearing:
             self.free(side, untils)
+
+    def away(self):
+        s, who = self.s, self.who
+        if s["presence"] == "lost":
+            self.tell("NOW", f"remote lost {self.episode}", who, None,
+                      f"lost on {s['host']}. Check connector {s['connector']} and its session. Running work stays assigned.")
 
     def waiting_side(self):
         m = self.cfg["members"][self.who]

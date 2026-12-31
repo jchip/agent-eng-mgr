@@ -50,7 +50,7 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
         seat = seats(cfg)
         sits = {w: w not in cfg["lost"] and look(m, seat)["state"] != "gone" for w, m in cfg["members"].items()
                 if (w in cfg["lost"] or m.get("pane") and not external(m)) and not m.get("out")}
-        sends = [called(cfg, w) for w, m in cfg["members"].items() if m.get("send") and not m.get("out")]
+        sends = [called(cfg, w) for w, m in cfg["members"].items() if (m.get("send") or m.get("remote")) and not m.get("out")]
         more = f". It types to {', '.join(called(cfg, w) for w in sits if sits[w]) or 'nobody'}"
         more += f". It sends to {', '.join(sends)}" if sends else ""
         lost = [called(cfg, w) + (f" ({cfg['lost'][w]})" if w in cfg["lost"] else "") for w in sits if not sits[w]]

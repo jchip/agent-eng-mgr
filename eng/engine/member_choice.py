@@ -6,11 +6,13 @@ from domain.member import Member, rank_order
 from domain.team import called
 from store import assignment, queue, reports, tasks as task_store
 from store.state import value
-from . import assistant_refresh, ready_assignment
+from . import assistant_refresh, ready_assignment, remote_members
 
 
 def not_for(names, /, db, cfg, t, who, *, ignore_only=False):
     """Why the task's own rules keep this member away, or None."""
+    if remote_members.owner(cfg.get("remotes", {}), who) and remote_members.needs_files(db, t):
+        return "this task needs files on the central team"
     member = Member.from_config(who, cfg["members"][who])
     only = () if ignore_only else names(db, t["id"], "only")
     return member.not_for(t["level"], only, names(db, t["id"], "never"), assignment.minimum(db, t["id"]))
@@ -132,6 +134,8 @@ def member_free(rest_until, running, side_running, external, /, db, cfg, who, t,
     """True when member who can take READY task t right now (not running, not out, not resting, quota left, not held)."""
     m = cfg["members"].get(who)
     if not m or m.get("out") or assistant_refresh.blocks_assignment(db, who):
+        return False
+    if remote_members.owner(cfg.get("remotes", {}), who) and remote_members.presence(remote_members.load(db), who, time.time()) != "online":
         return False
     if rest_until(db, cfg, who):
         return False

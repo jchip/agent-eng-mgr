@@ -5,6 +5,7 @@ import json
 from agents.member_probe import external
 from domain.assistants import member
 from store.state import value
+from . import remote_members
 
 
 def needs_pane(commands, /, m):
@@ -57,9 +58,14 @@ def place_members(cfg, db, seen, pin, needs_pane, commands):
     members, (here, carried) = cfg["members"], seen
     others = {i for i, m in members.items() if external(m) or m.get("send")}
     had = value(db, "had_env") or []
-    claims = pane_claims(members, here, carried, others, value(db, "pins") or {}, pin)
+    remote = remote_members.readings(db, cfg)
+    local = {w: m for w, m in members.items() if w not in remote}
+    claims = pane_claims(local, here, carried, others, value(db, "pins") or {}, pin)
     cfg["lost"], cfg["numbered"], cfg["env"] = {}, [], sorted(i for i in others if i in claims)
     for who, m in members.items():
+        if who in remote:
+            m["remote"] = remote[who]
+            continue
         at, number = sorted(claims.get(who, ())), m.pop("pane", None)
         sign = f"ENG_MEMBER={who}" if who in others else f"the session name {m['name']}"
         taken = [i for i, panes in claims.items() if i != who and number in panes]

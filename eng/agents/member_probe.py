@@ -13,7 +13,7 @@ def is_agy(m):
 
 
 def external(m):
-    return member(m).external or bool(m.get("state"))
+    return member(m).external or bool(m.get("state") or m.get("remote"))
 
 
 def _pane_state(name, tmux, /, cfg, pane):
@@ -33,6 +33,8 @@ def codex_state(tmux, /, cfg, pane, *, folder=None):
 
 def look(io, team, asked, /, m, seat):
     try:
+        if "remote" in m:
+            return dict(m["remote"])
         return adapter(m.get("agent")).member(io, team, asked, m, seat)
     except Exception:                                   # files of another program, in any shape: it hides nobody else
         return dict(state="unreadable", since=None, used=0)

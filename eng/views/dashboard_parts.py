@@ -153,6 +153,9 @@ def _member_specs(s, width, now, quota):
             text = f"{clean(text)[:30].rstrip()} · {plain}"
         risk = s.get("idle_cache", {}).get(who)
         details = [plain, text if has else "", risk["message"] if risk else "", s["out"].get(who)]
+        if link := s.get("remote", {}).get(who):
+            text = f"{link['host']} {link['presence']} · {text}"
+            details.append(text)
         if role := s.get("model_roles", {}).get(who):
             if not seen.get("model"):
                 seen = {**seen, "model": role["model"]}

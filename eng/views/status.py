@@ -71,6 +71,8 @@ def members(s, title, hm):
         look = f"{seen['state'] + ' ':<8}{_member_context(seen, role)}  " if seen else ""
         work = "; ".join(title[n] for n in has) or "-"
         tags = []
+        if link := s.get("remote", {}).get(who):
+            tags.append(f"{link['host']} {link['presence']}")
         if role and not seen:
             tags.append(terminal_text(role["model"]))
         if role and role["family_rank"] == UNKNOWN and role["seniority"] != UNKNOWN:

@@ -239,6 +239,8 @@ def start(who, team, data, write):
     with data() as db:
         lead_cache.require_unfenced(db)
         before = team()
+        if before.get("remotes"):
+            raise No("prestarted remote members require aem run")
         if who:
             lead_only(before, who, "start the team")
         cfg = assign_roles(before)

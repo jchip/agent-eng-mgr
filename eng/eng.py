@@ -35,7 +35,7 @@ from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
 from engine import admin_read, assistant_refresh, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
 from engine.lease_admin import free_hint
-from cli import dispatch
+from cli import dispatch, remote
 from cli.dispatch_bindings import DispatchBindings
 from engine.loop_bindings import LoopBindings
 from engine import member_choice, task_blocking
@@ -228,6 +228,7 @@ _dispatch = DispatchBindings(
     whole=lambda *a, **kw: whole(*a, **kw), program=lambda: os.path.abspath(__file__),
     chat_run=lambda *a, **kw: _chat_run(*a, **kw),
     lead_reset=lambda *a: lead_wake.reset_commands(*a),
+    remote=partial(remote.serve, _handoff, _work_reports),
 )
 
 
@@ -282,7 +283,12 @@ if __name__ == "__main__":
     previous = loop._source, dash._source, lead_wake._source, shuffle._source
     _bind_entry_points()
     try:
-        if len(sys.argv) == 6 and sys.argv[1] == "_supervisor":
+        if sys.argv[1:] == ["_remote_connector"]:
+            try:
+                remote.remote_session.connect()
+            except (No, OSError, ValueError) as error:
+                sys.exit(f"connector stopped: {error}")
+        elif len(sys.argv) == 6 and sys.argv[1] == "_supervisor":
             _, _, where, lock, token, timing = sys.argv
             supervisor.supervise(where, os.path.abspath(__file__), int(lock), token, supervisor.Timing(**json.loads(timing)))
         elif len(sys.argv) == 6 and sys.argv[1] == "_engine":
