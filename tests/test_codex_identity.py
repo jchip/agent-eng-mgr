@@ -19,6 +19,7 @@ from engine import idle_rotation
 from store import loop_notices
 from store.state import value
 import loop
+import shuffle
 import team_launch
 
 A = "01901234-5678-7abc-8def-0123456789ab"
@@ -428,6 +429,24 @@ class PlainCodex(Windows):
                 with eng.data() as db:
                     db.execute("UPDATE task SET state = 'DROPPED'")
                     db.execute("DELETE FROM notice")
+
+    def test_shuffle_queues_next_without_renaming_the_verified_thread(self):
+        self.declare(None)
+        self.start(ready(), launched=True)
+        self.later = -200  # Keep the relay snapshot fresh for delivery at real time.
+        cfg = eng.team()
+        cfg["members"]["ben"].update(name="eve", manage_context=True)
+        shuffle.apply("lead", json.dumps(cfg))
+        self.add(only=["eve"])
+        self.round()
+        seen = eng.status()["states"]["ben"]
+        self.assertEqual((seen["state"], seen["session"], seen.get("name")), ("idle", A, None))
+
+        self.report("ben")
+        self.round(200)
+        self.assertEqual(self.queued(), [f"{A} (one) {loop.line('next', 'ben')}"])
+        self.assertEqual(self.queued("typed"), [])
+        self.assertNotIn('"/rename eve"', Path(self.team, "loop.log").read_text())
 
     def test_lead_dispatch_queues_the_notices_line(self):
         self.start(ready(), lead=True)

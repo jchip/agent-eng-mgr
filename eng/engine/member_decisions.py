@@ -248,7 +248,7 @@ class Member:
 
     def rename(self):
         db, who, s, m = self.db, self.who, self.s, self.cfg["members"][self.who]
-        if not m.get("state"):
+        if not self.external(m):
             shuffled, name = value(db, "shuffled"), m["name"]
             if shuffled and "session" in s and s.get("name") != name:
                 self.types(Action.RENAME.value, f"rename {int(shuffled * 1000)} {who} {s['session']}", None,

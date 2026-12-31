@@ -6,6 +6,7 @@ from unittest import mock
 from test_eng import Case, ROOT, eng
 from agents import agy
 import loop
+import shuffle
 
 
 class AgyMembers(Case):
@@ -192,6 +193,27 @@ class AgyTmux(__import__("test_window").Windows):
         self.round()
         self.assertEqual(sent.read_text().splitlines(), [f"{route} {loop.line(loop.NEXT, 'ben')}" for route in ("start", "answer")])
         self.assertFalse(output.exists())
+
+    def test_shuffle_does_not_rename_a_managed_agy_session(self):
+        import sys
+        from pathlib import Path
+        pane, output = self.create_agy()
+        self.configure_agy(pane)
+        sent = Path(self.dir, "sent")
+        cfg = eng.team()
+        hook = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').write(sys.stdin.read())", str(sent)]
+        cfg["members"]["ben"].update(name="eve", manage_context=True, answer_send=hook)
+        shuffle.apply("lead", json.dumps(cfg))
+        self.add(only=["eve"])
+        self.live()
+        observe = loop.agy_state
+        with mock.patch("loop.agy_state", side_effect=lambda *args: {**observe(*args), "session": "sample"}):
+            self.round()
+            self.round(130)
+
+        self.assertEqual(sent.read_text().splitlines(), [loop.line(loop.NEXT, "ben")])
+        self.assertFalse(output.exists())
+        self.assertNotIn('"/rename eve"', Path(self.team, "loop.log").read_text())
 
     def test_stale_server_blocks_observation_and_delivery(self):
         import os
