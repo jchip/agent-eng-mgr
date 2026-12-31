@@ -21,11 +21,21 @@ For both the native queue and tmux, Codex shows the project before the fixed com
 
 Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when a chat with visible history gives way to the blank startup view, seen twice in the same foreground process. The context percentage proves nothing and is ignored. If the footer names the thread, the new chat must also show a different thread ID. The adapter refuses a clear on an already blank chat because there is no visible change to verify. It also refuses one while the footer shows a UUID whose meaning it cannot verify.
 
+## Statusline providers
+
+When AEM launches a Codex member or lead, it selects its built-in MCP footer if the user configuration selects no provider and the server name `aem_status` is free. The footer shows the model, reasoning level, context remaining, thread ID, and run state when available.
+
+If the user selected an eligible local stdio provider, AEM keeps that provider and tool and runs the original command through its relay. The relay also wraps the built-in provider. It passes MCP messages and output through and saves the latest status snapshot to the private `TEAM_DIR/status/ID.json` for the member or lead.
+
+These settings apply to each AEM launch through command-line overrides. A running lead picks them up at its next launch through AEM. Codex sessions you start yourself use their own settings.
+
+AEM skips provider overrides for a profile, a reserved server-name conflict, or a configuration it cannot read or parse. Reading an existing TOML file requires a trusted Python 3.11 or later. A selected provider with a URL, a disabled server or tool, or an unsupported command uses its existing settings without the relay.
+
 ## Provider metrics
 
-A custom status provider can hide the model, effort and context. When AEM launches Codex with its snapshot relay, it reads those values from `TEAM_DIR/status/ID.json`. The file must be at most 15 seconds old and newer than the Codex process. The launch arguments of the live foreground process must name it for the member or lead of that pane.
+AEM can read model, effort, and context from the relay's snapshot. The file must be at most 15 seconds old and written after the Codex process started. The live foreground process's launch arguments must name the snapshot for the member or lead in that pane.
 
-A good snapshot comes before the screen for each value that it has. A value that it lacks stays as the screen shows it.
+A valid snapshot can supply the exact used-token count and context window size, separately from the remaining percentage. AEM uses the screen for fields the snapshot omits.
 
 | Snapshot field | Reading |
 | --- | --- |
@@ -38,7 +48,7 @@ A good snapshot comes before the screen for each value that it has. A value that
 - AEM never works out a token count or window size from a percentage.
 - If the screen shows the same model, it stays the source, so a changed model still updates the role. A different snapshot model is for display and never changes a role. The effort on the screen is then dropped, because it belongs to the other model.
 - A malformed field, another thread, an old file or another process rejects the whole snapshot. AEM then uses the screen alone.
-- The snapshot never sets the thread or gives permission to type.
+- The observer takes its session ID from a verified visible footer. Native queue delivery checks the snapshot's thread separately.
 
 ## Reported state
 
@@ -60,16 +70,16 @@ Codex can report its own state. AEM prefers it when the screen reads as idle or 
 
 ## Thread identity
 
-[AEM starts new Codex sessions](start-team.md#codex-queue-delivery) with a process-specific footer that includes the thread ID. The adapter accepts that exact launch format with an optional model and, for a lead, its fixed startup command. Existing sessions keep their settings. For sessions you launch yourself, use one of the layouts below.
+AEM launches Codex with a declared status-line layout that includes the thread ID. Its built-in MCP footer uses the same field order. The adapter verifies the footer layout against the AEM launch format, including an optional model and, for a lead, its fixed startup command. See [Codex queue delivery at startup](start-team.md#codex-queue-delivery).
 
-Codex shows the thread ID as a bare UUID. A branch, project or thread name can look the same. The adapter therefore trusts a UUID only in the place where the process's own `tui.status_line` puts `thread-id`. Either set it in `config.toml` and start plain `codex`:
+Codex shows the thread ID as a bare UUID. A branch, project or thread name can look the same. To verify an ID on screen, the adapter checks the slot where the process's own `tui.status_line` puts `thread-id`. For a manually started plain `codex`, that layout can come from `config.toml`.
 
 ```toml
 [tui]
 status_line = ["model-with-reasoning", "current-dir", "git-branch", "context-remaining", "thread-id"]
 ```
 
-or declare it for one process:
+The layout can also be declared for one process.
 
 ```sh
 codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id","status"]'
@@ -77,36 +87,16 @@ codex -c 'tui.status_line=["model-with-reasoning","context-remaining","thread-id
 
 - Known items are `model`, `model-with-reasoning`, `current-dir`, `git-branch`, `context-remaining`, `thread-id` and `status` or `run-state`, in any order. The model and thread ID are required. Another item, a name used twice or a footer that does not fit gives no identity.
 - `config.toml` comes from `CODEX_HOME`, or from `.codex` in the home folder. The Codex process and AEM must have the same `HOME`, `CODEX_HOME` and `CODEX_SQLITE_HOME`.
-- For manual launches, any other argument, such as `resume`, `--profile` or a second `-c`, gives no identity. So do a `profile` or `status_line_provider` setting and multi-line strings in the file.
-- Restart Codex after changing the setting. The adapter reads the file as it is now, not as it was at the start. It does not read project settings either. In both cases the visible footer must still fit the declared layout.
+- For a plain manual launch, a profile, selected provider, or multiline string makes the user file ineligible. Manual launch arguments such as `resume`, `--profile`, and a second `-c` prevent layout verification.
+- Restart Codex after changing the setting. The adapter uses the current user file and skips project settings. The visible footer must fit the declared layout.
 
-With a verified layout the observer reports the thread as `session`. An empty composer is idle when the placeholder is dimmed and the run state, if shown, is `Ready`. Without a thread ID in the footer there is no `session`, delivery uses guarded tmux input, and a clear is verified by the blank view alone, though owner-paired hooks can still report idle or busy activity for views and scheduling.
-
-## Custom footer
-
-AEM keeps a custom footer and saves the status data that Codex sends to it. Select a local MCP server in `config.toml`.
-
-```toml
-[tui]
-status_line_provider = { server = "footer", tool = "show" }
-
-[mcp_servers.footer]
-command = "/path/to/footer"
-args = ["--compact"]
-```
-
-- Each new AEM launch adds `-c` overrides for `mcp_servers.footer.command` and `mcp_servers.footer.args`. They start the original command through a small relay. `config.toml` stays unchanged.
-- The relay forwards all messages and output unchanged. It saves only the state in `params._meta["com.openai/codex-statusline-state"]` of each `resources/read`.
-- `TEAM_DIR/status/ID.json` holds the latest state under the stable team ID. It can include the thread ID, model and token use. Only your user can read it.
-- Running sessions and sessions you start yourself keep their settings. Restart a member through AEM to add the relay.
-- AEM needs Python 3.11 or later to parse the file. It uses its own Python or one in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`. The footer still works without one, and AEM saves no snapshot.
-- AEM also skips the relay for a URL server, a disabled server, a profile or a malformed file.
-- A custom footer does not establish a trustworthy thread identity for the native queue. The snapshot never authorizes input.
-- AEM may be unable to verify a blank composer above an arbitrary custom footer. The member can then stay waiting.
+With a verified layout the observer reports the visible thread as `session`. The adapter still checks for an empty composer, a dimmed placeholder when present, and `Ready` when the layout declares a run state. A custom footer can make the composer hard to verify and leave delivery waiting.
 
 ## Native delivery
 
-For an eligible fixed message, the adapter checks that the foreground executable supports `queue --thread … --message …` and rechecks the placement, empty composer, and UUID before submission. A missing thread ID or unavailable queue support uses guarded tmux delivery. `/clear` and `/compact` use the guarded composer route. A successful native response confirms enqueueing. [Codex CLI queue reference](https://learn.chatgpt.com/docs/cli/reference#codex-queue)
+Native queue delivery requires an eligible fixed line, a verified idle and empty composer, and a thread ID. Without a relay, the adapter uses the ID from a verified footer. With a relay, it requires a valid snapshot from that foreground process, at most 15 seconds old and reporting `ready`. The snapshot must match any verified footer ID. With a custom layout, the snapshot can supply the ID if the screen below the composer shows no conflicting UUID.
+
+The adapter checks that the foreground executable supports `queue --thread … --message …`. Immediately before submission it rechecks the executable, launch settings, pane placement, composer, and the relay's fresh ready identity when present. A disagreement with a verified footer or a change during recheck stops delivery. A missing usable ID or unavailable queue support can use guarded tmux input. A verified welcome screen, `/clear`, and `/compact` use the guarded composer route. [Codex CLI queue reference](https://learn.chatgpt.com/docs/cli/reference#codex-queue)
 
 Different panes can receive commands concurrently. A second delivery to the same pane returns busy (exit 2) before sending. An enqueue attempt ends the delivery, including on error or timeout. If delivery becomes uncertain (exit 5), inspect the pane before taking further action.
 
