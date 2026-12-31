@@ -5,11 +5,17 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case, eng
+from cli import help_text
 from cli.parser import parser as build_parser
 from views.status import render
 
 
 class CliExtraction(Case):
+    def test_public_parser_renders_the_complete_help_text(self):
+        self.assertTrue(help_text.__doc__)
+        self.assertEqual(eng.__doc__, help_text.__doc__)
+        self.assertIn("\n" + eng.__doc__ + "\n", eng.parser().format_help())
+
     def test_public_parser_and_extracted_parser_agree(self):
         cases = [["next", "--task", "9", "--from", "m1"],
                  ["answer", "2", "reply", "--to", "m2"],

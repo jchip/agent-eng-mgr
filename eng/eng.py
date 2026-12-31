@@ -1,79 +1,4 @@
 #!/usr/bin/env python3
-"""AEM hands out a team's tasks and machines. Members fetch their work, nobody types it to them.
-
-Members:
-  aem next [--task N]             starts your next task, or shows the one you have again.
-                                  --task: exactly this task, if you may have it now, else an error that says why not
-  aem report TASK GREEN|DONE|RED|QUESTION|GO|NOGO "LINE" [--file F] [--keep] [--escalate]
-        GREEN: a part is good, the task goes on. DONE, RED, GO and NOGO need the file.
-        RED --keep: reports RED to the lead at once, and keeps the task and its machines.
-        QUESTION "WAIT HH:MM ...": AEM sets not-before itself without waking the lead.
-        A look task takes GO or NOGO, not DONE. --escalate wakes the lead at once on NOGO.
-        DONE, GO, NOGO and QUESTION answer with your next task.
-  aem save [--file F]             your handoff, before your context is cleared. Without the file: says how
-  aem stop                        shows how to stop safely for a hold or a timed task
-  aem later [TASK HH:MM|now --file F]
-                                  saves your state for later. On a lead's hold, now confirms the stop and leaves TASK held.
-  aem take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
-  aem until TASK --file LOG --match TEXT --by HH:MM
-                                  wait for plain text in a local log (one or more --match), until HH:MM
-  aem schedule add --name NAME [--in 5m] [--message TEXT]
-  aem monitor add --every 30s --log FILE --match TEXT
-  aem monitor add --every 30s -- COMMAND [ARG ...]
-  aem job run [--at HH:MM] [--timeout 30m] [--machine M] -- COMMAND [ARG ...]
-                                  jobs and monitors require meta.shell_gate. Also accept --file F or --stdin
-  aem schedule|monitor|job list [--all] | show N | pause N | resume N | cancel N
-  aem plugin try NAME             validate one configured machine snapshot without changing team state
-  aem free MACHINE [--force]      --force: the lead, for any holder
-  aem free TASK "WHY"             hands a running task back: READY again, never for you
-  aem status [--json] [--last N]    aem show TASK
-  aem stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
-The lead:
-  aem add "TITLE" --kind K [--priority 1-3] [--level L] [--seniority RANK] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
-          [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
-          [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
-  aem edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
-  aem answer TASK "TEXT" [--file F] [--to MEMBER]
-                                  the member goes on with the task, or hand it to a free fitting member
-                                  after RED --keep, the member can read the answer with aem next
-  aem out MEMBER ["WHY"] [--keep-context]
-                                  stops everything new for one member, at once. Without WHY: it is back
-  aem idle-ok MEMBER --until HH:MM "WHY"
-                                  marks a member idle on purpose (at most 45 min). --off ends it
-  aem hold-machine MACHINE "WHY" --until HH:MM
-                                  holds a machine for the lead until HH:MM. --off releases it
-  aem team plan FILE              what a new team would change: names, windows, who comes and leaves, whose tasks move.
-  aem team apply FILE             does it. FILE is a whole team.json, the ids stay. "hands": {"ID": "ID"} in it
-                                  gives the open tasks of a member that leaves to another one
-  aem team set --count N --model MODEL [--agent ASSISTANT] [--apply]
-                                  a team that aem start made: N members, all on this model. Without --apply: only the plan
-  aem team add MEMBER --agent ASSISTANT --model MODEL [--apply] [--lead-pane %N --from LEAD]
-                                  add one assistant using a pinned lead pane. Without --apply: only the plan
-  aem team back                   the team before the last apply or set
-  aem team reshuffle [--apply] [--loop-pane %N]  the team's windows first: leads, loop, members. Without --apply: only the plan
-  aem team integrate [--apply] [--restore]  sets up the team's assistants, restarts idle members that need it. Without --apply: only the plan
-  aem init                        makes the team's folder
-  aem config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
-  aem start                       start or restore this team in tmux. Live if no mode was set. See notes/start-team.md
-  aem run                         the supervised loop, once per team. One round every 15 seconds.
-                                  In a terminal it shows the dashboard. Use aem run --stop to stop it.
-  aem dash                        the dashboard alone, in any window. It only reads. q ends it
-  aem wait [--json]               ends when the lead is needed, and says why in ten lines at most
-  aem notices [--json]            prints open decisions and new notices, marks them read, and ends at once
-  aem compact                     asks the loop to compact the idle session of the lead itself once. For a member: aem checkpoint
-  aem checkpoint MEMBER           asks a warm, idle member once to save. After a valid handoff, AEM clears it. Says why if it can't
-  aem mode live|dry|off           switches the loop, at once. live: it types into the members' windows.
-                                  dry: it only says what it would type
-
-WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
---continues N: this task goes on from task N; AEM does not clear the context if this member did N last.
---side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.
---hold: stops the task or keeps it back, until --state READY. Its member gets it back first.
---seniority sets a minimum of junior, senior, staff, srstaff or principal. Edit with "" to clear it.
---only can leave a task waiting for a particular member.
-
---from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
-.temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""
 import json, os, re, shlex, signal, sys, time
 from functools import partial
 
@@ -90,6 +15,7 @@ from domain.values import LoopMode
 from domain.team import names_in, called, lead_only
 
 from cli import timed
+from cli.help_text import __doc__
 from cli.parser import numbers, parser as build_parser, whole, words
 from views.status import render as render_status
 from plugins import machine as machine_plugins
