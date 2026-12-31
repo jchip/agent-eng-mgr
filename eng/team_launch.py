@@ -1,10 +1,8 @@
-"""Launch trusted programs from interactive tmux shells. A pane number alone grants no ownership."""
-from functools import partial
+"""Launch trusted programs from interactive shells. A pane number alone grants no ownership."""
 import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import signal
 import subprocess
@@ -18,13 +16,11 @@ from agents.claude_probe import process_started
 from agents.codex_input import _executable
 from domain.errors import No
 from domain.team import called
-from domain.values import PLAIN
+from domain.terminal import endpoint
+from agents.terminal_launch import FORM, lifecycle, own_program
 from store.db import folder
 import loop
 import window
-
-
-FORM = "#{pid} #{start_time} #{session_id} #{window_id} #{pane_id} #{pane_pid} #{pane_dead} #{session_name}"
 
 
 def command(cfg, who):
@@ -49,18 +45,17 @@ def session_name(cfg):
 
 
 def panes(cfg):
-    listed = window.tmux(cfg, "list-panes", "-a", "-F", FORM)
-    return [line.split(" ", 7) for line in (listed or "").splitlines()]
+    return lifecycle(cfg, window).panes()
 
 
 def session_record(cfg, row):
-    return dict(folder=folder(), server=cfg["meta"].get("tmux"), session=row[:3],
+    return dict(folder=folder(), server=endpoint(cfg), session=row[:3],
                 project=cfg["meta"]["project"], name=row[7], panes={})
 
 
 def same_session(cfg, state, row):
     return (row[:3] == state.get("session") and row[7] == state.get("name")
-            and state.get("server") == cfg["meta"].get("tmux") and state.get("project") == cfg["meta"]["project"])
+            and state.get("server") == endpoint(cfg) and state.get("project") == cfg["meta"]["project"])
 
 
 def identity(row, pid=None):
@@ -73,7 +68,7 @@ def identity(row, pid=None):
             image = _executable(pid)
         except OSError:
             return None
-        if os.path.basename(image) not in ("env", "tmux"):
+        if not own_program(image):
             return dict(window=row[3], pane=row[4], pid=pid, birth=birth, image=image)
 
 
@@ -99,7 +94,7 @@ def verified(cfg, state, who, pane, rows):
 
 
 def owned(cfg, who, pane):
-    """Verify the live pane process even after the caller or tmux has restarted."""
+    """Verify the live pane process even after the caller or server has restarted."""
     try:
         return verified(cfg, records(), who, pane, panes(cfg))
     except (No, OSError, ValueError, subprocess.SubprocessError):
@@ -122,30 +117,28 @@ def _stop(cfg, who, pane, keep):
         raise No(f"cannot verify ownership of {who} in {pane}")
     record = state["panes"][who]
     tool = adapter(member.get("agent"))
-    seen = tool.observe(ProbeIO(window.tmux, loop.claude), cfg, pane, window.seats(cfg))
-    if (not seen or seen.get("state") != "idle"
+    seen = tool.observe(ProbeIO(window.run, loop.claude), cfg, pane, window.seats(cfg))
+    if (not seen or seen.get("state") != "idle" or seen.get("draft")
             or (not tool.profile.external and window.input_line(cfg, pane) != "")):
         raise No(f"cannot verify {who} is idle with empty input")
     original = None
-    option = ["-t", pane, "remain-on-exit"]
-    if "shell" not in record:  # A legacy direct launch exits with its pane.
-        prior = window.tmux(cfg, "show-options", "-pv", "-t", pane, "remain-on-exit")
-        original = window.tmux(cfg, "display-message", "-pt", pane, "#{pane_start_command}")
-        if (prior is None or not original
-                or window.tmux(cfg, "set-option", "-p", *option, "on" if keep else "off") is None):
-            raise No(f"cannot set exit behavior for {pane}")
+    driver = lifecycle(cfg, window)
+    if "shell" not in record:
+        original, restore = driver.legacy_exit(pane, keep)
     try:
         row = _slot(cfg, state, who, pane)
+        if row and "shell" in record:
+            driver.check_shell(row)
         if not row or not verified(cfg, state, who, pane, [row]):
             raise No(f"cannot verify ownership of {who} in {pane}")
         os.kill(record["pid"], signal.SIGTERM)
         for _ in range(40):
             if process_started(record["pid"]) != record["birth"]:
                 if original is None:
-                    prompt, fields = _prompt(cfg, state, row, record["shell"])
+                    prompt, fields = _prompt(cfg, state, row, record["shell"], driver)
                     if prompt != record["prompt"]:
                         raise No(f"shell prompt changed in {pane}")
-                    if not keep and not InputLineGuard.remove_shell(pane, fields, partial(window.tmux, cfg)):
+                    if not keep and not driver.remove(pane, fields):
                         raise No(f"cannot remove shell in {pane}")
                     return state, None
                 rows = [r for r in panes(cfg) if r[4] == pane]
@@ -155,9 +148,7 @@ def _stop(cfg, who, pane, keep):
         raise No(f"cannot confirm exit of {who} in {pane}")
     finally:
         if original and any(r[4] == pane and same_session(cfg, state, r) for r in panes(cfg)):
-            restore = ["-p", *option, prior.strip()] if prior.strip() else ["-pu", *option]
-            if window.tmux(cfg, "set-option", *restore) is None:
-                raise No(f"cannot restore remain-on-exit for {pane}")
+            driver.restore(pane, restore)
 
 
 def stop_owned(cfg, who, pane):
@@ -172,28 +163,23 @@ def stop_owned(cfg, who, pane):
 def restart_owned(old_cfg, who, pane, new_cfg):
     """The caller holds the team write lock and fences tasks before switching models."""
     try:
-        if any(old_cfg["meta"].get(k) != new_cfg["meta"].get(k) for k in ("project", "tmux")):
-            raise No("cannot restart across projects or tmux servers")
+        if old_cfg["meta"]["project"] != new_cfg["meta"]["project"] or endpoint(old_cfg) != endpoint(new_cfg):
+            raise No("cannot restart across projects or terminal servers")
         member = new_cfg["members"].get(who)
         if not member or member.get("pane", pane) != pane:
             raise No(f"invalid replacement pane for {who}")
         repo, line = _program(new_cfg, who, command(new_cfg, who))
-        login = (window.tmux(new_cfg, "display-message", "-pt", pane, "#{default-shell}") or "").strip()
+        driver = lifecycle(new_cfg, window)
+        login = driver.login(pane)
         if "shell" not in records().get("panes", {}).get(who, {}) and login not in shell.SHELLS:
             raise No("cannot verify default shell")
         state, original = _stop(old_cfg, who, pane, True)
         row = _slot(old_cfg, state, who, pane)
         if original is None and row:
             return _run(new_cfg, state, who, row, line, state["panes"][who]["shell"])
-        if (not row or row[6] != "1"
-                or window.tmux(old_cfg, "display-message", "-pt", pane, "#{pane_start_command}") != original):
+        if not row or row[6] != "1":
             raise No(f"cannot verify dead pane {pane} for {who}")
-        # respawn-pane with no command repeats the legacy program. Request a login shell explicitly.
-        result = window.tmux(new_cfg, "respawn-pane", "-t", pane, "-c", repo, "-e", "ENG_MEMBER=", login, "-il",
-                             ";", "display-message", "-pt", pane, FORM)
-        if not result:
-            raise No(f"cannot restart {who} in {pane}")
-        started = result.rstrip("\n").split(" ", 7)
+        started = driver.respawn(pane, original, repo, login)
         if started[:5] != row[:5]:
             raise No(f"cannot verify restart of {who} in {pane}")
         return _run(new_cfg, state, who, started, line)
@@ -204,52 +190,31 @@ def restart_owned(old_cfg, who, pane, new_cfg):
 def launch(cfg, who, session):
     """Add a member or lead to an existing start session. The caller holds the team write lock."""
     if not isinstance(session, str) or not re.fullmatch(r"\$[0-9]+", session):
-        raise No("expected a tmux session id")
+        raise No("expected a terminal session id")
     return _spawn(cfg, who, session, command(cfg, who))
 
 
 def _spawn(cfg, who, session, args, initial=None, *, caller=None, token=None):
     state = records() or initial or {}
     name = state.get("name", session_name(cfg)) if session else session_name(cfg)
-    if session is None:
-        create = ["new-session", "-s", name]
-    else:
+    if session is not None:
         rows = panes(cfg)
         if not any(row[2] == session and same_session(cfg, state, row) for row in rows):
             raise No("cannot verify team session ownership")
         prior = state["panes"].get(who, {}).get("pane")
         if any(row[4] == prior and row[6] == "0" for row in rows):
             raise No(f"{who} already has a live pane")
-        create = ["new-window", "-t", session + ":"]
     title = "loop" if who == LOOP else called(cfg, who)
     repo, line = _program(cfg, who, args, token)
-    argv = [*create, "-d", "-P", "-F", FORM, "-n", title, "-c", repo, "-e", "ENG_MEMBER="]
-    result = _new_window(cfg, caller, argv, {who, title}) if caller else window.tmux(cfg, *argv)
-    if not result:
-        raise No(f"cannot start {title} in {name}, check tmux and session ownership")
-    row = result.rstrip("\n").split(" ", 7)
+    pin = state["session"] if session else None
+    row = _new_window(cfg, caller, (pin, name, title, repo), {who, title})
     if session is None:
         state = session_record(cfg, row)
     return _run(cfg, state, who, row, line, addition=bool(token))
 
 
 def _new_window(cfg, caller, argv, names):
-    """Check the pinned caller in the same tmux command that opens its new window."""
-    fields = zip(("pid", "start_time", "session_id", "window_id", "pane_id", "pane_pid", "pane_dead"), caller[:7])
-    gate = "#{&&:#{==:#{session_grouped},0},#{==:#{W:#{?#{==:#{window_linked_sessions},1},,1}},}}"
-    for name, expected in fields:
-        if not re.fullmatch(r"[$@%]?[0-9]+", expected):
-            raise No("cannot verify the tmux caller")
-        gate = f"#{{&&:{gate},#{{==:#{{{name}}},{expected}}}}}"
-    for name in sorted(names - {LOOP}):
-        if not PLAIN.fullmatch(name):
-            raise No("invalid launch name")
-        duplicates = f"#{{W:#{{?#{{==:#{{window_name}},{name}}},1,}}}}"
-        gate = f"#{{&&:{gate},#{{==:{duplicates},}}}}"
-    result = window.tmux(cfg, "if-shell", "-F", "-t", caller[4], gate, shlex.join(argv), "display-message -p refused")
-    if not result or result.strip() == "refused":
-        raise No("tmux caller or target session changed before launch")
-    return result
+    return lifecycle(cfg, window).open(caller, argv, names)
 
 
 def _program(cfg, who, args, token=None):
@@ -259,13 +224,11 @@ def _program(cfg, who, args, token=None):
     return repo, shell.LaunchLine(cfg, who, folder(), args, token)
 
 
-def _prompt(cfg, state, row, parent, typed=""):
-    send = partial(window.tmux, cfg)
+def _prompt(cfg, state, row, parent, driver, typed=""):
     for _ in range(20):
-        if (not same_session(cfg, state, row) or identity(row) != parent or
-                [r for r in panes(cfg) if r[3] == row[3]] != [row]):
+        if not same_session(cfg, state, row) or identity(row) != parent:
             raise No("shell identity changed before launch")
-        frame = shell.prompt(send, row, parent, typed)
+        frame = driver.prompt(row, parent, typed)
         if frame:
             return frame
         time.sleep(.05)
@@ -282,21 +245,17 @@ def _run(cfg, state, who, row, line, parent=None, *, addition=False):
             time.sleep(.05)
         else:
             raise No("cannot verify interactive shell")
-    send = partial(window.tmux, cfg)
-    original = send("display-message", "-pt", row[4], "#{pane_start_command}")
-    if not original or original.strip() not in ("", *(s + " -il" for s in shell.SHELLS)):
-        raise No("expected a normal shell window")
+    driver = lifecycle(cfg, window)
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
-    if send("display-message", "-pt", row[4], "#{pane_current_path}") != repo + "\n":
-        raise No("cannot verify shell directory")
-    prompt, fields = _prompt(cfg, state, row, parent)
+    driver.verify_shell(row[4], repo)
+    prompt, fields = _prompt(cfg, state, row, parent, driver)
     if expected and prompt != expected:
         raise No("shell prompt changed before launch")
     for enter in (False, True):
-        text, checked = _prompt(cfg, state, row, parent, prompt + line if enter else "")
+        text, checked = _prompt(cfg, state, row, parent, driver, prompt + line if enter else "")
         if not enter and (text, checked) != (prompt, fields):
             raise No("shell changed before launch")
-        if not InputLineGuard.launch(row[4], line, checked, send, enter=enter):
+        if not driver.submit(row[4], line, checked, enter):
             raise No("shell changed during launch")
     previous = None
     for _ in range(12):

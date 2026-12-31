@@ -4,10 +4,11 @@ import time
 from domain.assistants import member as assistant
 from domain.idle_cache import request_deadline
 from domain.notice import notice
+from domain.terminal import endpoint
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
-from store.state import value
+from store.state import SERVER_PIN, value
 from . import idle_rotation, ready_assignment, side_wait
 from .delivery import previous, reopen_boundary
 from .eligibility import external_send_allowed, target_paused, uses_send, wake_target
@@ -62,7 +63,7 @@ def prepare_send(db, cfg, s, key, flow):
         return None, []
     job, notices = _job(db, cfg, s, n, flow, now, stop_key, allow_shell)
     if job and not m.get("manage_context") and what in idle_rotation.RESET_ACTIONS:
-        job["reset"] = (cfg["meta"].get("tmux"), m, dict(s), value(db, "tmux"))
+        job["reset"] = (endpoint(cfg), m, dict(s), value(db, SERVER_PIN))
     return job, notices
 
 
@@ -104,9 +105,9 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell):
         job["external"] = (cfg, m)
     if waiting_side:
         job["side_wait_state"] = (s.get("since"), s.get("session"))
-        job["side_wait_target"] = (cfg["meta"].get("tmux"), m)
+        job["side_wait_target"] = (endpoint(cfg), m)
     if m.get("manage_context"):
-        job["managed"] = (cfg["meta"].get("tmux"), m, s)
+        job["managed"] = (endpoint(cfg), m, s)
         job["rotation_seen"] = idle_rotation.entry(db, who)
     return job, []
 
@@ -150,7 +151,7 @@ def _ready(job, flow, data, placed, pinned_ready, look, pane_look):
     if "external" in job:
         original, member = job["external"]
         policy = assistant(member)
-        if cfg["meta"].get("tmux") != original["meta"].get("tmux") or cfg["members"].get(who) != member:
+        if endpoint(cfg) != endpoint(original) or cfg["members"].get(who) != member:
             return False
         if policy.numbered:
             with data() as db:
@@ -183,7 +184,7 @@ def _reset_ready(job, flow, data, cfg, configured, look):
     """Probe unlocked, then apply the same policy as preparation to the current target."""
     who, key = job["who"], job["key"]
     server, member, observed, pin = job["reset"]
-    if (cfg["meta"].get("tmux"), cfg["members"].get(who)) != (server, member):
+    if (endpoint(cfg), cfg["members"].get(who)) != (server, member):
         return False
     probe = look(member, None) or {}
     identity = ("state", "session", "session_started_at", "asked")
@@ -196,9 +197,9 @@ def _reset_ready(job, flow, data, cfg, configured, look):
         current = flow.team()
         latest = (value(db, "states") or {}).get(who, {})
         fields = identity + ("since", "user_prompt", "timer_end", "draft", "dialog", "_rotation_process")
-        if (value(db, "mode") != "live" or value(db, "tmux") != pin
+        if (value(db, "mode") != "live" or value(db, SERVER_PIN) != pin
                 or current["members"].get(who) != configured["members"].get(who)
-                or current["meta"].get("tmux") != server or not loop_notices.by_key(db, key)
+                or endpoint(current) != server or not loop_notices.by_key(db, key)
                 or any(latest.get(k) != observed.get(k) for k in fields)):
             return False
         checked, _ = prepare_send(db, cfg, state, key, flow)
@@ -213,7 +214,7 @@ def _answer_waits(job, flow, data, cfg, configured):
         current = flow.team()
         return (value(db, "mode") == "live" and not member.get("out") and member.get("answer_send") == job["cmd"]
                 and current["members"].get(who) == configured["members"].get(who)
-                and current["meta"].get("tmux") == configured["meta"].get("tmux")
+                and endpoint(current) == endpoint(configured)
                 and not loop_notices.was_typed(db, job["key"]) and loop_activity.answer_unread(db, job["notice"]))
 
 
@@ -228,7 +229,7 @@ def _claim_timed(db, who, key, member):
 def _claim_managed(job, flow, data, cfg, configured, look, timed):
     who, key, n = job["who"], job["key"], job["notice"]
     server, member, observed = job["managed"]
-    if (cfg["meta"].get("tmux"), cfg["members"].get(who)) != (server, member):
+    if (endpoint(cfg), cfg["members"].get(who)) != (server, member):
         return False
     fresh = look(member, None) or {}
     if (not idle_rotation.screen_idle(fresh) or fresh.get("session") not in (None, observed.get("session"))
@@ -241,7 +242,7 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
         now = time.time()
         current = flow.team()
         if (value(db, "mode") != "live" or current["members"].get(who) != configured["members"].get(who)
-                or current["meta"].get("tmux") != server or loop_notices.was_typed(db, key)
+                or endpoint(current) != server or loop_notices.was_typed(db, key)
                 or idle_rotation.entry(db, who) != job["rotation_seen"]):
             return False
         if (not idle_rotation.permits(db, cfg, who, state, now, what, key)

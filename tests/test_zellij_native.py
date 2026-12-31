@@ -32,8 +32,17 @@ class Native(unittest.TestCase):
         self.name, self.folder = name, temp.name
         Path(temp.name, "config.kdl").write_text('show_startup_tips false\ndefault_layout "compact"\n')
         os.environ['ZELLIJ_CONFIG_FILE'] = str(Path(temp.name, "config.kdl"))
+        self.addCleanup(self.stop_server)
         self.cli("attach", "--create-background", name)
-        self.addCleanup(self.cli, "kill-session", name)
+
+    def stop_server(self):
+        pin = zellij._server(self.name, zellij._processes())
+        self.cli("kill-session", self.name)
+        until = time.monotonic() + 5
+        while pin and zellij.process_started(int(pin[0])):
+            self.assertLess(time.monotonic(), until, "private server did not exit")
+            time.sleep(.05)
+        self.assertIsNone(zellij._server(self.name, zellij._processes()))
 
     def cli(self, *args):
         result = subprocess.run(["zellij", *args], capture_output=True, text=True, timeout=8, cwd=self.folder)
@@ -43,7 +52,7 @@ class Native(unittest.TestCase):
     def test_private_session(self):
         session = Zellij(self.name)
         line = FixedLine(ActionKind.COMPACT, "member")
-        script = "import os,time;print('ready', os.getpid(), flush=True);time.sleep(60)"
+        script = "import os,time;print('ready', os.getpid(), os.ttyname(0), flush=True);time.sleep(60)"
         until = time.monotonic() + 8
         while not (original := session.panes()):
             self.assertLess(time.monotonic(), until)
@@ -63,10 +72,11 @@ class Native(unittest.TestCase):
         self.assertTrue(row["pane_pid"].isdecimal())
         self.assertTrue(row["pane_tty"].startswith("/dev/"))
         self.assertTrue(all(n.isdecimal() for n in session.server()))
-        self.assertIn("ready " + row["pane_pid"], session.capture(pane))
+        self.assertIn("ready " + row["pane_pid"] + " " + row["pane_tty"], session.capture(pane))
         self.assertIn("\x1b[", session.capture(pane, styled=True))
         self.assertEqual((row["cursor_x"], row["cursor_y"]), ("0", "1"))
         self.assertFalse(session.focus(pane))
+        self.assertIsNone(session.capture("%999999"))
         other = session.capture(shell)
         fields = {k: row[k] for k in ("pid", "start_time", "pane_id", "pane_pid", "pane_tty", "cursor_x")}
         self.assertFalse(session.send(pane, line, dict(fields, pane_pid="0")))
@@ -145,16 +155,38 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.actions, [])
 
     def test_only_fixed_input_ever_reaches_the_target(self):
-        for key in ("/compact", "Enter", "draft", "C-c", "0\n", str.__new__(FixedLine, "draft")):
+        for key in ("/compact", "Enter", "End", "draft", "C-c", "0\n", str.__new__(FixedLine, "draft")):
             self.assertFalse(self.session.send("%7", key, self.fields))
         self.assertEqual(self.actions, [])
         launch = LaunchLine({"members": {}}, LOOP, "/sample", loop_command("/sample", False))
         for key in (self.line, launch):
             self.assertTrue(self.session.send("%7", key, self.fields))
             self.assertEqual(self.actions.pop(), ("write-chars", "--pane-id", "terminal_7", "--", key))
-        for key, codes in ((None, ["13"]), ("0", ["48"]), ("C-o", ["15"]), ("End", ["27", "91", "70"])):
+        for key, codes in ((None, ["13"]), ("0", ["48"]), ("C-o", ["15"])):
             self.assertTrue(self.session.send("%7", key, self.fields))
             self.assertEqual(self.actions.pop(), ("write", "--pane-id", "terminal_7", *codes))
+
+    def test_read_checks_fresh_server_pins_without_rebuilding_panes(self):
+        with patch.object(self.session, "_snapshot", side_effect=AssertionError("redundant snapshot")), \
+                patch.object(self.session, "_action", wraps=self.session._action) as action:
+            self.assertEqual(self.session.capture("%7", styled=True), "")
+            self.assertEqual([call.args[0] for call in action.call_args_list], ["list-panes", "dump-screen"])
+            self.assertEqual(self.actions, [("dump-screen", "--pane-id", "terminal_7", "--ansi")])
+            self.assertIsNone(self.session.capture("%8"))
+            self.assertEqual(len(self.actions), 1)
+            action.reset_mock()
+            self.session.run("list-tabs", "--json")
+            action.assert_called_once_with("list-tabs", "--json")
+        for read in (self.session.server, lambda: self.session.capture("%7"), lambda: self.session.run("list-tabs", "--json")):
+            with patch.object(zellij, "_server", side_effect=[self.pin, ["12", "35"]]):
+                self.assertIsNone(read())
+
+    def test_changed_pane_after_read_is_never_used_for_input(self):
+        self.assertTrue(self.session.panes())
+        self.session.capture("%7")
+        self.pane["is_held"] = True
+        self.assertFalse(self.session.send("%7", self.line, self.fields))
+        self.assertEqual(self.actions, [("dump-screen", "--pane-id", "terminal_7")])
 
     def test_focus_switches_to_the_stable_tab_id_before_the_pane(self):
         here = dict(pane_id="%8", window_id="@3", pane_dead="0")
@@ -178,3 +210,52 @@ class Guard(unittest.TestCase):
             entries[31] = []
             table["22"] = ("21", "22", "22", "tty2", "job")
             self.assertEqual(zellij._roots(table, "12", "sample"), {})
+
+
+class Processes(unittest.TestCase):
+    def test_linux_preserves_the_pseudoterminal_path(self):
+        rows = "21 12 21 22 pts/5 shell\n22 21 22 22 pts/5 job\n"
+        with patch.object(sys, "platform", "linux"), patch.object(zellij, "_output", return_value=rows):
+            table = zellij._processes()
+        self.assertEqual(table["21"], ("12", "21", "22", "pts/5", "shell"))
+        self.assertEqual(table["22"], ("21", "22", "22", "pts/5", "job"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin process API")
+    def test_fresh_kernel_records_and_terminal_numbers(self):
+        with patch.object(zellij, "_output", side_effect=AssertionError("unexpected ps")):
+            row = zellij._processes()[str(os.getpid())]
+            self.assertEqual(row[:2], (str(os.getppid()), str(os.getpgrp())))
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            devices = zellij._darwin_ttys()
+            self.assertEqual(devices[os.fstat(slave).st_rdev], os.path.basename(os.ttyname(slave)))
+            with patch.object(zellij, "_darwin_processes", side_effect=OSError):
+                self.assertEqual(zellij._processes(), {})
+
+    def test_darwin_rejects_truncation_and_unverified_processes(self):
+        def listing(pids, length):
+            if pids is None:
+                return 3
+            pids[:3] = (21, 22, 23)
+            return 3
+
+        def read(pid, flavor, arg, output, size):
+            info = output._obj
+            info.pid = 21 if pid == 22 else pid
+            info.ppid, info.pgid, info.tpgid, info.tdev, info.name = 12, 21, 21, 7, b"shell"
+            return size - 1 if pid == 23 else size
+
+        with patch.object(zellij.ctypes, "CDLL") as load, patch.object(zellij, "_darwin_ttys", return_value={7: "ttys019"}):
+            lib = load.return_value
+            lib.proc_listallpids.side_effect = listing
+            lib.proc_pidinfo.side_effect = read
+            self.assertEqual(zellij._darwin_processes(), {"21": ("12", "21", "21", "ttys019", "shell")})
+            def truncated(pids, length):
+                listing(pids, length)
+                return 3 if pids is None else len(pids)
+
+            lib.proc_listallpids.side_effect = truncated
+            lib.proc_pidinfo.reset_mock()
+            self.assertEqual(zellij._darwin_processes(), {})
+            lib.proc_pidinfo.assert_not_called()

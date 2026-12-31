@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from domain.assistants import member
+from domain.terminal import endpoint
 from store import loop_notices
 from store.state import value
 from . import idle_rotation
@@ -134,10 +135,10 @@ class SendRoute(Route):
         return bool(job)
 
     def _changed(self, who, m, now):
-        """An external member must be exactly the one that was observed, on the same tmux server."""
+        """An external member must be exactly the one that was observed, on the same terminal server."""
         current = now["members"].get(who, {})
         return ((member(m).external or member(current).external)
-                and (m != current or self.seen.cfg["meta"].get("tmux") != now["meta"].get("tmux")))
+                and (m != current or endpoint(self.seen.cfg) != endpoint(now)))
 
 
 class TypeRoute(Route):

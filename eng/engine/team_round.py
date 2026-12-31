@@ -4,11 +4,12 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from agents.terminal_observe import name as terminal_name
 from domain.assistants import member as assistant
 from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
-from store.state import value
+from store.state import SERVER_PIN, value
 from . import model_roles, session_activity
 from .team_observation import display_reading
 from .delivery import update_handout_key
@@ -31,7 +32,7 @@ class Baseline:
     @classmethod
     def read(cls, db):
         return cls({k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")},
-                   value(db, "tmux"), value(db, "claude_model_epochs") or {}, value(db, "replaced") or {})
+                   value(db, SERVER_PIN), value(db, "claude_model_epochs") or {}, value(db, "replaced") or {})
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ class Observer:
         lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
         for who, member in cfg["members"].items():
             if unpinned and _needs_pin(member):
-                lost[who] = dict(state="gone", since=None, used=0, why="tmux server is not pinned")
+                lost[who] = dict(state="gone", since=None, used=0, why=f"{terminal_name(cfg)} server is not pinned")
         states = {}
         for who, m in cfg["members"].items():
             if s := lost.get(who) or self.look(m, seat):
@@ -235,14 +236,14 @@ class MachinePlugins:
 
 @dataclass(frozen=True)
 class PaneWatch:
-    """Finds the members whose pane number says nothing any more, because tmux restarted."""
+    """Finds the members whose pane number says nothing any more, because the terminal restarted."""
     team: Callable
     numbered: Callable
     needs_pane: Callable
 
     def restarted(self, db, seen):
         cfg, states = seen.cfg, seen.states
-        want = value(db, "tmux")
+        want = value(db, SERVER_PIN)
         by_number = {i for i in cfg["numbered"] if self.numbered(cfg["members"][i]) or self.needs_pane(self.team()["members"].get(i, {}))}
         value(db, "had_env", sorted({*(value(db, "had_env") or []), *cfg["env"]}))
         pins = value(db, "pins") or {}
@@ -256,8 +257,8 @@ class PaneWatch:
         if not restarted:
             return []
         names = ", ".join(called(seen.cfg, i) for i in sorted(restarted))
-        return [notice("NOW", f"tmux {seen.server[0]} {seen.server[1]}", None, None,
-                       f"tmux restarted, the panes of {names} may have changed. "
+        return [notice("NOW", f"{terminal_name(seen.cfg)} {seen.server[0]} {seen.server[1]}", None, None,
+                       f"{terminal_name(seen.cfg)} restarted, the panes of {names} may have changed. "
                        "Confirm them: aem config or aem team apply", "lead")]
 
 

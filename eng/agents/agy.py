@@ -5,7 +5,9 @@ import re
 import subprocess
 from unicodedata import category, east_asian_width
 
+from agents import terminal_read
 from agents.agy_hint import AUTO_PROMPT, auto_hint
+from agents.agy_history import _history_message, _history_start, has_visible_history, screen_rows
 from agents.agy_status import _AD, _AUTO_PREFIX, _CUSTOM_LABEL, _PERCENT, _custom_status, _model_status
 from domain.assistants import PROFILES
 
@@ -42,13 +44,6 @@ def _status(footer):
 
 def active_survey(footer):
     return len(footer) == 2 and footer[1] == _SURVEY
-
-
-def screen_rows(text):
-    rows = [row.rstrip("\r") for row in text.split("\n")]
-    while rows and not rows[-1].strip():
-        rows.pop()
-    return rows
 
 
 def _command_block(rows, start, inline, command):
@@ -270,17 +265,26 @@ def observe(text, cursor_y, cursor_x, in_mode, *, styled=None):
     return _framed_status(rows, frame, cursor_x, styled) if frame else {"state": "unreadable"}
 
 
-def _history_message(rows, i):
-    if i and rows[i - 1] == "─" * 60 and rows[i].startswith("> "):
-        return rows[i][2:]
-    return None
-
-
-def _history_start(rows):
-    for i, row in enumerate(rows):
-        if row.strip():
-            return i + 1 if row in ("New chat", "New conversation") else None
-    return None
+def _unique_native_prompt(tmux, cfg, pane, text, where, *, painted=None):
+    """Verify an exact native unique AUTO_PROMPT via styled capture when cursor is omitted."""
+    if not text:
+        return None
+    rows = screen_rows(text)
+    matches = [i for i, row in enumerate(rows) if row.rstrip() == AUTO_PROMPT]
+    if len(matches) != 1:
+        return None
+    y = matches[0]
+    if _frame(rows, y, 2) is None:
+        return None
+    if painted is None:
+        painted = terminal_read.capture(tmux, cfg, pane, styled=True)
+        if where is not None:
+            again = terminal_read.agy_pane(tmux, cfg, pane, _POSITION)
+            if again is None or again[0] != where:
+                return None
+    if not painted or not auto_hint(rows, y, painted):
+        return None
+    return y, 2, painted
 
 
 def agy_state(tmux, /, cfg, pane, *, activity=None):
@@ -288,25 +292,26 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
     if not pane:
         return dict(state="gone")
     try:
-        position_args = ("display-message", "-p", "-t", pane, _POSITION)
-        where = tmux(cfg, *position_args)
-        if not where:
+        info = terminal_read.agy_pane(tmux, cfg, pane, _POSITION)
+        if not info:
             return dict(state="gone")
-        position, separator, scrolled = where.rstrip("\r\n").rpartition("\t")
-        y, x, mode, dead, command = (position if separator else where).split()
-        if int(dead):
+        where, y, x, mode, dead, command, scrolled = info
+        if dead:
             return dict(state="gone")
-        if int(mode) or os.path.basename(command) != PROFILES["agy"].foreground:
+        if mode or os.path.basename(command) != PROFILES["agy"].foreground:
             return dict(state="unreadable", _blocked=True)
-        text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        y, x = int(y), int(x)
+        text = terminal_read.capture(tmux, cfg, pane)
+        if text is None:
+            return dict(state="gone")
         styled = None
-        if text and x == 2 and 0 <= y < len(rows := text.split("\n")) and rows[y].rstrip("\r") == AUTO_PROMPT:
-            proof = tmux(cfg, *position_args, ";", "capture-pane", "-p", "-e", "-t", pane)
-            same, _, painted = (proof or "").partition("\n")
-            if same == where.rstrip("\r\n"):
-                styled = painted
-        seen = observe(text, y, x, int(mode), styled=styled)
+        if y is None or x is None:
+            found = _unique_native_prompt(tmux, cfg, pane, text, where)
+            if not found:
+                return dict(state="unreadable")
+            y, x, styled = found
+        elif x == 2 and 0 <= y < len(rows := text.split("\n")) and rows[y].rstrip("\r") == AUTO_PROMPT:
+            styled = terminal_read.agy_styled_proof(tmux, cfg, pane, _POSITION, where)
+        seen = observe(text, y, x, mode, styled=styled)
         if seen["state"] in ("busy", "unreadable") and (rows := screen_rows(text)) and 0 <= y < len(rows):
             frame = _frame(rows, y, x)
             if ((frame and (x != 2 or frame[2] not in ([">"], ["> "])))
@@ -325,12 +330,7 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
 
 
 def _agy_nonempty(screen, _width):
-    rows = screen.splitlines()
-    prompt = next((i for i in range(len(rows) - 1, -1, -1)
-                   if rows[i].strip() in (">", AUTO_PROMPT)), None)
-    top = next((i for i in range((prompt or 0) - 1, -1, -1)
-                if rows[i].strip() and set(rows[i].strip()) == {"─"}), None)
-    return bool(top is not None and any(row.strip() for row in rows[:top]))
+    return has_visible_history(screen)
 
 
 def _agy_merge(seen, observed):

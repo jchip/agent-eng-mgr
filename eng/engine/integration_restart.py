@@ -10,7 +10,7 @@ from domain.errors import No
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices
 from store.db import DatabaseError
-from store.state import read
+from store.state import SERVER_PIN, read
 from . import idle_rotation, lead_cache, member_context, session_activity
 
 
@@ -31,7 +31,7 @@ def restart(io, configured, who):
         source = configured()
         with io.alone(), source.data() as db:
             lead_cache.require_unfenced(db)
-            cfg, pin = source.team(), read(db, "tmux")
+            cfg, pin = source.team(), read(db, SERVER_PIN)
             m, meta = cfg["members"].get(who, {}), cfg["meta"]
             pane = m.get("pane")
             if (not pane or m.get("out") or who in meta["lead"] or pane == meta.get("loop_pane")

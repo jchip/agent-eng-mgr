@@ -6,9 +6,11 @@ import time
 
 from domain.errors import No
 from domain.team import called, lead_only
-from domain.values import PANE
+from domain.terminal import endpoint
+from agents.terminal_launch import lifecycle
 from engine import lead_cache, start_adoption, team_add
 from store.db import folder, note
+from store.state import SERVER_PIN
 import lead_wake
 import loop
 import team_launch as launch
@@ -38,26 +40,7 @@ def configured(cfg):
 
 def caller(cfg, *, pane=None):
     """Only a unique live pane on this socket, server and session can choose the launch target."""
-    if pane is None and "TMUX" not in os.environ and "TMUX_PANE" not in os.environ:
-        return None
-    parts = os.environ.get("TMUX", "").rsplit(",", 2)
-    pane = os.environ.get("TMUX_PANE", "") if pane is None else pane
-    if len(parts) != 3 or not PANE.fullmatch(pane) or not os.path.isabs(parts[0]):
-        raise No("incomplete tmux caller identity")
-    socket, pid, number = parts
-    cfg["meta"].setdefault("tmux", socket)
-    matches = [row for row in launch.panes(cfg) if row[4] == pane]
-    if (len(matches) != 1 or matches[0][6] != "0" or matches[0][0] != pid or matches[0][2] != "$" + number):
-        raise No("cannot verify tmux caller pane, server or session")
-    actual = window.tmux(cfg, "display-message", "-pt", pane, "#{socket_path}")
-    if not actual or os.path.realpath(actual.strip()) != os.path.realpath(socket):
-        raise No("tmux caller socket does not match the team server")
-    listed = window.tmux(cfg, "list-windows", "-t", matches[0][2], "-F",
-                         "#{session_grouped} #{window_linked_sessions} #{window_id}")
-    rows = (listed or "").splitlines()
-    if not rows or len(set(rows)) != len(rows) or any(not r.startswith("0 1 @") for r in rows):
-        raise No("tmux caller session has shared or ambiguous windows")
-    return matches[0]
+    return lifecycle(cfg, window).caller(pane)
 
 
 def add_member(team, data, write, *args, **kwargs):
@@ -66,8 +49,8 @@ def add_member(team, data, write, *args, **kwargs):
 
 
 def _check_scope(cfg, state):
-    if state and (state.get("server") != cfg["meta"].get("tmux") or state.get("project") != cfg["meta"]["project"]):
-        raise No("cannot verify ownership after changing project or tmux server")
+    if state and (state.get("server") != endpoint(cfg) or state.get("project") != cfg["meta"]["project"]):
+        raise No("cannot verify ownership after changing project or terminal server")
 
 
 def _verified(cfg, state, who, pane, rows):
@@ -82,9 +65,10 @@ def existing(cfg, here, *, state, stale=False, claims=None):
     session = next((r[2] for r in rows if launch.same_session(cfg, state, r)), None)
     if here:
         if state and (session != here[2] or not launch.same_session(cfg, state, here)):
-            raise No("tmux caller is outside the recorded team session")
+            raise No("terminal caller is outside the recorded team session")
         session = here[2]
-    if not session and any(r[7] == launch.session_name(cfg) or r[:3] == state.get("session") for r in rows):
+    reserved = lifecycle(cfg, window).reserved(launch.session_name(cfg))
+    if not session and any(r[7] == reserved or r[:3] == state.get("session") for r in rows):
         raise No("cannot verify team session ownership")
     found, returned = {}, {}
     for who, pane in configured(cfg).items():
@@ -118,11 +102,11 @@ def _adoption(cfg, who, here, state, pin, socket):
     if changed or not state:
         state = launch.session_record(cfg, here)
     if not launch.same_session(cfg, state, here):
-        raise No("tmux caller is outside the recorded team session")
+        raise No("terminal caller is outside the recorded team session")
     rows = launch.panes(cfg)
     if rows.count(here) != 1 or sum(row[3] == here[3] for row in rows) != 1 or not (identity := launch.identity(here)):
         raise No("cannot verify a unique live caller pane")
-    start_adoption.ancestry(identity["pid"], folder())
+    start_adoption.ancestry(identity["pid"], folder(), lifecycle(cfg, window).name)
     pane = here[4]
     seat = window.seats(cfg)
     claims = loop.tops(seat), window.carriers(seat)
@@ -168,8 +152,8 @@ def _recheck_adoption(cfg, here, missing, returned, claims, identity):
     for target, names in targets.items():
         team_add._check_names(window, cfg, here[2], names, target, *claims)
     if caller(cfg) != here or launch.identity(here) != identity:
-        raise No("tmux caller changed before startup")
-    start_adoption.ancestry(identity["pid"], folder())
+        raise No("terminal caller changed before startup")
+    start_adoption.ancestry(identity["pid"], folder(), lifecycle(cfg, window).name)
 
 
 def prepare(cfg, pin, who=None):
@@ -178,7 +162,7 @@ def prepare(cfg, pin, who=None):
     if len(set(numbered.values())) < len(numbered):
         raise No("two members want the same window")
     order = [*sorted(numbered, key=numbered.get), *(w for w in members if w not in numbered)]
-    socket = meta.get("tmux")
+    socket = endpoint(cfg)
     here = caller(cfg)
     previous = state = launch.records()
     adopting = bool(who and here)
@@ -186,7 +170,7 @@ def prepare(cfg, pin, who=None):
     if adopting:
         state, stale, claims, identity = _adoption(cfg, who, here, previous, pin, socket)
     elif (pin and here and pin != here[:2]) or (state.get("recovering") and pin != state.get("session", [])[:2]):
-        raise No("tmux caller does not match the recorded server")
+        raise No("terminal caller does not match the recorded server")
     session, found, returned = existing(cfg, here, state=state, stale=stale, claims=claims)
     running = _running(cfg, previous, found, adopting)
     missing = {who: launch.command(cfg, who) for who in order if who not in found}
@@ -195,7 +179,10 @@ def prepare(cfg, pin, who=None):
     if LOOP not in found:
         missing[LOOP] = launch.shell.loop_command(folder(), running)
     missing.update({who: launch.command(cfg, who) for who in meta["lead"] if who not in found})
-    initial = launch.session_record(cfg, here) if here else None
+    anchor = here or lifecycle(cfg, window).initial(state, pin)
+    initial = launch.session_record(cfg, anchor) if anchor else None
+    if anchor:
+        session = anchor[2]
     borrowed = start_adoption.records(state)
     if borrowed.keys() & missing.keys():
         state = dict(state, borrowed={name: record for name, record in borrowed.items() if name not in missing})
@@ -225,7 +212,7 @@ def locations(cfg):
     for who, pane in configured(cfg).items():
         if not _verified(cfg, state, who, pane, rows):
             raise No(f"cannot verify startup of {who} in {pane}")
-        where = window.tmux(cfg, "display-message", "-pt", pane, "#{window_index}")
+        where = lifecycle(cfg, window).index(pane)
         title = "loop" if who == LOOP else called(cfg, who)
         lines.append(f"{title} window {(where or '?').strip()} pane {pane}")
     return lines
@@ -243,7 +230,7 @@ def start(who, team, data, write):
         if who:
             lead_only(before, who, "start the team")
         cfg = assign_roles(before)
-        changed = prepare(cfg, loop.value(db, "tmux"), who)
+        changed = prepare(cfg, loop.value(db, SERVER_PIN), who)
         for _ in range(100):
             if supervised():
                 break
@@ -257,14 +244,14 @@ def start(who, team, data, write):
         state = launch.records()
         server = state["session"][:2]
         if server != window.server(cfg):
-            raise No("the tmux server changed during startup")
+            raise No("the terminal server changed during startup")
         if cfg != before:
             loop.invalidate_models(db, before, cfg)
             write(cfg)
-        if changed or cfg != before or loop.value(db, "tmux") != server:
-            loop.remember_tmux(db, cfg)
-            if loop.value(db, "tmux") != server:
-                raise No("cannot pin the verified tmux server")
+        if changed or cfg != before or loop.value(db, SERVER_PIN) != server:
+            loop.remember_server(db, cfg)
+            if loop.value(db, SERVER_PIN) != server:
+                raise No("cannot pin the verified terminal server")
         if state.pop("recovering", False):
             launch.save(state)
         mode = loop.value(db, "mode")

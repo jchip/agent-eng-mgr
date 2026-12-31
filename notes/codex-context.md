@@ -17,7 +17,7 @@ For both the native queue and tmux, Codex shows the project before the fixed com
 - The name is `meta.project`. It is used only as one word of letters, digits, `.`, `_` and `-`, at most 40 characters, that starts with a letter or digit. Any other name gives the plain line.
 - The adapter adds it after it has checked stdin. Stdin takes the plain line only. A line that has a label already is refused.
 - A pane that is too narrow for the longer line gets the plain one. Slash commands never change.
-- The echo check and the history reader know the label. AEM excludes a labelled fixed line from user prompt history. A changed command, a second label or extra text still counts as a user prompt.
+- The history reader knows the label. AEM excludes a labelled fixed line from user prompt history. A changed command, a second label or extra text still counts as a user prompt.
 
 Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when a chat with visible history gives way to the blank startup view, seen twice in the same foreground process. The context percentage proves nothing and is ignored. If the footer names the thread, the new chat must also show a different thread ID. The adapter refuses a clear on an already blank chat because there is no visible change to verify. It also refuses one while the footer shows a UUID whose meaning it cannot verify.
 
@@ -97,6 +97,13 @@ With a verified layout the observer reports the visible thread as `session`. The
 Native queue delivery requires an eligible fixed line, a verified idle and empty composer, and a thread ID. Without a relay, the adapter uses the ID from a verified footer. With a relay, it requires a valid snapshot from that foreground process, at most 15 seconds old and reporting `ready`. The snapshot must match any verified footer ID. With a custom layout, the snapshot can supply the ID if the screen below the composer shows no conflicting UUID.
 
 The adapter checks that the foreground executable supports `queue --thread … --message …`. Immediately before submission it rechecks the executable, launch settings, pane placement, composer, and the relay's fresh ready identity when present. A disagreement with a verified footer or a change during recheck stops delivery. A missing usable ID or unavailable queue support can use guarded tmux input. A verified welcome screen, `/clear`, and `/compact` use the guarded composer route. [Codex CLI queue reference](https://learn.chatgpt.com/docs/cli/reference#codex-queue)
+
+For guarded tmux input, all trust comes before the typing. The pane, process and idle empty composer are checked twice, then tmux types the line only at the same cursor. AEM waits 0.6 seconds, checks the pinned pane and foreground process again and sends Enter once. It does not compare the text, cursor, menu, transcript or footer after typing. Two things stop the Enter, and the text then stays in the composer:
+
+- The pane or foreground process changed, or tmux is in a mode.
+- An approval dialog stands at the bottom of the screen. That is a last row with `press enter to confirm`, or numbered yes and no choices with one selected.
+
+After Enter, an empty composer must appear. After `/clear` it must be a new blank chat. AEM never types or presses Enter again. For a lead, a failure names its stage: `before-paste`, `before-enter`, `submission`, `queue` or `timeout`.
 
 Different panes can receive commands concurrently. A second delivery to the same pane returns busy (exit 2) before sending. An enqueue attempt ends the delivery, including on error or timeout. If delivery becomes uncertain (exit 5), inspect the pane before taking further action.
 

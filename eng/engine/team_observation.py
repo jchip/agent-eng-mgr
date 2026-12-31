@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from agents.adapters import ProbeIO, adapter, codex_empty
+from agents.terminal_observe import live_panes as live_lead_panes, target
 from domain.assistants import LEGACY_PERCENT, profile
 from domain.errors import ValidationError
 from domain.values import FixedLine
@@ -26,18 +27,6 @@ def describe_line(line, /, what, who):
         return str(line(what, who))
     except ValidationError as error:
         return f"{what} ({error})"
-
-
-def live_lead_panes(tmux, /, cfg, server):
-    """Pane numbers are meaningful only on the pinned tmux server."""
-    if not server:
-        return set()
-    try:
-        listed = tmux(cfg, "list-panes", "-a", "-F", "#{pid} #{start_time} #{pane_id} #{pane_dead}")
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
-    return {fields[2] for row in (listed or "").splitlines() if len(fields := row.split()) == 4
-            and fields[:2] == server and fields[3] == "0"}
 
 
 def display_reading(seen):
@@ -102,24 +91,19 @@ def visible_lead_context(live_lead_panes, /, cfg, server, observed, *, detailed=
     return visible
 
 
-def lead_agent(tmux, claude, agy, codex, started, /, cfg, name, pane, seat, server):
+def lead_agent(terminal, claude, agy, codex, started, /, cfg, name, pane, seat, server):
     """Observe a configured lead only while its pinned server and pane remain live."""
     configured = cfg["meta"].get("lead_agents", {}).get(name)
-    if name not in cfg["meta"].get("lead", ()) or pane not in live_lead_panes(tmux, cfg, server):
+    if name not in cfg["meta"].get("lead", ()) or pane not in live_lead_panes(terminal, cfg, server):
         return None
     try:
         selected = adapter(configured)
-        row = tmux(cfg, "display-message", "-p", "-t", pane,
-                   "#{pane_pid} #{pane_dead} #{pane_current_command} #{pane_width}")
-        parts = (row or "").split()
-        if len(parts) not in (3, 4):
+        found = target(terminal, cfg, pane)
+        birth = found and started(int(found[0]))
+        if not birth:
             return None
-        pid, dead, command = parts[:3]
-        width = int(parts[3]) if len(parts) == 4 else None
-        birth = started(int(pid))
-        if dead != "0" or not birth:
-            return None
-        io = ProbeIO.with_pane_probes(tmux, claude, agy, codex)
+        pid, command, width = found
+        io = ProbeIO.with_pane_probes(terminal, claude, agy, codex)
         observed = selected.lead(io, cfg, pane, seat, command, width)
         if observed is None:
             return None

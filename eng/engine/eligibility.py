@@ -1,13 +1,15 @@
 """Guards for member commands and timed reservations."""
 import subprocess
 
+from agents import terminal_observe
 from domain.assistants import member as assistant
 from domain.errors import No
+from domain.terminal import endpoint
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_tasks
 from store.db import DatabaseError, get
 from store.queue import running
-from store.state import value
+from store.state import SERVER_PIN, value
 
 
 def wake_target(key, task):
@@ -79,18 +81,18 @@ def external_send_allowed(db, cfg, who, member, state):
         return True
     placed = who in cfg.get("env", ()) or (policy.numbered and who in cfg.get("numbered", ()))
     return bool(placed and member.get("pane") and state["state"] == "idle"
-                and (not policy.numbered or value(db, "tmux")))
+                and (not policy.numbered or value(db, SERVER_PIN)))
 
 
-def agy_ready(who, cfg, member, idle, data, team, server, tmux, placed, look):
+def agy_ready(who, cfg, member, idle, data, team, server, terminal, placed, look):
     """Recheck the pin, current placement and foreground before delivery."""
     try:
         with data() as db:
-            saved = value(db, "tmux")
+            saved = value(db, SERVER_PIN)
         if not saved or server(cfg) != saved:
             return False
         current = placed(team())
-        if (current["meta"].get("tmux") != cfg["meta"].get("tmux") or current["members"].get(who) != member
+        if (endpoint(current) != endpoint(cfg) or current["members"].get(who) != member
                 or who not in (*current.get("env", ()), *current.get("numbered", ())) or not member.get("pane")):
             return False
         if idle:
@@ -98,9 +100,7 @@ def agy_ready(who, cfg, member, idle, data, team, server, tmux, placed, look):
                 return False
             # A custom state may hide a draft or dialog in the pane.
             return not member.get("state") or look({"agent": assistant(member).name, "pane": member["pane"]}, None)["state"] == "idle"
-        where = tmux(cfg, "display-message", "-p", "-t", member["pane"],
-                            "#{pane_in_mode} #{pane_dead} #{pane_current_command}")
-        return bool(where and where.split() == ["0", "0", assistant(member).foreground])
+        return terminal_observe.in_foreground(terminal, cfg, member["pane"], assistant(member).foreground)
     except (No, DatabaseError, OSError, subprocess.SubprocessError):
         return False
 

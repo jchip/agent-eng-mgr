@@ -12,7 +12,7 @@ from engine import lead_items, lead_low_context, lead_policy, lead_cache, team_o
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
 from store import notices as notice_store
 from store.db import folder
-from store.state import read, value
+from store.state import SERVER_PIN, read, value
 
 import window
 from agents.claude_probe import process_started, registration, sessions
@@ -60,7 +60,7 @@ _session_io = session_delivery.SessionIO(
     started=lambda pid: process_started(pid),
     composer=lambda cfg, pane: window.input_line(cfg, pane), type_line=lambda *args, **kw: window.type_line(*args, **kw))
 deliver_line = partial(session_delivery.deliver, _session_io)
-restore_member_input = partial(claude_input.restore, _session_io, lambda cfg, *args: window.tmux(cfg, *args))
+restore_member_input = partial(claude_input.restore, _session_io, lambda cfg, *args: window.run(cfg, *args))
 
 
 def _delivery_io():
@@ -72,9 +72,9 @@ def _delivery_io():
 
 def _observe(cfg, name, pane, seat, server):
     source = _configured()
-    return team_observation.lead_agent(window.tmux, source.probe,
-        lambda c, p: member_probe.agy_state(window.tmux, c, p, folder=folder),
-        lambda c, p: member_probe.codex_state(window.tmux, c, p),
+    return team_observation.lead_agent(window.run, source.probe,
+        lambda c, p: member_probe.agy_state(window.run, c, p, folder=folder),
+        lambda c, p: member_probe.codex_state(window.run, c, p),
         process_started, cfg, name, pane, seat, server)
 
 
@@ -239,7 +239,7 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
         def recheck():
             current_cfg = source.team()
             with source.data() as db:
-                pin = read(db, "tmux")
+                pin = read(db, SERVER_PIN)
                 live = read(db, "mode") == "live" and not LeadWake.waiter_alive(db, time.time())
             if current_cfg["meta"] != cfg["meta"] or not live or pin != seen["pin"][0] or window.server(current_cfg) != pin:
                 raise ValueError("lead settings changed before Enter")

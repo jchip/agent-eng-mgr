@@ -7,7 +7,7 @@ import stat
 import subprocess
 import time
 
-from agents import codex_input, codex_layout
+from agents import codex_input, codex_layout, terminal_read
 from agents.claude_probe import process_started, process_started_at as _started_at
 from agents.codex_provider import RELAY, builtin_overrides
 from domain.model_roles import MODEL_ID
@@ -27,7 +27,7 @@ _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 def _process(tmux, cfg, pane):
     """The foreground Codex of the pane now: PID, birth token, arguments and environment."""
-    root, tty = tmux(cfg, "display-message", "-p", "-t", pane, "#{pane_pid} #{pane_tty}").split()
+    root, tty = terminal_read.pane_process(tmux, cfg, pane)
     table = codex_input.process_table(
         lambda *words: subprocess.run(words, capture_output=True, text=True, check=True, timeout=10).stdout)
     pid = codex_input.foreground(int(root), tty.replace("/dev/", "", 1), table)[0]

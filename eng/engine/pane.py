@@ -4,12 +4,13 @@ import time
 from typing import Callable
 
 from agents.session_delivery import CHANGED, UNCERTAIN, Changed
+from agents.terminal_observe import name as terminal_name
 from domain.idle_cache import request_deadline
 from domain.notice import notice
 from domain.values import ActionKind as Action, FixedLine
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
-from store.state import value
+from store.state import SERVER_PIN, value
 from . import idle_rotation, ready_assignment, side_wait
 from .delivery import previous, reopen_boundary
 from .eligibility import wake_target
@@ -68,9 +69,9 @@ def act(db, cfg, s, key, flow, pane):
         return trouble(f"not typed again, it came at {flow.hm(before)}", tkey=tkey)
     if not flow.safe_path():
         return trouble("path has unsupported characters")
-    srv, want = pane.server(cfg), value(db, "tmux")
+    srv, want = pane.server(cfg), value(db, SERVER_PIN)
     if who in cfg.get("numbered", [who]) and (not srv or srv != want):
-        return trouble("tmux restarted, confirm the panes with aem config or aem team apply")
+        return trouble(f"{terminal_name(cfg)} restarted, confirm the panes with aem config or aem team apply")
     return _recheck(db, cfg, s, n, now, flow, pane, stop_key, trouble)
 
 
@@ -163,7 +164,7 @@ def _deliver(db, cfg, pane, n, line, seen, record):
     target = cfg["members"][n["member"]]["pane"]
     recheck = None
     if isinstance(line, FixedLine):
-        recheck = pane.restore(cfg, target, seen, lambda: value(db, "tmux"),
+        recheck = pane.restore(cfg, target, seen, lambda: value(db, SERVER_PIN),
                                lambda: loop_notices.claim_transcript_toggle(db, n["id"]))
     if recheck is False:
         return "no input line is to be seen"

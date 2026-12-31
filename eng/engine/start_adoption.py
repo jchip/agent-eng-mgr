@@ -22,7 +22,7 @@ def verified(launch, cfg, state, who, pane, rows):
             and launch.same_session(cfg, state, matches[0]) and launch.identity(matches[0]) == record)
 
 
-def ancestry(root, team):
+def ancestry(root, team, terminal):
     """The caller really descends from the pane process and its lineage has no other identity."""
     pid, path = os.getpid(), []
     try:
@@ -35,7 +35,7 @@ def ancestry(root, team):
                 break
             pid = parent
         if not path or path[-1] != root:
-            raise No("the command did not come from the tmux caller pane")
+            raise No(f"the command did not come from the {terminal} caller pane")
         for at in path:
             _, env = codex_layout._invocation(at)
             for entry in env:
@@ -45,16 +45,16 @@ def ancestry(root, team):
                 if key == "ENG_DIR" and value and os.path.realpath(value) != team:
                     raise No("the caller belongs to a different team")
     except (OSError, ValueError, IndexError) as exc:
-        raise No("cannot verify the tmux caller's process ancestry") from exc
+        raise No(f"cannot verify the {terminal} caller's process ancestry") from exc
 
 
 def recover(state, here, pin, configured_socket):
     """Discard numeric pane hints across server generations, including on a retry after a partial start."""
     old = state.get("session")
     if state and (not isinstance(old, list) or len(old) != 3 or not all(isinstance(i, str) for i in old)):
-        raise No("cannot verify the recorded tmux session")
+        raise No("cannot verify the recorded terminal session")
     changed = bool(state and old[:2] != here[:2])
     stale = changed or bool(pin and pin != here[:2]) or bool(state.get("recovering") and pin != here[:2])
     if stale and not (configured_socket or state.get("server")):
-        raise No("cannot verify the previous tmux socket")
+        raise No("cannot verify the previous terminal endpoint")
     return stale, changed

@@ -26,7 +26,7 @@ class WorkspaceBindings:
     max_idle_ok: Callable
     machine_holds_state: Callable
     invalidate_models: Callable
-    remember_tmux: Callable
+    remember_server: Callable
     value: Callable
     clear_idle_ok: Callable
     idle_ok_state: Callable

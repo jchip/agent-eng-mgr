@@ -120,7 +120,7 @@ class Order(Fixture):
     def test_a_member_without_a_window(self):
         self.settings_window("dora", 3); self.assertIn("team.json: dora has no window, before 3", self.go()); self.assertIsNone(self.numbers()["dora"])
         def remote(c): c["members"]["dora"].update(send=["true"], state=["true"]); [c["members"]["dora"].pop(k) for k in ("out", "agent")]
-        self.settings(remote); self.assertIn("dora: works without a tmux window, left out", self.go())
+        self.settings(remote); self.assertIn("dora: works without a window, left out", self.go())
 
     def test_the_function_writes_nothing(self):
         text = self.saved(); cfg = loop.placed(eng.team()); cfg["meta"]["loop_pane"] = self.p["loop"]; before = json.dumps(cfg)

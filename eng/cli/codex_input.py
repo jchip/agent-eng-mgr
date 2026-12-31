@@ -11,20 +11,19 @@ import stat
 import subprocess
 import sys
 import time
-from typing import NamedTuple
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agents import codex, codex_input, codex_layout, codex_queue
+from agents import codex, codex_input, codex_layout, codex_queue, terminal_codex
+from agents.terminal import Target
 from agents.claude_probe import pin as claude_pin, process_started
 from agents.codex_input import ForegroundConflict, ForegroundHelper, ForegroundMissing, Refused
-from agents.guard import InputLineGuard
 from domain.config import ConfigValidator
 from domain.errors import No
 from domain.values import ActionKind, DeliveryStage, FixedLine, PANE, PLAIN
 from engine.member_placement import pane_claims
-from store.db import DatabaseError, read_tmux_pin
+from store.db import DatabaseError, read_server_pin
 from views.cells import cells, clean
 
 
@@ -35,21 +34,14 @@ _PASTE_SETTLE = 0.6
 _SUBMISSION_WAIT = 1.5
 _LOCK_DIR = Path("/tmp") / f"eng-codex-input-{os.geteuid()}"
 _PROGRAM = str(Path(__file__).resolve().parents[1] / "eng.py")
-_PANE_FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "pane_tty", "pane_dead",
-                "pane_in_mode", "pane_active", "pane_current_command")
-_FRAME_FIELDS = ("cursor_y", "cursor_x", "pane_width", "pane_height")
 _MAX_LINE = 4096
-
-
-def _format(fields):
-    return "\t".join("#{" + field + "}" for field in fields)
 
 
 @contextmanager
 def _pane_lock(server_pid, started, pane):
-    """Hold a stable lock for one pane of one live tmux server."""
+    """Hold a stable lock for one pane of one live terminal server."""
     if not server_pid.isdecimal() or not started.isdecimal() or not PANE.fullmatch(pane):
-        raise Refused("invalid tmux identity for delivery lock")
+        raise Refused("invalid terminal identity for delivery lock")
     _LOCK_DIR.mkdir(mode=0o700, exist_ok=True)
     directory = os.open(_LOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -75,18 +67,11 @@ def _pane_lock(server_pid, started, pane):
         os.close(fd)
 
 
-class Target(NamedTuple):
-    tmux: tuple
-    settings: tuple
-    pane: tuple
-    processes: tuple
-
-
 class Delivery:
     def __init__(self, folder, who, lead, pid, deadline):
         self.folder, self.who, self.lead, self.pid, self.deadline = folder, who, lead, pid, deadline
         self.attempted, self.project, self.stage = False, "", DeliveryStage.BEFORE_PASTE
-        self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        self.env = terminal_codex.sender_environment()
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -98,27 +83,14 @@ class Delivery:
         return subprocess.run(words, capture_output=True, text=True, encoding="utf-8", check=True,
                               timeout=min(limit, self.remaining()), env=self.env).stdout
 
-    def panes(self, tmux, pin):
-        panes = {}
-        for row in self.run(*tmux, "list-panes", "-a", "-F", _format(_PANE_FIELDS)).splitlines():
-            fields = tuple(row.split("\t"))
-            if len(fields) != len(_PANE_FIELDS) or list(fields[:2]) != pin or not PANE.fullmatch(fields[2]):
-                raise Refused("tmux server does not match its pin")
-            pane = fields[2]
-            if fields[5] == "0":
-                if pane in panes and panes[pane] != fields:
-                    raise Refused("inconsistent tmux pane listing")
-                panes[pane] = fields
-        if len({fields[3] for fields in panes.values()}) != len(panes):
-            raise Refused("ambiguous tmux pane process")
-        return panes
-
     def probes(self, panes, *, limit=_LIMIT):
         table = codex_input.process_table(lambda *words: self.run(*words, limit=limit))
         probes, reasons = {}, {}
         for pane, fields in panes.items():
             self.remaining()
             try:
+                if not fields[3] or not fields[4]:
+                    raise ForegroundMissing("pane process or tty is unverified")
                 found = codex_input.foreground(int(fields[3]), fields[4].removeprefix("/dev/"), table)
                 probes[pane] = *found, codex_input.member_markers(found[0])
                 if not probes[pane][2]:
@@ -171,18 +143,18 @@ class Delivery:
         if ConfigValidator.validate(cfg):
             raise Refused("team settings are invalid")
         self.project = cfg["meta"]["project"]
-        pin = read_tmux_pin(self.folder, timeout=min(0.3, self.remaining()))
+        pin = read_server_pin(self.folder, timeout=min(0.3, self.remaining()))
         if not pin or len(pin) != 2 or not all(isinstance(p, str) and p.isdecimal() for p in pin):
-            raise Refused("team has no saved tmux server pin")
-        server = os.path.expanduser(cfg["meta"].get("tmux", ""))
-        tmux = ("tmux", "-N")
-        if server:
-            tmux += ("-S" if "/" in server else "-L", server)
-        panes = self.panes(tmux, pin)
+            raise Refused("team has no saved terminal server pin")
+        terminal = terminal_codex.connect(cfg, self.run, self.remaining)
+        if expected and terminal != expected.terminal:
+            raise Refused("configured terminal changed")
+        if expected and tuple(pin) != expected.pane[:2]:
+            raise Refused("terminal server does not match its pin")
+        panes = terminal.panes(pin)
         pane, (native, chain, markers), settings = self.placement(panes, cfg, expected)
         fields = panes[pane]
-        if fields[6:8] != ("0", "1"):
-            raise Refused("pane is not active or is in a tmux mode", 2)
+        terminal.eligible(fields)
         if self.pid is not None and native != self.pid:
             raise Refused("foreground Codex PID does not match")
         try:
@@ -196,21 +168,13 @@ class Delivery:
             raise Refused("pane process identity unavailable", cause=error) from error
         if markers - {self.who}:
             raise Refused("pane has conflicting environment identities")
-        return Target(tmux, settings, fields, identities)
+        return Target(terminal, settings, fields, identities)
 
-    def screen(self, target, *, selection_y=None):
-        pane = target.pane[2]
-        selection = () if selection_y is None else (
-            ";", "capture-pane", "-p", "-e", "-t", pane, "-S", str(selection_y), "-E", str(selection_y))
-        output = self.run(*target.tmux, "display-message", "-p", "-t", pane, _format(_PANE_FIELDS + _FRAME_FIELDS),
-                          ";", "capture-pane", "-p", "-t", pane, *selection)
-        info, _, screen = output.partition("\n")
-        if (fields := tuple(info.split("\t")))[:-4] != target.pane:
-            raise Refused("tmux pane changed before capture")
-        return fields[-4:], screen
+    def screen(self, target, *, selection_y=None, stable=False):
+        return target.terminal.screen(target.pane, selection_y, stable)
 
     def capture(self, target, *, selection_y=None):
-        geometry, screen = self.screen(target, selection_y=selection_y)
+        geometry, screen = self.screen(target, selection_y=selection_y, stable=True)
         return codex_layout.captured_frame(screen, geometry, self.lead, lambda: codex_layout.declared(target.processes[-1][0], self.env),
                                            None if selection_y is not None else lambda y: self.capture(target, selection_y=y))
 
@@ -231,12 +195,10 @@ class Delivery:
             time.sleep(_PROCESS_REOBSERVE_DELAY)
 
     def send(self, target, frame=None, line=None):
-        # The line needs the cursor of the verified empty frame. Enter goes to the same pane wherever its cursor is.
-        expected = target.pane + (tuple(map(str, (frame.y, frame.x, frame.width, frame.height))) if frame else ())
+        # Enter uses the verified pane identity without the pre-paste geometry.
+        geometry = tuple(map(str, (frame.y, frame.x, frame.width, frame.height))) if frame else ()
         self.attempted = True
-        if not InputLineGuard.send_if(target.pane[2], line, zip(_PANE_FIELDS + _FRAME_FIELDS, expected),
-                                      lambda *args: self.run(*target.tmux, *args)):
-            raise Refused("tmux pane changed before delivery")
+        target.terminal.send(target.pane, geometry, line)
 
     def deliver(self, line, target):
         idle = self.capture(target)
@@ -336,7 +298,7 @@ def main():
             timed_out = isinstance(error, subprocess.TimeoutExpired) or time.monotonic() >= delivery.deadline
             print((DeliveryStage.TIMEOUT if timed_out else delivery.stage).value, file=sys.stderr)
         message, code = (str(error), error.code) if isinstance(error, Refused) else (
-            "could not verify the fixed line, team, process, or tmux pane", 4)
+            "could not verify the fixed line, team, process, or terminal pane", 4)
         if delivery.attempted:
             print(f"Delivery could not be confirmed. Do not retry automatically. {message}")
             return 5

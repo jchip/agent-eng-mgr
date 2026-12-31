@@ -8,7 +8,7 @@ import re
 import subprocess
 import time
 
-from agents import agy_owner, codex_input, integration_check, statusline
+from agents import agy_owner, codex_input, integration_check, statusline, terminal_read
 from agents.claude_probe import process_started, process_started_at
 from domain.errors import No
 
@@ -76,8 +76,7 @@ def capture(project, event, when):
 
 
 def _foreground(tmux, cfg, pane):
-    fields = tmux(cfg, "display-message", "-p", "-t", pane,
-                  "#{pid} #{start_time} #{pane_pid} #{pane_dead} #{pane_tty}").split()
+    fields = terminal_read.hook_foreground_fields(tmux, cfg, pane)
     _, _, root, dead, device = fields
     root = int(root)
     if dead != "0" or root <= 0 or not device.startswith("/dev/") or not (root_birth := process_started(root)):

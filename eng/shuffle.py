@@ -5,14 +5,16 @@ from dataclasses import dataclass
 from typing import Callable
 
 from engine import chat, lead_cache
+from agents.terminal_observe import name as terminal_name
 from domain.errors import No
 from domain.model_roles import assign_roles
 from domain.shuffle_plan import member, heard_of
 from domain.team import called, lead_only
+from domain.terminal import endpoint
 from store import shuffle as roster_store
 from store.db import folder, get, note, put
 from store.machines import MachineRepo
-from store.state import read, value
+from store.state import SERVER_PIN, read, value
 
 import team_windows, window
 
@@ -28,7 +30,7 @@ class ShuffleSource:
     write: Callable
     invalidate_models: Callable
     placed: Callable
-    remember_tmux: Callable
+    remember_server: Callable
     external: Callable
     pin: Callable
     tops: Callable
@@ -110,9 +112,9 @@ def reshuffle(who, do=False, loop_pane=None):
             raise No(f"meta.loop_pane is {saved}, not {loop_pane}. If the loop moved, change it first: aem config")
         now["meta"]["loop_pane"] = loop_pane
     with source.data() as db:
-        pin = read(db, "tmux")
+        pin = read(db, SERVER_PIN)
         if pin and pin != window.server(cfg):
-            raise No("tmux restarted, so the panes may be others now. Confirm them first: aem config")
+            raise No(f"{terminal_name(cfg)} restarted, so the panes may be others now. Confirm them first: aem config")
         if do:
             lead_cache.require_unfenced(db)
         if source.team() != cfg:
@@ -186,7 +188,7 @@ def _save(source, db, old, cfg, who, out):
     chat.remove_dropped(db, old, cfg)
     roster_store.remember_names(db, old, cfg, time.time())
     note(db, who, None, "new team: " + "; ".join(out))
-    source.remember_tmux(db, cfg)
+    source.remember_server(db, cfg)
     source.write(old, BEFORE)
     source.write(cfg)
 
@@ -197,7 +199,7 @@ def pins(db, old, cfg):
     source = _configured()
     before, seat = source.placed(old, db)["members"], window.seats(cfg)
     here, out = source.tops(seat), {}
-    moved = old["meta"].get("tmux") != cfg["meta"].get("tmux")
+    moved = endpoint(old) != endpoint(cfg)
     for i, m in cfg["members"].items():
         fresh = moved or i not in before or old["members"][i].get("pane") != m.get("pane")
         pane = m["pane"] if fresh and m.get("pane") else None if moved else before.get(i, {}).get("pane")

@@ -106,7 +106,7 @@ class ChatRosterLifecycle(Case):
         class FakeSource:
             write: Callable
             invalidate_models: Callable
-            remember_tmux: Callable
+            remember_server: Callable
 
         old = eng.team()
         with eng.data() as db:
@@ -118,7 +118,7 @@ class ChatRosterLifecycle(Case):
         source = FakeSource(
             write=lambda new, *name: None,
             invalidate_models=lambda db, o, n: None,
-            remember_tmux=lambda db, n: None,
+            remember_server=lambda db, n: None,
         )
         change = types.SimpleNamespace(source=source, who="lead", before=old, undo={}, goal=cfg, recorded=True, done=[])
         with eng.data() as db, patch("shuffle.pins", return_value={}):

@@ -3,13 +3,13 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 from types import ModuleType
 from typing import Callable
 import uuid
 
 from agents.adapters import adapter
+from agents.terminal_launch import lifecycle
 from domain.assistants import profile
 from domain.config import ConfigValidator
 from domain.errors import No
@@ -18,7 +18,7 @@ from domain.team import lead_only
 from domain.values import ActionKind, FixedLine, PANE, PLAIN
 from store import shuffle as roster
 from store.db import folder, note, snapshot_db
-from store.state import read
+from store.state import SERVER_PIN, read
 from . import lead_cache
 
 
@@ -54,7 +54,7 @@ def _caller(io, db, cfg, who, lead_pane):
     if lead_pane is not None and (not isinstance(lead_pane, str) or not PANE.fullmatch(lead_pane) or lead_pane != configured):
         raise No("--lead-pane must match the configured lead pane")
     here = io.caller(cfg, pane=lead_pane)
-    pin = read(db, "tmux")
+    pin = read(db, SERVER_PIN)
     if not here or not pin or here[:2] != pin or configured != here[4]:
         raise No("caller must be in the pinned lead pane on the recorded team server")
     seat = io.window.seats(cfg)
@@ -74,7 +74,7 @@ def _caller(io, db, cfg, who, lead_pane):
 
 
 def _check_detached(io, cfg, here, actual):
-    hint = os.environ.get("TMUX_PANE")
+    hint = lifecycle(cfg, io.window).hint()
     if actual not in (None, here[4]) or (hint != here[4] and any(
             row[4] == hint and row[6] == "0" for row in io.launch.panes(cfg))):
         raise No("a different live caller pane conflicts with --lead-pane")
@@ -135,15 +135,7 @@ def _launched(io, cfg, state, member, token):
                         or sum(r[3] == saved["window"] for r in rows) != 1):
             raise No(f"cannot recover the earlier launch of {member}")
         return matches[0] if matches else None
-    field = "ENG_LAUNCH=" + token
-    listed = io.window.tmux(cfg, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_start_command}")
-    if listed is None:
-        raise No("cannot verify earlier launch panes")
-    try:
-        rows = (line.partition("\t") for line in listed.splitlines())
-        candidates = {pane for pane, _, cmd in rows if field in cmd and field in shlex.split(cmd)}
-    except ValueError:
-        raise No("cannot verify earlier launch commands") from None
+    candidates = lifecycle(cfg, io.window).earlier(token)
     if not candidates:
         return None
     rows = launch.panes(cfg)
@@ -217,7 +209,7 @@ def _apply(io, db, cfg, who, member, here, args, state, request, previous, earli
     launch = io.launch
     current, _, _ = _caller(io, db, cfg, who, lead_pane)
     if current != here:
-        raise No("tmux caller changed before the launch")
+        raise No("terminal caller changed before the launch")
     if earlier and recorded:
         pane = earlier[4]
     elif earlier:
@@ -234,11 +226,7 @@ def _apply(io, db, cfg, who, member, here, args, state, request, previous, earli
 
 
 def _check_names(window, cfg, session, names, target, sessions, carried):
-    listed = window.tmux(cfg, "list-panes", "-s", "-t", session, "-F", "#{pane_id}\t#{window_name}")
-    if listed is None:
-        raise No("cannot verify the target session's windows")
-    for line in listed.splitlines():
-        pane, _, title = line.partition("\t")
+    for pane, title in lifecycle(cfg, window).titles(session):
         if pane != target and title in names:
             raise No(f"window {title} already exists in the target session")
     for pane in sessions.keys() | carried.keys():

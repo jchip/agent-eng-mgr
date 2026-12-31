@@ -9,7 +9,7 @@ from domain.model_roles import (UNKNOWN, agy_model_disagrees, assign_roles, bloc
 from domain.notice import notice
 from domain.team import called
 from store import notices, shuffle
-from store.state import read, value
+from store.state import SERVER_PIN, read, value
 from .progress import completed
 
 ROLE_FIELDS = ("name", "seniority", "model_seniority", "model_observation")
@@ -18,7 +18,7 @@ ROLE_FIELDS = ("name", "seniority", "model_seniority", "model_observation")
 def refresh(db, seen, current, identities):
     if (not any("model" in m for m in current["members"].values())
             or current != seen.configured or value(db, "mode") == "off" or read(db, "lead_send_active")
-            or (seen.server and seen.server != value(db, "tmux"))):
+            or (seen.server and seen.server != value(db, SERVER_PIN))):
         return seen, None
     edits, pins = {}, {}
     for who, state in seen.states.items():
@@ -79,7 +79,7 @@ def agy_notices(db, seen, current):
     """Retain a warning until the model matches or its member, target or session changes."""
     previous = value(db, "agy_model_warnings") or {}
     active, found = {}, []
-    server = value(db, "tmux")
+    server = value(db, SERVER_PIN)
     replaced = value(db, "replaced") or {}
     for who, member in current["members"].items():
         placed = seen.cfg["members"].get(who, {})

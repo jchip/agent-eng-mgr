@@ -5,9 +5,10 @@ import os
 import re
 
 from agents.session_delivery import UNCERTAIN
+from agents.terminal_observe import name as terminal_name
 from domain.assistants import PROFILES, profile
 from domain.values import ActionKind, FixedLine, PLAIN
-from store.state import read, value
+from store.state import SERVER_PIN, read, value
 from .lead_policy import pane_obstacle, reset_attempts
 from . import lead_cache
 
@@ -34,7 +35,7 @@ class WakeChecks:
     record_blocked: Callable
 
 
-TMUX_RESTARTED = "tmux restarted; run aem start --from LEAD from the live lead pane, or verify panes and run aem config"
+RESTARTED = "restarted; run aem start --from LEAD from the live lead pane, or verify panes and run aem config"
 
 
 def member_names(cfg):
@@ -52,7 +53,7 @@ class LeadDelivery:
         with self.io.data() as db:
             if read(db, "mode") != "live":
                 return False
-            pin = read(db, "tmux")
+            pin = read(db, SERVER_PIN)
             state = dict(read(db, "lead_wake") or {})
         server = self.io.server(cfg)
         probed = [(name, pane, self.io.probe(pane, seat)) for name in self.checks.lead_order(cfg, panes)
@@ -65,7 +66,7 @@ class LeadDelivery:
             self.checks.record_blocked(now, "path has unsupported characters")
             return False
         if not server or server != pin:
-            self.checks.record_blocked(now, TMUX_RESTARTED)
+            self.checks.record_blocked(now, f"{terminal_name(cfg)} {RESTARTED}")
             return False
         return self.try_panes(cfg, probed, pin, now)
 
@@ -121,8 +122,8 @@ class LeadDelivery:
                 if current["meta"] != cfg["meta"] or name not in current["meta"]["lead"]:
                     last_why = "lead settings changed"
                     break
-                if read(db, "tmux") != pin or self.io.server(current) != pin:
-                    last_why = TMUX_RESTARTED
+                if read(db, SERVER_PIN) != pin or self.io.server(current) != pin:
+                    last_why = f"{terminal_name(cfg)} {RESTARTED}"
                     break
                 members = member_names(current)
                 delivered, last_why = self.deliver(db, cfg, name, pane, info, members, state, now)

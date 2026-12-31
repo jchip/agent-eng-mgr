@@ -10,10 +10,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eng, loop, window
 from agents.agy_delivery import Capture, cleared, dismiss_survey, settle
-from agents.guard import InputLineGuard
+from agents.terminal_input import driver
 from domain.errors import No
 from domain.values import ActionKind, FixedLine
 from store.db import DatabaseError
+from store.state import SERVER_PIN
 
 
 def stop(code, why):
@@ -47,13 +48,13 @@ def check_state(cfg, member, pane, text, who):
         stop(2, f"busy: {s['state']}")
     if s.get("quota") is not None and s["quota"] < 1:
         stop(3, "no quota")
-    if text == "/clear" and window.screen_timer(cfg, pane) is not None:
+    if text == "/clear" and window.parse_timer_line(driver(cfg, window.run).capture(pane)) is not None:
         stop(2, "timer running")
 
 
 def server_pin():
     with eng.data() as db:
-        return loop.value(db, "tmux")
+        return loop.value(db, SERVER_PIN)
 
 
 def check_lead(cfg, who, pane):
@@ -70,8 +71,9 @@ def check_lead(cfg, who, pane):
 def deliver_agy(args, cfg, member, pane, text):
     if args.prompt != ">" or not (args.lead or member.get("send")):
         stop(6, "agy requires its configured send and prompt")
-    pin = server_pin()
-    if not pin or window.server(cfg) != pin:
+    pin, term = server_pin(), driver(cfg, window.run)
+    # The legacy setting keeps the window module's own server check.
+    if not pin or (term.server() if "terminal" in cfg.get("meta", {}) else window.server(cfg)) != pin:
         stop(2, "agy server is not pinned")
 
     def verify(idle=False):
@@ -83,13 +85,10 @@ def deliver_agy(args, cfg, member, pane, text):
             raise ValueError("agy pin changed")
 
     def read():
-        return Capture.read(window.tmux, cfg, pane, pin)
+        return Capture.read(window.run, cfg, pane, pin)
 
     verify(idle=True)
-    original = dismiss_survey(read(), read, lambda: verify(idle=True), lambda *args: window.tmux(cfg, *args))
-
-    def send(line, fields):
-        return InputLineGuard.send_if(pane, line, fields, lambda *words: window.tmux(cfg, *words))
+    original = dismiss_survey(read(), read, lambda: verify(idle=True), lambda key, fields: term.send(pane, key, fields))
 
     check_state(cfg, member, pane, text, args.who)
     verify(idle=True)
@@ -98,7 +97,7 @@ def deliver_agy(args, cfg, member, pane, text):
     current.idle()
     if (current.y, current.x) != (original.y, original.x):
         raise ValueError("agy composer moved before typing")
-    if not send(text, original.gate()):
+    if not term.send(pane, text, original.gate()):
         stop(2, "could not type the line")
     settle(read)
     # The screen may draw the text and its menu in any way. Only the target and an approval count.
@@ -108,7 +107,7 @@ def deliver_agy(args, cfg, member, pane, text):
     current.check_target(original)
     if current.approval(original):
         stop(2, "an approval opened after typing")
-    if not send(None, original.gate(cursor=False)):
+    if not term.send(pane, None, original.gate(cursor=False)):
         stop(2, "could not send Enter")
     if text == "/clear":
         try:

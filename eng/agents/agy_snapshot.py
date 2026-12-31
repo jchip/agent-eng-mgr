@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from agents import agy_owner, codex_input, integration_check, statusline
+from agents import agy_owner, codex_input, integration_check, statusline, terminal_read
 from agents.agy_status import _EFFORT, _PAREN_EFFORT
 from agents.claude_probe import process_started
 from agents.codex_snapshot import _started_at
@@ -49,9 +49,7 @@ def _foreground(root, tty, agy, table):
 def _process(tmux, cfg, pane):
     """The live agy and the pane or foreground job that identifies it."""
     def pane_fields():
-        pid, dead, command, device = tmux(cfg, "display-message", "-p", "-t", pane,
-                                         "#{pane_pid} #{pane_dead} #{pane_current_command} #{pane_tty}").split()
-        return int(pid), dead, command, device
+        return terminal_read.pane_process(tmux, cfg, pane, require_live=True, require_command=True)
 
     def process_table():
         return codex_input.process_table(

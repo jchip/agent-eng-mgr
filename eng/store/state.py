@@ -30,8 +30,9 @@ ADDED_RECORDS = {
     "claude_model_epochs": Records("member_claude_model_epoch", "member", dict(generation=int), int),
     "ready_assignments": Records("member_ready_assignment", "member", dict(task=int, at=float, wait=int)),
 }
+SERVER_PIN = "tmux"         # the saved key of the terminal server, older than the other terminals
 RECORDS = {
-    "tmux": Records("server_pin", None, dict(pid=str, start=str), list),
+    SERVER_PIN: Records("server_pin", None, dict(pid=str, start=str), list),
     "waiter_live": Records("lead_waiter", None, dict(id=str, pid=int, at=float, every=float)),
     "lead_wake": Records("lead_wake", None, dict(tries=int, last_at=float, gone=bool, pane=str,
                                                 blocked_since=float, blocked_why=str)),

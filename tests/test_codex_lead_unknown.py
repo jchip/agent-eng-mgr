@@ -54,15 +54,15 @@ class CodexLeadUnknown(unittest.TestCase):
         self.assertEqual(fixed_line("/compact", "/tmp/team", "lead", True), "/compact")
 
     def test_capture_passes_the_verified_lead_flag(self):
-        from cli.codex_input import Delivery
-        from types import SimpleNamespace
+        from cli.codex_input import Delivery, Target
+        from agents.terminal_codex import TmuxCodex
         pane = ("1", "2", "%1", "3", "tty", "0", "0", "1", "client")
-        target = SimpleNamespace(pane=pane, tmux=("tmux",))
         output = "\t".join((*pane, "1", "2", "160", "30")) + "\nEarlier conversation\n›\n\ngpt-0.1-sample · ? for shortcuts"
         for lead in (True, False):
             with self.subTest(lead=lead):
                 delivery = Delivery("/tmp/team", "lead", lead, None, 10**12)
                 with patch.object(delivery, "run", return_value=output):
+                    target = Target(TmuxCodex("", delivery.run), (), pane, ())
                     observed = delivery.capture(target)
                 self.assertEqual(observed.lead, lead)
                 self.assertEqual(bool(observed.idle()), lead)
@@ -74,17 +74,19 @@ class CodexLeadUnknown(unittest.TestCase):
         idle = frame()
         draft = frame(footer="gpt-0.2-sample", prompt="› /comp", x=9)
         for after, sent in ((idle, True), (draft, False)):
-            delivery = Delivery("/tmp/team", "lead", True, None, 10**12)
-            with self.subTest(sent=sent), patch("cli.codex_input.time.sleep"), patch("cli.codex_input._SUBMISSION_WAIT", 0.2), \
+            delivery, settled = Delivery("/tmp/team", "lead", True, None, 10**12), []
+            with self.subTest(sent=sent), patch("cli.codex_input.time.sleep") as sleep, patch("cli.codex_input._SUBMISSION_WAIT", 0.2), \
                     patch.object(delivery, "capture", side_effect=lambda target: idle if send.call_count < 2 else after), \
                     patch.object(delivery, "screen", return_value=(None, "anything")), patch.object(delivery, "recheck") as recheck, \
                     patch.object(delivery, "send") as send:
+                sleep.side_effect = lambda seconds: settled.append((send.call_count, seconds))
                 if sent:
                     self.assertFalse(delivery.deliver(line, "target"))
                 else:
                     with self.assertRaisesRegex(Refused, "did not show an empty composer"):
                         delivery.deliver(line, "target")
                 self.assertEqual(send.call_args_list, [call("target", idle, line), call("target")])
+                self.assertEqual(settled[0], (1, 0.6))          # between the line and Enter
                 self.assertEqual(recheck.call_args_list, [call("target", "before typing"), call("target", "before Enter")])
 
 

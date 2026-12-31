@@ -11,12 +11,13 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `meta.lead` | yes | Names that may add tasks, edit them and change the settings |
 | `meta.repo` | no | The repo, for people who read the file |
 | `meta.shell_gate` | for hosted commands | Argument list beginning with the absolute path of a trusted wrapper. The runner appends the requested command and arguments. Exit 126 signals refusal. |
-| `meta.lead_panes.<name>` | no | The tmux pane of a lead, so that the lead's commands need no `--from`. In `live` mode, when a notice needs the lead and no `aem wait` is alive, the loop types one fixed line (`Run: ... eng.py notices ...`) into this pane when it is idle with an empty prompt, retrying after 5 minutes and then every 10 minutes. After 3 unread tries, or if the lead pane is gone, the dashboard shows it in red |
+| `meta.lead_panes.<name>` | no | The terminal pane of a lead, so that the lead's commands need no `--from`. In `live` mode, when a notice needs the lead and no `aem wait` is alive, the loop types one fixed line (`Run: ... eng.py notices ...`) into this pane when it is idle with an empty prompt, retrying after 5 minutes and then every 10 minutes. After 3 unread tries, or if the lead pane is gone, the dashboard shows it in red |
 | `meta.lead_agents.<name>` | no | The assistant of this lead, one of the IDs that `members.<id>.agent` takes. Each lead has its own. Default: `claude` |
 | `meta.lead_models.<name>` | no | A configured lead's launch model |
 | `meta.model_defaults.<agent>` | no | A fallback launch model for each assistant ID |
-| `meta.loop_pane` | no | The loop's tmux pane, like `%7` |
-| `meta.tmux` | no | The team's tmux server: a name (`tmux -L`) or the path of its socket. Without it: the default server |
+| `meta.loop_pane` | no | The loop's pane, like `%7` |
+| `meta.terminal` | no | The team's terminal: tmux or Zellij. See [Terminal](#terminal). Without it: tmux |
+| `meta.tmux` | no | The older tmux setting: a server name (`tmux -L`) or the path of its socket. Without it: the default server. It cannot stand next to `meta.terminal` |
 | `model_roles.<vendor>.<family>` | no | A team-specific seniority for a [model family](model-roles.md) |
 | `levels` | yes | How hard a task can be, easy ones first |
 | `kinds.<name>.level` | yes | The level of a task of this kind, when the lead gives none |
@@ -29,8 +30,8 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `members.<id>.group` | yes | A group name. `--only` and `--never` take members and groups |
 | `members.<id>.levels` | yes | The levels this member can do |
 | `members.<id>.seniority` | no | One of `junior`, `senior`, `staff`, `srstaff`, `principal`, in ascending order |
-| `members.<id>.pane` | no | A fallback: its tmux pane, like `%7`, while no pane carries its sign. See "Which pane is whose" |
-| `members.<id>.window` | no | The number its tmux window should have. `aem team apply` moves it there. It also gives each window the member's name |
+| `members.<id>.pane` | no | A fallback: its pane, like `%7`, while no pane carries its sign. See "Which pane is whose" |
+| `members.<id>.window` | no | The number its tmux window or Zellij tab should have. `aem team apply` moves it there. It also gives each window the member's name |
 | `members.<id>.first` | no | true: while this member is free (not running, not out, quota left, not held), others leave ordinary tasks it can do to it. When no `first` member is free, any fitting member takes the task at once |
 | `members.<id>.takes_first` | no | List of levels (from this member's `levels`) that go to this member while free, even when a `first` member is free. When it is busy or out, any fitting member takes them. A free member that can take such a level picks it before easier tasks |
 | `members.<id>.rest_minutes` | no | Minutes this member rests after its task ends (`DONE`, `GO`, `RED`, `NOGO`, handed back). While resting, it gets no new task, counts as not free for `first`/`takes_first`, and is not reported to the lead as free. An answer to its own task and a reserved timed task still go through |
@@ -119,15 +120,36 @@ aem monitor add --name ticket-poll --every 15s --cwd /path/to/poller --timeout 1
 
 Use `aem monitor pause ID` to suspend the monitor and `aem monitor resume ID` to resume it. To remove the setup, use `aem monitor cancel ID`, then remove `meta.shell_gate` from the local settings and apply the change with `aem config`.
 
+## Terminal
+A team lives in one terminal. All its leads, members and the loop are there, whichever assistants they use.
+
+An existing team needs no change. Without `meta.terminal` AEM uses tmux, on the server in `meta.tmux` or on the default one. These are the explicit forms, each inside `meta`:
+
+```json
+{"terminal": {"adapter": "tmux", "socket": "example"}}
+```
+
+```json
+{"terminal": {"adapter": "zellij", "session": "example"}}
+```
+
+- **tmux:** `socket` is optional. It takes a server name or a socket path, like `meta.tmux`.
+- **Zellij:** `session` is required. It has up to 40 letters, digits or `._-`.
+- `aem config` refuses other keys, and `meta.terminal` together with `meta.tmux`.
+- Pane IDs look like `%7` in both. In Zellij that is terminal pane 7, the number in `ZELLIJ_PANE_ID`.
+- AEM looks only at the configured terminal. It never falls back to the other one. A command from any other server or session needs `--from`.
+
+Zellij has limits of its own. See [Zellij teams](start-team.md#zellij-teams).
+
 ## Which pane is whose
 AEM looks it up each round. It never keeps the number.
-- **Codex** requires exactly one pane carrying `ENG_MEMBER=<id>` on the team's tmux server. A configured `pane` number cannot substitute for that identity. Missing or conflicting identities prevent delivery.
-- **agy** can use an unclaimed configured `pane` number or one pane carrying `ENG_MEMBER=<id>` on the team's tmux server. Conflicting identities prevent delivery.
+- **Codex** requires exactly one pane carrying `ENG_MEMBER=<id>` in the team's terminal. A configured `pane` number cannot substitute for that identity. Missing or conflicting identities prevent delivery.
+- **agy** can use an unclaimed configured `pane` number or one pane carrying `ENG_MEMBER=<id>` in the team's terminal. Conflicting identities prevent delivery.
 - **Claude Code:** the session whose name is the member's `name`, from `~/.claude/sessions/*.json`. Such a member needs no other field. The loop also reads the state, the context and the end of the cache from the session's files.
 - **Any other tool:** start it with `ENG_MEMBER=<id>`, for example `ENG_MEMBER=m4 mytool`. AEM reads the variables of the pane's programs with `ps -E` (macOS). A shell of the system hides its own, the tool below it doesn't.
 - **Two panes have the sign, or none has it:** AEM types nothing there and tells the lead after 2 minutes.
 - **`pane`** counts only when nobody has the sign. For `ENG_MEMBER` it stops counting once the member had the variable. `aem config` and `aem team apply` make it count again.
-- A tmux restart stops delivery to agy members and members found by number until the server is confirmed again.
+- A restart of the tmux server or the Zellij session stops delivery to agy members and members found by number until the server is confirmed again.
 
 ### Codex members
 

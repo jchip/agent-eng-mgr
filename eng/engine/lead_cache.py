@@ -6,7 +6,7 @@ from agents import lead_input
 from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
-from store.state import read, value
+from store.state import SERVER_PIN, read, value
 from . import lead_low_context
 
 
@@ -18,9 +18,9 @@ def request(data, team, observe, server, seats, now, who):
     if not pane:
         raise No("lead has no pinned pane")
     with data() as db:
-        pin = read(db, "tmux")
+        pin = read(db, SERVER_PIN)
         if read(db, "mode") != "live" or not pin or server(cfg) != pin:
-            raise No("lead compaction requires live mode and the pinned tmux server")
+            raise No("lead compaction requires live mode and the pinned terminal server")
         seen = observe(cfg, who, pane, seats(cfg), pin)
         if not seen or seen["state"] not in ("idle", "busy"):
             raise No("lead pane is not a verified agent")
@@ -69,13 +69,13 @@ def update_episode(old, seen, now):
 def observe_round(data, cfg, server, seats, observe, now):
     """Update the cache episodes. Returns the verified readings of the leads, or None when nobody looked."""
     with data() as db:
-        pin = read(db, "tmux")
+        pin = read(db, SERVER_PIN)
         if read(db, "mode") != "live" or not pin or server(cfg) != pin:
             return None
     readings = {name: observe(cfg, name, pane, seats(cfg), pin)
                 for name, pane in cfg["meta"].get("lead_panes", {}).items() if name in cfg["meta"]["lead"]}
     with data() as db:
-        if read(db, "mode") != "live" or read(db, "tmux") != pin:
+        if read(db, "mode") != "live" or read(db, SERVER_PIN) != pin:
             return None
         episodes = dict(read(db, "lead_cache_episodes") or {})
         unavailable = dict(read(db, "lead_cache_unavailable") or {})
@@ -100,7 +100,7 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
     if who not in cfg["meta"].get("lead", ()) or not pane:
         return None
     with data() as db:
-        pin = read(db, "tmux")
+        pin = read(db, SERVER_PIN)
         if (read(db, "mode") != "live" or not pin or server(cfg) != pin or waiter_alive(db, now)
                 or read(db, "lead_send_active")):
             return None
@@ -138,7 +138,7 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
         unchanged = current and all(current.get(k) == claim["seen"].get(k) for k in ("asked", "used", "context_left", "session"))
         unchanged = unchanged and type(current.get("context_left")) is type(claim["seen"].get("context_left"))
         ready = (cfg["meta"] == claim["cfg"]["meta"] and cfg.get("limits") == claim["cfg"].get("limits")
-                 and read(db, "mode") == "live" and read(db, "tmux") == claim["pin"]
+                 and read(db, "mode") == "live" and read(db, SERVER_PIN) == claim["pin"]
                  and server(cfg) == claim["pin"] and current and current["pin"] == claim["seen"]["pin"]
                  and current["state"] == "idle" and unchanged and not waiter_alive(db, now())
                  and claim["expiry"] - now() > 10)
@@ -178,7 +178,7 @@ def claim_notice(data, team, server, seats, observe, checks, now, who):
     if not pane or who not in cfg["meta"].get("lead", ()) or not chosen or not chosen.external:
         return None
     with data() as db:
-        pin = read(db, "tmux")
+        pin = read(db, SERVER_PIN)
         state = dict(read(db, "lead_wake") or {})
         if (read(db, "mode") != "live" or not pin or server(cfg) != pin or read(db, "lead_send_active")
                 or read(db, "lead_notice_uncertain") or checks.waiter_alive(db, now)
@@ -199,7 +199,7 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
         seen = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
         state = dict(read(db, "lead_wake") or {})
         ready = (cfg["meta"] == claim["cfg"]["meta"] and read(db, "mode") == "live"
-                 and read(db, "tmux") == claim["pin"] and server(cfg) == claim["pin"]
+                 and read(db, SERVER_PIN) == claim["pin"] and server(cfg) == claim["pin"]
                  and seen and seen["pin"] == claim["seen"]["pin"] and seen["state"] == "idle"
                  and not checks.waiter_alive(db, now()) and checks.waiting_notices(db, now())[0]
                  and checks.due(state, now()))

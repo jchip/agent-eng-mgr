@@ -1,11 +1,10 @@
 """Restore the hidden composer of a pinned, idle Claude transcript."""
 from dataclasses import dataclass
-from functools import partial
 import re
 import subprocess
 import time
 
-from .guard import InputLineGuard
+from . import terminal_input
 from .session_delivery import _target
 
 
@@ -15,7 +14,6 @@ _CONTROL = re.compile(r"\besc to (?:cancel|interrupt)\b|^\s*❯\s+[1-9][0-9]*[.)
 _RULE = re.compile(r"─{10,}")
 _FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id", "pane_width",
            "pane_in_mode", "pane_dead", "pane_current_command", "cursor_y", "cursor_x")
-_POSITION = " ".join(f"#{{{field}}}" for field in _FIELDS)
 
 
 @dataclass(frozen=True)
@@ -24,14 +22,13 @@ class Capture:
     rows: tuple
 
     @classmethod
-    def read(cls, send, pane, pin):
+    def read(cls, term, pane, pin):
         try:
-            got = send("display-message", "-p", "-t", pane, _POSITION, ";", "capture-pane", "-p", "-t", pane)
+            got = term.snapshot(pane, _FIELDS)
         except (OSError, subprocess.SubprocessError):
             return None
-        header, sep, screen = (got or "").partition("\n")
-        fields = header.split()
-        if (not sep or len(fields) != len(_FIELDS) or fields[:2] != pin or fields[2] != pane
+        fields, screen = got or ([], "")
+        if (len(fields) != len(_FIELDS) or fields[:2] != pin or fields[2] != pane
                 or fields[7:9] != ["0", "0"] or not all(field.isdigit() for field in fields[-2:])):
             return None
         rows = screen.split("\n")
@@ -78,8 +75,8 @@ def restore(io, tmux, /, cfg, pane, seen, pin, claim):
 def _restore(io, tmux, cfg, pane, seen, pin, claim):
     if seen.get("state") != "idle" or seen.get("_continuation") or not (saved := pin()):
         return None
-    send = partial(tmux, cfg)
-    read = partial(Capture.read, send, pane, saved)
+    term = terminal_input.driver(cfg, tmux)
+    read = lambda: Capture.read(term, pane, saved)
     first = read()
     if not first or not first.detailed() or io.composer(cfg, pane) is not None:
         return None
@@ -99,7 +96,7 @@ def _restore(io, tmux, cfg, pane, seen, pin, claim):
 
     if not same_session() or read() != first or not claim():
         return False
-    if not InputLineGuard.restore_claude_composer(pane, zip(_FIELDS, first.fields), send):
+    if not term.send(pane, "C-o", zip(_FIELDS, first.fields)):
         return False
     until = time.monotonic() + 3
     while time.monotonic() < until:

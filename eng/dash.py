@@ -12,7 +12,7 @@ from engine.lead_items import open_items
 from store.dashboard import done_since
 from store.db import DatabaseError, folder, snapshot_db, transaction
 from store.notices import typed_history
-from store.state import read
+from store.state import SERVER_PIN, read
 from store.timed import TimedRepo
 from views import chat, dashboard_layout, dashboard_parts
 from views.cells import ago, cells, clean, cut, line
@@ -75,6 +75,7 @@ def snapshot():
         s["typed"] = typed_history(db)
         s["lead"] = open_items(db, s["tasks"])
     s["folder"] = folder()
+    s["terminal"] = window.terminal_name(cfg)
     s["called"] = {w: called(cfg, w) for w in cfg["members"]}
     s["context"] = {w: m.get("context") for w, m in cfg["members"].items()}
     return s
@@ -158,15 +159,12 @@ def member_window(key, switch=False):
                 placement = source.placed(cfg, db)
                 pane = placement["members"].get(key, {}).get("pane")
                 numbered = key in placement["numbered"]
-            server = read(db, "tmux")
+            server = read(db, SERVER_PIN)
             if not pane or (numbered and (not server or window.server(cfg) != server)):
                 return None
         if switch:
             return window.select_window(cfg, pane)
-        location = window.tmux(cfg, "display-message", "-p", "-t", pane,
-                               "#{pane_dead} #{session_name}:#{window_index} #{window_name} #{pane_id}")
-        if location and location.startswith("0 ") and location.rstrip().endswith(" " + pane):
-            return location[2:]
+        return window.location(cfg, pane)
     except (No, DatabaseError, OSError, subprocess.SubprocessError):
         return None
 
@@ -194,7 +192,8 @@ class Screen:
         row = self.nav.popup
         if row and row is not before and self.nav.pane == "Members":
             location = (member_window(row.key) or "").strip() or "unavailable"
-            self.nav.popup = Row(row, row.key, row.title, "tmux   " + location, *row.details)
+            terminal = (self.data or {}).get("terminal", "terminal")
+            self.nav.popup = Row(row, row.key, row.title, terminal + "   " + location, *row.details)
         return quit_now
 
     def lines(self, width, height):
@@ -227,7 +226,7 @@ class Screen:
 def watch():
     """`aem dash`: until q. Beside a loop its input is a pipe, and it ends when the loop does."""
     os.environ["ENG_DIR"] = folder()
-    _configured().team()
+    cfg = _configured().team()
     if not sys.stdout.isatty():
         return plain(picture(snapshot(), *shutil.get_terminal_size(), time.time()))
     own = sys.stdin.isatty()
@@ -238,7 +237,7 @@ def watch():
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
     try:
-        with window.dashboard_title(sys.stdout), keys_quiet(sys.stdin if own else sys.stdout):
+        with window.team_dashboard_title(cfg, sys.stdout), keys_quiet(sys.stdin if own else sys.stdout):
             sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
             last_size = last_second = None
             previous, next_draw = (), 0

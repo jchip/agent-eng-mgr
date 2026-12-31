@@ -4,6 +4,7 @@ from .errors import No
 from .member import SENIORITY
 from .model_roles import FAMILY_NAME, MODEL_ID, UNKNOWN, VENDORS, blocked
 from .clock import quiet_window
+from .terminal import selection
 from .values import PLAIN, PANE
 
 NAMES = {dict: "an object", list: "a list", str: "a text, not empty", int: "a whole number, 0 or more",
@@ -102,8 +103,14 @@ class ConfigValidator:
     def _meta(self, c):
         meta = {}
         if "meta" in c:
-            meta = self.fields("meta", c["meta"], {"project": str, "lead": list}, {"repo": str, "lead_panes": dict, "lead_agents": dict, "tmux": str,
+            meta = self.fields("meta", c["meta"], {"project": str, "lead": list},
+                               {"repo": str, "lead_panes": dict, "lead_agents": dict, "tmux": str, "terminal": dict,
                                 "shell_gate": list, "lead_models": dict, "model_defaults": dict, "loop_pane": str})
+            if "terminal" in meta or "tmux" in meta:
+                try:
+                    selection(c)
+                except No as e:
+                    self.errors.append(str(e))
             if "shell_gate" in meta:
                 self.words("meta.shell_gate", meta["shell_gate"])
                 if not meta["shell_gate"] or not str(meta["shell_gate"][0]).startswith("/"):

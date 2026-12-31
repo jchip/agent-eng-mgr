@@ -6,7 +6,7 @@ from typing import Callable
 from domain.assistants import member as assistant
 from domain.values import ActionKind, FixedLine
 from store import chat_eligible
-from store.state import value
+from store.state import SERVER_PIN, value
 from . import idle_rotation
 
 
@@ -128,7 +128,7 @@ def step(io, cfg, seat, now, *, busy_members=()):
     with io.data() as db:
         if value(db, "mode") != "live" or not chat_eligible.has_tables(db):
             return []
-        pin = value(db, "tmux")
+        pin = value(db, SERVER_PIN)
         if not pin:
             return []
         recover_in_db(db)
@@ -144,7 +144,7 @@ def step(io, cfg, seat, now, *, busy_members=()):
         return []
     looks = {w: io.observe_lead(cfg, w, panes[w], seat, pin) for w, is_lead in due if is_lead}
     with io.data() as db:
-        if value(db, "mode") != "live" or value(db, "tmux") != pin:
+        if value(db, "mode") != "live" or value(db, SERVER_PIN) != pin:
             return []
         wakes, states = dict(value(db, STATE) or {}), value(db, "states") or {}
         claims = [c for w, is_lead in due
@@ -178,7 +178,7 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
             return False
         with io.data() as db:
             entry = (value(db, STATE) or {}).get(who, {})
-            if (value(db, "mode") != "live" or value(db, "tmux") != pin or chat_eligible.token(db, who) != token
+            if (value(db, "mode") != "live" or value(db, SERVER_PIN) != pin or chat_eligible.token(db, who) != token
                     or entry.get("token") != token or entry.get("status") != "sending"):
                 return False
             if is_lead:

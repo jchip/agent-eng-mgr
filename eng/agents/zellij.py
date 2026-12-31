@@ -1,18 +1,21 @@
 """Native Zellij pane observations and guarded, explicitly addressed input."""
+import ctypes
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+import sys
 
 from domain.values import FixedLine, PLAIN
-from .claude_probe import process_started
+from .claude_probe import ProcessInfo, process_started
 from .codex_layout import _invocation
 from .shell import LaunchLine
 
 
 _PANE = re.compile(r"%(0|[1-9][0-9]*)")
-_CONTROLS = {"0": "48", "C-o": "15", "End": "27 91 70"}
+_CONTROLS = {"0": "48", "C-o": "15"}
 _ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 
 
@@ -24,7 +27,51 @@ def _output(*cmd):
         return None
 
 
+def _darwin_ttys():
+    """Match the kernel terminal device number to a real pseudoterminal node."""
+    devices = {}
+    with os.scandir("/dev") as entries:
+        for entry in entries:
+            if not re.fullmatch("ttys[0-9]+", entry.name):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISCHR(info.st_mode):
+                devices[info.st_rdev] = entry.name
+    return devices
+
+
+def _darwin_processes():
+    """Read the same kernel process records used for birth tokens, without ps resolving every tty."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    count = lib.proc_listallpids(None, 0)
+    if count <= 0:
+        return {}
+    pids = (ctypes.c_int * (count + 128))()
+    size = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    if not 0 < size < len(pids):
+        return {}  # Refuse a truncated list.
+    devices, table = _darwin_ttys(), {}
+    info = ProcessInfo()
+    for pid in pids[:size]:
+        if pid <= 0:
+            continue
+        got = lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info))
+        if got != ctypes.sizeof(info) or info.pid != pid:
+            continue
+        table[str(pid)] = (str(info.ppid), str(info.pgid), str(info.tpgid),
+                           devices.get(info.tdev, "?"), os.fsdecode(info.name or info.comm))
+    return table
+
+
 def _processes():
+    if sys.platform == "darwin":
+        try:
+            return _darwin_processes()
+        except (OSError, AttributeError):
+            return {}
     rows = _output("ps", "-axo", "pid=,ppid=,pgid=,tpgid=,tty=,comm=")
     table = {}
     for row in (rows or "").splitlines():
@@ -144,12 +191,23 @@ class Zellij:
                   and isinstance(args[2], str) and PLAIN.fullmatch(args[2]))
         move = (len(args) == 4 and args[:2] == ("move-tab", "-t") and args[3] in ("left", "right")
                 and isinstance(args[2], str) and re.fullmatch("[0-9]+", args[2]))
-        return self._action(*args) if (inspect or create or move) and self.server() else None
+        if inspect:
+            return self._read(*args)
+        return self._action(*args) if (create or move) and self.server() else None
+
+    def _read(self, *args):
+        pin = _server(self.session, _processes())
+        if pin:
+            result = self._action(*args)
+            if _server(self.session, _processes()) == pin:
+                return result
 
     def server(self):
         pin = _server(self.session, _processes())
         try:
-            return pin if pin and _json_rows(self._action("list-tabs", "--json")) else None
+            if pin and _json_rows(self._action("list-tabs", "--json")) and _server(self.session, _processes()) == pin:
+                return pin
+            return None
         except ValueError:
             return None
 
@@ -203,9 +261,18 @@ class Zellij:
     def capture(self, pane, styled=False):
         if not isinstance(pane, str) or not _PANE.fullmatch(pane):
             return None
-        if any(row["pane_id"] == pane for row in self.panes()):
-            return self._action("dump-screen", "--pane-id", "terminal_" + pane[1:], *(["--ansi"] if styled else []))
-        return None
+        pin = _server(self.session, _processes())
+        if not pin:
+            return None
+        # A missing terminal can still produce a successful, blank dump.
+        try:
+            rows = _json_rows(self._action("list-panes", "--all", "--json"))
+        except ValueError:
+            return None
+        if sum(r.get("is_plugin") is False and _number(r.get("id")) == pane[1:] for r in rows) != 1:
+            return None
+        screen = self._action("dump-screen", "--pane-id", "terminal_" + pane[1:], *(["--ansi"] if styled else []))
+        return screen if _server(self.session, _processes()) == pin else None
 
     def focus(self, pane):
         if not isinstance(pane, str) or not _PANE.fullmatch(pane) or os.environ.get("ZELLIJ_SESSION_NAME") != self.session:

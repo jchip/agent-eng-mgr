@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from agents import codex, codex_input, codex_provider
+from agents import codex, codex_input, codex_provider, terminal_read
 from agents.codex_input import Footer, THREAD_ID
 from agents.codex_startup import AGENTS_HINT, LOCAL_MODE
 from domain.model_roles import MODEL_ID, blocked
@@ -240,12 +240,12 @@ def observed_frame(tmux, cfg, pane, text, y, x, width):
     if not any(re.search(THREAD_ID, row) or "Ready" in row for row in rows[y + 1:]):
         return None
     try:
-        root, tty = tmux(cfg, "display-message", "-p", "-t", pane, "#{pane_pid} #{pane_tty}").split()
+        root, tty = terminal_read.pane_process(tmux, cfg, pane)
         table = codex_input.process_table(
             lambda *words: subprocess.run(words, capture_output=True, text=True, check=True, timeout=10).stdout)
         found = codex_input.foreground(int(root), tty.replace("/dev/", "", 1), table)
         frame = found and verified_frame(codex_input.Frame(rows, y, x, width, 0), lambda: declared(found[0], os.environ))
-        styled = frame and frame.layout and tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
+        styled = frame and frame.layout and terminal_read.capture(tmux, cfg, pane, styled=True)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
         return None
     if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():

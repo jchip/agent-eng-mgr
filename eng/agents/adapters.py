@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Callable, Mapping, Optional
 
+from agents import terminal_read
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
 from agents.codex_layout import LAUNCH_OPTIONS, observed_frame
@@ -38,7 +39,7 @@ def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes):
     prompts = {i: body for i in range(len(history)) if (body := message(history, i)) is not None}
     if prompts:
         try:
-            styled = tmux(cfg, "capture-pane", "-p", "-e", "-t", pane)
+            styled = terminal_read.capture(tmux, cfg, pane, styled=True)
         except (OSError, subprocess.TimeoutExpired):
             return {}
         if styled is None or _SGR.sub("", styled).rstrip() != text.rstrip():
@@ -139,7 +140,7 @@ class Adapter:
             return None
         if not self.profile.external:
             return seen, bool(seen.get("used") or seen.get("asked")), seen["session"]
-        screen = io.tmux(cfg, "capture-pane", "-p", "-t", pane) or ""
+        screen = terminal_read.capture(io.tmux, cfg, pane) or ""
         return seen, self.screen_nonempty(screen, width), command
 
 

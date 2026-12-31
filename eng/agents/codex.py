@@ -4,6 +4,7 @@ from itertools import product
 import re
 import subprocess
 
+from agents import terminal_read
 from agents.codex_startup import empty_header
 from domain.model_roles import BLOCKED
 from domain.pane_wait import COMMAND, TEXT
@@ -242,10 +243,32 @@ def _hook_activity(tmux, cfg, pane, folder, text, y, x, where, width):
     allow_stop = _clean_composer(rows, y, x) and _history_message([last], 0) is None
 
     def same_screen():
-        return (tmux(cfg, "display-message", "-p", "-t", pane, _PANE_FIELDS) == where
-                and tmux(cfg, "capture-pane", "-p", "-t", pane) == text)
+        cur = terminal_read.codex_pane(tmux, cfg, pane, _PANE_FIELDS)
+        return cur is not None and cur[0] == where and terminal_read.capture(tmux, cfg, pane) == text
 
     return codex_hook.observed(tmux, cfg, pane, folder, "\n".join(rows[y + 1:]), allow_stop=allow_stop, same_screen=same_screen)
+
+
+def _unique_native_prompt(tmux, cfg, pane, text):
+    """Verify an exact native unique placeholder prompt via styled capture when cursor is omitted."""
+    from agents import codex_input, codex_layout
+
+    if not text:
+        return None
+    rows = [row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")]
+    candidates = [i for i in range(len(rows))
+                  if (p := _prompt(rows, i)) is not None and p[2] == "›" and p[3] == _PLACEHOLDER]
+    if len(candidates) != 1:
+        return None
+    y = candidates[0]
+    prompt = _prompt(rows, y)
+    styled = terminal_read.capture(tmux, cfg, pane, styled=True)
+    if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
+        return None
+    styled_rows = styled.split("\n")
+    if y >= len(styled_rows) or not codex_layout.dim_placeholder(rows[y], styled_rows[y].rstrip(" \r")):
+        return None
+    return y, prompt[1]
 
 
 def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=None, folder=None):
@@ -253,24 +276,33 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
     if not pane:
         return dict(state="gone")
     try:
-        where = tmux(cfg, "display-message", "-p", "-t", pane, _PANE_FIELDS)
-        if not where:
+        info = terminal_read.codex_pane(tmux, cfg, pane, _PANE_FIELDS)
+        if not info:
             return dict(state="gone")
-        y, x, mode, dead, *size = map(int, where.split())
+        where, y, x, mode, dead, width, history_size = info
         if dead:
             return dict(state="gone")
-        text = tmux(cfg, "capture-pane", "-p", "-t", pane)
-        seen = observe(text, y, x, mode, width=size[0])
+        text = terminal_read.capture(tmux, cfg, pane)
+        if text is None:
+            return dict(state="gone")
+        if mode:
+            return dict(state="unreadable")
+        if y is None or x is None:
+            found = _unique_native_prompt(tmux, cfg, pane, text)
+            if not found:
+                return dict(state="unreadable")
+            y, x = found
+        seen = observe(text, y, x, mode, width=width)
         if seen["state"] in ("idle", "busy", "waiting"):
-            frame = observe_frame(tmux, cfg, pane, text, y, x, size[0])
+            frame = observe_frame(tmux, cfg, pane, text, y, x, width)
             seen.update(_identity(frame, seen["state"]))
             if seen["state"] != "waiting":
                 seen.pop("draft", None)
         if activity and seen["state"] in ("idle", "busy", "waiting"):
-            rows = separated([row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")], y, size[0])
+            rows = separated([row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")], y, width)
             if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):
                 history = rows[:prompt[0]]
-                start = _history_start(history, size[0]) if seen["state"] == "idle" and size[1:] == [0] else None
+                start = _history_start(history, width) if seen["state"] == "idle" and history_size == 0 else None
                 seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
         screen_state = seen["state"]
         metrics_added = metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])) if metrics else {}
@@ -279,7 +311,7 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
             seen = {key: item for key, item in seen.items() if item is not None}
         if (folder and screen_state in ("idle", "busy") and seen["state"] in ("idle", "busy")
                 and not (mode or seen.get("session") or metrics_added or seen.get("draft") or seen.get("dialog"))):
-            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, x, where, size[0]))
+            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, x, where, width))
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")

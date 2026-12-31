@@ -3,6 +3,7 @@ import os
 import signal
 import sys
 
+from agents import terminal
 from domain.errors import No
 from store.db import DatabaseError
 from . import chat as chat_cli
@@ -11,10 +12,13 @@ from . import chat as chat_cli
 def me(b, given):
     def here():
         """Who sits in the pane that this command comes from."""
-        pane = os.environ.get("TMUX_PANE")
+        if not os.path.exists(os.path.join(b.folder(), "team.json")):
+            return None
+        cfg = b.team()
+        pane = terminal.current_pane(cfg)
         if not pane:
             return None
-        cfg = b.placed(b.team())
+        cfg = b.placed(cfg)
         panes = {m["pane"]: n for n, m in cfg["members"].items() if m.get("pane")}
         panes.update({p: n for n, p in cfg["meta"].get("lead_panes", {}).items()})
         return panes.get(pane)

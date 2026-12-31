@@ -133,7 +133,7 @@ def config(b, who, text):
         cfg = assign_roles(cfg)
         b.write(cfg)
     with b.data() as db:
-        b.remember_tmux(db, cfg)
+        b.remember_server(db, cfg)
         b.note(db, who or "lead", None, "new settings")
     summary = f"{cfg['meta']['project']}: {len(cfg['members'])} members, {len(cfg.get('machines', {}))} machines"
     warn = b.warn_free_ok(cfg, (file, os.path.getmtime(file)))

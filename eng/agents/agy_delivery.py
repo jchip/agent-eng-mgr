@@ -1,16 +1,14 @@
-"""Proofs for a fixed agy command on one pinned tmux pane."""
+"""Proofs for a fixed agy command on one pinned pane."""
 from dataclasses import dataclass
 import re
 import time
 
-from . import agy
+from . import agy, terminal_input
 from .agy_hint import plain_capture
-from .guard import InputLineGuard
 
 
 _FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id", "cursor_y", "cursor_x",
            "pane_width", "pane_in_mode", "pane_dead", "pane_current_command")
-POSITION = " ".join(f"#{{{field}}}" for field in _FIELDS)
 _HINT = re.compile(r" *\? for shortcuts {2,}(?=\S)", re.I)
 _APPROVAL = re.compile(r"requesting permission for:.*|run this command\?|grant requested permission\?|"
                        r"press enter to confirm or esc to cancel", re.I)
@@ -28,9 +26,8 @@ class Capture:
 
     @classmethod
     def read(cls, tmux, cfg, pane, pin):
-        data = tmux(cfg, "display-message", "-p", "-t", pane, POSITION, ";", "capture-pane", "-p", "-e", "-t", pane)
-        where, _, screen = (data or "").partition("\n")
-        fields = where.split()
+        got = terminal_input.driver(cfg, tmux).snapshot(pane, _FIELDS, styled=True)
+        fields, screen = got or ([], "")
         if (len(fields) != 12 or fields[:2] != pin or fields[2] != pane or not fields[3].isdigit()
                 or not re.fullmatch(r"\$[0-9]+", fields[4]) or not re.fullmatch(r"@[0-9]+", fields[5])
                 or fields[9:] != ["0", "0", "agy"]):
@@ -53,7 +50,7 @@ class Capture:
             raise ValueError("agy target changed")
 
     def gate(self, *, cursor=True):
-        """What tmux itself must still see when it sends a key. Typed text moves the cursor."""
+        """What the pane must still show when a key is sent. Typed text moves the cursor."""
         values = (*self.identity, str(self.y), str(self.x), str(self.width), "0", "0", "agy")
         return [(key, value) for key, value in zip(_FIELDS, values) if cursor or key not in ("cursor_y", "cursor_x")]
 
@@ -102,7 +99,7 @@ def dismiss_survey(original, read, verify, send):
     if not original.survey():
         return original
     verify()
-    if read() != original or not InputLineGuard.skip_agy_survey(original.identity[2], original.gate(), send):
+    if read() != original or not send("0", original.gate()):
         raise ValueError("agy survey target changed")
     until = time.monotonic() + 3
     while time.monotonic() < until:

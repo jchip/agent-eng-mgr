@@ -2,6 +2,7 @@
 import time
 
 from domain.notice import notice
+from domain.terminal import endpoint
 from domain.values import ActionKind as Action
 from store import loop_notices
 from store.queue import running, side_running
@@ -73,7 +74,7 @@ def release(db, key):
 def ready_to_send(job, flow, data, cfg, configured, look):
     who = job["who"]
     member = cfg["members"].get(who, {})
-    if (cfg["meta"].get("tmux"), member) != job["side_wait_target"]:
+    if (endpoint(cfg), member) != job["side_wait_target"]:
         return False
     if member.get("state"):
         fresh = look(member, None) or {}
@@ -91,7 +92,7 @@ def _claim_send(db, job, flow, configured):
     who, key = job["who"], job["key"]
     cfg = flow.team()
     member = cfg["members"].get(who, {})
-    if member != configured["members"].get(who) or cfg["meta"].get("tmux") != configured["meta"].get("tmux"):
+    if member != configured["members"].get(who) or endpoint(cfg) != endpoint(configured):
         return False
     observed = (value(db, "states") or {}).get(who, {})
     n = loop_notices.by_key(db, key)

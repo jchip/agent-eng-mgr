@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
-from agents import codex_input, codex_layout, codex_queue
+from agents import codex_input, codex_layout, codex_queue, terminal_codex
 from cli import codex_input as cli
 from domain.values import ActionKind, FixedLine
 
@@ -41,7 +41,8 @@ class QueueDelivery(unittest.TestCase):
         self.binary = str(Path(self.folder, "codex"))
         Path(self.binary).touch()
         self.delivery = cli.Delivery(self.folder, "member", False, None, time.monotonic() + 10)
-        self.target = cli.Target(("tmux",), (), ("10", "20", "%1"), ((30, "born"), (31, "born")))
+        self.target = cli.Target(terminal_codex.TmuxCodex("", lambda *args: self.delivery.run(*args)),
+                                 (), ("10", "20", "%1"), ((30, "born"), (31, "born")))
         self.delivery.env = {"HOME": "/sample"}
         self.delivery.resolve = Mock(return_value=self.target)
         self.delivery.capture = Mock(return_value=frame())

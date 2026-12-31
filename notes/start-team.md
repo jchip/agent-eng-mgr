@@ -2,7 +2,9 @@
 
 From the project, run `aem start`. Use `aem start --dir TEAM_DIR` to pick an existing folder explicitly. The usual `ENG_DIR` and main checkout defaults also work. The folder must already contain a valid `team.json`. Leave the pane fields out for a new setup. Use `meta.repo` to choose the working directory, otherwise start from the directory where the assistants should work.
 
-Inside tmux, run the command from the session where the team should work. It checks the caller’s socket, server PID, session ID and pane ID. A stale caller pane, linked window, session group or conflict with the team’s configured server blocks startup. When `meta.tmux` is absent, the command saves the verified socket. The lead windows come first, then the loop and members in team order, starting at the session’s base index. Your shell and other windows keep their programs and relative order at the end. The active window stays selected.
+AEM uses tmux unless [`meta.terminal`](team-json.md#terminal) selects Zellij. The next two paragraphs are about tmux. See [Zellij teams](#zellij-teams) for the other.
+
+Inside tmux, run the command from the session where the team should work. It checks the caller’s socket, server PID, session ID and pane ID. A stale caller pane, linked window, session group or conflict with the team’s configured server blocks startup. When the settings name no socket, the command saves the verified one. The lead windows come first, then the loop and members in team order, starting at the session’s base index. Your shell and other windows keep their programs and relative order at the end. The active window stays selected.
 
 Outside tmux, a first start opens a detached `aem-PROJECT` session. Attach with `tmux attach -t aem-PROJECT` using the printed session name. For a named server, put `-L NAME` before `attach`, or use `-S SOCKET` for a socket path.
 
@@ -12,11 +14,25 @@ Outside tmux, a first start opens a detached `aem-PROJECT` session. Attach with 
 * Each new lead starts in its own window with one fixed `Run: python3 …/eng.py notices --dir … --from …` command. Member launches have no prompt. The team folder and program paths must be valid for fixed commands.
 * The loop window runs the normal supervised `aem run`. Closing a window can leave the supervisor running. Use `aem run --stop` to request shutdown.
 
-Each new window opens an interactive tmux shell. AEM checks for an empty Bash or Zsh prompt, then runs the quoted command there. A multiline prompt can end with a line containing just `❯` and a space. When the program exits or you interrupt it, press Up in that same shell to recall the command. Keep shell history enabled. If the shell uses a custom prompt that AEM cannot verify, startup stops.
+Each new tmux window or Zellij tab opens an interactive shell first. AEM checks for an empty Bash or Zsh prompt, then runs the quoted command there. A multiline prompt can end with a line containing just `❯` and a space. When the program exits or you interrupt it, press Up in that same shell to recall the command. Keep shell history enabled. If the shell uses a custom prompt that AEM cannot verify, startup stops.
 
-To use a lead you started yourself, run `aem start --from LEAD` inside its pane. AEM verifies the caller's process ancestry and checks the pane against the team's roles. It records the verified lead pane as borrowed and starts the missing loop and assistants around it. After tmux restarts on the same socket, run the same command from the live lead pane to refresh the server pin. Pane numbers from the previous server are discarded.
+To use a lead you started yourself, run `aem start --from LEAD` inside its pane. AEM verifies the caller's process ancestry and checks the pane against the team's roles. It records the verified lead pane as borrowed and starts the missing loop and assistants around it. After tmux restarts on the same socket, or Zellij with the same session name, run the same command from the live lead pane to refresh the server pin. Pane numbers from the previous server are discarded.
 
 Install and sign in to the selected CLIs first. The built-in adapters use [Claude Code](https://code.claude.com/docs/en/cli-reference), [Codex](https://developers.openai.com/codex/cli/reference/) and [agy](https://antigravity.google/docs/cli/reference/). Claude is the default. Select another assistant for each member with `agent` and for each lead with `meta.lead_agents`, [in any mix](reference.md#mix-assistants). A member's `model` or a lead's entry in `meta.lead_models` supplies a single `--model` argument. Otherwise `meta.model_defaults` can supply a model by assistant ID. With neither setting the CLI uses its own default. Claude sessions get `--name`. The agy lead uses `-i` for interactive startup. A custom tool needs a built-in launch adapter. Startup cannot answer a login, trust or permission prompt.
+
+## Zellij teams
+
+Set `"terminal": {"adapter": "zellij", "session": "example"}` in `meta`, without `meta.tmux`. Assistants mix as they do in tmux.
+
+- **The session must exist.** AEM creates none. Open it with `zellij --session example`, then run `aem start` in it or from outside.
+- **One tab per program.** AEM opens each tab in the background and leaves your active tab selected. A lead you started yourself needs a tab of its own.
+- **Input needs clear evidence.** AEM types only into a pane whose process and cursor it can read. It refuses split, synchronized, suppressed or held launch targets.
+- **Stay attached.** Composer delivery to Codex refuses a detached session.
+- **Tab numbers run from 1 without gaps.** A `window` number beyond the number of tabs is refused. Your other tabs keep their relative order.
+- **Unproved work is left alone.** AEM removes no dead pane. It also refuses to end or retry a launch that has no shell record in `launch.json`.
+- **A small race remains.** Zellij checks a pane and writes to it in two separate calls. tmux does both in one.
+
+This was tested with private Zellij 0.45.1 sessions and stand-in assistants. Delivery to a real Codex in Zellij and a complete supervised start are still unverified.
 
 ## Codex queue delivery
 
@@ -38,7 +54,7 @@ The new member inherits the group and levels of an existing member using the sam
 
 If the window opened but the member settings could not be saved, repeat the same command. AEM verifies the window from its launch record before completing the addition. An unrelated window using the member's name blocks the operation.
 
-A detached lead command can use `--from LEAD --lead-pane %N` with its configured lead pane. Keep the `TMUX` environment for the team's server and session. AEM checks the pane's current process and assistant against the lead cache pin before opening the window. A different live caller pane or member identity blocks this route.
+A detached lead command can use `--from LEAD --lead-pane %N` with its configured lead pane. Keep the `TMUX` environment for the team's server and session, or `ZELLIJ_SESSION_NAME` for a Zellij team. AEM checks the pane's current process and assistant against the lead cache pin before opening the window. A different live caller pane or member identity blocks this route.
 
 ## Recovery
 

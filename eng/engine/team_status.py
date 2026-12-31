@@ -9,7 +9,7 @@ from plugins import machine as machine_plugins
 from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
-from store.state import read
+from store.state import SERVER_PIN, read
 from .team_observation import display_reading
 
 
@@ -17,7 +17,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
     """Build the status data for the CLI or an observer with a read-only source."""
     with (source or data)() as db:
         cfg = team()
-        of_loop = {key: item for key in ("mode", "beat", "states", "reservations", "tmux", "lead_context", "shuffled", "machine_plugins")
+        of_loop = {key: item for key in ("mode", "beat", "states", "reservations", SERVER_PIN, "lead_context", "shuffled", "machine_plugins")
                    if (item := read(db, key)) is not None}
         tasks = task_rows(db, cfg, of_loop.get("states"), of_loop.get("reservations") or {})
         repo = MachineRepo(db)
@@ -34,7 +34,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         risks = {w: {**risk, "message": risk["message"] + cache_advice(db, cfg, w, s, now, risk["risk"])} for w, s in seen.items()
                  if mode != "off" and not warnings and (risk := assess(cfg, w, s, now))}
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
-    lead_context = (visible_lead_context(cfg, of_loop.get("tmux"), of_loop.get("lead_context"), detailed=source is not None)
+    lead_context = (visible_lead_context(cfg, of_loop.get(SERVER_PIN), of_loop.get("lead_context"), detailed=source is not None)
                     if mode != "off" and not warnings else {})
     roles = {who: dict(model=model, seniority=m["seniority"], family_rank=model_rank(model, cfg.get("model_roles")))
              for who, m in cfg["members"].items() if "model" in m and (model := effective_model(m))}

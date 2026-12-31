@@ -100,13 +100,13 @@ line = partial(team_observation.line, lambda: ALLOWED, RENAME, lambda: _source.t
                lambda: _source.program(), lambda: _source.folder())
 describe_line = partial(team_observation.describe_line, lambda what, who: line(what, who))
 
-_tmux = lambda cfg, *words: window.tmux(cfg, *words)
-agy_state = partial(member_probe.agy_state, _tmux, folder=lambda: _source.folder())
-codex_state = partial(member_probe.codex_state, _tmux, folder=lambda: _source.folder() if _source is not None else None)
-live_lead_panes = partial(team_observation.live_lead_panes, _tmux)
+_terminal = lambda cfg, *words: window.run(cfg, *words)
+agy_state = partial(member_probe.agy_state, _terminal, folder=lambda: _source.folder())
+codex_state = partial(member_probe.codex_state, _terminal, folder=lambda: _source.folder() if _source is not None else None)
+live_lead_panes = partial(team_observation.live_lead_panes, _terminal)
 _live_lead_panes = lambda cfg, server: live_lead_panes(cfg, server)
 _claude = lambda pane, seat: claude(pane, seat)
-_observation = adapters.ProbeIO(_tmux, _claude, {"agy": lambda cfg, pane: agy_state(cfg, pane),
+_observation = adapters.ProbeIO(_terminal, _claude, {"agy": lambda cfg, pane: agy_state(cfg, pane),
                                                "codex": lambda cfg, pane: codex_state(cfg, pane)})
 read_lead_context = partial(team_observation.read_lead_context, _live_lead_panes, _observation)
 visible_lead_context = partial(team_observation.visible_lead_context, _live_lead_panes)
@@ -160,7 +160,7 @@ def never_type(db, who, state, allow_shell=False, what=None, answer=False, stop_
 def can_type_ctx(m): return eligibility.can_type_ctx(m)
 def uses_send(m, what): return eligibility.uses_send(m, what)
 def agy_ready(who, cfg, member, idle=True):
-    return eligibility.agy_ready(who, cfg, member, idle, _source.data, _source.team, window.server, window.tmux, placed, look)
+    return eligibility.agy_ready(who, cfg, member, idle, _source.data, _source.team, window.server, window.run, placed, look)
 def _blocked_except_time(db, cfg, t): return eligibility._blocked_except_time(db, cfg, t, _source.no_machine)
 def _can_reserve(db, cfg, states, t, w): return eligibility._can_reserve(db, cfg, states, t, w, _source.misfit, never_type)
 def prepare_timed(db, cfg, states, now, tell):
@@ -231,7 +231,7 @@ _data, _team, _folder = lambda: _source.data(), lambda: _source.team(), lambda: 
 last_rounds, log = partial(round_support.last_rounds, _folder), partial(round_support.log, _folder)
 line_of = partial(round_support.line_of, _team, uses_send, lambda what, who: describe_line(what, who))
 keep = partial(round_support.keep, lambda at, text: log(at, text), lambda n: line_of(n))
-remember_tmux = partial(round_support.remember_tmux, lambda cfg: window.server(cfg), numbered)
+remember_server = remember_tmux = partial(round_support.remember_server, lambda cfg: window.server(cfg), numbered)
 timed_notice = partial(round_support.timed_notice, _team, lambda db, ns, now: keep(db, ns, now), TIMED_WAKE)
 machine_blocked = partial(round_support.machine_blocked, lambda *args: _source.no_machine(*args))
 _runner = lambda: JobRunner(_folder(), timed_notice, machine_blocked)
@@ -259,7 +259,7 @@ def one_round():
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
         observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer,
-                                     partial(agy_model.reading, _tmux)),
+                                     partial(agy_model.reading, _terminal)),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,

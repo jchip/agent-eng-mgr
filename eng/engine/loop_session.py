@@ -1,5 +1,6 @@
 """Member handoffs, loop mode and lead notice polling."""
 
+from agents.terminal_observe import name as terminal_name
 from domain.assistants import member as assistant
 
 import os
@@ -13,7 +14,7 @@ from domain.team import called, lead_only
 from store import loop_notices
 from store.db import note
 from store.queue import running
-from store.state import value
+from store.state import SERVER_PIN, value
 
 
 def save(data, team, folder, command, checked, session_of, later, /, who, file):
@@ -59,11 +60,11 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
         if new == "live":
             lead_panes = cfg["meta"].get("lead_panes")
             srv = server(cfg) if lead_panes or any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in team()["members"].values()) else None
-            want = value(db, "tmux")
+            want = value(db, SERVER_PIN)
             if want and srv and srv != want and (cfg["numbered"] or lead_panes or any(assistant(m).external and assistant(m).numbered for m in cfg["members"].values())):
-                raise No("tmux restarted since the panes were set. Check them and run aem config or aem team apply")
+                raise No(f"{terminal_name(cfg)} restarted since the panes were set. Check them and run aem config or aem team apply")
             if not want and srv:
-                value(db, "tmux", srv)
+                value(db, SERVER_PIN, srv)
         value(db, "mode", new)
         loop_notices.mark_actions_told(db, time.time())
         note(db, who, None, f"loop: {new}")

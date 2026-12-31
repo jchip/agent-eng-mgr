@@ -58,7 +58,7 @@ The lead:
   aem team integrate [--apply] [--restore]  sets up the team's assistants, restarts idle members that need it. Without --apply: only the plan
   aem init                        makes the team's folder
   aem config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
-  aem start                       start or restore this team in tmux. Live if no mode was set. See notes/start-team.md
+  aem start                       start or restore this team in its terminal. Live if no mode was set. See notes/start-team.md
   aem run                         the supervised loop, once per team. One round every 15 seconds.
                                   In a terminal it shows the dashboard. Use aem run --stop to stop it.
   aem dash                        dashboard in any window. M opens chat actions. q ends it
@@ -77,5 +77,5 @@ WHO is a member or a group. --after waits for the second look too. --look-at wai
 --seniority sets a minimum of junior, senior, staff, srstaff or principal. Edit with "" to clear it.
 --only can leave a task waiting for a particular member.
 
---from NAME says who you are when your window doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
+--from NAME says who you are when your pane in the team's terminal (meta.terminal) doesn't. One folder holds all of a team: --dir, else $ENG_DIR, else
 .temp/eng-mgr in the main checkout of the git repo you are in. Guide to its team.json: notes/team-json.md."""

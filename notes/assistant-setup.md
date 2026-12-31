@@ -8,7 +8,7 @@ Use the roster in the owner's prompt. Count members separately from the lead. Re
 
 ## Prepare the project
 
-Reuse the requested AEM checkout or clone it alongside the project. Check Git, tmux, Python 3.9 or newer and the requested assistant commands. Leave authentication, trust and permission prompts to the owner. Use absolute paths with letters, numbers and `._-/` for fixed commands.
+Reuse the requested AEM checkout or clone it alongside the project. Check Git, tmux (or Zellij if the owner chose it), Python 3.9 or newer and the requested assistant commands. Leave authentication, trust and permission prompts to the owner. Use absolute paths with letters, numbers and `._-/` for fixed commands.
 
 ```sh
 AEM=/path/to/agent-eng-mgr
@@ -33,7 +33,7 @@ Before launching assistants, make sure their project instructions include the [m
 
 ## Choose the lead
 
-If you are outside tmux, follow [Start a new lead](#start-a-new-lead). Inside tmux, identify your own pane and the team's server. Check the process tree and working directory as well as the environment, especially if your tool runs in a detached shell.
+Use tmux unless the owner asks for Zellij. For Zellij, follow [Use Zellij](#use-zellij). If you are outside tmux, follow [Start a new lead](#start-a-new-lead). Inside tmux, identify your own pane and the team's server. Check the process tree and working directory as well as the environment, especially if your tool runs in a detached shell.
 
 ```sh
 tmux display-message -p -t "$TMUX_PANE" '#{pane_id} #{session_id} #{socket_path} #{pane_pid} #{pane_current_path}'
@@ -98,7 +98,27 @@ Edit the member `levels` and `group` as needed and add `loop_pane` to `meta`. Ke
 "$AEM/aem" config "$TEAM/setup.json" --dir "$TEAM" --from lead
 ```
 
-For recovery, `aem start` cannot take ownership of your existing lead pane. If only the loop is missing, verify that its supervisor has exited before reopening the loop window and updating `loop_pane`.
+For recovery, run `"$AEM/aem" start --dir "$TEAM" --from lead` in your lead pane. It [borrows your pane](start-team.md#start-a-configured-team), keeps the members it can verify and restores what is missing. It refuses a loop that you started by hand and that still runs.
+
+## Use Zellij
+
+Read the [limits](start-team.md#zellij-teams) first. The session must already exist. Check `ZELLIJ_SESSION_NAME` and `ZELLIJ_PANE_ID` in your own pane, and make sure that your tab has no other pane.
+
+Use the configuration above with these changes. Leave out `tmux` and `lead_panes`, and fill in the roster as in step 2 of [Start a new lead](#start-a-new-lead).
+
+```json
+{"terminal": {"adapter": "zellij", "session": "example"}}
+```
+
+This goes inside `meta`. Save the file, set the mode and start the team from your pane. AEM borrows your pane as the lead and opens a tab for the loop and for each member.
+
+```sh
+"$AEM/aem" config "$TEAM/setup.json" --dir "$TEAM" --from lead
+"$AEM/aem" mode off --dir "$TEAM" --from lead
+"$AEM/aem" start --dir "$TEAM" --from lead
+```
+
+Then [verify the team](#verify-the-team).
 
 ## Start a new lead
 

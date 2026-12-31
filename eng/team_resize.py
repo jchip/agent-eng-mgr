@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
+from agents.terminal_launch import lifecycle
 from domain.assistants import member as assistant
 from domain.errors import No
 from domain.model_roles import assign_roles
@@ -15,14 +16,13 @@ from domain.team_size import describe, require_managed, resized, restored, runs,
 from engine import integration_restart, lead_cache
 from store import shuffle as roster_store
 from store.db import folder
-from store.state import read, value
+from store.state import SERVER_PIN, read, value
 from store.timed import TimedRepo
 
 import loop, shuffle, team_launch, team_windows, window
 
 RECORD = "team_set"         # {before, undo, target}. The target is there until the change is finished
 FAILURES = (No, OSError, subprocess.SubprocessError)
-FORM = "#{pane_id} #{pane_pid} #{pane_dead} #{session_id} #{window_id} #{window_index} #{window_name}"
 
 
 @dataclass
@@ -119,8 +119,8 @@ def _run(change, do):
     _observe(change)
     if not (change.leave or change.start or change.unfinished) and change.goal["members"] == change.cfg["members"]:
         return "the team is the same"
-    base = window.tmux(change.cfg, "display-message", "-p", "-t", change.cfg["meta"]["loop_pane"], "#{base-index}")
-    lines, wrong = describe(change, int(base or 0)), _problems(change)
+    base = lifecycle(change.cfg, window).base(change.cfg["meta"]["loop_pane"])
+    lines, wrong = describe(change, base), _problems(change)
     if not do:
         return "\n".join(["PLAN, nothing was changed. To do it: --apply", *lines, *(f"NOT POSSIBLE NOW: {w}" for w in wrong)])
     _refuse(wrong)
@@ -142,17 +142,16 @@ def _refuse(wrong):
 
 # --- what is there now
 def _rows(cfg):
-    listed = window.tmux(cfg, "list-panes", "-a", "-F", FORM) or ""
-    return {pane: rest for pane, *rest in (row.split(" ", 6) for row in listed.splitlines())}
+    return lifecycle(cfg, window).resize_rows()
 
 
 def _observe(change):
     """The live pane of each member. A session that AEM started but could not write down any more counts too."""
     cfg, source = change.cfg, change.source
     with source.data() as db:
-        pin = read(db, "tmux")
+        pin = read(db, SERVER_PIN)
     if pin and pin != window.server(cfg):
-        raise No("tmux restarted, so the panes may be others now: aem start")
+        raise No("terminal restarted, so the panes may be others now: aem start")
     change.rows = _rows(cfg)
     if cfg["meta"]["loop_pane"] not in change.rows:
         raise No("the loop's window isn't there: aem start")
@@ -174,6 +173,8 @@ def _problems(change):
         m = {**(cfg["members"].get(who) or change.goal["members"][who]), "pane": pane}
         name = f"{m['name']} ({who})"
         if not change.live(who):
+            if not lifecycle(cfg, window).can_remove_dead and _husk(change, who):
+                wrong.append(f"{name}: cannot remove an unverified dead terminal")
             continue
         if not team_launch.owned(cfg, who, pane):
             wrong.append(f"{name}: AEM did not start the session in {pane}")
@@ -269,7 +270,7 @@ def _step(change, who):
             change.panes[who] = now
             cfg = _seated(change, cfg, [who])
         if husk and not failed:
-            window.tmux(cfg, "if-shell", "-F", "-t", husk, "#{pane_dead}", f"kill-pane -t {husk}")
+            lifecycle(cfg, window).remove_dead(husk)
             change.ended.add(husk)
         _forget(db, who)
         _save(change, db, old, cfg, f"{name} {'left' if goal is None else 'ended' if failed else 'started'}")

@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from test_codex_identity import A, B, MODEL, REGULAR, frame
 from test_codex_queue import HELP
-from agents import codex_queue
+from agents import codex_queue, terminal_codex
 from cli import codex_input as cli
 from domain.values import ActionKind, FixedLine
 
@@ -59,7 +59,7 @@ class AmbiguousThread(unittest.TestCase):
                 delivery.recheck = Mock()
                 delivery.send = Mock(side_effect=cli.Refused("guarded composer fallback", 2))
                 delivery.run = Mock(side_effect=(HELP, f"Queued message 1 for thread {A}."))
-                target = cli.Target(("tmux",), (), ("10", "20", "%1"), ((31, "born"),))
+                target = cli.Target(terminal_codex.TmuxCodex("", delivery.run), (), ("10", "20", "%1"), ((31, "born"),))
                 line = FixedLine(ActionKind.NEXT, "member", program=cli._PROGRAM, folder=folder)
                 expected = "guarded composer fallback" if current is legacy else "not recognizably idle"
                 with patch.object(codex_queue, "_local_binary", return_value=("/sample/codex",)):

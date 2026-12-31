@@ -12,7 +12,7 @@ from domain.team import called
 from store import loop_notices, loop_tasks
 from store.queue import running
 from store.reports import message
-from store.state import discard, value
+from store.state import SERVER_PIN, discard, value
 from views.timed import terminal_text
 from views.timers import timer_deadline
 
@@ -106,15 +106,15 @@ def keep(log, line_of, /, db, notices, now):
             log(now, line_of(n))
 
 
-def remember_tmux(server, numbered, /, db, cfg):
-    """Keeps the tmux server's pid and start time, so a restart stops typing until the panes are confirmed."""
+def remember_server(server, numbered, /, db, cfg):
+    """Keeps the terminal server's pid and start time, so a restart stops typing until the panes are confirmed."""
     discard(db, "had_env")  # the lead looked at the numbers: they count again
     value(db, "lead_context", {})
     srv = server(cfg) if cfg["meta"].get("lead_panes") or any(numbered(m) or (assistant(m).external and assistant(m).numbered) for m in cfg["members"].values()) else None
     if srv:
-        value(db, "tmux", srv)
+        value(db, SERVER_PIN, srv)
     else:
-        discard(db, "tmux")
+        discard(db, SERVER_PIN)
 
 
 def apply_untils(db, scanned, now):

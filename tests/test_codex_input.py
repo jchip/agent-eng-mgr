@@ -381,12 +381,12 @@ a.Delivery.run = fixture_run
     def test_fixed_next_submits_when_only_the_startup_warning_stays(self):
         startup = startup_screen(width=240)
         above = "\n".join(("", BANNER, startup[2], *startup[14:29], startup[36]))
-        self.check_warning_echo(above, startup[41])
+        self.check_only_the_warning_is_left(above, startup[41])
 
     def test_fixed_next_submits_after_prior_work_when_only_the_warning_stays(self):
-        self.check_warning_echo(OLD, INSTALLED_FOOTER)
+        self.check_only_the_warning_is_left(OLD, INSTALLED_FOOTER)
 
-    def check_warning_echo(self, above, footer):
+    def check_only_the_warning_is_left(self, above, footer):
         warning = "⚠ 1 warning · f2 to view"
         pane = self.pane(above=above, footer=footer, installed=True, warning=warning, mode="solo-warning")
         idle_row = self.tmux("capture-pane", "-p", "-t", pane).splitlines()[-1]
