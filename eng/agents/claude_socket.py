@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import struct
@@ -18,7 +19,8 @@ READ_MOST = 4 << 20             # bytes of new transcript searched for the recei
 _SESSION = re.compile(r"[A-Za-z0-9-]{1,80}")
 _SAME = ("pid", "procStart", "sessionId", "messagingSocketPath", "peerProtocol", "kind", "jobId", "parkedJobId")
 _PROJECT = r"\([\w .-]{1,60}\)"
-_NAMED = re.compile(rf'<cross-session-message from-name="AEM(?:">\n{_PROJECT} | {_PROJECT}">\n)'
+_ATTEMPT = r"(?:\[[0-9a-f]{12}\] )?"
+_NAMED = re.compile(rf'<cross-session-message from-name="AEM(?:">\n{_PROJECT} {_ATTEMPT}| {_PROJECT}">\n)'
                     r'(Run: [^\n]+)\n</cross-session-message>')
 UNCERTAIN = "sent to the Claude socket, but the session recorded no receipt"
 
@@ -26,7 +28,7 @@ UNCERTAIN = "sent to the Claude socket, but the session recorded no receipt"
 def named(line, project):
     """The line in Claude's own envelope for peer messages. It names AEM and claims no address, session or mode."""
     name = re.sub(r"[^\w .-]", "-", project)[:60]
-    return f'<cross-session-message from-name="AEM">\n({name}) {line}\n</cross-session-message>'
+    return f'<cross-session-message from-name="AEM">\n({name}) [{secrets.token_hex(6)}] {line}\n</cross-session-message>'
 
 
 def unnamed(text):
@@ -37,7 +39,7 @@ def unnamed(text):
 
 def send(session, line, before_send, project):
     """None: no supported endpoint, nothing was sent. "": the session recorded the message. Other text: a failure.
-    before_send() runs just before the first byte. If it did not run, nothing was sent."""
+    before_send() claims once before the first byte and may return a guard for one next retry."""
     if type(line) is not FixedLine:
         raise TypeError("expected a fixed line")
     path = session.get("messagingSocketPath")
@@ -45,27 +47,48 @@ def send(session, line, before_send, project):
         return None
     if session.get("parkedJobId") is not None:
         return "the Claude session is parked"
+    attempts = []
+    for attempt in range(2):
+        text = named(line, project)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
+            why, before = _prepare(link, session, path)
+            if not attempt:
+                if why:
+                    return why
+                ready = before_send()
+            else:
+                safe = not why and ready()
+                if _received(session, attempts, 0):         # the first receipt may have arrived during the checks
+                    return ""
+                if safe is not True:
+                    return UNCERTAIN
+            attempts.append((text, before))
+            try:
+                link.sendall((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
+                link.shutdown(socket.SHUT_WR)
+            except OSError:
+                ready = None                               # a receipt can still confirm a partial write
+        if _received(session, attempts, RECEIPT_TIMEOUT):
+            return ""
+        if " next --dir " not in line or not callable(ready):
+            break
+    return UNCERTAIN
+
+
+def _prepare(link, session, path):
+    """Check the registered peer on each connection and mark the transcript ends before sending."""
     if why := _untrusted(session, path):
-        return why
-    text = named(line, project)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
-        try:
-            link.settimeout(IO_TIMEOUT)
-            link.connect(path)
-            if _peer(link) != (session["pid"], os.getuid()):
-                return "the Claude socket belongs to another process"
-            if why := _untrusted(session, path):        # it may have changed while connecting
-                return why
-            before = {file: os.path.getsize(file) for file in _transcripts(session)}
-        except (OSError, struct.error) as error:
-            return f"the Claude socket failed before sending: {type(error).__name__}"
-        before_send()
-        try:
-            link.sendall((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
-            link.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass                                        # some of it may have arrived: only a receipt can tell
-        return "" if _received(session, text, before) else UNCERTAIN
+        return why, None
+    try:
+        link.settimeout(IO_TIMEOUT)
+        link.connect(path)
+        if _peer(link) != (session["pid"], os.getuid()):
+            return "the Claude socket belongs to another process", None
+        if why := _untrusted(session, path):        # it may have changed while connecting
+            return why, None
+        return "", {file: os.path.getsize(file) for file in _transcripts(session)}
+    except (OSError, struct.error) as error:
+        return f"the Claude socket failed before sending: {type(error).__name__}", None
 
 
 def _untrusted(session, path):
@@ -107,18 +130,16 @@ def _transcripts(session):
     return glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session['sessionId']}.jsonl"))
 
 
-def _received(session, text, before):
-    """The socket never answers. A session that accepts a message records it in its transcript."""
-    end = time.monotonic() + RECEIPT_TIMEOUT
+def _received(session, attempts, timeout):
+    """Either attempt can be confirmed, each only by records appended after its own check."""
+    end = time.monotonic() + timeout
     while True:
         for file in _transcripts(session):
-            try:
-                with open(file, "rb") as f:
+            with open(file, "rb") as f:
+                for text, before in attempts:
                     f.seek(before.get(file, 0))
                     if any(_receipt(row, text) for row in f.read(READ_MOST).split(b"\n")[:-1]):
                         return True
-            except OSError:
-                pass
         if time.monotonic() >= end:
             return False
         time.sleep(0.05)

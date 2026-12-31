@@ -41,7 +41,7 @@ A team round needs a stable view of the team and current information at the poin
 | Change how an assistant receives a command | The [assistant adapter](assistants.md) and its transport | `test_claude_delivery` or `test_codex_queue` |
 | Change a durable claim or database lookup | The relevant store module and its transaction owner | `test_loop_store` |
 
-The round is composed in `loop.py`. The observer performs slow reads outside the write transaction. The recorder applies observations and the planner returns the actions. The dispatcher shares a route traversal and uses separate strategies for configured commands and session delivery. Both recheck the target. For a session sender, the delivery claim marks the point after which an error may mean the command already arrived. A missing receipt requires inspection before another attempt.
+The round is composed in `loop.py`. The observer performs slow reads outside the write transaction. The recorder applies observations and the planner returns the actions. The dispatcher shares a route traversal and uses separate strategies for configured commands and session delivery. Both recheck the target. For a session sender, the delivery claim marks the point after which an error may mean the command already arrived. Only a missing receipt for a member `next` permits one [guarded Claude socket retry](claude-socket.md) under the same claim.
 
 Task answers follow the same separation. `TaskAnswers` owns the transaction, `AnswerRouting` checks member eligibility, and the store binds a wake to an answer record and task run. Reading a reply cancels a pending wake. A later answer on the same task has its own identity even if the text and timestamp repeat.
 

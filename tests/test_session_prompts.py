@@ -109,7 +109,8 @@ class SessionPrompts(Case):
         def wrapped(content):
             return user(f"Incoming message:\n{content}\n\nEnd of message.", origin=peer, isMeta=True)
         with patch.object(claude_transcript, "_PEER_WRAPPER", sha256(b"Incoming message:\n\nEnd of message.").hexdigest()):
-            for named, name in ((current, "AEM"), (legacy, "AEM (sample)")):
+            tagged = current.replace("(sample)", "(sample) [123456abcdef]")
+            for named, name in ((tagged, "AEM"), (current, "AEM"), (legacy, "AEM (sample)")):
                 peer = {"kind": "peer", "from": "unknown", "name": name}
                 self.assertIs(self.prompt(queued(named), wrapped(named)), False)
                 for other in (named.replace("AEM", "other"), named.replace(" next ", " report "), named + "\nmore",

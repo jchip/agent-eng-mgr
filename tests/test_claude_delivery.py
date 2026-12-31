@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from importlib.util import find_spec
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -425,7 +426,7 @@ class RealSocket(Sessions):
         p = patch("agents.claude_socket.RECEIPT_TIMEOUT", 0.5)
         p.start()
         self.addCleanup(p.stop)
-        self.add(only=["ada"])
+        self.task_id = self.add(only=["ada"])
         self.live()
 
     def arrived(self):
@@ -435,22 +436,102 @@ class RealSocket(Sessions):
         except FileNotFoundError:
             return []
 
-    def named(self):
-        project = eng.team()["meta"]["project"]
-        return ['<cross-session-message from-name="AEM">', f'({project}) {self.line("next")}', "</cross-session-message>"]
+    def check_wakes(self, count, alerts=0):
+        rows = self.arrived()
+        self.assertEqual(len(rows), 3 * count)
+        self.assertFalse(Path(self.dir, "ada.got").exists())
+        self.assertEqual(len(set(rows[1::3])), count)
+        for i in range(0, len(rows), 3):
+            self.assertRegex(rows[i + 1], r"^\(one\) \[[0-9a-f]{12}\] Run: ")
+            self.assertEqual(agents.claude_socket.unnamed("\n".join(rows[i:i + 3])), self.line("next"))
+        self.assertEqual(sum(session_delivery.UNCERTAIN in text for text in self.told()), alerts)
 
     def test_receipt_confirms_one_delivery(self):
         for later in (130, 60):
             self.round(later)
-        self.assertEqual((self.arrived(), self.got()), (self.named(), []))
-        self.assertFalse(any(session_delivery.UNCERTAIN in text for text in self.told()))
+        self.check_wakes(1)
 
-    def test_lost_receipt_is_told_once_and_not_repeated(self):
+    def test_successive_log_waits_send_distinct_wakes(self):
+        self.gets("ada", self.task_id)
+        for i in range(2):
+            log = Path(self.dir, f"{i}.log")
+            by = time.strftime("%H:%M", time.localtime(time.time() + 600))
+            eng.until("ada", self.task_id, str(log), ["ready"], by)
+            log.write_text("ready\n")
+            self.round(10)
+            self.assertIn("WAIT ENDED:", eng.next_task("ada"))
+        self.check_wakes(2)
+
+    def after_miss(self, action=lambda: None, *, during_retry=False):
         self.how("mute")
-        for later in (130, 60, 400):
+        receive = agents.claude_socket._received
+
+        def wait(session, attempts, timeout):
+            if during_retry and len(attempts) == 2:
+                action()
+            result = receive(session, attempts, timeout)
+            if not during_retry and len(attempts) == 1 and timeout:
+                action()
+            return result
+
+        with patch.object(agents.claude_socket, "_received", wait), patch("window.type_line") as typed:
+            self.round(130)
+            typed.assert_not_called()
+
+    def test_retry_succeeds_with_one_committed_claim(self):
+        with patch.object(loop_notices, "commit_delivery", wraps=loop_notices.commit_delivery) as commit:
+            self.after_miss(lambda: self.how(""))
+            commit.assert_called_once()
+        self.round(60)
+        self.check_wakes(2)
+
+    def test_two_missing_receipts_are_told_once(self):
+        self.after_miss()
+        for later in (60, 400):
             self.round(later)
-        self.assertEqual((self.arrived(), self.got()), (self.named(), []))
-        self.assertEqual(sum(session_delivery.UNCERTAIN in text for text in self.told()), 1)
+        self.check_wakes(2, alerts=1)
+
+    def record_first(self):
+        path = Path(self.dir, ".claude/projects/x", self.seen()["session"] + ".jsonl")
+        receipt = dict(type="queue-operation", operation="enqueue", content="\n".join(self.arrived()[:3]))
+        path.write_text(json.dumps(receipt) + "\n")
+
+    def test_late_receipt_prevents_retry(self):
+        self.after_miss(self.record_first)
+        self.check_wakes(1)
+
+    def test_first_receipt_during_retry_still_confirms_delivery(self):
+        self.after_miss(self.record_first, during_retry=True)
+        self.check_wakes(2)
+
+    def test_peer_must_match_again_on_retry(self):
+        peer = agents.claude_socket._peer
+        with patch.object(agents.claude_socket, "_peer", side_effect=lambda link: peer(link) if not self.arrived() else None):
+            self.after_miss()
+        self.check_wakes(1, alerts=1)
+
+    def changed_before_retry(self, **changes):
+        session = self.seen()["session"]
+        path = next(p for p in Path(self.dir, ".claude/sessions").glob("*.json") if json.loads(p.read_text())["sessionId"] == session)
+        changed = {**json.loads(path.read_text()), **changes}
+        self.after_miss(lambda: path.write_text(json.dumps(changed)))
+        self.assertEqual(json.loads(path.read_text()), changed)
+        self.check_wakes(1, alerts=1)
+
+    def test_new_activity_before_retry_blocks_it(self):
+        self.changed_before_retry(statusUpdatedAt=1)
+
+    def test_busy_before_retry_blocks_it(self):
+        self.changed_before_retry(status="busy")
+
+    def test_draft_before_retry_blocks_it(self):
+        def draft():
+            self.tmux("send-keys", "-t", self.pane(), "-l", "half")
+            self.until(lambda: window.input_line(eng.team(), self.pane()) == "half")
+
+        self.after_miss(draft)
+        self.assertEqual(window.input_line(eng.team(), self.pane()), "half")
+        self.check_wakes(1, alerts=1)
 
     def test_an_unsafe_socket_is_neither_used_nor_typed_around(self):
         os.chmod(os.path.join(self.dir, "s"), 0o755)

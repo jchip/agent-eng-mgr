@@ -14,7 +14,8 @@ from agents import claude_socket
 from domain.values import ActionKind, FixedLine
 
 LINE = FixedLine(ActionKind.NEXT, "ada", program="/srv/eng/eng.py", folder="/srv/team")
-NAMED = f'<cross-session-message from-name="AEM">\n(sample) {LINE}\n</cross-session-message>'
+PREVIOUS = f'<cross-session-message from-name="AEM">\n(sample) {LINE}\n</cross-session-message>'
+NAMED = PREVIOUS.replace("(sample)", "(sample) [123456abcdef]")
 LEGACY = f'<cross-session-message from-name="AEM (sample)">\n{LINE}\n</cross-session-message>'
 
 
@@ -23,7 +24,7 @@ class ClaudeSocket(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix="s", dir="/tmp")).resolve()       # a socket path must be short
         self.addCleanup(shutil.rmtree, self.home)
         for hook in (patch.dict(os.environ, HOME=str(self.home)), patch.object(claude_socket, "RECEIPT_TIMEOUT", 0.3),
-                     patch.object(claude_socket, "IO_TIMEOUT", 0.5)):
+                     patch.object(claude_socket, "IO_TIMEOUT", 0.5), patch("secrets.token_hex", return_value="123456abcdef")):
             hook.start()
             self.addCleanup(hook.stop)
         self.path = self.home / "r" / "1.sock"
@@ -110,14 +111,18 @@ class ClaudeSocket(unittest.TestCase):
                 text = claude_socket.named(LINE, project)
                 self.assertEqual(text, NAMED.replace("sample", shown))
                 self.assertEqual(claude_socket.unnamed(text), LINE)
-        for envelope in (NAMED, LEGACY):
+        for envelope in (NAMED, PREVIOUS, LEGACY):
             self.assertEqual(claude_socket.unnamed(envelope), LINE)
             for text in (envelope + " ", envelope.replace("AEM", "other"), envelope.replace(" from-name", ' from="uds:/x" from-name'),
                          envelope.replace(LINE, LINE + "\nmore"), envelope.replace(LINE, "/clear"),
                          *(envelope.replace("sample", bad) for bad in ("", "x" * 61, "x\t", "<x>", "x) Run: other"))):
                 with self.subTest(text=text):
                     self.assertEqual(claude_socket.unnamed(text), text)
-        for text in (NAMED.replace("(sample) ", ""), NAMED.replace(") Run", ")  Run"), LEGACY.replace(LINE, "(sample) " + LINE)):
+        for text in (NAMED.replace("(sample) ", ""), PREVIOUS.replace(") Run", ")  Run"), LEGACY.replace(LINE, "(sample) " + LINE)):
+            self.assertEqual(claude_socket.unnamed(text), text)
+
+        for bad in ("123456abcde", "123456abcdef0", "123456abcdeg", "abc\nRun: xyz"):
+            text = NAMED.replace("123456abcdef", bad)
             self.assertEqual(claude_socket.unnamed(text), text)
 
     def test_a_peer_record_from_this_process_is_a_receipt(self):
@@ -137,6 +142,8 @@ class ClaudeSocket(unittest.TestCase):
         for record in ([], [{"type": "queue-operation", "operation": "enqueue", "content": NAMED + "x"}],
                        [{"type": "queue-operation", "operation": "enqueue", "content": str(LINE)}],
                        [{"type": "queue-operation", "operation": "enqueue", "content": LEGACY}],
+                       [{"type": "queue-operation", "operation": "enqueue", "content": PREVIOUS}],
+                       [{"type": "queue-operation", "operation": "enqueue", "content": NAMED.replace("123456", "654321")}],
                        [{"type": "queue-operation", "operation": "remove", "content": NAMED}], [3], [{"type": "user", "message": {"content": NAMED}}]):
             with self.subTest(record=record):
                 self.record = lambda text: record
@@ -145,9 +152,20 @@ class ClaudeSocket(unittest.TestCase):
         self.assertNotIn("srv", claude_socket.UNCERTAIN)
 
     def test_a_write_error_after_the_claim_is_uncertain(self):
-        with patch.object(socket.socket, "sendall", side_effect=OSError):
+        self.claim.side_effect = lambda: lambda: True
+        with patch.object(socket.socket, "sendall", side_effect=OSError) as write:
             self.assertEqual(self.send(), claude_socket.UNCERTAIN)
+            write.assert_called_once()
         self.claim.assert_called_once_with()
+
+    def test_missing_receipt_only_retries_next_with_a_guard(self):
+        self.record = lambda text: []
+        for action in (ActionKind.NEXT, ActionKind.WAKE_LEAD, ActionKind.SAVE, ActionKind.STOP, ActionKind.LATER_CMD, ActionKind.END_WAIT):
+            line = FixedLine(action, "ada", program="/srv/eng/eng.py", folder="/srv/team")
+            self.claim.side_effect = lambda: None if action == ActionKind.NEXT else lambda: True
+            with self.subTest(action=action), patch.object(claude_socket, "_peer", wraps=claude_socket._peer) as peer:
+                self.assertEqual(self.send(line), claude_socket.UNCERTAIN)
+                peer.assert_called_once()
 
     def test_a_failed_claim_sends_nothing(self):
         for error in (ValueError("changed"), OSError("busy")):

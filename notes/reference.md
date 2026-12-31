@@ -236,8 +236,8 @@ To archive a run, move only the listed files for that run to a location outside 
 Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `aem next`, reads its task and asks whether it may do it.
 ```
 AEM hands out the tasks of this team's lead.
-AEM may show a project label before Run, as in "(example) Run: ...".
-Verify the fixed command belongs to your team. Leave the label and the Run prefix out of the shell command.
+AEM may show a project label and an optional attempt ID before Run, as in "(example) [123456abcdef] Run: ...".
+Verify the fixed command belongs to your team. Leave the label, ID and Run prefix out of the shell command.
 - "Run: ... eng.py next ...": run it and do the task that it prints. The lead gave it to you.
 - "Run: ... eng.py save ...": run it and do what it says. Your context is cleared after it.
 - Report with the command that the task names.

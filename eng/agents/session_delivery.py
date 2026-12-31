@@ -82,10 +82,13 @@ def _send(io, cfg, pane, line, before_enter, send, found, target, typed):
     """Trust the sender's answer only as far as its claim supports it."""
     claimed, stopped = False, None
 
+    def ready():
+        return _target(io, cfg, pane)[1] == target and io.composer(cfg, pane) == ""
+
     def claim():
         nonlocal claimed, stopped
         try:
-            if claimed or _target(io, cfg, pane)[1] != target or io.composer(cfg, pane) != "":
+            if claimed or not ready():
                 raise Changed
             if before_enter:
                 before_enter()
@@ -93,6 +96,7 @@ def _send(io, cfg, pane, line, before_enter, send, found, target, typed):
             stopped = error
             raise
         claimed = True
+        return ready                # repeat the checks without claiming again
 
     try:
         result = send(found, line, claim, cfg["meta"]["project"])
