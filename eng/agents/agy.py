@@ -272,7 +272,8 @@ def _agy_merge(seen, observed):
         seen.update(state="waiting", dialog=observed["dialog"])
     elif seen["state"] == "idle" and not (observed["state"] == "unreadable" and observed.get("_empty_composer")):
         seen["state"] = observed["state"]
-    fields = ("user_prompt", "context_left", "context_window_size", "context_input_tokens", "context_output_tokens")
+    fields = ("user_prompt", "context_left", "context_window_size", "context_input_tokens", "context_output_tokens",
+              "agy_quota")
     seen.update({k: observed[k] for k in fields if k in observed})
     if seen.get("model") and seen["model"] != observed.get("model"):
         return seen  # The footer's effort belongs to a different model.

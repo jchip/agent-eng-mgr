@@ -1,5 +1,7 @@
-"""Pair agy activity and context with the current foreground process and conversation."""
+"""Pair agy activity, context and quota with the current foreground process and conversation."""
 
+from datetime import datetime, timezone
+from hashlib import sha256
 import math
 import os
 import re
@@ -15,6 +17,7 @@ from domain.errors import No
 
 
 _OWNER = re.compile(r"agy-([1-9][0-9]{0,9})\.owner\.json")
+_LAST_SECOND = datetime.max.replace(microsecond=0, tzinfo=timezone.utc).timestamp()
 _BAD = (*integration_check._BAD, No, OverflowError, StopIteration, subprocess.SubprocessError)
 
 
@@ -121,6 +124,41 @@ def _model(payload):
     return {"model": name, **({"effort": level} if level else {})}
 
 
+def _reset(bucket, stamp):
+    value = bucket.get("reset_time")
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", value):
+        try:
+            # Normalize fractional seconds for Python 3.9.
+            seconds, _, fraction = value[:-1].partition(".")
+            return datetime.fromisoformat(seconds + "." + fraction[:6].ljust(6, "0") + "+00:00").timestamp()
+        except ValueError:
+            pass
+    delay = bucket.get("reset_in_seconds")
+    if type(delay) in (int, float) and 0 <= delay <= _LAST_SECOND - stamp:
+        return stamp + delay
+
+
+def _quota(payload, stamp):
+    """Both display windows are independent of the active model and the scheduler's quota."""
+    buckets = payload.get("quota")
+    if not isinstance(buckets, dict):
+        return {}
+    found = {}
+    for name, key in (("gemini-5h", "five"), ("gemini-weekly", "weekly")):
+        bucket = buckets.get(name)
+        fraction = bucket.get("remaining_fraction") if isinstance(bucket, dict) else None
+        if type(fraction) in (int, float) and 0 <= fraction <= 1:
+            found[key] = fraction * 100.0
+            if (reset := _reset(bucket, stamp)) is not None:
+                found[key + "_reset"] = reset
+    if found:
+        found["at"] = stamp
+        email = payload.get("email")
+        if isinstance(email, str) and email.isprintable() and re.fullmatch(r"[^@\s]+@[^@\s]+", email.strip()):
+            found["account"] = sha256(email.strip().casefold().encode()).hexdigest()
+    return found
+
+
 def metrics(payload):
     """Keep reported totals separate from percentages, which use a different denominator."""
     found = _model(payload)
@@ -167,6 +205,8 @@ def _signals(team, status, session, since, now):
           or not integration_check._matches_workspace(payload, integration_check._identity(team))):
         return {}
     found = metrics(payload)
+    if quota := _quota(payload, stamp):
+        found["agy_quota"] = quota
     value = payload.get("agent_state")
     state = "idle" if value == "idle" else None
     if value in ("working", "busy", "thinking", "running"):

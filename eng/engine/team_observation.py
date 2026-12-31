@@ -56,7 +56,7 @@ def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
         seen = display_reading(seen)
         state = seen.get("state") if seen else None
         if state in ("idle", "busy", "waiting") or (state == "shell" and not selected.profile.external):
-            fields = ("state", "since", "model", "effort", "quota", "context_unknown", "context_left", *EXACT)
+            fields = ("state", "since", "model", "effort", "quota", "agy_quota", "context_unknown", "context_left", *EXACT)
             reading = {key: seen[key] for key in fields if seen.get(key) is not None}
             if seen.get("used"):  # Probes also use zero for missing token counts.
                 reading["used"] = seen["used"]
