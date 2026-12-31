@@ -20,6 +20,15 @@ def snapshot(**metrics):
 
 
 class ContextView(unittest.TestCase):
+    def test_cli_member_state_has_at_least_one_space_before_context(self):
+        for agent, context in (("agy", "82% left  agy  Sample  high  quota 7.25%"), ("codex", "82% left")):
+            for name, label in (("idle", "idle    "), ("waiting", "waiting "),
+                                ("inactive", "inactive "), ("unreadable", "unreadable ")):
+                with self.subTest(agent=agent, state=name):
+                    data = snapshot(context_left=82)
+                    data["states"]["m"].update(agent=agent, state=name)
+                    self.assertEqual(status.members(data, {}, None)[0], f"  {'worker':<18}{label}{context}  -")
+
     def test_remaining_and_window_survive_storage_and_reach_both_views(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

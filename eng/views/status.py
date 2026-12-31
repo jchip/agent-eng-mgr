@@ -63,7 +63,7 @@ def members(s, title, hm):
     for who, has in s["members"].items():
         seen = s["states"].get(who)
         role = s.get("model_roles", {}).get(who)
-        look = f"{seen['state']:<8}{_member_context(seen, role)}  " if seen else ""
+        look = f"{seen['state'] + ' ':<8}{_member_context(seen, role)}  " if seen else ""
         work = "; ".join(title[n] for n in has) or "-"
         tags = []
         if role and not seen:
