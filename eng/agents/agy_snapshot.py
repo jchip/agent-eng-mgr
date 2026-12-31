@@ -1,4 +1,4 @@
-"""Add context use to an agy reading from the status files that its own process saves in the team folder."""
+"""Pair agy activity and context with the current foreground process and conversation."""
 
 import math
 import os
@@ -82,12 +82,12 @@ def _process(tmux, cfg, pane):
 
 
 def _owner(status, pid, birth):
-    """The conversation that this process run recorded."""
-    owner, _ = integration_check._read(status, f"agy-{pid}.owner.json", 0, time.time())
+    """The current conversation and its start boundary, if still awaiting a status line."""
+    owner, stamp = integration_check._read(status, f"agy-{pid}.owner.json", 0, time.time())
     session = owner["conversation_id"]
     if not birth or owner["birth"] != birth or not statusline.SAFE_ID.fullmatch(session):
         raise ValueError("owner of another process")
-    return session
+    return session, stamp if owner.get("starting") is True else 0
 
 
 def _shared(status, pid, session):
@@ -95,7 +95,7 @@ def _shared(status, pid, session):
     for name in os.listdir(status):
         if (found := _OWNER.fullmatch(name)) and (other := int(found[1])) != pid:
             try:
-                if _owner(status, other, process_started(other)) == session:
+                if _owner(status, other, process_started(other))[0] == session:
                     return True
             except _BAD:
                 continue
@@ -122,27 +122,71 @@ def metrics(payload):
     return found
 
 
+def _hook(status, session, since, now):
+    try:
+        data, stamp = integration_check._read(status, f"agy-{session}.event.json", since, now)
+        if event := integration_check._event("agy", session, data, since, stamp):
+            if event[2] == "SessionStart":
+                return event[:2], "reset"
+            if event[2] == "PreInvocation":
+                return event[:2], "busy"
+            if event[2] == "Stop" and "fully_idle" in data:
+                return event[:2], "idle" if data["fully_idle"] else "busy"
+    except _BAD:
+        pass
+    return (0, 0), None
+
+
+def _signals(team, status, session, since, now):
+    try:
+        payload, stamp = integration_check._read(status, f"agy-{session}.json", 0, now)
+    except FileNotFoundError:
+        stamp = 0
+    if not stamp or stamp < since:
+        payload, stamp = {}, 0
+    elif (payload["conversation_id"] != session
+          or not integration_check._matches_workspace(payload, integration_check._identity(team))):
+        return {}
+    found = metrics(payload)
+    value = payload.get("agent_state")
+    state = "idle" if value == "idle" else None
+    if value in ("working", "busy", "thinking", "running"):
+        state = "busy"
+    # Hook time has second precision. Use publication order within that second and prefer busy on a tie.
+    when, hook = _hook(status, session, since, now)
+    snapshot = (int(stamp), stamp)
+    if hook == "reset" and when >= snapshot:
+        return {}
+    if hook in ("idle", "busy") and (not state or when > snapshot or (when == snapshot and hook == "busy")):
+        state = hook
+    if state:
+        found["state"] = state
+    return found
+
+
 def _saved(folder, pid, birth):
     with integration_check.open_status(folder) as (team, status):
-        session = _owner(status, pid, birth)
-        payload, _ = integration_check._read(status, f"agy-{session}.json", _started_at(birth), time.time())
-        if (payload["conversation_id"] != session or not integration_check._matches_workspace(payload, integration_check._identity(team))
-                or _shared(status, pid, session) or _owner(status, pid, birth) != session):
+        session, start = _owner(status, pid, birth)
+        found = _signals(team, status, session, max(_started_at(birth), start), time.time())
+        if _shared(status, pid, session) or _owner(status, pid, birth) != (session, start):
             return {}
-        return metrics(payload)
+        return found
 
 
 def with_context(probe, tmux, cfg, pane, folder):
-    """Observe the pane, and add metrics only if one process had it from before the reading until after the files."""
+    """Use saved signals only while the same job owns the pane. Preserve explicit input blocks."""
     def attempt(read):
         try:
             return read()
         except _BAD:
             return None
     process = attempt(lambda: _process(tmux, cfg, pane)) if pane else None
-    seen = probe(tmux, cfg, pane)
+    seen = dict(probe(tmux, cfg, pane))
+    blocked = seen.pop("_blocked", False) or seen.get("dialog") or seen["state"] == "waiting"
     if process and seen["state"] != "gone":
         found = attempt(lambda: _saved(folder(), *process[0]))
         if found and attempt(lambda: _process(tmux, cfg, pane)) == process:
+            if blocked:
+                found.pop("state", None)
             return {**seen, **found}
     return seen

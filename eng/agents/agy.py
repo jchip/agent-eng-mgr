@@ -297,7 +297,7 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
         if int(dead):
             return dict(state="gone")
         if int(mode) or os.path.basename(command) != PROFILES["agy"].foreground:
-            return dict(state="unreadable")
+            return dict(state="unreadable", _blocked=True)
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
         y, x = int(y), int(x)
         styled = None
@@ -307,6 +307,11 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
             if same == where.rstrip("\r\n"):
                 styled = painted
         seen = observe(text, y, x, int(mode), styled=styled)
+        if seen["state"] in ("busy", "unreadable") and (rows := screen_rows(text)) and 0 <= y < len(rows):
+            frame = _frame(rows, y, x)
+            if ((frame and (x != 2 or frame[2] not in ([">"], ["> "])))
+                    or (seen["state"] == "unreadable" and _CANCEL_FOOTER.fullmatch(rows[-1].rstrip()))):
+                seen["_blocked"] = True
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
             if (rows[-1].strip().casefold() != _CONFIRM and not _CANCEL_FOOTER.fullmatch(rows[-1])

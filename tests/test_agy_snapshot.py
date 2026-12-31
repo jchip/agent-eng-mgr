@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
-from agents import adapters, agy, agy_owner, agy_snapshot, codex_input, member_probe
+from agents import adapters, agy, agy_owner, agy_snapshot, codex_input, lifecycle, member_probe
 from agents.claude_probe import process_started
 from agents.codex_snapshot import _started_at
 from domain.idle_cache import large_context
@@ -117,6 +117,128 @@ class Paired(unittest.TestCase):
 
     def rejected(self):
         self.assertEqual(self.seen(), self.state)
+
+    def status(self, state, age=10):
+        self.save(self.file.name, {**self.payload(), "agent_state": state}, age)
+
+    def event(self, event, age=5, **fields):
+        data = {"session_id": "one", "event": event, "at": int(time.time() - age), **fields}
+        return self.save("agy-one.event.json", data, age)
+
+    def test_verified_state_precedes_the_screen_and_preserves_metadata(self):
+        for state, expected in (("idle", "idle"), ("working", "busy"), ("busy", "busy"),
+                                ("thinking", "busy"), ("running", "busy")):
+            self.status(state)
+            for screen in ("idle", "busy", "unreadable"):
+                self.assertEqual(self.seen({**self.state, "state": screen}), {**self.state, **FOUND, "state": expected})
+        for unknown in (None, False, "unknown", ["idle"]):
+            self.status(unknown)
+            self.assertEqual(self.seen(), {**self.state, **FOUND})
+
+    def test_latest_valid_signal_wins_including_background_work(self):
+        self.status("idle")
+        for name, fields in (("PreInvocation", {}), ("Stop", {"fully_idle": False})):
+            self.event(name, **fields)
+            self.assertEqual(self.seen({"state": "idle"}), {"state": "busy", **FOUND})
+            self.event(name, age=15, **fields)
+            self.assertEqual(self.seen()["state"], "idle")
+        self.status("working")
+        self.event("Stop", fully_idle=True)
+        self.assertEqual(self.seen(), {**self.state, **FOUND, "state": "idle"})
+        self.event("Stop", at=int(time.time()) - 20, fully_idle=True)
+        self.assertEqual(self.seen({"state": "idle"})["state"], "busy")
+
+    def test_busy_wins_exact_time_ties_and_session_start_resets(self):
+        for state, idle in (("working", True), ("idle", False)):
+            self.status(state)
+            event = self.event("Stop", age=10, fully_idle=idle)
+            os.utime(self.file, ns=(event.stat().st_mtime_ns,) * 2)
+            self.assertEqual(self.seen({"state": "idle"})["state"], "busy")
+        event = self.event("SessionStart")
+        os.utime(self.file, ns=(event.stat().st_mtime_ns,) * 2)
+        self.rejected()
+        self.status("idle", age=1)
+        self.assertEqual(self.seen()["state"], "idle")
+
+    def test_new_conversation_stops_old_signals_before_the_next_status_line(self):
+        self.status("idle")
+        self.event("Stop", fully_idle=True)
+        record = {"conversationId": "two", "hookEventName": "SessionStart", "cwd": str(self.project)}
+        with patch.object(agy_owner, "owner", return_value=(PID, self.birth)):
+            lifecycle.capture("agy", json.dumps(record).encode())
+        self.rejected()
+        lifecycle.capture("agy", json.dumps({**record, "hookEventName": "Stop", "fullyIdle": True}).encode())
+        self.assertEqual(self.seen(), {**self.state, "state": "idle"})
+
+    def test_restarting_the_same_conversation_cannot_revive_pre_start_data(self):
+        self.status("idle")
+        record = {"conversationId": "one", "hookEventName": "SessionStart", "cwd": str(self.project)}
+        with patch.object(agy_owner, "owner", return_value=(PID, self.birth)):
+            lifecycle.capture("agy", json.dumps(record).encode())
+        self.rejected()
+        lifecycle.capture("agy", json.dumps({**record, "hookEventName": "Stop"}).encode())
+        self.rejected()
+        lifecycle.capture("agy", json.dumps({**record, "hookEventName": "PreInvocation"}).encode())
+        self.assertEqual(self.seen({"state": "idle"}), {"state": "busy"})
+        with patch.object(agy_owner, "owner", return_value=(PID, self.birth)):
+            data = {**self.payload(), "agent_state": "idle"}
+            agy_snapshot.statusline.capture("agy", json.dumps(data).encode())
+        self.assertEqual(self.seen(), {**self.state, **FOUND, "state": "idle"})
+
+    def test_hook_alone_requires_a_unique_current_owner(self):
+        self.file.unlink()
+        self.event("Stop", fully_idle=True)
+        self.assertEqual(self.seen(), {**self.state, "state": "idle"})
+        self.births[7] = self.birth
+        second = self.save("agy-7.owner.json", {"conversation_id": "one", "birth": self.birth})
+        self.rejected()
+        second.unlink()
+        self.save(self.owner.name, {"conversation_id": "", "birth": self.birth})
+        self.rejected()
+
+    def test_invalid_events_cannot_supplant_verified_state(self):
+        self.status("working")
+        for fields in ({"age": 70}, {"age": -30}, {"session_id": "two"}, {"at": True},
+                       {"fully_idle": 1}, {"at": int(time.time()) + 10}, {"extra": "field"}):
+            self.event("Stop", **{"fully_idle": True, **fields})
+            self.assertEqual(self.seen({"state": "idle"})["state"], "busy")
+        self.status("idle")
+        self.event("Stop")
+        self.assertEqual(self.seen()["state"], "idle")
+        self.event("PreInvocation").chmod(0o666)
+        self.assertEqual(self.seen()["state"], "idle")
+
+    def test_state_and_hooks_cannot_bypass_workspace_or_process_checks(self):
+        self.status("idle")
+        self.event("Stop", fully_idle=True)
+        with patch.object(agy_snapshot, "_owner", side_effect=(("one", 0), ("two", 0))):
+            self.rejected()
+        with patch.object(agy_snapshot, "process_started", side_effect=(self.birth, [self.birth[0], 5])):
+            self.rejected()
+        other, _ = self.make_team("other project")
+        self.save(self.file.name, {**self.payload(project=other), "agent_state": "idle"})
+        self.rejected()
+
+    def test_verified_idle_cannot_override_input_blocks(self):
+        self.status("idle")
+        for state in ({"state": "waiting"}, {"state": "waiting", "dialog": "Sample?"}):
+            self.assertEqual(self.seen(state), {**state, **FOUND})
+        self.assertEqual(self.seen({"state": "gone"}), {"state": "gone"})
+        rule = "─" * 70
+        draft = f"{rule}\n> draft\n{rule}\n"
+        for mode, text, expected in ((1, "unknown", "unreadable"), (0, "unknown", "idle"),
+                                     (0, draft + "unknown", "unreadable"),
+                                     (0, draft + "esc to interrupt    Example · high", "busy"),
+                                     (0, draft + "? for shortcuts    Example · high", "waiting"),
+                                     (0, "Requesting permission for: sample\nesc to cancel    Example", "unreadable"),
+                                     (0, "sample\nPress Enter to confirm or Esc to cancel", "waiting")):
+            def tmux(cfg, verb, *args):
+                if verb == "capture-pane":
+                    return text
+                return self.pane if "pane_pid" in args[-1] else f"1 2 {mode} 0 agy"
+            seen = member_probe.agy_state(tmux, {}, "%1", folder=lambda: self.team)
+            self.assertEqual(seen["state"], expected, (mode, text))
+            self.assertEqual({k: seen[k] for k in FOUND}, FOUND)
 
     def test_metrics_join_every_live_state_and_change_nothing_else(self):
         for state in ({"state": "idle"}, self.state, {"state": "waiting", "dialog": "Sample?"}, {"state": "unreadable"}):
@@ -224,7 +346,7 @@ class Paired(unittest.TestCase):
             self.rejected()
 
     def test_an_owner_that_changes_during_the_read_gives_nothing(self):
-        with patch.object(agy_snapshot, "_owner", side_effect=("one", "two")):
+        with patch.object(agy_snapshot, "_owner", side_effect=(("one", 0), ("two", 0))):
             self.rejected()
 
     def shell_job(self):
@@ -390,7 +512,15 @@ class Paired(unittest.TestCase):
             self.assertEqual(loop.agy_state({}, "%1"), {**screen, **FOUND})
             with patch.object(team_observation, "lead_agent") as lead:
                 lead_wake._observe({}, "lead", "%1", None, [])
-            self.assertEqual(lead.call_args[0][2]({}, "%1"), {**screen, **FOUND})
+            probe = lead.call_args[0][2]
+            self.assertEqual(probe({}, "%1"), {**screen, **FOUND})
+            screen = {"state": "unreadable"}
+            self.status("working")
+            for read in (loop.agy_state, probe):
+                self.assertEqual(read({}, "%1"), {"state": "busy", **FOUND})
+            self.event("Stop", fully_idle=True)
+            for read in (loop.agy_state, probe):
+                self.assertEqual(read({}, "%1"), {"state": "idle", **FOUND})
 
 
 class Decisions(unittest.TestCase):

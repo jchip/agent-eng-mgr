@@ -104,14 +104,17 @@ def save_for_project(project, name, data):
             return
 
 
-def save_owner(project, session):
+def save_owner(project, session, *, starting=False):
     """Map the agy process that ran this command to its conversation. An empty ID means that it has none."""
     if not __package__:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from agents.agy_owner import owner
     if found := owner():
         pid, birth = found
-        data = json.dumps({"conversation_id": session, "birth": birth}).encode()
+        record = {"conversation_id": session, "birth": birth}
+        if starting:
+            record["starting"] = True  # Until the next status line, even if a later hook replaces SessionStart.
+        data = json.dumps(record).encode()
         save_for_project(project, f"agy-{pid}.owner.json", data)
 
 

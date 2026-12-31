@@ -73,6 +73,8 @@ def capture(assistant, data):
                     return
                 record[count_key] = len(entries)
     statusline.save_for_project(project, f"{assistant}-{session}.event.json", json.dumps(record).encode())
+    if assistant == "agy" and event == "SessionStart":
+        statusline.save_owner(project, session, starting=True)
 
 
 def main(args):
