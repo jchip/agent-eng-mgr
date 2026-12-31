@@ -12,12 +12,6 @@ def _col(line, token, *, start=0):
     return cells(line[:idx])
 
 
-def _strip_frame(line):
-    if line.startswith("│ ") and line.endswith(" │"):
-        line = line[2:-2]
-    return line[2:] if line.startswith("> ") else line
-
-
 def _mixed_snapshot():
     now = 10_000
     tasks = [
@@ -73,15 +67,14 @@ def _mixed_snapshot():
 
 
 class MembersAlignment(Case):
-    def _member_lines(self, data, now, width, height=40, layout="C", select=False):
-        nav = dash.Navigation() if select else None
+    def _member_lines(self, data, now, width, height=40, layout="C", nav=None):
         if nav:
             nav.layout = layout
         if layout == "A" and not nav:
             panel = dash.members_part(data, now, width, frame=width >= dash.WIDE and height >= dash.TALL)
             lines = dash.plain(dash.panel(panel, len(panel[4]), width, len(panel[4]) + (2 if width >= dash.WIDE and height >= dash.TALL else 1),
                                           width >= dash.WIDE and height >= dash.TALL)).splitlines()
-            return [_strip_frame(ln) for ln in lines if any(icon in ln for icon in ("🧭", "🟢", "💤", "⏳", "🌙"))]
+            return [ln for ln in lines if any(icon in ln for icon in ("🧭", "🟢", "💤", "⏳", "🌙"))]
         frame = dash.picture(data, width, height, now, nav)
         rendered = ["".join(t for t, _ in row) for row in frame]
         left = width * 3 // 5 if (not nav or nav.layout == "C") and width >= dash.WIDE else width
@@ -95,9 +88,9 @@ class MembersAlignment(Case):
                     break
                 kept.append(ch)
                 pos += w
-            part = "".join(kept).rstrip()
+            part = "".join(kept)
             if any(icon in part for icon in ("🧭", "🟢", "💤", "⏳", "🌙")):
-                out.append(_strip_frame(part))
+                out.append(part)
         return out
 
     def _assert_aligned(self, lines, *, full_models=True):
@@ -140,12 +133,47 @@ class MembersAlignment(Case):
             (190, 42, "A", True, True),
         ):
             with self.subTest(width=width, layout=layout, select=select):
-                lines = self._member_lines(data, now, width, height, layout, select)
+                nav = dash.Navigation() if select else None
+                lines = self._member_lines(data, now, width, height, layout, nav)
                 self._assert_aligned(lines, full_models=full_models)
                 self.assertIn("🆘  3%", lines[2])
                 self.assertIn("🧠 136k", lines[2])
                 self.assertIn("🧠68% left", lines[0])
                 self.assertIn("🧠   -", lines[1])
+
+    def test_leads_and_members_stay_aligned_when_selection_moves(self):
+        now, data = _mixed_snapshot()
+        for width, height, border in ((190, 43, "│ "), (72, 24, "")):
+            for layout in ("A", "C"):
+                with self.subTest(width=width, layout=layout):
+                    nav = dash.Navigation()
+                    lead_selected = self._member_lines(data, now, width, height, layout, nav)
+                    nav.keys(b"\x1b[B\x1b[B")
+                    member_selected = self._member_lines(data, now, width, height, layout, nav)
+                    self.assertEqual(nav.selected["Members"], "m1")
+                    for lines, index in ((lead_selected, 0), (member_selected, 2)):
+                        self.assertEqual(len(lines), 6)
+                        icons = ("🧭", "🧭", "🟢", "💤", "⏳", "🌙")
+                        prefixes = [border + ("> " if i == index else "  ") + icon for i, icon in enumerate(icons)]
+                        self.assertTrue(all(ln.startswith(p) for ln, p in zip(lines, prefixes)), lines)
+                        if border:
+                            self._assert_aligned(lines)
+                        else:
+                            for tokens in (("🧠",) * 6, ("🔋", "🔋", "🆘", "🔋", "🔋", "🔋"),
+                                           ("2 unread", "2 unread", "#1", "free", "#2", "out:")):
+                                self.assertEqual(len({_col(ln, tok) for ln, tok in zip(lines, tokens)}), 1, lines)
+                    self.assertEqual(lead_selected[1], member_selected[1])
+
+    def test_selection_padding_applies_only_to_focused_members(self):
+        now, data = _mixed_snapshot()
+        nav = dash.Navigation()
+        members = dash.plain(dash.picture(data, 190, 43, now, nav)).splitlines()
+        self.assertEqual(sum(ln.startswith("│ 🏃 ") for ln in members), 2)
+        nav.keys(b"b")
+        tasks = dash.plain(dash.picture(data, 190, 43, now, nav)).splitlines()
+        self.assertEqual(sum(ln.startswith("│ 🧭 ") for ln in tasks), 2)
+        self.assertEqual(sum(ln.startswith("│ > 🏃 ") for ln in tasks), 1)
+        self.assertEqual(sum(ln.startswith("│ 🏃 ") for ln in tasks), 1)
 
     def test_regular_80_columns_aligns_all_visible_columns(self):
         now, data = _mixed_snapshot()
@@ -154,7 +182,7 @@ class MembersAlignment(Case):
             "backup": dict(agent="codex", state="idle", model="gpt-0.1", effort="high", context_left=68, quota=92, since=now - 75),
             "lead": dict(agent="agy", state="idle", model="Sample Nova", effort="high"),
         }
-        lines = self._member_lines(data, now, 80, 24, "C", False)
+        lines = self._member_lines(data, now, 80, 24)
         self.assertEqual(len(lines), 6)
         self.assertEqual(len({_col(ln, "🧠") for ln in lines}), 1, lines)
         self.assertEqual(len({_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}), 1, lines)
@@ -170,7 +198,7 @@ class MembersAlignment(Case):
             "管理者": dict(agent="codex", state="busy", model="gpt-0.1", effort="xhigh", context_left=55, quota=80, since=now - 12),
         }
         data["names"] = {"m1": "開発者", "m2": "スタッフ", "m3": "ada", "m4": "out-1"}
-        lines = self._member_lines(data, now, 190, 42, "A", True)
+        lines = self._member_lines(data, now, 190, 42, "A", dash.Navigation())
         self.assertEqual(len(lines), 5)
         self.assertEqual(len({_col(ln, "🧠") for ln in lines}), 1, lines)
         self.assertEqual(len({_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}), 1, lines)
@@ -181,9 +209,9 @@ class MembersAlignment(Case):
 
     def test_cache_warning_badge_preserves_alignment_without_gap_when_absent(self):
         now, data = _mixed_snapshot()
-        clean_lines = self._member_lines(data, now, 190, 42, "A", False)
+        clean_lines = self._member_lines(data, now, 190, 42, "A")
         data["idle_cache"] = {"m1": dict(warn=True, risk="expired", message="cache expired")}
-        warn_lines = self._member_lines(data, now, 190, 42, "A", False)
+        warn_lines = self._member_lines(data, now, 190, 42, "A")
         self.assertIn("CACHE!", warn_lines[2])
         self.assertEqual(len({_col(ln, "🧠") for ln in warn_lines}), 1, warn_lines)
         self.assertEqual(len({_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in warn_lines}), 1, warn_lines)
