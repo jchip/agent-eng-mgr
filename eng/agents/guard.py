@@ -67,6 +67,8 @@ class InputLineGuard:
     @staticmethod
     def _shell_fields(pane, fields):
         from .shell import FIELDS
+        if fields and fields[-1] == ("bracket_paste_flag", "1"):
+            fields = fields[:-1]
         keys = tuple(k for k, _ in fields)
         return keys in (FIELDS, (*FIELDS, "window_name")) and dict(fields).get("pane_id") == pane
 
@@ -78,7 +80,11 @@ class InputLineGuard:
             raise TypeError("expected a fixed launch command")
         if not InputLineGuard._shell_fields(pane, fields):
             return False
-        keys = "Enter" if enter else "-H " + line.encode().hex(" ")
+        data = line.encode()
+        if not enter and fields[-1] == ("bracket_paste_flag", "1"):
+            # One ZLE redraw avoids overwriting the first wrap at the wrong column.
+            data = b"\x1b[200~" + data + b"\x1b[201~"
+        keys = "Enter" if enter else "-H " + data.hex(" ")
         return InputLineGuard._send_if(pane, keys, fields, send)
 
     @staticmethod

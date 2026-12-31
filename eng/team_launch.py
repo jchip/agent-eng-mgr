@@ -272,6 +272,8 @@ def _prompt(cfg, state, row, parent, driver, typed="", *, initial=False):
         if left <= 0:
             if initial:
                 raise PromptTimeout("timed out waiting for a verified empty shell prompt")
+            if typed:
+                raise No("cannot verify shell launch line. AEM did not send Enter. Preserve any draft and retry from an empty prompt")
             raise No("cannot verify shell prompt or launch line")
         time.sleep(min(.2 if initial else .05, left))
 

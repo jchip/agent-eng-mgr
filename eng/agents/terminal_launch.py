@@ -122,6 +122,11 @@ class TmuxLaunch:
         if frame and self.title:
             self.verify_shell(row[4], self.repo, self.title)
             frame[1].append(("window_name", self.title))
+        if frame and not typed and frame[0].startswith(" ") and os.path.basename(parent["image"]) == "zsh":
+            # A cursor-positioning escape can indent the prompt without ZLE counting those cells.
+            if self.run("display-message", "-pt", row[4], "#{bracket_paste_flag}") != "1\n":
+                raise No("cannot verify bracketed paste for an indented zsh prompt")
+            frame[1].append(("bracket_paste_flag", "1"))
         return frame
 
     def submit(self, pane, line, fields, enter):

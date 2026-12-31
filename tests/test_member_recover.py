@@ -4,6 +4,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -20,11 +21,13 @@ import window
 class Recover(fixture.Startup):
     locals().update({name: None for name in dir(fixture.Startup) if name.startswith("test_")})
 
+    prompt = " " * 49 + "❯ "
+
     def setUp(self):
         super().setUp()
         os.environ.update(SHELL="/bin/zsh", ZDOTDIR=str(self.root), CODEX_HOME=str(self.root / "settings"))
         (self.root / ".zshrc").write_text("unset HISTFILE\nPROMPT='sample\n❯ '\n"
-                                         "precmd() { if [[ -e calls ]]; then PROMPT='" + " " * 49 + "❯ '; fi }\n")
+                                         "precmd() { if [[ -e calls ]]; then PROMPT='" + self.prompt + "'; fi }\n")
         standin = fixture.FAKE.replace("signal.signal(signal.SIGTERM, stop)", "")
         (self.root / "codex").write_text(f"#!{fixture.PYTHON}\n" + standin)
         self.cfg, self.pane, _ = self.worker()
@@ -37,13 +40,13 @@ class Recover(fixture.Startup):
             value(db, "had_env", ["one"])
             value(db, "states", {"one": {"state": "gone"}, "two": {"state": "busy"}})
 
-    def returned(self):
+    def returned(self, offset=49):
         self.assertTrue(team_launch.owned(self.cfg, "one", self.pane))
         os.kill(self.record["pid"], signal.SIGTERM)
-        self.until(lambda: self.tmux("display-message", "-pt", self.pane, "#{cursor_x}").strip() == "51")
+        self.until(lambda: self.tmux("display-message", "-pt", self.pane, "#{cursor_x}").strip() == str(offset + 2))
         screen = self.tmux("capture-pane", "-pJt", self.pane)
         self.assertIn("terminated", screen)
-        self.assertTrue(screen.rstrip().endswith(" " * 49 + "❯"))
+        self.assertTrue(screen.rstrip().endswith(" " * offset + "❯"))
 
     def recover(self, *opts, who="lead", member="one", error=None):
         result = subprocess.run([sys.executable, self.program, "team", "recover", member,
@@ -142,3 +145,93 @@ class Recover(fixture.Startup):
         self.assertIsNotNone(self.tmux("respawn-pane", "-k", "-t", self.pane))
         self.recover("--apply", error="shell")
         self.assertEqual(len(self.calls()), 1)
+
+
+class Wrapped(Recover):
+    locals().update({name: None for name in dir(Recover) if name.startswith("test_")})
+    # ZLE counts only the last two cells. The terminal really starts input at column 155.
+    prompt = "%{\x1b[154G%}❯ "
+
+    def setUp(self):
+        with patch.object(tempfile, "tempdir", "/tmp"):
+            super().setUp()
+        self.tmux("resize-window", "-t", self.pane, "-x", "190", "-y", "48")
+        self.returned(153)
+        launch = team_launch.command(self.cfg, "one")
+        self.assertIn(fixture.codex_provider.BUILTIN_PROVIDER, launch)
+        _, line = team_launch._program(self.cfg, "one", launch)
+        self.cfg["members"]["one"]["model"] += "s" * ((188 - 2 - len(line)) % 190)
+        eng.write(self.cfg)
+
+    def check_wrapped_launch(self):
+        self.assertIn("PLAN", self.recover())
+        self.assertIn("recovered one", self.recover("--apply"))
+        self.ready(2, self.pane)
+        self.assertEqual(self.calls()[1][-1], team_launch.command(self.cfg, "one"))
+        self.assertEqual(team_launch.records()["panes"]["one"]["shell"], self.record["shell"])
+        self.assertTrue(team_launch.owned(self.cfg, "one", self.pane))
+
+    def test_full_wrapped_echo_after_termination(self):
+        self.check_wrapped_launch()
+
+    def test_missing_or_lost_paste_mode_blocks_delivery(self):
+        tmux = window.tmux
+        before = self.tmux("capture-pane", "-pJt", self.pane)
+        for at_check in (True, False):
+            def disabled(cfg, *args):
+                flag = "#{bracket_paste_flag}"
+                if at_check and args[-1] == flag:
+                    return "0\n"
+                if not at_check and args[0] == "if-shell":
+                    args = [arg.replace(flag, "0") for arg in args]
+                return tmux(cfg, *args)
+            with patch("window.tmux", disabled), self.assertRaisesRegex(SystemExit, "bracketed paste" if at_check else "during launch"):
+                eng.main(["team", "recover", "one", "--apply", "--from", "lead"])
+            self.assertEqual(self.tmux("capture-pane", "-pJt", self.pane), before)
+            self.assertEqual(len(self.calls()), 1)
+
+    def test_corrupted_middle_of_full_echo_never_gets_enter(self):
+        tmux = window.tmux
+        def changed(cfg, *args):
+            if args[0] == "if-shell":
+                self.assertNotIn("Enter", args[-2])
+            screen = tmux(cfg, *args)
+            if args[0] == "capture-pane" and screen:
+                return screen.replace("status_line_provider", "status_line_provideX")
+            return screen
+
+        with patch("window.tmux", changed), self.assertRaisesRegex(SystemExit, "did not send Enter"):
+            eng.main(["team", "recover", "one", "--apply", "--from", "lead"])
+        self.assertIn("status_line_provider", self.tmux("capture-pane", "-pJt", self.pane))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_prior_partial_echo_and_a_redrawn_draft_are_never_submitted(self):
+        guard = team_launch.InputLineGuard
+        sent = []
+        def old(pane, line, fields, send, *, enter=False):
+            self.assertFalse(enter)
+            sent.append(line)
+            return guard._send_if(pane, "-H " + line.encode().hex(" "), fields, send)
+
+        with patch.object(guard, "launch", old), self.assertRaisesRegex(SystemExit, "launch line"):
+            eng.main(["team", "recover", "one", "--apply", "--from", "lead"])
+        line, = sent
+        self.assertEqual(self.tmux("display-message", "-pt", self.pane, "#{cursor_x}").strip(), "188")
+        lengths = [190] * ((len(line) + 2) // 190) + [188]
+        rows = self.tmux("capture-pane", "-pJt", self.pane).rstrip("\n").splitlines()[-len(lengths):]
+        self.assertEqual([len(row) for row in rows], lengths)
+        full = " " * 153 + "❯ " + line
+        self.assertEqual("".join(rows), full[:190] + full[343:])
+        for key, expected in ((None, full[:190] + full[343:]), ("C-l", full)):
+            if key:
+                self.tmux("send-keys", "-t", self.pane, key)
+            def screen():
+                return "".join(self.tmux("capture-pane", "-pJt", self.pane).splitlines())
+            self.until(lambda: screen().endswith(expected))
+            before = screen()
+            self.recover("--apply", error="prompt")
+            self.assertEqual(screen(), before)
+            self.assertEqual(len(self.calls()), 1)
+        # The operator cancels the known draft in the fixture. AEM sends no editing keys.
+        self.tmux("send-keys", "-t", self.pane, "C-c")
+        self.check_wrapped_launch()
