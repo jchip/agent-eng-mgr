@@ -18,8 +18,9 @@ def previous_rejections(db, report, related):
 
 
 def unnotified_reports(db):
-    return db.execute("""SELECT report.*, kind, priority, title FROM report JOIN task ON task.id = task
-                      WHERE report.state NOT IN ('ANSWER', 'ANSWER_KEEP')
+    return db.execute("""SELECT report.*, kind, priority, title, e.reason AS chain_reason
+                      FROM report JOIN task ON task.id = task LEFT JOIN chain_event e ON e.report=report.id
+                      WHERE (e.reason IS NULL OR e.reason<>'') AND report.state NOT IN ('ANSWER', 'ANSWER_KEEP')
                       AND 'report ' || report.id NOT IN (SELECT key FROM notice) ORDER BY report.id""").fetchall()
 
 

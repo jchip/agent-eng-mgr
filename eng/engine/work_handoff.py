@@ -8,7 +8,7 @@ import time
 from domain.errors import No
 from domain.task import Task
 from domain.team import called
-from store import assignment, queue, reports, tasks as task_store
+from store import assignment, chains, queue, reports, tasks as task_store
 from store.db import get, note, put
 from store.queue import running, side_running
 from store.state import value
@@ -117,9 +117,9 @@ class WorkHandoff:
                 f"Quiet time {quiet}: don't run builds or tests then. "
                 f"To wait until after it, save your state and run: {self.format_command('later', who)} {t['id']} {end_hm} --file <state file>"
             )
-        if look:
+        if look and not chains.reviewing(db, t["id"]):
             out.append(f"Needs the lead at once on NOGO? Add --escalate")
-        else:
+        elif not look:
             out.append(f"RED and going on? {self.format_command('report', who)} {t['id']} RED \"<one line>\" --file <report file> --keep (keeps task and machines)")
         if t["kind"] in ("run", "steps"):
             out.append(f"Waiting for a log? {self.format_command('until', who)} {t['id']} --file <log> --match <text> --by HH:MM")
@@ -234,6 +234,8 @@ class WorkHandoff:
                 ("Minutes", t["minutes"]),
                 ("Not before", self.hm(t["not_before"])), ("Quiet", quiet), ("State file", state_file),
                 ("Until", self.hm(t["due"])), ("On hold", t["hold"]), ("Note", t["note"])]
+        if c := chains.source(db, no) or chains.reviewing(db, no):
+            rows.extend([("Review round", f"{c['round']} of {c['rounds']}"), ("Then", c["follow"]), ("Branch", c["branch"])])
         for r in reports.questions_and_answers(db, no):
             rows.append((r["state"].capitalize(), r["line"] + (f" ({r['file']})" if r["file"] else "")))
         head = f"Task {no} (priority {t['priority']}, {t['kind']}, {t['level']}): {t['title']}"

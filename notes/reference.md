@@ -263,6 +263,23 @@ The lead can run `aem job archive-list [ID] --from lead` to list local run files
 
 To archive a run, move only the listed files for that run to a location outside the team folder. Keep the paths relative to the team folder so the files can be restored. A completed request's archived log is available through `aem job log` again after its files are restored to those paths.
 
+## Automatic review and follow-up
+
+Add the follow-up first. In this example task 12 already exists and has never started.
+
+```sh
+aem add "Fix the parser" --kind code --job work.md --branch fix-parser --look-rounds 2 --then 12 \
+  --with-look 'Check task {task} on {branch} against {job}. Verify {line} using {report}.'
+```
+
+`--with-look` alone uses the built-in instructions. An optional inline template supplies the review's acceptance checks. AEM replaces `{task}` with the work number, `{job}` with its job path, `{report}` with the latest DONE report path, `{line}` with its one-line summary and `{branch}` with the literal `--branch` value. Missing job and branch values are empty. Substitution is a single pass over plain text. AEM runs no template commands and makes no branch changes.
+
+`--then N` implies `--with-look`. It adds a prerequisite to an existing unstarted READY task and keeps its other prerequisites. Its status shows the dependency until GO. Combine `--look-by` and `--look-level` to restrict the reviewer. Anyone who worked on the original task is excluded.
+
+NOGO returns the work for repair. The next DONE refreshes the same review with the new report. `--look-rounds N` counts the first review and defaults to three. After the final rejection the work waits for the lead. Inspect both reports with `aem show`, then use `aem edit WORK --state READY` to allow another bounded cycle. The follow-up still requires GO.
+
+AEM keeps intermediate results in task history. The lead gets a notice when the chain ends, a member asks a QUESTION, or the limit is reached. Routine DONE reports outside a chain go into the collected summary. `RED --keep` and a NOGO with `--escalate`, on the report or the task, still reach the lead at once.
+
 ## Tell the members
 Put this into the instructions that your agents read at their start (`CLAUDE.md` or the like). Without it a careful agent runs `aem next`, reads its task and asks whether it may do it.
 ```
@@ -278,6 +295,30 @@ Verify the fixed command belongs to your team. Leave the label, ID and Run prefi
 A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. With `--look-at`, `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary. A second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
 
 A standalone `NOGO` frees the reviewer and appears under Needs the lead. The lead can run `aem resolve 2 --close "Already covered by the new check"` or `aem resolve 2 --repair 3`. The latter shows “repair in task 3” and closes the review when task 3 reaches DONE, immediately if already done. Dropping the repair returns the decision to the lead. Tasks depending on the review wait until it closes. `aem show 2` retains the original verdict, file and decision history.
+
+### Add several tasks at once
+
+`aem add --batch FILE --from lead` adds every task of a JSON array, or none of them. `-` reads stdin. No other option of `add` goes with `--batch`.
+
+```json
+[
+  {"name": "api", "title": "Add the endpoint", "kind": "code", "needs-look": true},
+  {"name": "client", "title": "Call the endpoint", "kind": "code", "after": ["api"], "continues": "api"},
+  {"name": "docs", "title": "Describe it", "kind": "code", "after": ["client", 12], "priority": 3, "then": "release"},
+  {"name": "release", "title": "Prepare the release", "kind": "code"}
+]
+```
+
+Each task needs `name`, `title` and `kind`. The name is local to the file: a letter, then letters, digits, `-` or `_`. The other fields are the long options of `aem add`, without the dashes, with these values:
+
+- Flags such as `needs-look`, `side` and `escalate` are `true` or `false`.
+- Lists such as `machines`, `only`, `never` and `look-by` are arrays of strings.
+- `priority`, `minutes` and `before` are whole numbers. `before` takes the number of a task that exists.
+- `after` and `look-at` are arrays. `continues` and `then` are one value. A string there names a task of the file, also one further down. A number names a task that existed before the batch.
+- `with-look` is the template, or `""` for the built-in instructions. `then` implies it. `look-rounds` is a whole number.
+- All others are strings.
+
+A task may name one that comes later in the file. It gets its number after those that it names. The answer lists each name with its task number. A duplicate, unknown, self or circular reference refuses the whole file, as does any value that `aem add` would refuse.
 
 `aem add ... --before N` or `aem edit TASK --before N` puts a task ahead of READY task N. Both need the same priority. It outranks the usual order within that priority: returned work, `takes_first`, level and age. It blocks nothing: a member who can't take the first task still gets N. All other rules stay, such as `--only`, machines, reservations and who a task is left for. The order survives a restart. The newest move wins, and a changed `--priority` clears it. A choice already made for N is dropped if N hasn't started. `aem show` lists the later tasks under Before.
 

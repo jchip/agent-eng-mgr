@@ -1,9 +1,10 @@
 """Optional task constraints in the team database, independent of loop state."""
-from . import reviews
+from . import chains, reviews
 
 
 def ensure(db):
     reviews.ensure(db)
+    chains.ensure(db)
     db.execute("""CREATE TABLE IF NOT EXISTS task_assignment (
         task INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
         seniority TEXT, returning_to TEXT)""")

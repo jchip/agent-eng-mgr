@@ -156,6 +156,11 @@ def task_commands(add):
     for c, new in ((add("add", "title"), True), (edit, False)):
         def opt(name, **options):
             c.add_argument(name, default=argparse.SUPPRESS, **options)
+        if new:
+            opt("--with-look", nargs="?", const="", metavar="TEMPLATE")
+            opt("--look-rounds", type=whole, metavar="N")
+            opt("--branch")
+            opt("--then", type=whole, metavar="N")
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
         opt("--before", type=whole, metavar="N")

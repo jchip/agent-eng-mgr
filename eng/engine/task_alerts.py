@@ -113,6 +113,12 @@ def of_reports(db, cfg, now, _nogo_urgent, same_report):
         key = f"report {r['id']}"
         if key in seen:
             continue
+        if r["chain_reason"]:
+            text = r["chain_reason"]
+            if r["state"] in ("DONE", "GO"):
+                text += f". {r['state']}: {r['line']} ({r['file']})"
+            out.append(notice("NOW", key, r["member"], r["task"], text, "lead"))
+            continue
         twins = loop_activity.duplicate_reports(db, r, r["at"] - same_report)
         if any(f"report {i}" in told for i in twins):       # the same report again, and no new start between: told once
             continue

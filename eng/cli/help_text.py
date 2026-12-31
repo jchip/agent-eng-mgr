@@ -34,8 +34,11 @@ Members:
                                   invite REF TARGET | accept|decline|join|leave|mute|unmute REF
 The lead:
   aem add "TITLE" --kind K [--priority 1-3] [--before N] [--level L] [--seniority RANK] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
+          [--with-look [TEMPLATE]] [--branch NAME] [--look-rounds N] [--then TASK]
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
           [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
+  aem add --batch FILE            several tasks from a JSON array, all or none. - is stdin.
+                                  after, look-at, continues and then may name tasks of the file
   aem edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
   aem resolve TASK (--close "REASON" | --repair N)
                                   close a standalone NO GO now or when repair task N is DONE
@@ -74,6 +77,8 @@ The lead:
                                   dry: it only says what it would type
 
 WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
+On add, --with-look queues an independent review after DONE. Use {task}, {job}, {report}, {line} and {branch} in TEMPLATE.
+--then N implies --with-look and makes existing task N wait for GO. After --look-rounds rejections (default 3), the lead decides.
 --before N: goes ahead of READY task N of the same priority, whatever the usual order says. N never waits for it.
 --continues N: this task goes on from task N; AEM does not clear the context if this member did N last.
 --side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.

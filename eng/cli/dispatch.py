@@ -7,6 +7,7 @@ from agents import terminal
 from domain.errors import No
 from engine import review
 from store.db import DatabaseError
+from . import batch
 from . import chat as chat_cli
 
 
@@ -205,6 +206,8 @@ def do(b, cmd, who, a):
         return chat_cli.run(b, cmd, who, a)
     if cmd in ("take", "until", "free", "open"):
         return resource(b, cmd, who, a)
+    if cmd == "add" and "batch" in a:
+        return batch.run(b, who, a["batch"])
     if cmd in ("out", "idle-ok", "hold-machine", "compact", "checkpoint", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
         return member(b, cmd, who, a)
     if a.get("only"):
@@ -220,6 +223,8 @@ def main(b, argv):
         argv, command = argv[:index], argv[index + 1:]
     if argv and argv[0] in ("idle-ok", "hold-machine", "out", "later") and "-h" not in argv and "--help" not in argv:
         a = {"cmd": argv[0], **vars(p.subcommands[argv[0]].parse_intermixed_args(argv[1:]))}
+    elif batch.asked(argv):
+        a = batch.parse(argv[1:])
     else:
         a = vars(p.parse_args(argv))
     cmd, who, where = a.pop("cmd"), a.pop("who"), a.pop("dir")

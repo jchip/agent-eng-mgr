@@ -33,7 +33,7 @@ from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
-from engine import admin_read, integration, lease_admin, supervisor, task_answer, task_edit, team_status
+from engine import admin_read, integration, lease_admin, supervisor, task_answer, task_batch, task_edit, team_status
 from engine.lease_admin import free_hint
 from cli import dispatch
 from cli.dispatch_bindings import DispatchBindings
@@ -157,10 +157,12 @@ _answers = task_answer.TaskAnswers(
                                       member_free=member_free, not_for=not_for, observed_busy=observed_busy))
 answer = _answers.answer
 
-change = task_edit.TaskEditor(
+_editor = task_edit.TaskEditor(
     team=_admin_team, data=_admin_data, clock=lambda text: clock(text), whose=lambda name: whose(name),
     hold=lambda db, cfg, no, wants, until: hold(db, cfg, no, wants, until),
-    describe=lambda db, t: describe(db, t)).change
+    describe=lambda db, t: describe(db, t))
+change = _editor.change
+add_batch = partial(task_batch.create, _editor)
 
 show = partial(admin_read.show, _admin_team, _admin_data, lambda db, t: describe(db, t))
 
@@ -195,6 +197,7 @@ _dispatch = DispatchBindings(
     out=lambda *a, **kw: out(*a, **kw), idle_ok=lambda *a, **kw: idle_ok(*a, **kw),
     hold_machine=lambda *a, **kw: hold_machine(*a, **kw), later=lambda *a, **kw: later(*a, **kw),
     stop_msg=lambda *a, **kw: stop_msg(*a, **kw), end_wait_msg=lambda *a, **kw: end_wait_msg(*a, **kw),
+    add_batch=lambda *a, **kw: add_batch(*a, **kw),
     change=lambda *a, **kw: change(*a, **kw), whose=lambda *a, **kw: whose(*a, **kw),
     parser=lambda *a, **kw: parser(*a, **kw), do=lambda *a, **kw: do(*a, **kw),
     terminal_text=lambda *a, **kw: terminal_text(*a, **kw), plugin_run=lambda *a, **kw: machine_plugins.run(*a, **kw),

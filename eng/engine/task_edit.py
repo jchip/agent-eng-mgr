@@ -19,7 +19,7 @@ from store.tasks import LINKS, names, set_lists
 from .lead_items import follows, open_items
 from .lease_admin import free_hint
 from .member_choice import not_for
-from . import ready_assignment, review
+from . import ready_assignment, review, review_chain
 from .task_blocking import held
 
 
@@ -32,6 +32,7 @@ class Edit:
     quiet: Optional[str]
     escalate: Optional[bool]
     before: Optional[int]
+    chain: Optional[dict] = None
 
 
 class TaskEditor:
@@ -45,34 +46,43 @@ class TaskEditor:
 
     def change(self, who, no, opts):
         """Add a task or edit the options supplied for an existing task."""
+        cfg, edit = self.prepare(who, no, opts)
+        with self.data() as db:
+            return self.write(db, cfg, who, no, edit)[1]
+
+    def prepare(self, who, no, opts):
+        """Check what needs no transaction. Several edits can then be written in one."""
         cfg = self.team()
         lead_only(cfg, who, "add and edit tasks")
-        edit = parse_options(cfg, no, dict(opts), clock=self.clock, whose=self.whose)
-        with self.data() as db:
-            no, before, act = write_task(db, cfg, who, no, edit)
-            write_options(db, no, edit)
-            if before and before["priority"] != get(db, no)["priority"]:
-                assignment.forget_order(db, no)
-            if edit.before is not None:
-                move_before(db, no, edit.before)
-            if before and before["state"] == "RUNNING" and "machines" in edit.links:
-                repo = MachineRepo(db)
-                current, wanted = set(repo.held(no)), set(edit.links["machines"])
-                for machine in current - wanted:
-                    repo.free(machine)
-                self.hold(db, cfg, no, wanted - current, before["due"])
-            check_assignees(db, cfg, who, no, edit)
-            if before and before["member"] and before["state"] not in ("DONE", "DROPPED"):
-                if edit.opts.get("state") == "DROPPED":
-                    message(db, before["member"], f"STOPPED: task {no} was dropped. Don't go on with it")
-                elif not get(db, no)["member"]:
-                    message(db, before["member"], f"STOPPED: task {no} is for somebody else now. Don't go on with it")
-            closing = before and open_items(db, [before])
-            note(db, who, no, act)
-            return f"{act.split(':')[0]}\n" + self.describe(db, get(db, no)) + (follows(db, no) if closing else "")
+        return cfg, parse_options(cfg, no, dict(opts), clock=self.clock, whose=self.whose)
+
+    def write(self, db, cfg, who, no, edit):
+        """Write one prepared edit in the caller's transaction. Returns the task number and the answer."""
+        no, before, act = write_task(db, cfg, who, no, edit)
+        write_options(db, no, edit)
+        if before and before["priority"] != get(db, no)["priority"]:
+            assignment.forget_order(db, no)
+        if edit.before is not None:
+            move_before(db, no, edit.before)
+        if before and before["state"] == "RUNNING" and "machines" in edit.links:
+            repo = MachineRepo(db)
+            current, wanted = set(repo.held(no)), set(edit.links["machines"])
+            for machine in current - wanted:
+                repo.free(machine)
+            self.hold(db, cfg, no, wanted - current, before["due"])
+        check_assignees(db, cfg, who, no, edit)
+        if before and before["member"] and before["state"] not in ("DONE", "DROPPED"):
+            if edit.opts.get("state") == "DROPPED":
+                message(db, before["member"], f"STOPPED: task {no} was dropped. Don't go on with it")
+            elif not get(db, no)["member"]:
+                message(db, before["member"], f"STOPPED: task {no} is for somebody else now. Don't go on with it")
+        closing = before and open_items(db, [before])
+        note(db, who, no, act)
+        return no, f"{act.split(':')[0]}\n" + self.describe(db, get(db, no)) + (follows(db, no) if closing else "")
 
 
 def parse_options(cfg, no, opts, *, clock, whose):
+    chain = review_chain.options(no, opts)
     minimum, before = opts.pop("seniority", None), opts.pop("before", None)
     if minimum is not None and minimum != "" and minimum not in SENIORITY:
         raise No(f"unknown seniority: {minimum}. Known: {', '.join(SENIORITY)}")
@@ -97,7 +107,7 @@ def parse_options(cfg, no, opts, *, clock, whose):
         opts["needs_look"] = True
     if opts.get("hold"):
         opts["state"] = "WAITS"
-    return Edit(opts, links, people, minimum, quiet, escalate, before)
+    return Edit(opts, links, people, minimum, quiet, escalate, before, chain)
 
 
 def write_task(db, cfg, who, no, edit):
@@ -156,6 +166,7 @@ def write_options(db, no, edit):
             emap.discard(no)
             value(db, "escalate_tasks", sorted(emap))
     set_lists(db, no, links, people)
+    review_chain.configure(db, no, edit)
     reviews.check_links(db)
 
 

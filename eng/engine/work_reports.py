@@ -10,12 +10,12 @@ from domain.errors import No
 from domain.task import Report, Task, report_text
 from domain.team import called
 from engine.work_handoff import stopped
-from store import assignment, reports, tasks as task_store
+from store import assignment, chains, reports, tasks as task_store
 from store.db import get, insert, note, put
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import value
-from . import idle_rotation, review, wait_preference
+from . import idle_rotation, review, review_chain, wait_preference
 from .session_activity import fresh
 
 RED_KEEP_LABEL = "RED (going on)"
@@ -77,6 +77,8 @@ class WorkReports:
             cfg = self.team()
             t = get(db, no)
             task = Task.from_record(t, bool(task_store.linked(db, no, "look_at")))
+            if t["state"] == "RED" and chains.reviewing(db, no):
+                raise No("the review already returned a verdict. Wait for the next round")
             outcome = task.report(submitted, who, called(cfg, task.member))
             rotation = rotation_hold(db, cfg, who) if outcome.offer_next else None
             wait_hm, stored_state = outcome.wait, outcome.stored
@@ -111,6 +113,7 @@ class WorkReports:
                 out += [f"{m} stays yours. When nothing of yours runs there: aem free {m}" for m in self.held(db, no)]
             elif outcome.target is not None:
                 out += self.settle_report(db, cfg, t, state, line, file, outcome.target.value)
+            review_chain.delivery(db, task, rid, stored_state, outcome.target is not None)
             if no_compact:
                 out.append(wait_preference.record(db, who, no, report=rid))
             big = more and (rotation or self.context_limit(db, cfg, who))
@@ -160,6 +163,7 @@ class WorkReports:
             out += review.completed(db, no)
             looks = task_store.retained_looks(db, no)
             for look in looks:
+                review_chain.prepare(db, t, look["id"], line, file)
                 if look["state"] in ("RED", "DONE"):    # it judged an older state of the work
                     again = still(cfg, look["member"])
                     put(db, look["id"], state="READY", member=again, note=f"task {no} is done again: {line} ({file})")
@@ -170,11 +174,16 @@ class WorkReports:
                 new = insert(db, title=f"Second look at task {no}: {t['title']}", kind="look", priority=t["priority"],
                              level=t["look_level"] or t["level"], job=file)
                 task_store.link_look(db, new, no)
+                review_chain.prepare(db, t, new, line, file)
                 note(db, "eng", new, f"made: task {no} needs a look")
                 out.append(f"Task {new} is the second look, somebody else does it")
+        elif state in ("RED", "NOGO") and chains.reviewing(db, no):
+            MachineRepo(db).release(no)
         else:
             out += [f"{m} stays yours. When nothing of yours runs there: aem free {m}" for m in self.held(db, no)]
         if state in ("RED", "NOGO"):
+            if decision := review_chain.rejected(db, no, line, file):
+                return [decision]
             label = "NO GO" if state == "NOGO" else "RED"
             for n in task_store.linked(db, no, "look_at"):
                 work = get(db, n)

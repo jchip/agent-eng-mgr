@@ -32,6 +32,7 @@ class DispatchBindings:
     later: Callable
     stop_msg: Callable
     end_wait_msg: Callable
+    add_batch: Callable
     change: Callable
     whose: Callable
     parser: Callable

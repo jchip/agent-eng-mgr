@@ -1,6 +1,6 @@
 """Open decisions and receipts for the specific reports the lead saw."""
 from views.cells import ago
-from store import dashboard, loop_notices, reports, tasks
+from store import chains, dashboard, loop_notices, reports, tasks
 from store.state import read, value
 from .work_reports import RED_KEEP_LABEL
 
@@ -26,12 +26,14 @@ def open_items(db, rows=None):
             continue
         if t["state"] == "RED" and t["id"] in looks:
             continue
-        latest = reports.by_id(db, t["verdict_report"]) if nogo else reports.latest(db, t["id"])
+        chain = chains.source(db, t["id"]) if t["state"] == "WAITS" else None
+        verdict = t["verdict_report"] if nogo else chain and chain["stopped"]
+        latest = reports.by_id(db, verdict) if verdict else reports.latest(db, t["id"])
         if t["state"] == "RUNNING" and (not latest or not pending_red_keep(db, t, latest)):
             continue
-        if not nogo and latest and latest["state"] not in ("QUESTION", "RED", "RED_KEEP"):
+        if not verdict and latest and latest["state"] not in ("QUESTION", "RED", "RED_KEEP"):
             continue
-        if not nogo and reports.edited_after_report(db, t["id"]):
+        if not verdict and reports.edited_after_report(db, t["id"]):
             continue
         key = f"report {latest['id']}" if latest else f"task {t['id']}"
         receipt = receipts.get(key, {})
