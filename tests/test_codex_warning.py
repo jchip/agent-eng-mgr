@@ -158,19 +158,49 @@ class Warnings(unittest.TestCase):
                 before = idle._replace(rows=(*idle.rows[:-1], row))
                 self.assertFalse(echoed.echo(before, line, echoed.x))
         before, after = (f._replace(rows=(*f.rows[:38], "• Earlier reply", *f.rows[39:])) for f in (idle, echoed))
-        self.assertFalse(after.echo(before, line, echoed.x))
+        self.assertFalse(before.fresh())
+        self.assertTrue(after.echo(before, line, echoed.x))
         before, after = (f._replace(rows=tuple(r.replace("~/sample", "~/sample ← for agents") for r in f.rows))
                          for f in (idle, echoed))
         before = before._replace(rows=(*before.rows[:-1], beside(SHORT)))
         self.assertFalse(after.echo(before, line, echoed.x))
         no_art = ("",) * 15
-        self.assertFalse(echoed._replace(rows=(*echoed.rows[:14], *no_art, *echoed.rows[29:])).echo(
+        self.assertTrue(echoed._replace(rows=(*echoed.rows[:14], *no_art, *echoed.rows[29:])).echo(
             idle._replace(rows=(*idle.rows[:14], *no_art, *idle.rows[29:])), line, echoed.x))
         solo = idle._replace(rows=(*idle.rows[:-1], echoed.rows[-1]))
         self.assertIsNone(solo.idle())
         self.assertFalse(solo.submitted())
 
-    def test_startup_warning_echo_requires_a_fixed_ordinary_command_at_the_exact_cursor(self):
+    def test_prior_work_needs_the_same_verified_idle_frame_and_exact_echo(self):
+        line = FixedLine("save", "worker", program="/example/eng.py", folder="/example")
+        prompt = "› " + line
+        idle = frame(None, LEGACY, beside(AGENTS), "", "")
+        echo = frame(None, LEGACY, beside(""), "", "", prompt=prompt, x=len(prompt))
+        self.assertIsNotNone(idle.idle())
+        self.assertFalse(idle.fresh())
+        self.assertTrue(echo.echo(idle, line, echo.x))
+        self.assertFalse(echo.echo(idle, line, echo.x, exact_capture=False))
+        for bad in (frame(None, LEGACY, beside(AGENTS), "", "", prompt="› edited"),
+                    idle._replace(x=3), frame(None, LEGACY, beside(""), "", "")):
+            self.assertIsNone(bad.idle())
+            self.assertFalse(echo.echo(bad, line, echo.x))
+        for history in (("• Working (3s • esc to interrupt)",), ("Press enter to confirm or esc to cancel",)):
+            before = frame(None, LEGACY, beside(AGENTS), history=history)
+            after = frame(None, LEGACY, beside(""), history=history, prompt=prompt, x=echo.x)
+            self.assertIsNone(before.idle())
+            self.assertFalse(after.echo(before, line, echo.x))
+        for bad in (echo._replace(rows=("• Changed reply", *echo.rows[1:])),
+                    echo._replace(rows=echo.rows[:-1]), echo._replace(y=echo.y + 1),
+                    echo._replace(rows=(*echo.rows[:-3], "", echo.rows[-3], "")),
+                    echo._replace(rows=(*echo.rows[:-1], "Press enter to confirm or esc to cancel"))):
+            self.assertFalse(bad.echo(idle, line, echo.x))
+        for items, status in LAYOUTS[1:]:
+            before = frame(items, status, beside(AGENTS))
+            after = frame(items, status, beside(""), prompt=prompt, x=echo.x)
+            self.assertIsNotNone(before.idle())
+            self.assertFalse(after.echo(before, line, echo.x))
+
+    def test_warning_echo_requires_a_fixed_ordinary_command_at_the_exact_cursor(self):
         line, idle, echoed = self.startup_echo()
         for command in (FixedLine("compact", "worker"), "ordinary example text"):
             composer = "› " + command

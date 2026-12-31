@@ -163,7 +163,7 @@ class Frame(NamedTuple):
 
     def echo(self, previous, line, end_x, *, exact_capture=True):
         if not (footer := self.footer()):
-            return exact_capture and codex.startup_warning_echo(previous, self, line, end_x)
+            return exact_capture and codex.warning_echo(previous, self, line, end_x)
         before = previous.idle()
         if (not before or footer._replace(shortcuts=before.shortcuts) != before or self.width != previous.width
                 or self.height != previous.height or self.x != end_x or self.rows[self.y] != _PROMPT + line):

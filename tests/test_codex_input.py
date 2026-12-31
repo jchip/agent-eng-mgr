@@ -504,8 +504,14 @@ probe.process_table = observe
     def test_fixed_next_submits_when_the_startup_warning_stays_without_shortcuts(self):
         startup = startup_screen(width=240)
         above = "\n".join(("", BANNER, startup[2], *startup[14:29], startup[36]))
+        self.check_warning_echo(above, startup[41])
+
+    def test_fixed_next_submits_after_prior_work_when_only_the_warning_stays(self):
+        self.check_warning_echo(OLD, INSTALLED_FOOTER)
+
+    def check_warning_echo(self, above, footer):
         warning = "⚠ 1 warning · f2 to view"
-        pane = self.pane(above=above, footer=startup[41], installed=True, warning=warning, mode="solo-warning")
+        pane = self.pane(above=above, footer=footer, installed=True, warning=warning, mode="solo-warning")
         idle_row = self.tmux("capture-pane", "-p", "-t", pane).splitlines()[-1]
         self.assertTrue(idle_row.startswith(INSTALLED_SHORTCUTS))
         self.assertTrue(idle_row.endswith(warning))

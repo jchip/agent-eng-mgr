@@ -41,21 +41,20 @@ def below_composer(rows):
     return rows
 
 
-def startup_warning_echo(previous, current, line, end_x):
-    """Verify a legacy startup paste that hides only the shortcuts beside a warning."""
-    y = current.y
-    if (type(line) is not FixedLine or line.startswith("/") or previous.layout is not None
-            or current.x != end_x or not 0 <= y < len(current.rows) - 1 or current.rows[y] != "› " + line):
+def warning_echo(previous, current, line, end_x):
+    """A fixed paste may hide only the shortcuts beside a legacy idle warning."""
+    if type(line) is not FixedLine or line.startswith("/") or previous.layout is not None or not previous.idle():
         return False
-    top = previous.rows[:previous.y]
-    if not previous.fresh() or without_art(top, previous.width) == top:
+    rows = list(previous.rows)
+    last = len(rows) - 1
+    while not rows[last]:
+        last -= 1
+    warning = _WARNINGS.fullmatch(rows[last])
+    if not warning or warning[1].lstrip(" ") == _SHORTCUTS:
         return False
-    warning = _WARNINGS.fullmatch(previous.rows[-1])
-    if (not warning or warning[1].lstrip(" ") == _SHORTCUTS
-            or current.rows[-1] != " " * warning.start(2) + warning[2]):
-        return False
-    restored = (*current.rows[:y], previous.rows[previous.y], *current.rows[y + 1:-1], previous.rows[-1])
-    return current._replace(x=previous.x, rows=restored) == previous
+    rows[previous.y] = "› " + line
+    rows[last] = " " * warning.start(2) + warning[2]
+    return current == previous._replace(rows=tuple(rows), x=end_x)
 
 
 def _footer(rows, input_x):
