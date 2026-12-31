@@ -9,6 +9,7 @@ import sys
 import time
 
 from test_eng import Case, ROOT, eng
+from private_tmux import PrivateTmux
 import loop
 from store.timed import TimedRepo
 
@@ -16,9 +17,10 @@ from store.timed import TimedRepo
 class Restart(Case):
     def setUp(self):
         super().setUp()
-        self.socket = os.path.join(self.dir, "server")
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "cat")
-        self.addCleanup(self.tmux, "kill-server")
+        self._server = PrivateTmux()
+        self.addCleanup(self._server.close)
+        self.socket = self._server.socket
+        self.tmux("new-session", "-d", "-s", "test", "cat")
         cfg = eng.team()
         cfg["meta"]["tmux"] = self.socket
         for member in cfg["members"].values():
@@ -28,8 +30,7 @@ class Restart(Case):
             loop.value(db, "mode", "live")
 
     def tmux(self, *args):
-        return subprocess.run(["tmux", "-S", self.socket, *args], capture_output=True,
-                              text=True, check=True, timeout=10).stdout
+        return self._server.run(*args)
 
     def cli(self, *args):
         with contextlib.redirect_stdout(io.StringIO()):

@@ -3,6 +3,7 @@ import os, subprocess, sys, time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT
+from private_tmux import PrivateTmux
 import dash
 
 
@@ -98,24 +99,22 @@ class PaneKeys(Case):
 
     def test_private_tmux_empty_and_hidden_shortcuts(self):
         self.add("sample", done_when="detail marker")
-        socket = os.path.join(self.dir, "panes")
-        def tmux(*args):
-            return subprocess.check_output(["tmux", "-S", socket, *args], text=True, timeout=5)
+        server = PrivateTmux()
+        self.addCleanup(server.close)
         def wait_for(*words):
             end = time.monotonic() + 8
             while True:
-                frame = tmux("capture-pane", "-p", "-t", "test")
+                frame = server.run("capture-pane", "-p", "-t", "test")
                 if all(word in frame for word in words):
                     return
                 self.assertLess(time.monotonic(), end, frame)
                 time.sleep(0.05)
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "-x", "80", "-y", "8",
-             sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
-        self.addCleanup(tmux, "kill-server")
+        server.run("new-session", "-d", "-s", "test", "-x", "80", "-y", "8",
+                   sys.executable, os.path.join(ROOT, "eng", "eng.py"), "dash", "--dir", self.team)
         wait_for("Members", "C L layout")
-        tmux("send-keys", "-t", "test", "L", "L", "L", "e")
+        server.run("send-keys", "-t", "test", "L", "L", "L", "e")
         wait_for("[e]", "Typed", "No rows", "B L layout")
-        tmux("send-keys", "-t", "test", "b", "Space")
+        server.run("send-keys", "-t", "test", "b", "Space")
         wait_for("detail marker", "C L layout")
-        tmux("send-keys", "-t", "test", "Escape", "d")
+        server.run("send-keys", "-t", "test", "Escape", "d")
         wait_for("[d]", "Machines", "C L layout")

@@ -10,6 +10,7 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from private_tmux import PrivateTmux
 import dash
 import loop
 from plugins import machine
@@ -18,10 +19,10 @@ from plugins import machine
 class MachinePlugins(Case):
     def setUp(self):
         super().setUp()
-        self.socket = os.path.join(self.dir, "private")
-        subprocess.run(["tmux", "-S", self.socket, "-f", "/dev/null", "new-session", "-d", "-s", "test", "cat"],
-                       check=True, capture_output=True, timeout=10)
-        self.addCleanup(subprocess.run, ["tmux", "-S", self.socket, "kill-server"], capture_output=True, timeout=10)
+        self._server = PrivateTmux()
+        self.addCleanup(self._server.close)
+        self.socket = self._server.socket
+        self._server.run("new-session", "-d", "-s", "test", "cat")
         cfg = eng.team()
         cfg["meta"]["tmux"] = self.socket
         for m in cfg["members"].values():

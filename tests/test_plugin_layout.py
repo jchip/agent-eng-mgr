@@ -6,6 +6,7 @@ import sys
 import time
 
 from test_eng import Case, ROOT, eng
+from private_tmux import PrivateTmux
 import dash
 
 
@@ -127,28 +128,25 @@ class PluginLayout(Case):
         config = eng.team()
         config["checks"] = [{"name": "example-check", "run": ["sample", "fixture command"], "enabled": False}]
         eng.config("lead", json.dumps(config))
-        socket = Path(self.dir, "plugins")
-
-        def tmux(*args):
-            return subprocess.check_output(["tmux", "-S", str(socket), *args], text=True, timeout=5)
+        server = PrivateTmux()
+        self.addCleanup(server.close)
 
         def wait_for(*words):
             deadline = time.monotonic() + 8
             while True:
-                screen = tmux("capture-pane", "-p", "-e", "-t", "sample")
+                screen = server.run("capture-pane", "-p", "-e", "-t", "sample")
                 if all(word in screen for word in words):
                     return
                 self.assertLess(time.monotonic(), deadline, screen)
                 time.sleep(0.05)
 
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "sample", "-x", "80", "-y", "9",
-             sys.executable, str(Path(ROOT, "eng", "eng.py")), "dash", "--dir", self.team)
-        self.addCleanup(tmux, "kill-server")
+        server.run("new-session", "-d", "-s", "sample", "-x", "80", "-y", "9",
+                   sys.executable, str(Path(ROOT, "eng", "eng.py")), "dash", "--dir", self.team)
         wait_for("Members", "C L layout")
-        tmux("send-keys", "-t", "sample", "L", "F")
+        server.run("send-keys", "-t", "sample", "L", "F")
         focused = "46mexample-check "  # Cyan background begins at the first character.
         wait_for("[f]", focused, "C L layout")
-        tmux("send-keys", "-t", "sample", "Space")
+        server.run("send-keys", "-t", "sample", "Space")
         wait_for("Plugin · example-check", "fixture command")
-        tmux("send-keys", "-t", "sample", "Escape", "L", "L", "L", "f")
+        server.run("send-keys", "-t", "sample", "Escape", "L", "L", "L", "f")
         wait_for("[f]", focused, "B L layout")

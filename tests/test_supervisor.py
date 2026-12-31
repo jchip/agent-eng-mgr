@@ -12,6 +12,7 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from private_tmux import PrivateTmux
 from engine import supervisor
 import loop
 
@@ -161,17 +162,17 @@ class SupervisedRun(Supervised):
         self.assertEqual(len(self.notices()), 1)
 
     def test_engine_survives_window_loss_and_can_still_recover(self):
-        def tmux(*args):
-            return subprocess.run(["tmux", "-S", str(self.socket), *args], check=True,
-                                  capture_output=True, text=True, timeout=8)
-
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "sample", "cat")
-        self.addCleanup(tmux, "kill-server")
-        tmux("new-window", "-d", "-t", "sample:", "-n", "loop", sys.executable,
-             self.program, "run", "--dir", self.team)
+        server = PrivateTmux()
+        self.addCleanup(server.close)
+        config = eng.team()
+        config["meta"]["tmux"] = server.socket
+        eng.config("lead", json.dumps(config))
+        server.run("new-session", "-d", "-s", "sample", "cat")
+        server.run("new-window", "-d", "-t", "sample:", "-n", "loop", sys.executable,
+                   self.program, "run", "--dir", self.team)
         worker = self.until(self.workers)[0]
         self.until(self.beat)
-        tmux("kill-window", "-t", "sample:loop")
+        server.run("kill-window", "-t", "sample:loop")
         with eng.data() as db:
             loop.value(db, "mode", "live")
         with contextlib.redirect_stdout(io.StringIO()):

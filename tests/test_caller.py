@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from agents import terminal
 from cli import dispatch
 from domain.errors import No, ValidationError
+from private_tmux import PrivateTmux
 
 TERMINAL_ENV = ("TMUX", "TMUX_PANE", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID")
 ZELLIJ = {"ZELLIJ_SESSION_NAME": "sample", "ZELLIJ_PANE_ID": "7"}
@@ -104,16 +105,11 @@ class PrivateTmuxCaller(unittest.TestCase):
     def test_a_pane_of_another_server_is_nobody(self):
         folder = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(folder.cleanup)
-        socket = os.path.join(folder.name, "own")
-        env = {k: v for k, v in os.environ.items() if k not in TERMINAL_ENV}
-
-        def tmux(*args):
-            return subprocess.run(["tmux", "-S", socket, *args], env=env, capture_output=True,
-                                  text=True, timeout=5, check=True).stdout.strip()
-
-        tmux("-f", "/dev/null", "new-session", "-d", "cat")
-        self.addCleanup(tmux, "kill-server")
-        pid, session, pane = tmux("display-message", "-p", "#{pid} #{session_id} #{pane_id}").split()
+        server = PrivateTmux()
+        self.addCleanup(server.close)
+        socket = server.socket
+        server.run("new-session", "-d", "cat")
+        pid, session, pane = server.run("display-message", "-p", "#{pid} #{session_id} #{pane_id}").strip().split()
         cfg = {"meta": {"tmux": socket}, "members": {"ada": {"pane": pane}}}
         Path(folder.name, "team.json").write_text("{}")
         b = SimpleNamespace(folder=lambda: folder.name, team=lambda: cfg, placed=lambda value: value)

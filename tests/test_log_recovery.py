@@ -9,6 +9,7 @@ import sys
 import time
 
 from test_eng import Case, ROOT, eng
+from private_tmux import PrivateTmux
 import loop
 from store.timed import TimedRepo
 
@@ -16,12 +17,13 @@ from store.timed import TimedRepo
 class LogRecovery(Case):
     def setUp(self):
         super().setUp()
-        self.socket = os.path.join(self.dir, "tmux")
-        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "cat")
-        self.addCleanup(self.tmux, "kill-server")
+        self._server = PrivateTmux()
+        self.addCleanup(self._server.close)
+        self.socket = self._server.socket
+        self.tmux("new-session", "-d", "-s", "test", "cat")
 
     def tmux(self, *args):
-        subprocess.run(["tmux", "-S", self.socket, *args], check=True, capture_output=True, timeout=10)
+        return self._server.run(*args)
 
     def setup_watches(self, name):
         self.team = self.new_team(name)

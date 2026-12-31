@@ -19,6 +19,7 @@ from domain.config import ConfigValidator
 from domain.errors import ValidationError
 from domain.terminal import endpoint
 from domain.values import FixedLine
+from private_tmux import PrivateTmux as TmuxServer
 
 
 def team(**meta):
@@ -113,20 +114,16 @@ class Selection(unittest.TestCase):
 @unittest.skipUnless(shutil.which("tmux"), "tmux is unavailable")
 class PrivateTmux(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir="/tmp")
-        self.addCleanup(folder.cleanup)
-        self.socket = os.path.join(folder.name, "own")
+        self._server = TmuxServer()
+        self.addCleanup(self._server.close)
+        self.socket = self._server.socket
         self.cfg = team(terminal={"adapter": "tmux", "socket": self.socket})
         self.driver = terminal.backend(self.cfg)
-        self.run_tmux("-f", "/dev/null", "new-session", "-ds", "room", "-n", "first room", "-x", "120", "cat")
-        self.addCleanup(self.run_tmux, "kill-server")
+        self.run_tmux("new-session", "-ds", "room", "-n", "first room", "-x", "120", "cat")
         self.pane = self.driver.panes()[0]["pane_id"]
 
     def run_tmux(self, *args):
-        env = {k: v for k, v in os.environ.items() if k != "TMUX"}
-        result = subprocess.run(["tmux", "-S", self.socket, *args], env=env, capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout.rstrip("\n")
+        return self._server.run(*args).rstrip("\n")
 
     def test_pane_metadata_capture_and_focus_are_scoped_to_the_caller_session(self):
         self.assertEqual(terminal.location(self.cfg, self.pane), f"room:0 first room {self.pane}")

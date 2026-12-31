@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
+from private_tmux import PrivateTmux
 import window
 
 
@@ -18,17 +19,17 @@ class PaneTitle(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.socket = str(Path(self.tmp.name) / "socket")
-        self.base = ["tmux", "-N", "-S", self.socket]
-        subprocess.run(["tmux", "-f", "/dev/null", "-S", self.socket, "new-session", "-d", "-s", "test", "/bin/sh"], check=True)
-        self.addCleanup(lambda: subprocess.run(self.base + ["kill-server"], capture_output=True))
+        self._server = PrivateTmux()
+        self.addCleanup(self._server.close)
+        self.socket = self._server.socket
+        self.tmux("new-session", "-d", "-s", "test", "/bin/sh")
         self.pane = self.tmux("display-message", "-p", "#{pane_id}")
         self.tmux("select-pane", "-t", self.pane, "-T", "before")
         self.other = self.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "/bin/sh")
         self.tmux("select-pane", "-t", self.other, "-T", "other")
 
     def tmux(self, *args):
-        return subprocess.run(self.base + list(args), check=True, capture_output=True, text=True).stdout.strip()
+        return self._server.run(*args).strip()
 
     def title(self, pane):
         return self.tmux("display-message", "-p", "-t", pane, "#{pane_title}")
