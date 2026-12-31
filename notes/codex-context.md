@@ -51,8 +51,9 @@ Codex can report its own state. AEM prefers it when the screen reads as idle or 
 
 - AEM checks each available signal separately. It must be at most 15 seconds old and newer than the Codex process. The process must belong to the member or lead of that pane, in this team.
 - With a verified footer or good snapshot, only the thread lifecycle file counts alongside the snapshot, and the relay or thread result stays authoritative.
-- Without a footer or snapshot, a main Codex hook still pairs to the live foreground process by its process ID and start time, provided no different thread ID appears below the composer and no newer thread event supersedes it.
-- Owner-paired hooks feed status views and ordinary team-round scheduling, while delivery still uses the native screen reading. A manual `Stop` counts as idle only when the composer is clean with no busy footer hints (`esc to interrupt` or `tab to queue message`), no unanswered prompt, and no dialog, letting views and scheduling treat stale working text above a clean composer as idle while delivery still sees busy.
+- Without a verified thread, AEM can still use a hook when the foreground Codex process ran it directly or through one shell. AEM checks the process ID and start time, rejects conflicting thread IDs, and ignores events superseded by a newer thread event.
+- A shared app server can run hooks for several terminals. Its process ID cannot identify a terminal. Without a matching thread or relay, AEM falls back to the pane.
+- For a hook matched by process, a `Stop` can outweigh stale working text above an empty composer. A busy footer, unanswered prompt, draft, or dialog still blocks that change. Scheduling and status views use the result. Delivery checks the live composer independently.
 - The newest signal decides. If it is unknown, AEM uses the screen. `SessionStart` counts as unknown because Codex also sends it for a compaction.
 - An old event proves nothing. An interrupted turn sends no `Stop`, so its `UserPromptSubmit` would otherwise look busy forever.
 - Drafts, dialogs, copy mode, a shell and unreadable screens keep their state. Each delivery still checks the live composer.
