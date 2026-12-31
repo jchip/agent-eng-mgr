@@ -42,7 +42,7 @@ def live_lead_panes(tmux, /, cfg, server):
 
 def display_reading(seen):
     """Use hook activity in status views while retaining native state for delivery."""
-    if seen and seen.get("state") == "unknown" and seen.get("hook_state"):
+    if seen and seen.get("state") in ("unknown", "idle", "busy") and seen.get("hook_state"):
         return {**seen, "state": seen["hook_state"], "since": seen["hook_since"]}
     return seen
 

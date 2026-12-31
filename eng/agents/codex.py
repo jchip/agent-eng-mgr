@@ -29,6 +29,7 @@ _WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}"
                        r"(⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view)")
 _PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
+_PANE_FIELDS = "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_width} #{history_size}"
 
 
 def below_composer(rows):
@@ -209,13 +210,29 @@ def _identity(frame, state):
     return {"state": state, **({"session": footer.thread_id} if footer.thread_id else {})}
 
 
-def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=None):
+def _hook_activity(tmux, cfg, pane, folder, text, y, where, screen_state, seen):
+    from agents import codex_hook
+
+    rows = [row.rstrip(" \r") for row in text.split("\n")]
+    if any(_CONFIRM.search(row) or _CHOICE.match(row) for row in rows[y:]):
+        return {}
+    # An unanswered prompt on the screen may already be newer than the saved Stop.
+    last = next((row for row in reversed(rows[:y]) if row and not row.startswith("  ")), "")
+    allow_stop = screen_state == seen["state"] == "idle" and _history_message([last], 0) is None
+
+    def same_screen():
+        return (tmux(cfg, "display-message", "-p", "-t", pane, _PANE_FIELDS) == where
+                and tmux(cfg, "capture-pane", "-p", "-t", pane) == text)
+
+    return codex_hook.observed(tmux, cfg, pane, folder, "\n".join(rows[y + 1:]), allow_stop=allow_stop, same_screen=same_screen)
+
+
+def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=None, folder=None):
     """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
     if not pane:
         return dict(state="gone")
     try:
-        where = tmux(cfg, "display-message", "-p", "-t", pane,
-                     "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_width} #{history_size}")
+        where = tmux(cfg, "display-message", "-p", "-t", pane, _PANE_FIELDS)
         if not where:
             return dict(state="gone")
         y, x, mode, dead, *size = map(int, where.split())
@@ -234,9 +251,13 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=Non
                 history = rows[:prompt[0]]
                 start = _history_start(history, size[0]) if seen["state"] == "idle" and size[1:] == [0] else None
                 seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
+        screen_state = seen["state"]
         if metrics:
             seen.update(metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])))
             seen = {key: item for key, item in seen.items() if item is not None}
+        if (folder and screen_state in ("idle", "busy") and seen["state"] in ("idle", "busy")
+                and not (mode or seen.get("session") or seen.get("draft") or seen.get("dialog"))):
+            seen.update(_hook_activity(tmux, cfg, pane, folder, text, y, where, screen_state, seen))
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")

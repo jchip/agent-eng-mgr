@@ -47,7 +47,7 @@ def save_snapshot(folder, name, data):
                 os.unlink(temporary, dir_fd=folder)
 
 
-def save_for_team(project, name, data):
+def save_for_team(project, name, data, publish=None):
     with ExitStack() as paths:
         try:
             temp = paths.enter_context(directory(".temp", project, owned=True))
@@ -60,7 +60,7 @@ def save_for_team(project, name, data):
         with suppress(FileExistsError):
             os.mkdir("status", mode=0o700, dir_fd=team)
         with directory("status", team, owned=True) as status:
-            save_snapshot(status, name, data)
+            (publish or save_snapshot)(status, name, data)
         return True
 
 
@@ -88,14 +88,14 @@ def project_path(value):
     return project
 
 
-def save_for_project(project, name, data):
+def save_for_project(project, name, data, *, publish=None):
     # Keep each directory open and never traverse a symlink during lookup or publication.
     with ExitStack() as paths:
         ancestors = [paths.enter_context(directory(project.anchor))]
         for part in project.parts[1:]:
             ancestors.append(paths.enter_context(directory(part, ancestors[-1])))
         for ancestor in reversed(ancestors):
-            if save_for_team(ancestor, name, data):
+            if save_for_team(ancestor, name, data, publish):
                 return
             try:
                 os.stat(".git", dir_fd=ancestor, follow_symlinks=False)

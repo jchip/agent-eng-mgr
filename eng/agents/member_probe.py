@@ -26,7 +26,9 @@ def agy_state(tmux, /, cfg, pane, *, folder=None):
     return with_context(probe, tmux, cfg, pane, folder) if folder else probe(tmux, cfg, pane)
 
 
-codex_state = partial(_pane_state, "codex")
+def codex_state(tmux, /, cfg, pane, *, folder=None):
+    probe = adapter("codex").probe
+    return probe(tmux, cfg, pane, folder=folder) if folder else probe(tmux, cfg, pane)
 
 
 def look(io, team, asked, /, m, seat):

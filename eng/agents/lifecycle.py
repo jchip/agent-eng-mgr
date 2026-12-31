@@ -42,6 +42,7 @@ def safe_id(value):
 
 
 def capture(assistant, data):
+    when = time.time_ns() if assistant == "codex" else None
     payload = statusline.decode_payload(data)
     session_key, event_key, events = HOOKS[assistant]
     session = safe_id(payload[session_key])
@@ -73,6 +74,9 @@ def capture(assistant, data):
                     return
                 record[count_key] = len(entries)
     statusline.save_for_project(project, f"{assistant}-{session}.event.json", json.dumps(record).encode())
+    if assistant == "codex":
+        from agents import codex_hook
+        codex_hook.capture(project, record, when)
     if assistant == "agy" and event == "SessionStart":
         statusline.save_owner(project, session, starting=True)
 
