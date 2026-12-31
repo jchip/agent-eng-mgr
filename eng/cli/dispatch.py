@@ -56,10 +56,16 @@ def view(b, cmd, who, a):
             if a["rounds"] is not None:
                 with b.beside():
                     return b.loop_run(a["rounds"])
-            b.team()
             if a["stop"]:
+                b.team()
                 return b.request_stop(b.folder())
-            if b.supervisor_run(b.folder(), b.program(), b.beside) == signal.SIGINT:
+            try:
+                b.team()
+                asked = b.supervisor_run(b.folder(), b.program(), b.beside)
+            except Exception as e:
+                b.run_failed(b.folder(), e)
+                raise
+            if asked == signal.SIGINT:
                 print("aem run interrupted", file=sys.stderr)
         except KeyboardInterrupt:
             print("aem run interrupted", file=sys.stderr)

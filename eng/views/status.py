@@ -113,9 +113,19 @@ def machines(s, hm):
     return out
 
 
+def loop_state(loop):
+    """The mode alone says nothing about the process."""
+    process = loop.get("process", {})
+    words = {"running": f"loop {loop['mode']} (pid {process.get('pid')})", "stopped": f"loop not running (mode {loop['mode']})",
+             "stopping": f"loop stopping (mode {loop['mode']})"}
+    return words.get(process.get("state"), f"loop process unverified (mode {loop['mode']})")
+
+
 def render(s, hm, away):
     title = {t["id"]: f"{t['id']} {t['title'][:60]}" for t in s["tasks"]}
-    out = [f"{s['project']}, loop {s['loop']['mode']}, last round {hm(s['loop']['beat']) or 'never'}"]
+    out = [f"{s['project']}, {loop_state(s['loop'])}, last round {hm(s['loop']['beat']) or 'never'}"]
+    if why := s["loop"].get("failure"):
+        out.append(f"loop failed {hm(why['at'])}: {terminal_text(why['reason'])}")
     out += s["dead"] + ["MEMBERS"]
     out += members(s, title, hm)
     if away:

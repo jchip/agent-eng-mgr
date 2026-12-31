@@ -8,7 +8,7 @@ from domain.errors import No
 from domain.team import called, lead_only
 from domain.terminal import endpoint
 from agents.terminal_launch import lifecycle
-from engine import lead_cache, lead_reset_state, start_adoption, team_add
+from engine import lead_cache, lead_reset_state, start_adoption, supervisor, team_add
 from store.db import folder, note
 from store.state import SERVER_PIN
 import lead_wake
@@ -16,6 +16,9 @@ import loop
 import team_launch as launch
 from team_launch import LOOP
 import window
+
+
+CLOSING = 5         # the dashboard of a stopped loop gets 3 seconds to end
 
 
 def supervised():
@@ -140,6 +143,14 @@ def _running(cfg, previous, found, adopting):
     return running
 
 
+def _closing(look):
+    """After a stop the loop window still puts its terminal back."""
+    deadline = time.monotonic() + CLOSING
+    while LOOP in (seen := look())[1] and time.monotonic() < deadline:
+        time.sleep(.1)
+    return seen
+
+
 def _recheck_adoption(cfg, here, missing, returned, claims, identity):
     targets = {}
     for who in missing:
@@ -170,6 +181,8 @@ def prepare(cfg, pin, who=None, *, quiet_leads=()):
         raise No("terminal caller does not match the recorded server")
     session, found, returned = existing(cfg, here, state=state, stale=stale, claims=claims)
     running = _running(cfg, previous, found, adopting)
+    if LOOP in found and not running:
+        session, found, returned = _closing(lambda: existing(cfg, here, state=state, stale=stale, claims=claims))
     missing = {who: launch.command(cfg, who) for who in order if who not in found}
     if LOOP in found and not running:
         raise No("the loop window is still closing, try again shortly")
@@ -219,6 +232,8 @@ def start(who, team, data, write):
     from domain.model_roles import assign_roles
     from team_windows import reshuffle
 
+    supervisor.settle(folder())
+    began = time.time()
     with data():
         pass  # Commit the schema before the dashboard opens its read-only snapshot.
     with data() as db:
@@ -234,7 +249,8 @@ def start(who, team, data, write):
                 break
             time.sleep(.05)
         else:
-            raise No("the supervisor did not start, check loop.log")
+            why = supervisor.failure(folder(), began)
+            raise No("the supervisor did not start" + (f": {why['reason']}" if why else ", check loop.log"))
         lines = []
         if changed or cfg != before:
             cfg, lines = reshuffle(cfg, apply=True)

@@ -74,6 +74,7 @@ The lead:
   aem start                       start or restore this team in its terminal. Live if no mode was set. See notes/start-team.md
   aem run                         the supervised loop, once per team. One round every 15 seconds.
                                   In a terminal it shows the dashboard. Use aem run --stop to stop it.
+                                  --stop returns at once. The next aem run waits up to 15 seconds for the old loop to end.
   aem dash                        dashboard in any window. M opens chat actions. q ends it
   aem wait [--json]               ends when the lead is needed, and says why in ten lines at most
   aem notices [--json]            prints open decisions and new notices, marks them read, and ends at once

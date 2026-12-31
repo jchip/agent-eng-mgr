@@ -220,7 +220,7 @@ class Rules(Loop):
         self.no("only lead", loop.mode, "ada", "off")
         self.set("ada", "waiting", 999); loop.mode("lead", "off"); self.assertEqual(self.round(), [])
         self.assertEqual(eng.status()["loop"]["beat"], self.now)                        # off is not dead
-        self.assertIn("loop off", eng.screen(eng.status())); loop.mode("lead", "dry"); self.assertEqual(len(self.round()), 1)
+        self.assertIn("mode off", eng.screen(eng.status())); loop.mode("lead", "dry"); self.assertEqual(len(self.round()), 1)
 
 
 class Wait(Loop):

@@ -4,8 +4,10 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -542,11 +544,21 @@ class Startup(Case):
         self.assertEqual(after["members"]["two"]["pane"], second)
         self.assertEqual(after["meta"]["lead_panes"]["lead"], lead)
         self.assertEqual(token, lock.read_bytes())
+        # A frozen engine needs its whole grace time, and its window closes later still, so the restart meets both.
+        ps = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True).stdout
+        engine, view = ([int(row.split()[0]) for row in ps.splitlines() if self.program + word in row
+                         and os.path.realpath(self.team) in row] for word in (" _engine ", " dash "))
+        self.assertEqual((len(engine), len(view)), (1, 1))
+        for pid in engine + view:
+            os.kill(pid, signal.SIGSTOP)
+        thaw = threading.Timer(5.5, os.kill, (view[0], signal.SIGCONT))
+        thaw.start()
+        self.addCleanup(thaw.join)
         supervisor.request_stop(self.team)
         loop_pane = after["meta"]["loop_pane"]
-        self.until(lambda: not team_launch.owned(after, team_launch.LOOP, loop_pane))
-        self.start()
-        self.assertNotEqual(token, lock.read_bytes())
+        self.start()    # at once: it waits for the old loop and its window
+        self.assertNotEqual(token.split()[1], lock.read_bytes().split()[1])
+        self.assertEqual(supervisor.observe(self.team)["state"], "running")
         self.assertEqual(eng.team()["meta"]["loop_pane"], loop_pane)
         self.assertEqual(len(self.calls()), 4)
 

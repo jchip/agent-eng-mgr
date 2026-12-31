@@ -60,7 +60,7 @@ class StartupBindings(Case):
     def test_dashboard_reads_current_status_and_cadence(self):
         with patch("eng.status", wraps=eng.status) as status, patch("loop.EVERY", 20):
             snap = dash.snapshot()
-            snap["loop"]["beat"] = 100
+            snap["loop"].update(beat=100, process={"state": "running", "pid": 1})
             heading = "".join(text for text, _ in dash.header(snap, 105, 100))
         status.assert_called_once()
         self.assertIn("next in 15s", heading)

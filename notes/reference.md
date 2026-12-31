@@ -159,6 +159,19 @@ The supervisor restarts the engine if it exits or goes 45 seconds without report
 
 Press Ctrl-C in the original `aem run` terminal or use `aem run --stop` for that team to shut down the engine and supervisor. `aem mode off` keeps them running with work paused. `aem run --rounds N` acquires the same lock and exits after its finite run.
 
+`aem run --stop` only requests the stop and returns at once. To restart, use `aem run --stop && aem run`. A new `aem run` or `aem start` waits up to 15 seconds for a loop that was told to stop, and then says that it is still stopping. It refuses a loop that nobody stopped.
+
+`aem status` looks at the process that holds `loop.lock` now. A recent round doesn't count as a running loop. In `--json`, `loop.process.state` is one of:
+
+| State | Meaning |
+|---|---|
+| `running` | the supervisor with the token in `loop.lock` runs, `pid` is its process |
+| `stopping` | the same, and it was told to stop |
+| `stopped` | nobody holds the lock |
+| `unverified` | the lock is held, but no supervisor with its token was found: a loop that starts now, a finite run, or a supervisor that was killed |
+
+When a start or an engine fails, the reason goes to `loop.log` as `LOOP FAILED`. `aem status` shows the last reason until a round completes, and `--json` has it in `loop.failure`.
+
 ## Dashboard
 
 Both `aem dash` and the terminal view of `aem run` support keyboard navigation. Viewing details leaves the team unchanged.

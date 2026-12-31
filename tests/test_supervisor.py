@@ -16,7 +16,7 @@ from engine import supervisor
 import loop
 
 
-class SupervisedRun(Case):
+class Supervised(Case):
     def setUp(self):
         super().setUp()
         helper = Path(self.dir, "caffeinate" if sys.platform == "darwin" else "systemd-inhibit")
@@ -103,6 +103,8 @@ class SupervisedRun(Case):
         if result.returncode == 0:
             self.until(self.unlocked)
 
+
+class SupervisedRun(Supervised):
     def test_engine_crash_recovers_and_records_one_lead_notice(self):
         front = self.start()
         before = self.beat()

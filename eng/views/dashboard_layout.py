@@ -68,7 +68,10 @@ def header(s, now, width, *, every):
     left = f" 🤖 AEM  {MODES.get(mode, mode)}  "
     last = time.strftime("🕐 %H:%M:%S", time.localtime(beat)) if beat else "🕐 no round yet"
     wait = beat + every - now if beat else 0
-    if beat and mode != "off":
+    process = s["loop"].get("process", {}).get("state")
+    if process in ("stopped", "stopping"):
+        last += f"  💀 {process}"
+    elif beat and mode != "off":
         last += f"  ⏩ next in {wait:.0f}s" if wait > 0 else "  ⏩ next: now" if not s["dead"] else "  💀 stopped"
     clock = time.strftime(" %H:%M:%S ", time.localtime(now))
     where = f"  📁 {re.sub('^' + re.escape(os.path.expanduser('~')) + '(?=/)', '~', s['folder'])}"

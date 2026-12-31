@@ -72,6 +72,7 @@ class Picture(Loop):
 
     def test_all_parts_at_both_sizes(self):
         self.fill()
+        running = mock.patch("eng.supervisor.observe", return_value={"state": "running", "pid": 1}); running.start(); self.addCleanup(running.stop)
         for w, h in SIZES:
             got = text(self.draw(w, h)); all_ = "\n".join(got)
             with self.subTest(size=(w, h), picture=all_):

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from agents.terminal_windows import supervisor_pid
 from domain.errors import No
 
 
@@ -22,20 +23,92 @@ class Timing:
     grace: float = 3
     retry: float = 1
     max_retry: float = 8
+    wait: float = 15    # a new start waits so long for a loop that was told to stop
 
 
-def team_lock(folder):
+def owner(lock):
+    """The token of the supervisor that wrote this lock, and whether it was told to stop."""
+    lines = os.pread(lock.fileno(), 4096, 0).splitlines()
+    first = lines[0].split() if lines else []
+    token = first[1] if len(first) == 2 and first[0] == b"supervisor" else None
+    return token, token is not None and b"stop " + token in lines
+
+
+def team_lock(folder, wait=Timing.wait):
     """Own the existing lock throughout startup, work, and engine replacement."""
     lock = open(Path(folder, "loop.lock"), "a+b", buffering=0)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        began = None
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                began = began or time.monotonic()
+                stopping = owner(lock)[1]
+                # A status check holds the lock for a moment, so one refusal isn't a running loop yet.
+                if time.monotonic() - began >= (wait if stopping else min(wait, .3)):
+                    raise No(f"the old loop is still stopping after {wait:g}s" if stopping else
+                             "the loop of this team runs already") from None
+            time.sleep(.05)
         lock.truncate(0)
-    except BaseException as e:
+    except BaseException:
         lock.close()
-        if isinstance(e, BlockingIOError):
-            raise No("the loop of this team runs already") from None
         raise
     return lock
+
+
+def settle(folder, wait=Timing.wait):
+    """Wait until a loop that was told to stop has ended. Any other loop is left alone."""
+    deadline = time.monotonic() + wait
+    while observe(folder, identify=False)["state"] == "stopping":
+        if time.monotonic() >= deadline:
+            raise No(f"the old loop is still stopping after {wait:g}s")
+        time.sleep(.05)
+
+
+def observe(folder, *, identify=True):
+    """The process that holds the lock now, never a saved ID or the time of a round."""
+    try:
+        lock = open(Path(folder, "loop.lock"), "rb")
+    except FileNotFoundError:
+        return {"state": "stopped"}
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return {"state": "stopped"}
+        except BlockingIOError:
+            token, stopping = owner(lock)
+    state = "stopping" if stopping else "running"
+    if not identify:
+        return {"state": state}
+    try:
+        pid = token and supervisor_pid(token.decode("ascii", "replace"))
+    except (OSError, subprocess.SubprocessError):
+        pid = None
+    return {"state": state, "pid": int(pid)} if pid else {"state": "unverified"}
+
+
+def failed(folder, reason):
+    """Keep why the loop failed for status, and add it to loop.log."""
+    at, reason = time.time(), " ".join(str(reason).split())[:300]
+    try:
+        with open(Path(folder, "loop.log"), "a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%m-%d %H:%M:%S', time.localtime(at))} LOOP FAILED {reason}\n")
+        new = Path(folder, f"loop.failed.{os.getpid()}")
+        new.write_text(json.dumps({"at": at, "reason": reason}), encoding="utf-8")
+        os.replace(new, Path(folder, "loop.failed"))
+    except OSError:
+        pass  # the caller still reports the failure itself
+
+
+def failure(folder, since=0):
+    """The last failure after this time, such as the last round."""
+    try:
+        last = json.loads(Path(folder, "loop.failed").read_text(encoding="utf-8"))
+        return last if last["at"] > since else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def same_lock(folder, fd):
@@ -93,8 +166,9 @@ def stop_child(child, grace):
 def run(folder, program, beside, timing=Timing()):
     """Run beside a detached supervisor and return the caller's stop signal, if any."""
     token = uuid.uuid4().hex
+    lock = team_lock(folder, timing.wait)  # before the signal handlers, so Ctrl-C ends the wait
     with stopping() as asked:
-        with team_lock(folder) as lock, open(Path(folder, "loop.log"), "ab") as log:
+        with lock, open(Path(folder, "loop.log"), "ab") as log:
             lock.write(f"supervisor {token}\n".encode("ascii"))
             fd = lock.fileno()
             child = subprocess.Popen([sys.executable, program, "_supervisor", folder, str(fd), token,
@@ -118,15 +192,19 @@ def supervise(folder, program, fd, token, timing):
     stop_line = f"stop {token}".encode("ascii")
     with os.fdopen(fd, "rb") as lock, stopping() as asked:
         def stopped():
-            return (asked() or (os.path.isdir(folder) and not same_lock(folder, fd))
-                    or stop_line in os.pread(fd, os.fstat(fd).st_size, 0).splitlines())
+            told = stop_line in os.pread(fd, os.fstat(fd).st_size, 0).splitlines()
+            if asked() and not told:
+                os.write(fd, stop_line + b"\n")  # a new start sees that this loop is ending
+            return told or asked() or (os.path.isdir(folder) and not same_lock(folder, fd))
 
         pending, delay = None, timing.retry
         while not stopped():
-            started = time.monotonic()
+            started, began = time.monotonic(), time.time()
             reason, delivered = start_engine(folder, program, lock.fileno(), pending, stopped, timing)
             if reason is None or stopped():
                 break
+            if not failure(folder, began):  # the engine may have said more itself
+                failed(folder, reason)
             # Keep the same notice key until a replacement confirms its commit.
             if pending is None or delivered:
                 pending = (uuid.uuid4().hex, reason)

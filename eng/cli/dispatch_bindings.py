@@ -42,6 +42,7 @@ class DispatchBindings:
     request_stop: Callable
     start_team: Callable
     supervisor_run: Callable
+    run_failed: Callable
     beside: Callable
     watch: Callable
     loop_run: Callable

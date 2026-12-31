@@ -167,12 +167,16 @@ add_batch = partial(task_batch.create, _editor)
 show = partial(admin_read.show, _admin_team, _admin_data, lambda db, t: describe(db, t))
 
 def status(source=None):
-    return team_status.status(
+    s = team_status.status(
         team, data, partial(team_status.task_rows, blocked, misfit, member_free, preferred_free),
         lambda db: loop.dead(db),
         lambda *args: team_status.member_rows(loop.idle_ok_state, rest_until, loop.member_status, *args),
         lambda *args: team_status.machine_details(loop.busy_resources, loop.machine_holds_state, *args),
         lead_wake.LeadWake.status, loop.visible_lead_context, loop.shown, loop.cache_advice, source)
+    s["loop"]["process"] = supervisor.observe(folder())
+    if why := supervisor.failure(folder(), s["loop"]["beat"] or 0):
+        s["loop"]["failure"] = why
+    return s
 
 spans = partial(admin_read.spans, lambda db, t: is_look(db, t))
 stats = partial(admin_read.stats, _admin_team, _admin_data, lambda db, cfg, now: spans(db, cfg, now), lambda now: hm(now))
@@ -203,6 +207,7 @@ _dispatch = DispatchBindings(
     terminal_text=lambda *a, **kw: terminal_text(*a, **kw), plugin_run=lambda *a, **kw: machine_plugins.run(*a, **kw),
     start_team=lambda who: team_start.start(who, team, data, write),
     request_stop=lambda *a, **kw: supervisor.request_stop(*a, **kw), supervisor_run=lambda *a, **kw: supervisor.run(*a, **kw),
+    run_failed=lambda *a: supervisor.failed(*a),
     beside=lambda *a, **kw: dash.beside(*a, **kw), watch=lambda *a, **kw: dash.watch(*a, **kw),
     loop_run=lambda *a, **kw: loop.run(*a, **kw), last_rounds=lambda *a, **kw: loop.last_rounds(*a, **kw),
     timed_run=lambda *a, **kw: timed.run(*a, **kw), save=lambda *a, **kw: loop.save(*a, **kw),
@@ -279,7 +284,11 @@ if __name__ == "__main__":
         elif len(sys.argv) == 6 and sys.argv[1] == "_engine":
             _, _, where, lock, beat, recovery = sys.argv
             os.environ["ENG_DIR"] = where
-            loop.engine_child(int(lock), int(beat), json.loads(recovery))
+            try:
+                loop.engine_child(int(lock), int(beat), json.loads(recovery))
+            except Exception as e:
+                supervisor.failed(where, f"{type(e).__name__}: {e}")
+                raise
         else:
             main(sys.argv[1:])
     finally:
