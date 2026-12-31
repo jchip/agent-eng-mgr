@@ -35,7 +35,7 @@ class Restart(Supervised):
 
     def shell(self):
         """A window with an interactive shell, as a person has it."""
-        server = PrivateTmux(socket=self.socket)
+        server = PrivateTmux(socket=self.socket, env={"PYTHONPATH": self.supervision.path})
         self.addCleanup(server.close)
         tmux = server.run
         tmux("new-session", "-d", "-s", "sample", "-x", "150", "-y", "40", "env", "PS1=ready> ", "/bin/sh", "-i")
@@ -60,7 +60,8 @@ class Restart(Supervised):
         self.start()
         self.slow_stop()
         fronts = [subprocess.Popen([sys.executable, self.program, "run", "--dir", self.team], stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                   env=self.supervision.env()) for _ in range(2)]
         for front in fronts:
             self.addCleanup(front.stderr.close)
             self.addCleanup(self.reap, front)
@@ -153,7 +154,7 @@ class Restart(Supervised):
         code = ("import sys; from contextlib import nullcontext; from engine import supervisor; "
                 "supervisor.run(sys.argv[1], sys.argv[2], nullcontext)")
         front = subprocess.Popen([sys.executable, "-c", code, self.team, self.program], stdin=subprocess.DEVNULL,
-                                 env=dict(os.environ, PYTHONPATH=str(Path(ROOT, "eng"))))
+                                 env=self.supervision.env())
         self.addCleanup(self.reap, front)
         self.addCleanup(self.stop)
         why = self.until(lambda: eng.status()["loop"].get("failure"))

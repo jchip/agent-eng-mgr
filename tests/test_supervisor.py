@@ -12,6 +12,7 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from private_supervisor import PrivateSupervisor
 from private_tmux import PrivateTmux
 from engine import supervisor
 import loop
@@ -43,11 +44,13 @@ class Supervised(Case):
             "import os,sys\nwith open(sys.argv[1], 'a') as f: print(os.getppid(), file=f)\nprint('idle 0 100')",
             str(self.pid_file)]
         eng.config("lead", json.dumps(config))
+        self.supervision = PrivateSupervisor(self.team)
+        self.addCleanup(self.supervision.close)
         self.addCleanup(self.stop)
 
     def cli(self, *args):
         return subprocess.run([sys.executable, self.program, "run", "--dir", self.team, *args],
-                              capture_output=True, text=True, timeout=8)
+                              capture_output=True, text=True, timeout=8, env=self.supervision.env())
 
     def start(self, *, fast=False):
         if fast:
@@ -55,11 +58,10 @@ class Supervised(Case):
                     "supervisor.run(sys.argv[1], sys.argv[2], nullcontext, "
                     "supervisor.Timing(stall=4, poll=.05, grace=.15, retry=.1, max_retry=.2))")
             cmd = [sys.executable, "-c", code, self.team, self.program]
-            env = dict(os.environ, PYTHONPATH=str(Path(ROOT, "eng")))
         else:
-            cmd, env = [sys.executable, self.program, "run", "--dir", self.team], None
+            cmd = [sys.executable, self.program, "run", "--dir", self.team]
         front = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, env=env)
+                                 stderr=subprocess.DEVNULL, env=self.supervision.env())
         self.addCleanup(self.reap, front)
         self.until(self.workers)
         self.until(self.beat)
@@ -162,7 +164,7 @@ class SupervisedRun(Supervised):
         self.assertEqual(len(self.notices()), 1)
 
     def test_engine_survives_window_loss_and_can_still_recover(self):
-        server = PrivateTmux()
+        server = PrivateTmux(env={"PYTHONPATH": self.supervision.path})
         self.addCleanup(server.close)
         config = eng.team()
         config["meta"]["tmux"] = server.socket

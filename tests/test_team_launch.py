@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from private_supervisor import PrivateSupervisor
 from private_tmux import PrivateTmux
 from agents import codex_provider
 from agents.codex_input import _executable
@@ -68,7 +69,9 @@ class Startup(Case):
     def own_tmux(self):
         server = PrivateTmux(socket=self.root / "socket", start=False)
         self.addCleanup(server.close)
-        (self.root / "tmux").symlink_to(Path(server.bin, "tmux"))
+        self.supervision = PrivateSupervisor(self.team)
+        self.addCleanup(self.supervision.close)
+        self.supervision.wrap_tmux(self.root / "tmux", Path(server.bin, "tmux"))
 
     def tmux(self, *args):
         return window.tmux({"meta": {"tmux": str(self.root / "socket")}}, *args)
@@ -117,6 +120,7 @@ class Startup(Case):
 
     def test_stand_ins_and_loop_keep_one_process_image(self):
         self.start()
+        self.until(lambda: set(self.supervision.running()) == {"_supervisor", "_engine"})
         self.assertEqual({who: record["image"] for who, record in team_launch.records()["panes"].items()},
                          dict.fromkeys(("one", "two", "lead", team_launch.LOOP), PYTHON))
         for file in ("claude", "agy", "codex"):
