@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from test_eng import Case, eng
 from domain.notice import notice
-from engine import idle_rotation, session_activity
+from engine import idle_rotation, integration, session_activity
 from store import loop_notices, reports
 from store.state import read, value
 from store.timed import TimedRepo
@@ -62,7 +62,8 @@ class IntegrationRestart(Case):
         with eng.data() as db:
             value(db, name, data)
 
-    def replace(self, old, who, pane, new):
+    def replace(self, old, who, pane, new, *, integration):
+        self.assertTrue(integration)
         self.assertEqual((old, who, pane, new), (eng.team(), "m1", "%1", eng.team()))
         with self.assertRaises(eng.No), team_resize._alone():
             self.fail("missing team lock")
@@ -302,15 +303,25 @@ class IntegrationRestart(Case):
         self.refuse()
 
     def test_unverified_replacement(self):
-        def dead(*args):
-            self.replace(*args)
+        def dead(*args, **kwargs):
+            self.replace(*args, **kwargs)
             self.row[6] = "1"
             return "%1"
-        for result in (lambda *args: "%3", lambda *args: "%1", dead):
+        for result in (lambda *a, **k: "%3", lambda *a, **k: "%1", dead):
             self.restart.reset_mock()
             self.restart.side_effect = result
             self.assertRegex(team_resize.restart_integration("m1"), "^deferred: ")
             self.restart.assert_called_once()
+
+    def test_recovery_needs_the_matching_pending_restart(self):
+        self.launch["relaunch"] = {"m1": {"record": self.launch["panes"]["m1"], "member": self.cfg["members"]["m1"]}}
+        team_launch.save(self.launch)
+        with patch("team_launch.resume_integration") as resume:
+            for pending in ({}, {"m1": dict(self.launch["panes"]["m1"], pid=99)}):
+                self.set_state(integration.PENDING, pending)
+                self.assertIn("no pending integration restart", team_resize.restart_integration("m1"))
+            resume.assert_not_called()
+            self.restart.assert_not_called()
 
     def test_failed_restart_is_never_retried(self):
         self.restart.side_effect = eng.No("cannot restart")

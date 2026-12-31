@@ -117,6 +117,8 @@ def _stop(cfg, who, pane, keep):
     if not member or member.get("pane") != pane or not row or not verified(cfg, state, who, pane, [row]):
         raise No(f"cannot verify ownership of {who} in {pane}")
     record = state["panes"][who]
+    if "shell" in record and not record.get("prompt"):
+        raise No("missing recorded shell prompt")
     tool = adapter(member.get("agent"))
     seen = tool.observe(ProbeIO(window.run, loop.claude), cfg, pane, window.seats(cfg))
     if (not seen or seen.get("state") != "idle" or seen.get("draft")
@@ -136,10 +138,13 @@ def _stop(cfg, who, pane, keep):
         for _ in range(40):
             if process_started(record["pid"]) != record["birth"]:
                 if original is None:
+                    if keep:
+                        # The launcher checks the returning prompt against the recorded one.
+                        return state, None
                     prompt, fields = _prompt(cfg, state, row, record["shell"], driver)
                     if prompt != record["prompt"]:
                         raise No(f"shell prompt changed in {pane}")
-                    if not keep and not driver.remove(pane, fields):
+                    if not driver.remove(pane, fields):
                         raise No(f"cannot remove shell in {pane}")
                     return state, None
                 rows = [r for r in panes(cfg) if r[4] == pane]
@@ -161,7 +166,7 @@ def stop_owned(cfg, who, pane):
         return False
 
 
-def restart_owned(old_cfg, who, pane, new_cfg):
+def restart_owned(old_cfg, who, pane, new_cfg, *, integration=False):
     """The caller holds the team write lock and fences tasks before switching models."""
     try:
         if old_cfg["meta"]["project"] != new_cfg["meta"]["project"] or endpoint(old_cfg) != endpoint(new_cfg):
@@ -175,6 +180,10 @@ def restart_owned(old_cfg, who, pane, new_cfg):
         if "shell" not in records().get("panes", {}).get(who, {}) and login not in shell.SHELLS:
             raise No("cannot verify default shell")
         state, original = _stop(old_cfg, who, pane, True)
+        if integration and original is None:
+            # Only a confirmed stop can leave a shell for a later integration retry.
+            state.setdefault("relaunch", {})[who] = dict(record=state["panes"][who], member=member)
+            save(state)
         row = _slot(old_cfg, state, who, pane)
         if original is None and row:
             return _run(new_cfg, state, who, row, line, state["panes"][who]["shell"])
@@ -186,6 +195,17 @@ def restart_owned(old_cfg, who, pane, new_cfg):
         return _run(new_cfg, state, who, started, line)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise No(f"cannot restart {who} in {pane}: {exc}") from exc
+
+
+def resume_integration(cfg, state, who, pane):
+    """Use only the original interactive shell. Never stop or replace a process here."""
+    row = _slot(cfg, state, who, pane)
+    record = state["panes"][who]
+    if (not row or identity(row) != record["shell"] or not record["prompt"]
+            or state["relaunch"][who] != dict(record=record, member=cfg["members"][who])):
+        raise No("cannot verify the returning member shell")
+    _, line = _program(cfg, who, command(cfg, who))
+    return _run(cfg, state, who, row, line, record["shell"])
 
 
 def launch(cfg, who, session):
@@ -271,7 +291,7 @@ def _run(cfg, state, who, row, line, parent=None):
     driver = lifecycle(cfg, window)
     repo = os.path.realpath(os.path.expanduser(cfg["meta"].get("repo", os.getcwd())))
     driver.verify_shell(row[4], repo)
-    frame = _prompt(cfg, state, row, parent, driver, initial=not expected)
+    frame = _prompt(cfg, state, row, parent, driver, initial=not expected or who in state.get("relaunch", {}))
     if expected and frame[0] != expected:
         raise No("shell prompt changed before launch")
     _type(cfg, state, row, parent, driver, line, frame)
@@ -308,6 +328,7 @@ def _finish(cfg, state, who, row, parent, driver, line, prompt, *, addition=Fals
 
 def _record(cfg, state, who, row, record=None):
     pending = state.get("additions", {}).get(who, {}).pop("pending", None)
+    state.get("relaunch", {}).pop(who, None)
     state["panes"][who] = record or pending or identity(row)
     if not same_session(cfg, state, row) or not verified(cfg, state, who, row[4], panes(cfg)):
         raise No(f"cannot verify startup of {who}")

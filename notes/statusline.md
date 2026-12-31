@@ -15,6 +15,8 @@ A successful `--apply` opts this team into startup checks for the assistant type
 
 The command reports status and lifecycle signals seen in this project. Automatic restarts are limited to AEM-owned member sessions that pass the live ownership and safety checks. Busy or unverifiable members may need a later retry or a manual restart. Leads use the changes at their next launch. AEM leaves Codex user TOML intact. Review and trust newly installed Codex hooks in Codex before expecting events. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
+If a restart stops an idle assistant and the original interactive shell takes time to return, AEM waits up to `ENG_PROMPT_TIMEOUT` seconds (default 30). When AEM cannot verify the prompt or launch, it reports the deferred restart. Check the original pane, preserve any draft and leave the shell at its original empty prompt in the project directory. A right-side prompt or other text after the cursor can prevent verification. Repeat the same apply command. AEM retries in the same verified shell without stopping another process. Ordinary rounds leave it alone.
+
 The preview and apply also warn about two agy setups. They change nothing in either case.
 
 - **A custom member whose commands point to agy, without `"agent": "agy"`.** AEM treats it as an unknown tool and skips it. If it runs agy, add the field with `aem config` and run the command again.

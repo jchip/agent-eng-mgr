@@ -13,7 +13,9 @@ from unittest.mock import patch
 from test_eng import Case, ROOT, eng
 from agents import codex_provider
 from agents.codex_input import _executable
-from engine import supervisor
+from engine import integration, supervisor
+from store.state import SERVER_PIN, read, value
+import loop
 from domain.values import FixedLine
 import team_launch
 import window
@@ -264,6 +266,123 @@ class Startup(Case):
         login = self.tmux("display-message", "-pt", row[4], "#{default-shell}").strip()
         self.assertEqual(self.tmux("display-message", "-pt", row[4], "#{pane_start_command}").strip(), login + " -il")
         self.assertEqual(len(self.calls()), 2)
+
+    def integration_worker(self, returned):
+        (self.root / "settings").mkdir()
+        os.environ.update(SHELL="/bin/zsh", ZDOTDIR=str(self.root), CODEX_HOME=str(self.root / "settings"),
+                          ENG_PROMPT_TIMEOUT="3")
+        (self.root / ".zshrc").write_text("unset HISTFILE\nPROMPT='sample\n❯ '\n"
+                                         "precmd() { if [[ -e calls ]]; then " + returned + "; fi }\n")
+        del self.cfg["members"]["two"]
+        self.cfg["meta"]["lead_agents"]["lead"] = "codex"
+        eng.write(self.cfg)
+        cfg, pane, _ = self.worker()
+        eng.write(cfg)
+        with eng.data() as db:
+            value(db, SERVER_PIN, window.server(cfg))
+            value(db, "had_env", ["one"])
+        return cfg, pane, team_launch.records()["panes"]["one"]
+
+    def integrate(self):
+        look = loop.look
+        # The stand-in has no assistant history file. Keep the real screen and process probes.
+        with patch("loop.look", lambda *args: dict(look(*args), user_prompt=False)):
+            return integration.run(eng._integration(), "lead", apply=True)
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_integration_waits_for_the_returning_multiline_prompt(self):
+        cfg, pane, prior = self.integration_worker("sleep 1.4")
+        self.assertIn("(one): restarted", self.integrate())
+        self.ready(2, pane)
+        self.assertEqual(team_launch.records()["panes"]["one"]["shell"], prior["shell"])
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_integration_recovers_the_idle_shell_after_a_refused_prompt(self):
+        cfg, pane, prior = self.integration_worker("if [[ ! -e simple ]]; then RPROMPT=right; else unset RPROMPT; fi")
+        os.environ["ENG_PROMPT_TIMEOUT"] = "0.6"
+        result = self.integrate()
+        self.assertIn("deferred", result)
+        self.assertIn("retry aem team integrate --apply", result)
+        self.assertIn("right", self.tmux("capture-pane", "-pt", pane))
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn("pane", loop.placed(cfg)["members"]["one"])
+        self.assertIn("would retry in its original shell", integration.run(eng._integration(), "lead"))
+        with eng.data() as db:
+            value(db, "mode", "live")
+        with patch("team_launch._stop", side_effect=AssertionError("another stop")):
+            loop.one_round()
+            loop.one_round()
+            with eng.data() as db:
+                self.assertEqual(read(db, "states")["one"]["state"], "gone")
+            self.assertEqual(len(self.calls()), 1)
+        (self.root / "simple").touch()
+        self.tmux("send-keys", "-t", pane, "C-c")
+        self.until(lambda: self.tmux("capture-pane", "-pt", pane).rstrip().endswith("❯"))
+        self.tmux("send-keys", "-t", pane, "-l", "draft > ")
+        with patch("team_launch._stop", side_effect=AssertionError("another stop")), \
+                patch.object(team_launch.InputLineGuard, "launch", side_effect=AssertionError("typed into a draft")):
+            self.assertIn("deferred", self.integrate())
+        self.assertTrue(self.tmux("capture-pane", "-pt", pane).rstrip().endswith("draft >"))
+        self.tmux("send-keys", "-t", pane, "C-c")
+        self.until(lambda: self.tmux("capture-pane", "-pt", pane).rstrip().endswith("❯"))
+        with patch("team_launch._stop", side_effect=AssertionError("another stop")):
+            done, problem = integration._again(eng._integration())
+            self.assertIsNone(problem)
+            self.assertIn("(one): restarted", done)
+            self.ready(2, pane)
+            loop.one_round()
+            loop.one_round()
+        self.assertEqual(len(self.calls()), 2)
+        self.assertNotIn("one", team_launch.records().get("relaunch", {}))
+        self.assertEqual(team_launch.records()["panes"]["one"]["shell"], prior["shell"])
+        self.assertTrue(team_launch.owned(cfg, "one", pane))
+        with eng.data() as db:
+            self.assertEqual(read(db, "states")["one"]["state"], "idle")
+            self.assertEqual(read(db, integration.PENDING), {})
+            self.assertEqual(read(db, "replaced"), {"one": 1})
+        self.tmux("send-keys", "-t", pane, "C-c")
+        self.until(lambda: team_launch.shell.foreground(prior["shell"]["pid"]) == prior["shell"]["pid"])
+        self.tmux("send-keys", "-t", pane, "Up")
+        self.until(lambda: "".join(self.tmux("capture-pane", "-pJt", pane).splitlines()).rstrip().endswith("--model small"))
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_integration_retry_rejects_conflicts_and_a_replaced_shell(self):
+        cfg, pane, prior = self.integration_worker("PROMPT='changed> '")
+        self.assertIn("shell prompt changed", self.integrate())
+        self.assertEqual(team_launch.records()["panes"]["one"], prior)
+        with patch("team_launch._stop", side_effect=AssertionError("another stop")), \
+                patch.object(team_launch.InputLineGuard, "launch", side_effect=AssertionError("unsafe launch")):
+            with patch("window.carriers", return_value={"%77": {"one"}}):
+                self.assertIn("conflicting member identity", self.integrate())
+            with eng.data() as db:
+                value(db, "timed_wakes", {"one": None})
+            self.assertIn("pending work", self.integrate())
+            with eng.data() as db:
+                value(db, "timed_wakes", {})
+            cfg["members"]["one"]["model"] = "large"
+            eng.write(cfg)
+            self.assertIn("cannot verify the returning member shell", self.integrate())
+            cfg["members"]["one"]["model"] = "small"
+            eng.write(cfg)
+            self.assertIn("shell prompt changed", self.integrate())
+            self.assertIsNotNone(self.tmux("respawn-pane", "-k", "-t", pane))
+            self.until(lambda: team_launch.identity(team_launch.panes(cfg)[0]) != prior["shell"])
+            self.assertIn("cannot verify the returning member shell", self.integrate())
+            self.assertEqual(len(self.calls()), 1)
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "needs zsh")
+    def test_an_interrupted_assistant_is_not_an_integration_stop(self):
+        cfg, pane, prior = self.integration_worker(":")
+        with eng.data() as db:
+            value(db, integration.PENDING, {"one": prior})
+        self.tmux("send-keys", "-t", pane, "C-c")
+        self.until(lambda: team_launch.shell.foreground(prior["shell"]["pid"]) == prior["shell"]["pid"])
+        with patch("team_launch.resume_integration", side_effect=AssertionError("unmarked shell")):
+            self.assertIn("it is not running", self.integrate())
+        self.assertFalse(team_launch.owned(cfg, "one", pane))
+        self.assertEqual(len(self.calls()), 1)
 
     def test_restart_rechecks_shell_before_typing(self):
         cfg, pane, new = self.worker()

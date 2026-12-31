@@ -162,12 +162,14 @@ class Integration:
         self.custom = [i for i, m in members.items()
                        if not assistant(m).external and any(m.get(k) for k in ("state", "send", "restart"))]
         self.members = {i: m for i, m in members.items() if i not in self.custom}
-        self.records = io.records().get("panes", {})
+        launch = io.records()
+        self.records = launch.get("panes", {})
         self.owned = {i for i, m in self.members.items() if m.get("pane") and io.owned(self.cfg, i, m["pane"])}
         with io.data() as db:
             saved = read(db, PENDING) or {}
         # A new process already has the change. An ended one keeps its record until its next launch.
         self.pending = {i: r for i, r in saved.items() if i in self.members and self.records.get(i) == r}
+        self.returned = {i for i in self.pending if i in launch.get("relaunch", {})}
 
     def leads(self):
         agents = self.cfg["meta"].get("lead_agents", {})
@@ -261,14 +263,17 @@ class Integration:
             return f"unknown, {e}"
 
     def member(self, who, wanted):
-        if who not in self.owned:
+        if who not in self.owned and who not in self.returned:
             return ("manual, AEM cannot verify that it started this session. Restart it yourself if it is older than the change"
                     if self.members[who].get("pane") else "deferred: it is not running. A change starts with its next launch")
         if not self.apply:
-            return "would restart when it is idle"
+            return "would retry in its original shell" if who in self.returned else "would restart when it is idle"
         try:
             fresh = self.io.records().get("panes", {}).get(who) != self.pending[who]
             result = "restarted" if fresh else self.io.restart(who)
+            if result != "restarted" and who in self.io.records().get("relaunch", {}):
+                result += ". Leave the original shell at its empty prompt and retry aem team integrate --apply" + (
+                    " --restore" if self.restore else "")
         except FAILURES as e:
             result = f"deferred: {e}"
         if result == "restarted":

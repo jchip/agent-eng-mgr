@@ -12,6 +12,7 @@ from store import loop_activity, loop_notices
 from store.db import DatabaseError
 from store.state import SERVER_PIN, read
 from . import idle_rotation, lead_cache, member_context, session_activity
+from .integration import PENDING
 
 
 @dataclass(frozen=True)
@@ -40,17 +41,27 @@ def restart(io, configured, who):
             if wrong := io.work(db, cfg, who, True):
                 raise No(wrong[0])
             launch = io.launch.records()
-            if (launch.get("session", [])[:2] != pin
-                    or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
+            if launch.get("session", [])[:2] != pin:
                 raise No("cannot verify ownership")
             record = launch["panes"][who]
-            seen = _observe(io, source, db, cfg, who, record)
-            _require_unused(db, who, m, seen)
-            if (_observe(io, source, db, cfg, who, record) != seen or source.team() != cfg
-                    or io.window.server(cfg) != pin or io.launch.records() != launch
-                    or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
-                raise No("member changed during restart checks")
-            if (io.launch.restart_owned(cfg, who, pane, cfg) != pane or not io.launch.owned(cfg, who, pane)
+            if who in launch.get("relaunch", {}):
+                if (read(db, PENDING) or {}).get(who) != record:
+                    raise No("no pending integration restart")
+                _check_return(io, source, db, cfg, who, pane)
+                if source.team() != cfg or io.window.server(cfg) != pin or io.launch.records() != launch:
+                    raise No("member changed during recovery checks")
+                result = io.launch.resume_integration(cfg, launch, who, pane)
+            else:
+                if not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg)):
+                    raise No("cannot verify ownership")
+                seen = _observe(io, source, db, cfg, who, record)
+                _require_unused(db, who, m, seen)
+                if (_observe(io, source, db, cfg, who, record) != seen or source.team() != cfg
+                        or io.window.server(cfg) != pin or io.launch.records() != launch
+                        or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
+                    raise No("member changed during restart checks")
+                result = io.launch.restart_owned(cfg, who, pane, cfg, integration=True)
+            if (result != pane or not io.launch.owned(cfg, who, pane)
                     or io.launch.records()["panes"][who] == record):
                 raise No("cannot verify replacement")
             io.forget(db, who)
@@ -59,6 +70,18 @@ def restart(io, configured, who):
         return f"deferred: {e}"
     except (OSError, subprocess.SubprocessError, DatabaseError, ValueError, LookupError, TypeError, AttributeError):
         return "deferred: cannot verify member or restart"
+
+
+def _check_return(io, source, db, cfg, who, pane):
+    # The stopped assistant no longer carries its identity. Refuse any conflicting claim.
+    seat = io.window.seats(cfg)
+    carried = io.window.carriers(seat)
+    here = source.tops(seat)
+    if (pane in carried or pane in here or any(who in ids for ids in carried.values())
+            or any(s.get("name") == cfg["members"][who]["name"] for s in here.values())
+            or any(i != who and m.get("pane") == pane for i, m in cfg["members"].items())):
+        raise No("conflicting member identity")
+    _require_clear(db, who, (read(db, "states") or {}).get(who, {}))
 
 
 def _observe(io, source, db, cfg, who, record):
@@ -80,14 +103,19 @@ def _observe(io, source, db, cfg, who, record):
     return s
 
 
-def _require_unused(db, who, m, s):
-    old = (read(db, "states") or {}).get(who, s)
+def _require_clear(db, who, old):
     item = idle_rotation.entry(db, who)
     clear = (read(db, "clear_contexts") or {}).get(who, {})
     if (item.get("phase") not in (None, "cleared") or clear.get("typed", 0) > clear.get("confirmed", 0)
             or member_context.checkpoint_wanted(db, who, old) or idle_rotation.waiting_on_log(db, who)
             or any(who in (read(db, k) or {}) for k in ("ready_assignments", "timed_wakes"))):
         raise No("pending work or reset")
+    return item
+
+
+def _require_unused(db, who, m, s):
+    old = (read(db, "states") or {}).get(who, s)
+    item = _require_clear(db, who, old)
     identity = (s.get("_model_identity") or [])[:4]
     agent = assistant(m).name
     if (old.get("agent", agent) != agent or old.get("_rotation_process", identity) != identity
