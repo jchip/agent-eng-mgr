@@ -11,6 +11,8 @@ aem team integrate --apply --restore --from LEAD
 
 Without `--apply`, the command shows the plan. Apply installs the integration, or removes the AEM entries when used with `--restore`. Repeating apply leaves an existing installation in place and retries deferred member restarts. Run apply again after moving the AEM checkout to update the installed command paths. Resolve any reported configuration conflicts and rerun the command.
 
+A successful `--apply` opts this team into startup checks for the assistant types it covered. At each normal live loop startup, AEM rechecks their settings, repairs missing integration and retries deferred member restarts. This requires the same team folder, checkout, user, home and Codex home, and the original lead must still be a lead. `--restore --apply` ends the opt-in even if a settings conflict prevents restoration.
+
 The command reports status and lifecycle signals seen in this project. Automatic restarts are limited to AEM-owned member sessions that pass the live ownership and safety checks. Busy or unverifiable members may need a later retry or a manual restart. Leads use the changes at their next launch. AEM leaves Codex user TOML intact. Review and trust newly installed Codex hooks in Codex before expecting events. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
 ## Files and routing
