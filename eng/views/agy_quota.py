@@ -74,5 +74,6 @@ def quota_rows(readings, now, width):
         newest = max((quota for _, _, quota in users),
                      key=lambda quota: at if (at := _number(quota.get("at"))) is not None else float("-inf"))
         warning, rows[key] = _row(("agy_quota", key), newest, [name for _, name, _ in users], now, width)
+        rows[key].targets = [(key, name) for key, name, _ in users]
         warns = warns or warning
     return rows, warns

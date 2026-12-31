@@ -28,6 +28,9 @@ class Rows:
 
 
 class Row(list):
+    help = POPUP_HELP
+    targets = ()  # a summary's (key, name) of each member or lead it stands for
+
     def __init__(self, parts, key, title, *details):
         super().__init__(parts)
         self.key, self.title = key, title
@@ -37,6 +40,33 @@ class Row(list):
 def has_window(key):
     """Members and leads have a terminal window. Any other tuple key is a summary row."""
     return not isinstance(key, tuple) or key[0] == "lead"
+
+
+def targets(row):
+    """The (key, name) of each window that this row can go to."""
+    return [(row.key, row.title)] if has_window(row.key) else list(row.targets)
+
+
+class Choice(Row):
+    """A popup that asks which of a summary's windows to go to."""
+    help = "Enter/w window ↑↓ choose Esc cancel"
+
+    def __init__(self, row):
+        super().__init__(row, row.key, "Go to window")
+        self.targets = targets(row)
+        self.chosen = self.targets[0][0]
+
+    def index(self):
+        return next((i for i, (key, _) in enumerate(self.targets) if key == self.chosen), -1)
+
+    def move(self, delta):
+        if delta and self.targets:
+            self.chosen = self.targets[min(len(self.targets) - 1, max(0, self.index() + delta))][0]
+
+    def refresh(self, rows):
+        """Drop who left and follow new names. If the chosen one left, nothing is chosen."""
+        keys, names = {row.key for row in rows}, dict(target for row in rows for target in row.targets)
+        self.targets = [(key, names.get(key, name)) for key, name in self.targets if key in keys]
 
 
 def wrap(text, width):
@@ -103,6 +133,8 @@ class Navigation:
         self._all_panes = {p[1]: p[4] for p in parts}
         if self.pane == "Tasks":
             self._keep_open_task(previous_tasks, self._all_panes.get("Tasks"))
+        if isinstance(self.popup, Choice):
+            self.popup.refresh(self._all_panes.get("Members") or ())
         self._focus_layout()
 
     def _keep_open_task(self, previous, current):
@@ -146,6 +178,21 @@ class Navigation:
         self.chat.key(key)
         return True
 
+    def _window_key(self, jump):
+        """Go to the only window, or ask which one. True if the key did something."""
+        choice = self.popup if isinstance(self.popup, Choice) else None
+        if not jump or self.pane != "Members" or (self.popup and not choice):
+            return False
+        row = choice or self.panes[self.pane][self.index()]
+        found = [t for t in choice.targets if t[0] == choice.chosen] if choice else targets(row)
+        if len(found) > 1:
+            self.popup = Choice(row)
+        elif found:
+            self.popup = None
+            if not jump(found[0][0]):
+                self.hint = "No window in this session"
+        return bool(found)
+
     def keys(self, data, jump=None):
         """Return True only for an explicit quit. Never forward input to a member."""
         for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
@@ -182,14 +229,14 @@ class Navigation:
             if not self.popup and self.pane not in self.panes:
                 continue
             if key in (b"\r", b"\n", b"w"):
-                if (self.popup or self.pane != "Members" or not jump
-                        or not has_window(row_key := self.panes[self.pane][self.index()].key)):
-                    continue
-                if not jump(row_key):
-                    self.hint = "No window in this session"
-                return False
+                # Drop the rest of this read, so that a repeated key can't choose.
+                if self._window_key(jump):
+                    return False
+                continue
             delta = _motion_delta(key, self.page)
-            if self.popup:
+            if isinstance(self.popup, Choice):
+                self.popup.move(delta)
+            elif self.popup:
                 self.scroll = max(0, self.scroll + delta)
             else:
                 rows = self.panes[self.pane]
@@ -219,14 +266,18 @@ class Navigation:
         if not self.popup or not frame or width < 5:
             return frame
         inner = min(88, width - 4)
-        lines = [row for text in self.popup.details for row in wrap(text, inner)]
+        choice = self.popup if isinstance(self.popup, Choice) else None
+        lines = ([name for _, name in choice.targets] if choice else
+                 [row for text in self.popup.details for row in wrap(text, inner)])
         room = min(max(1, len(frame) - 4), len(lines))
         self.page = room
-        self.scroll = min(self.scroll, len(lines) - room)
+        chosen = choice.index() if choice else -1
+        self.scroll = max(0, min(chosen - room // 2 if choice else self.scroll, len(lines) - room))
         pos = f"  {self.scroll + 1}-{self.scroll + room}/{len(lines)}" if len(lines) > room else ""
         box = [("  " + cut(self.popup.title, inner) + "  ", "head")]
-        box.extend(("│ " + cut(t, inner) + " │", "popup") for t in lines[self.scroll:self.scroll + room])
-        box.append(("  " + cut(POPUP_HELP + pos, inner) + "  ", "focus"))
+        box.extend(("│ " + cut(t, inner) + " │", "focus" if i == chosen else "popup")
+                   for i, t in enumerate(lines[self.scroll:self.scroll + room], self.scroll))
+        box.append(("  " + cut(self.popup.help + pos, inner) + "  ", "focus"))
         x = (width - inner - 4) // 2
         y = max(0, (len(frame) - len(box)) // 2)
         for j, item in enumerate(box[:len(frame)], y):

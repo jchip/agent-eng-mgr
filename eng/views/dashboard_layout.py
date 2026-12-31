@@ -4,7 +4,7 @@ import re
 import time
 
 from .cells import cells, clean, cut, line
-from .navigation import POPUP_HELP, Rows, has_window
+from .navigation import Rows, targets
 
 WIDE, TALL = 130, 36
 COLOURS = dict(focus="1;30;46", popup="37;44", bold="1", dim="2", red="1;31", green="32", yellow="33", blue="1;34", cyan="36", alarm="1;97;41", head="1;97;44")
@@ -90,7 +90,7 @@ def navigation_footer(nav, width, height, now):
     if nav.layout == "C" and height < 17 and nav.pane and width >= 16:
         badge = time.strftime("%H:%M:%S  ", time.localtime(now)) + badge
     if nav.popup:
-        help_text = POPUP_HELP
+        help_text = nav.popup.help
     elif not nav.panes:
         help_text = "No rows"
         if height >= 4:
@@ -99,8 +99,8 @@ def navigation_footer(nav, width, height, now):
         help_text = "No rows  Tab pane"
     else:
         tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
-        window = nav.pane == "Members" and has_window(nav.panes[nav.pane][nav.index()].key)
-        jump = "  Enter/w window" if window else ""
+        windows = len(targets(nav.panes[nav.pane][nav.index()])) if nav.pane == "Members" else 0
+        jump = "  Enter/w choose window" if windows > 1 else "  Enter/w window" if windows else ""
         help_text = f"{tabs}  Arrows move  Space details{jump}  PgUp/Dn  Home/End"
     room = max(0, width - len(badge) - 1)
     shown = nav.hint or help_text
