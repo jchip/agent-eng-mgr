@@ -9,9 +9,10 @@ from unittest.mock import Mock, patch
 
 from test_eng import ROOT, Case, eng
 from agents import terminal_observe
-from engine import eligibility, side_wait, team_observation, team_round
+from engine import eligibility, lead_refresh, side_wait, team_observation, team_round
 from store import state
 import loop
+import window
 
 TMUX = {"meta": {}}
 EXPLICIT = {"meta": {"terminal": {"adapter": "tmux", "socket": "sample"}}}
@@ -35,6 +36,31 @@ def driver(*rows):
 
 
 class Helpers(unittest.TestCase):
+    def test_client_activity_preserves_the_quiet_threshold_and_fails_closed(self):
+        now = 10_000
+        for raw, expected, quiet in (
+            ("9100\n9000\n", (9100, 9000), True),
+            ("9000\n9101\n", (9000, 9101), False),
+            ("10001\n", (10001,), False),
+            ("", (), True),
+            ("\n", None, False),
+            ("9000\nunknown\n", None, False),
+            ("0\n", None, False),
+            (None, None, False),
+        ):
+            with self.subTest(raw=raw), patch.object(window, "run", return_value=raw) as run:
+                self.assertEqual(window.client_activity(EXPLICIT), expected)
+                self.assertIs(lead_refresh.quiet(window, EXPLICIT, now), quiet)
+                run.assert_called_with(EXPLICIT, "list-clients", "-F", "#{client_activity}")
+        for error in (OSError(), subprocess.TimeoutExpired("sample", 1)):
+            with self.subTest(error=error), patch.object(window, "run", side_effect=error):
+                self.assertFalse(lead_refresh.quiet(window, TMUX, now))
+
+    def test_client_activity_is_unknown_without_a_driver_capability(self):
+        with patch.object(window, "run", side_effect=never), patch("agents.zellij.Zellij.run", side_effect=never):
+            self.assertIsNone(window.client_activity(ZELLIJ))
+            self.assertFalse(lead_refresh.quiet(window, ZELLIJ, 10_000))
+
     def test_a_driver_answers_for_other_terminals_and_without_a_runner(self):
         rows = row(), row("%2", pane_dead="1"), row("%3", pid="11"), row("%4", start_time="21")
         for cfg, run in ((ZELLIJ, never), (ZELLIJ, None), (TMUX, None), (EXPLICIT, None)):

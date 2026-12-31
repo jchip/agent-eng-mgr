@@ -47,10 +47,8 @@ def cycle(reset, source, cfg, readings, now, window):
 
 
 def quiet(window, cfg, now):
-    if window.terminal_name(cfg) != "tmux":
-        return False
-    activity = window.run(cfg, "list-clients", "-F", "#{client_activity}")
-    return activity is not None and all(t.isdecimal() and now - int(t) >= QUIET for t in activity.split())
+    activity = window.client_activity(cfg)
+    return activity is not None and all(now - last >= QUIET for last in activity)
 
 
 def _same_process(record, process):

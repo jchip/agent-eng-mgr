@@ -25,6 +25,12 @@ def server(cfg):
     return operations(cfg).server()
 
 
+def client_activity(cfg):
+    """Return verified client timestamps, or None when the terminal cannot supply them."""
+    observe = getattr(operations(cfg), "client_activity", None)
+    return observe() if observe else None
+
+
 def select_window(cfg, pane):
     return operations(cfg).focus(pane)
 

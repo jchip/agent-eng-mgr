@@ -41,6 +41,18 @@ class TmuxWindows(Tmux):
         words = (rows or "").partition("\n")[0].split()
         return words if len(words) == 2 and all(re.fullmatch(r"[0-9]+", v) for v in words) else None
 
+    def client_activity(self):
+        """Each client's last activity in epoch seconds, or None when unverified."""
+        try:
+            text = self._run("list-clients", "-F", "#{client_activity}")
+            if text is not None:
+                rows = text.splitlines()
+                if all(re.fullmatch(r"[1-9][0-9]*", row) for row in rows):
+                    return tuple(map(int, rows))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        return None
+
     def seats(self):
         listed = self._run("list-panes", "-a", "-F", "#{pane_id} #{pane_pid}") or ""
         return seats(words for line in listed.splitlines() if len(words := line.split()) == 2)

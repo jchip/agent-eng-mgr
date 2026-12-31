@@ -49,7 +49,7 @@ class LeadRefresh(Case):
         release.start()
         self.addCleanup(release.stop)
         window = SimpleNamespace(server=reset.server, seats=reset.seats, input_line=lambda *args: "",
-                                 terminal_name=lambda cfg: "tmux", run=lambda *args: "")
+                                 client_activity=lambda cfg: (), run=lambda *args: "")
         self.refresh = lead_refresh.Driver(reset, lead_relaunch.RelaunchIO(launch, window, reset.data, reset.team, reset.observe),
                                            claims, nullcontext, lambda *args: None, clock=lambda: self.now)
 
@@ -193,8 +193,9 @@ class LeadRefresh(Case):
         with patch.object(self.refresh.claims, "age", return_value=60):
             self.assertIsNone(self.step())
         self.assertIs(self.refresh.claims.age, real_age)
-        with patch.object(self.refresh.io.window, "run", return_value=str(self.now)):
-            self.assertIsNone(self.step())
+        for activity in ((self.now,), None):
+            with self.subTest(activity=activity), patch.object(self.refresh.io.window, "client_activity", return_value=activity):
+                self.assertIsNone(self.step())
         with eng.data() as db:
             state.put(db, state.GUARDS, "lead", {"active": True})
         self.assertIsNone(self.step())
