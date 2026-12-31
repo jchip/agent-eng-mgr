@@ -74,9 +74,7 @@ class Frame(NamedTuple):
             return declared
         if not 0 <= self.y < len(self.rows):
             return None
-        tail = list(self.rows[self.y + 1:])
-        while tail and not tail[-1]:
-            tail.pop()
+        tail = codex.below_composer(self.rows[self.y + 1:])
         if tail and not tail[0]:
             tail.pop(0)
         if not 1 <= len(tail) <= 3 or any(not row for row in tail):

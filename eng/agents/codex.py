@@ -25,8 +25,20 @@ _EFFORT = re.compile(r"(?: (?:none|minimal|low|medium|high|xhigh|max|ultra|fast|
 _CONTEXT = re.compile(r"(?:context ([0-9]{1,3})% left|([0-9]{1,3})% context left)")
 _FIELDS = re.compile(r" +[·•|] +| {2,}")
 _SHORTCUTS = "? for shortcuts"
+_WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}"
+                       r"⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view")
 _PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
+
+
+def below_composer(rows):
+    """Drop trailing blank rows and the passive warning count beside a final shortcuts row."""
+    rows = list(rows)
+    while rows and not rows[-1]:
+        rows.pop()
+    if rows and (match := _WARNINGS.fullmatch(rows[-1])):
+        rows[-1] = match[1]
+    return rows
 
 
 def _footer(rows, input_x):

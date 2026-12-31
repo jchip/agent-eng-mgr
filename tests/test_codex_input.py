@@ -416,11 +416,13 @@ class TmuxDelivery(unittest.TestCase):
     def configure(self):
         (self.path / "team.json").write_text(json.dumps(self.cfg))
 
-    def pane(self, marker="worker", mode="normal", above=OLD, width=240, wrapper=False, footer=None, installed=False):
+    def pane(self, marker="worker", mode="normal", above=OLD, width=240, wrapper=False, footer=None, installed=False,
+             warning=""):
         header = INSTALLED_HEADER if installed else BANNER
         if footer is None:
             footer = INSTALLED_FOOTER if installed else FOOTER
         shortcuts = INSTALLED_SHORTCUTS if installed else SHORTCUTS
+        shortcuts += warning.rjust(width - len(shortcuts)) if warning else ""
         command = [sys.executable, str(self.script), str(self.log), above.replace("\n", "\r\n"),
                    header.replace("\n", "\r\n"), PLACEHOLDER, footer, shortcuts, mode]
         if wrapper:
@@ -477,6 +479,23 @@ def observe(run):
     return table
 probe.process_table = observe
 """
+
+    def test_a_passive_warning_count_allows_fixed_lines_and_a_verified_clear(self):
+        warning = "⚠ 1 warning · f2 to view"
+        for installed in (False, True):
+            with self.subTest(installed=installed):
+                pane = self.pane(installed=installed, warning=warning)
+                lines = [self.line("next"), "/clear", self.line("next")]
+                for line in lines:
+                    self.assertIn(warning, self.tmux("capture-pane", "-p", "-t", pane))
+                    result = self.send(line)
+                    self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+                self.assertEqual(self.received(), lines)
+                self.tmux("kill-pane", "-t", pane)
+                self.log.unlink()
+        self.pane(installed=True, warning="⚠ 1 warnings · f2 to view")
+        self.assertEqual(self.send(self.line("next")).returncode, 2)
+        self.assertEqual(self.received(), [])
 
     def test_missing_member_process_is_observed_once_more_before_input(self):
         pane = self.pane(mode="paste-burst")
