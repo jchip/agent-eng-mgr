@@ -67,13 +67,10 @@ class Member:
     def ready_due(self):
         if self.s.get("since") is None:
             return False
-        idle = self.now - self.s["since"]
         if self.s["state"] == "shell":
-            return idle >= self.timing.tell and not self.external(self.cfg["members"][self.who])
-        return idle >= self.timing.remind or any(
-            r.get("member") == self.who and (r.get("not_before") or 0) <= self.now
-            for r in (value(self.db, "reservations") or {}).values()
-        )
+            return (self.now - self.s["since"] >= self.timing.tell
+                    and not self.external(self.cfg["members"][self.who]))
+        return self.s["state"] == "idle"
 
     def wakeable(self):
         db, cfg, who, s, now = self.db, self.cfg, self.who, self.s, self.now
