@@ -10,6 +10,7 @@ import threading
 import time
 from unittest.mock import patch
 
+from private_tmux import PrivateTmux
 from test_eng import ROOT, eng
 from test_supervisor import Supervised
 from engine import supervisor
@@ -34,12 +35,10 @@ class Restart(Supervised):
 
     def shell(self):
         """A window with an interactive shell, as a person has it."""
-        def tmux(*args):
-            return subprocess.run(["tmux", "-S", str(self.socket), *args], check=True,
-                                  capture_output=True, text=True, timeout=8).stdout
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "sample", "-x", "150", "-y", "40",
-             "env", "PS1=ready> ", "/bin/sh", "-i")
-        self.addCleanup(tmux, "kill-server")
+        server = PrivateTmux(socket=self.socket)
+        self.addCleanup(server.close)
+        tmux = server.run
+        tmux("new-session", "-d", "-s", "sample", "-x", "150", "-y", "40", "env", "PS1=ready> ", "/bin/sh", "-i")
         self.until(lambda: "ready>" in tmux("capture-pane", "-pt", "sample"))
         return tmux
 

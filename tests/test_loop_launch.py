@@ -60,7 +60,8 @@ class Interpreter(unittest.TestCase):
 
 @unittest.skipUnless(FRAMEWORK, "this Python has no launcher that execs another image")
 class SlowLauncher(Case):
-    tmux, cleanup_team, until = (getattr(test_team_launch.Startup, name) for name in ("tmux", "cleanup_team", "until"))
+    tmux, cleanup_team, until, own_tmux = (
+        getattr(test_team_launch.Startup, name) for name in ("tmux", "cleanup_team", "until", "own_tmux"))
 
     def setUp(self):
         super().setUp()
@@ -80,6 +81,7 @@ class SlowLauncher(Case):
         cfg["meta"].update(repo=str(self.root), tmux=str(self.root / "socket"))
         cfg["members"] = {"one": dict(name="worker", group="group", levels=cfg["levels"])}
         Path(self.team, "team.json").write_text(json.dumps(cfg))
+        self.own_tmux()
         self.addCleanup(self.cleanup_team)
 
     def start(self):

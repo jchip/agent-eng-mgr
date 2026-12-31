@@ -50,6 +50,7 @@ def agents_of(cfg):
 class MixedStart(Case):
     """aem config and aem start as a user runs them, with stand-in assistants on a private tmux server."""
     tmux, cleanup_team = test_team_launch.Startup.tmux, test_team_launch.Startup.cleanup_team
+    own_tmux = test_team_launch.Startup.own_tmux
     until, start = test_team_launch.Startup.until, test_team_launch.Startup.start
 
     def setUp(self):
@@ -66,6 +67,7 @@ class MixedStart(Case):
         for name in ("TMUX", "TMUX_PANE", "ENG_MEMBER"):
             os.environ.pop(name, None)
         self.addCleanup(env.stop)
+        self.own_tmux()
         self.addCleanup(self.cleanup_team)
 
     def launched(self, cfg):

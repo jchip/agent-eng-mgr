@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case, ROOT, eng
+from private_tmux import PrivateTmux
 from agents import codex_provider
 from agents.codex_input import _executable
 from engine import integration, supervisor
@@ -61,7 +62,13 @@ class Startup(Case):
                                "two": dict(member, name="second", model="claude-opus-5-6")}
         self.file = Path(self.team, "team.json")
         self.file.write_text(json.dumps(self.cfg))
+        self.own_tmux()
         self.addCleanup(self.cleanup_team)
+
+    def own_tmux(self):
+        server = PrivateTmux(socket=self.root / "socket", start=False)
+        self.addCleanup(server.close)
+        (self.root / "tmux").symlink_to(Path(server.bin, "tmux"))
 
     def tmux(self, *args):
         return window.tmux({"meta": {"tmux": str(self.root / "socket")}}, *args)

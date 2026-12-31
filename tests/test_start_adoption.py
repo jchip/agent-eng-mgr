@@ -45,6 +45,7 @@ class LoopConflict(unittest.TestCase):
 
 class Adoption(Case):
     tmux, cleanup_team = fixtures.Startup.tmux, fixtures.Startup.cleanup_team
+    own_tmux = fixtures.Startup.own_tmux
     until, calls, ready = fixtures.Startup.until, fixtures.Startup.calls, fixtures.Startup.ready
 
     def setUp(self):
@@ -66,6 +67,7 @@ class Adoption(Case):
         self.addCleanup(env.stop)
         for key in ("TMUX", "TMUX_PANE", "ENG_MEMBER"):
             os.environ.pop(key, None)
+        self.own_tmux()
         self.addCleanup(self.cleanup_team)
         self.cfg = eng.team()
         self.cfg["meta"].update(repo=str(self.root), tmux=str(self.root / "socket"), lead_agents={"lead": "agy"})

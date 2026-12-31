@@ -38,7 +38,8 @@ exec(open({str(Path(__file__).with_name("fake_member.py"))!r}).read())
 
 class HeldLeadStart(Case):
     tmux, until, start = (getattr(fixtures.Startup, name) for name in ("tmux", "until", "start"))
-    calls, cleanup_team = fixtures.Startup.calls, fixtures.Startup.cleanup_team
+    calls, cleanup_team, own_tmux = (
+        fixtures.Startup.calls, fixtures.Startup.cleanup_team, fixtures.Startup.own_tmux)
 
     def setUp(self):
         super().setUp()
@@ -59,6 +60,7 @@ class HeldLeadStart(Case):
                            lead_models={"lead": "large"})
         cfg["members"] = {"one": dict(name="worker", group="group", levels=cfg["levels"], agent="codex", model="small")}
         eng.write(cfg)
+        self.own_tmux()
 
     def leads(self):
         return [argv[1:] for _, who, _, argv in self.calls() if not who]
