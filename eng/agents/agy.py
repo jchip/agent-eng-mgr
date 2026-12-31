@@ -91,12 +91,13 @@ def _frame(rows, cursor_y, cursor_x):
     return top, width, draft, rows[bottom + 1:]
 
 
-def empty_custom(rows, frame, x):
+def empty_custom(rows, frame, x, *, styled=None):
     """An unrecognized footer proves nothing. Only an independent idle reading can use this frame."""
     if not frame or x != 2:
         return False
     top, width, draft, footer = frame
-    if draft not in ([">"], ["> "]) or not footer or any(cells(row) > width for row in footer):
+    empty = draft in ([">"], ["> "]) or (len(draft) == 1 and auto_hint(rows, top + 1, styled))
+    if not empty or not footer or any(cells(row) > width for row in footer):
         return False
     above = rows[top - 1].strip() if top else ""
     if _UNSAFE.search(above) or _APPROVAL.fullmatch(above) or _CONTROLS.fullmatch(above) or _TOOL.search(above):
@@ -243,7 +244,7 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
         if seen["state"] in ("busy", "unreadable") and (rows := screen_rows(text)) and 0 <= y < len(rows):
             frame = _frame(rows, y, x)
             if seen["state"] == "unreadable":
-                if mode == 0 and empty_custom(rows, frame, x):
+                if mode == 0 and empty_custom(rows, frame, x, styled=styled):
                     if terminal_read.agy_pane(tmux, cfg, pane, _POSITION) != info:
                         return dict(state="unreadable", _blocked=True)
                     seen["_empty_composer"] = True

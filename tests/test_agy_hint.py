@@ -4,7 +4,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
-from agents.agy import observe
+from agents.agy import empty_custom, observe, screen_rows, _frame
+from agents.agy_delivery import Capture
 from agents.agy_hint import AUTO_PROMPT, auto_hint, plain_capture
 
 HINT = AUTO_PROMPT[2:]
@@ -52,6 +53,35 @@ class Hint(unittest.TestCase):
         self.assertEqual(state("? for shortcuts    other · Example Model · high"), "waiting")
         self.assertEqual(state("? for shortcuts    auto · Example Model · high", "Working (5s · esc to interrupt)"), "busy")
         self.assertEqual(state("Example"), "unreadable")
+
+    def test_custom_footer_accepts_only_styled_auto_hint_and_blocks_text_mismatch_dialog_and_draft(self):
+        styled_hint = f"\033[94m>\033[39m \033[90m{HINT}\033[39m"
+        footer = "custom-status"
+
+        def check(prompt_row, *, plain_row=None, above="old", extra_footer=()):
+            styled_rows = [above, RULE, prompt_row, RULE, footer, *extra_footer]
+            styled = "\n".join(styled_rows)
+            plain = plain_capture(styled) if plain_row is None else "\n".join([above, RULE, plain_row, RULE, footer, *extra_footer])
+            rows = screen_rows(plain)
+            frame = _frame(rows, 2, 2)
+            cap = Capture(("1", "2", "%0", "3", "$0", "@0"), 2, 2, len(RULE), plain, styled)
+            return empty_custom(rows, frame, 2, styled=styled), cap
+
+        ok, cap = check(styled_hint)
+        self.assertTrue(ok)
+        self.assertEqual(cap.idle(confirm_custom=lambda: True)["state"], "idle")
+
+        for label, kw in (
+            ("user text matching hint", dict(prompt_row=AUTO_PROMPT)),
+            ("differing styled and plain rows", dict(prompt_row=styled_hint, plain_row="> changed")),
+            ("dialog", dict(prompt_row=styled_hint, extra_footer=("Press Enter to confirm or Esc to cancel",))),
+            ("draft", dict(prompt_row="> some draft")),
+        ):
+            with self.subTest(label):
+                ok, cap = check(**kw)
+                self.assertFalse(ok)
+                with self.assertRaises(ValueError):
+                    cap.idle(confirm_custom=lambda: True)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,8 @@ int main(int argc, char **argv) {
         int shown = length >= strlen(argv[3]);
         int wrap = shown && !strcmp(mode, "wrapped");
         int padded = shown && !strncmp(mode, "extra-space", 11);
-        int auto_mode = !strcmp(mode, "auto");
+        int auto_mode = !strcmp(mode, "auto") || !strcmp(mode, "auto-custom");
+        int custom_footer = !strcmp(mode, "auto-custom");
         int split = 40;
         while (draft[split - 1] == ' ') split--;
         int footer = wrap ? 5 : 4;
@@ -54,14 +55,18 @@ int main(int argc, char **argv) {
         else printf("%s", draft);
         printf("\033[%d;1H", footer);
         for (int i = 0; i < width; i++) printf("─");
-        if ((!shown && strcmp(mode, "bare")) || strstr(mode, "normal")) {
-            printf("\033[%d;1H? for shortcuts", footer + 1);
+        if (custom_footer) {
+            printf("\033[%d;1Hcustom-status", footer + 1);
+        } else {
+            if ((!shown && strcmp(mode, "bare")) || strstr(mode, "normal")) {
+                printf("\033[%d;1H? for shortcuts", footer + 1);
+            }
+            if (shown && !strncmp(mode, "changed-model", 13)) model = "Another  / MODEL (v7) · medium";
+            if (shown && !strcmp(mode, "changed-effort")) model = "Example  / MODEL (v7) · xhigh";
+            int column = width - (int)strlen(model) + (auto_mode ? 3 : 2);
+            if (!strcmp(mode, "misaligned") || (shown && !strcmp(mode, "shifted"))) column--;
+            printf("\033[%d;%dH%s", footer + 1, column, model);
         }
-        if (shown && !strncmp(mode, "changed-model", 13)) model = "Another  / MODEL (v7) · medium";
-        if (shown && !strcmp(mode, "changed-effort")) model = "Example  / MODEL (v7) · xhigh";
-        int column = width - (int)strlen(model) + (auto_mode ? 3 : 2);
-        if (!strcmp(mode, "misaligned") || (shown && !strcmp(mode, "shifted"))) column--;
-        printf("\033[%d;%dH%s", footer + 1, column, model);
         if (shown && !strcmp(mode, "menu")) {
             printf("\033[%d;1HPress Enter to confirm or Esc to cancel", footer + 2);
         }
@@ -103,8 +108,11 @@ class AgyEcho(Windows):
         pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", str(self.agy), str(received), mode, line)
         self.addCleanup(self.tmux, "kill-pane", "-t", pane)
         self.tmux("resize-window", "-t", pane, "-x", "200", "-y", "30")
-        self.until(lambda: "MODEL" in self.tmux("capture-pane", "-p", "-t", pane))
-        self.settings(lambda cfg: cfg["members"]["ben"].update(agent="agy", pane=pane, send=["example"]))
+        self.until(lambda: ("MODEL" in self.tmux("capture-pane", "-p", "-t", pane)
+                            or "custom-status" in self.tmux("capture-pane", "-p", "-t", pane)))
+        self.settings(lambda cfg: cfg["members"]["ben"].update(
+            agent="agy", pane=pane, send=["example"],
+            **({"state": [sys.executable, "-c", "print('idle 0 90.0')"]} if mode == "auto-custom" else {})))
         with eng.data() as db:
             loop.value(db, "tmux", window.server(eng.team()) if pin else ["0", "0"])
         if copy_mode:
@@ -132,7 +140,8 @@ class AgyEcho(Windows):
         return result, received, line, pane
 
     def test_the_drawing_of_the_text_never_holds_enter_back(self):
-        for mode, fixed in (("hidden", loop.NEXT), ("normal", loop.NEXT), ("no-effort", loop.NEXT), ("auto", loop.NEXT),
+        for mode, fixed in (("hidden", loop.NEXT), ("normal", loop.NEXT), ("no-effort", loop.NEXT),
+                            ("auto", loop.NEXT), ("auto-custom", loop.NEXT),
                             ("wrapped", loop.STOP), ("changed-model", loop.NEXT), ("changed-effort", loop.NEXT), ("shifted", loop.NEXT),
                             ("extra-space", loop.NEXT), ("cursor-home", loop.NEXT), ("busy", loop.NEXT)):
             with self.subTest(mode=mode):

@@ -39,7 +39,7 @@ class Capture:
         status = agy.observe(self.screen, self.y, self.x, 0, styled=self.styled)
         rows = agy.screen_rows(self.screen)
         if confirm_custom and status["state"] == "unreadable" and 0 <= self.y < len(rows):
-            if agy.empty_custom(rows, agy._frame(rows, self.y, self.x), self.x) and confirm_custom():
+            if agy.empty_custom(rows, agy._frame(rows, self.y, self.x), self.x, styled=self.styled) and confirm_custom():
                 return {**status, "state": "idle"}
         if (status.get("state") != "idle" or not status.get("model") or not _HINT.match(rows[self.y + 2])
                 or (not allow_survey and self.survey())):
