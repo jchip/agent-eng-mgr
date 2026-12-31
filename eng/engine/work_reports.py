@@ -9,13 +9,13 @@ import time
 from domain.errors import No
 from domain.task import Report, Task, report_text
 from domain.team import called
-from engine.work_handoff import is_look, stopped
+from engine.work_handoff import stopped
 from store import assignment, reports, tasks as task_store
 from store.db import get, insert, note, put
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import value
-from . import idle_rotation, wait_preference
+from . import idle_rotation, review, wait_preference
 from .session_activity import fresh
 
 RED_KEEP_LABEL = "RED (going on)"
@@ -76,7 +76,7 @@ class WorkReports:
         with self.data() as db:
             cfg = self.team()
             t = get(db, no)
-            task = Task.from_record(t, is_look(db, t))
+            task = Task.from_record(t, bool(task_store.linked(db, no, "look_at")))
             outcome = task.report(submitted, who, called(cfg, task.member))
             rotation = rotation_hold(db, cfg, who) if outcome.offer_next else None
             wait_hm, stored_state = outcome.wait, outcome.stored
@@ -149,12 +149,15 @@ class WorkReports:
         put(db, no, state=new, note=line, due=None)
         if state in ("DONE", "GO", "RED", "NOGO") and not t["side"] and t["member"]:
             self.record_rest(db, t["member"])
-        if state in ("DONE", "GO"):
+        if new in ("NOGO", "DONE"):
             MachineRepo(db).release(no)
             for key in ("deferred", "reservations", "task_quiet"):
                 d = dict(value(db, key) or {})
                 if d.pop(str(no), None) is not None:
                     value(db, key, d)
+            if new == "NOGO":
+                return ["NO GO recorded. The lead can close the review or link a repair task."]
+            out += review.completed(db, no)
             looks = task_store.retained_looks(db, no)
             for look in looks:
                 if look["state"] in ("RED", "DONE"):    # it judged an older state of the work

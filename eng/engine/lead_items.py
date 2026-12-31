@@ -21,16 +21,17 @@ def open_items(db, rows=None):
     receipts = read(db, "lead_reads") or {}
     items = []
     for t in tasks.open_tasks(db) if rows is None else rows:
-        if t["hold"] or t["state"] not in ("WAITS", "RED", "RUNNING"):
+        nogo = t["state"] == "NOGO"
+        if t["hold"] or t["state"] not in ("WAITS", "RED", "RUNNING", "NOGO") or (nogo and t["repair"]):
             continue
         if t["state"] == "RED" and t["id"] in looks:
             continue
-        latest = reports.latest(db, t["id"])
+        latest = reports.by_id(db, t["verdict_report"]) if nogo else reports.latest(db, t["id"])
         if t["state"] == "RUNNING" and (not latest or not pending_red_keep(db, t, latest)):
             continue
-        if latest and latest["state"] not in ("QUESTION", "RED", "RED_KEEP"):
+        if not nogo and latest and latest["state"] not in ("QUESTION", "RED", "RED_KEEP"):
             continue
-        if reports.edited_after_report(db, t["id"]):
+        if not nogo and reports.edited_after_report(db, t["id"]):
             continue
         key = f"report {latest['id']}" if latest else f"task {t['id']}"
         receipt = receipts.get(key, {})
@@ -53,6 +54,9 @@ def inbox(db, unread, now, command, who):
         line = direct.get("text") or t["note"] or t["title"]
         close = (f'{command("answer", who)} {no} "<answer>"' if t["member"]
                  else f'{command("edit", who)} {no} --state READY')
+        if t["state"] == "NOGO":
+            line = direct.get("text") or f"NO GO: {line}"
+            close = f'{command("resolve", who)} {no} --close "<reason>" or --repair N'
         age = ago(now - t["changed"])
         rows.append(dict(direct, mark="STILL OPEN", key=key, task=no, member=t["member"], at=t["changed"],
                          text=f"{line} (open {age})  {close}", helper="", types=None))

@@ -1,5 +1,6 @@
 """Task records, membership restrictions and dependency links."""
 from domain.errors import No
+from . import reviews
 from .db import col, get
 
 LINKS = {"after": ("task_after", "after"), "look_at": ("task_looks_at", "other"),
@@ -18,7 +19,7 @@ def all_tasks(db):
 
 def open_tasks(db, *, ordered=False):
     order = " ORDER BY state, side, priority, id" if ordered else ""
-    return db.execute(f"SELECT * FROM task WHERE {OPEN}{order}").fetchall()
+    return [reviews.with_verdict(db, t) for t in db.execute(f"SELECT * FROM task WHERE {OPEN}{order}")]
 
 
 def ended_counts(db):

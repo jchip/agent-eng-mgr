@@ -2,6 +2,8 @@
 
 import time
 
+from domain.task import review_status
+
 from domain.team import called, cut, union
 from store import reports, tasks as task_store
 from store.db import get
@@ -12,6 +14,8 @@ def show(team, data, describe, /, no):
     with data() as db:
         t = get(db, no)
         lines = [describe(db, t), f"State: {t['state']}" + (f" ({called(cfg, t['member'])})" if t["member"] else "")]
+        if "verdict" in t.keys():
+            lines.append(review_status(t))
         for r in reports.log(db, no):
             lines.append(f"{time.strftime('%m-%d %H:%M', time.localtime(r['at']))} {called(cfg, r['who'])}: {r['act']}")
         lines += [f"File: {file}" for file in reports.files(db, no)]

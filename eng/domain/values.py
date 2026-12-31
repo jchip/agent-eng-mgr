@@ -79,6 +79,7 @@ class TaskState(str, Enum):
     RUNNING = "RUNNING"
     WAITS = "WAITS"
     RED = "RED"
+    NOGO = "NOGO"
     DONE = "DONE"
     DROPPED = "DROPPED"
 

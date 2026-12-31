@@ -149,6 +149,9 @@ def management_commands(add):
 
 
 def task_commands(add):
+    choice = add("resolve", "task").add_mutually_exclusive_group(required=True)
+    choice.add_argument("--close", metavar="REASON", help="close a standalone NO GO with a reason")
+    choice.add_argument("--repair", type=whole, metavar="TASK", help="close the NO GO when this repair is done")
     edit = add("edit", "task")
     for c, new in ((add("add", "title"), True), (edit, False)):
         def opt(name, **options):

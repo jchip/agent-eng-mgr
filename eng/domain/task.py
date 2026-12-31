@@ -19,6 +19,12 @@ def is_dependency_reason(reason):
     return reason.startswith(_DEPENDENCY_LABELS)
 
 
+def review_status(t):
+    if t["resolution"]:
+        return "NO GO closed: " + t["resolution"]
+    return f"repair in task {t['repair']}" if t["repair"] else "NO GO needs the lead"
+
+
 def report_text(text, *, attachment=True):
     line = " ".join(text.split())
     if not line or len(line) > 300:
@@ -63,10 +69,12 @@ class Task:
     member: Optional[str]
     hold: str
     look: bool
+    standalone: bool = False
 
     @classmethod
     def from_record(cls, row, linked=False):
-        return cls(row["id"], TaskState(row["state"]), row["member"], row["hold"], row["kind"] == "look" or linked)
+        look = row["kind"] == "look"
+        return cls(row["id"], TaskState(row["state"]), row["member"], row["hold"], look or linked, look and not linked)
 
     def start(self, who, now, minutes):
         if self.state != TaskState.READY or self.hold:
@@ -75,6 +83,8 @@ class Task:
 
     def report(self, report, who, owner):
         kind = report.kind
+        if self.state == "NOGO":
+            raise No(f"task {self.id} already has a NO GO verdict. The lead can resolve it")
         if self.look and kind == "DONE":
             raise No("a look task takes GO or NOGO, not DONE")
         if not self.look and kind in ("GO", "NOGO"):
@@ -93,6 +103,8 @@ class Task:
         wait = wait_time(report.line) if kind == "QUESTION" and self.state == "RUNNING" else None
         stored = ReportKind.WAIT if wait else ReportKind.RED_KEEP if report.keep else kind
         target = None if ended or self.hold else stored.target_state()
+        if target and self.standalone and kind == "NOGO":
+            target = TaskState.NOGO
         if self.state == "RED" and kind == "QUESTION":
             target = TaskState.RED
         more = not report.keep and (kind in ("DONE", "GO") or (kind == "QUESTION" and not ended)

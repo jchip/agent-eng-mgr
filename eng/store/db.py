@@ -4,7 +4,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from domain.errors import No
-from . import assignment
+from . import assignment, reviews
 from .migrations import VERSION, MACHINE_USE, JOB_USE, upgrade, migrate_state
 from . import state
 
@@ -71,10 +71,15 @@ def get(db, no):
     t = db.execute("SELECT * FROM task WHERE id = ?", (no,)).fetchone()
     if not t:
         raise No(f"there is no task {no}")
-    return t
+    return reviews.with_verdict(db, t)
 
 
 def put(db, no, **f):
+    if f.get("state") == "NOGO":
+        reviews.record(db, no)
+        f["state"] = "RED"  # v7 representation. Readers use with_verdict.
+    elif f.get("state") == "READY":
+        reviews.reopen(db, no)  # Includes automatic sendbacks as well as lead edits.
     f["changed"] = time.time()
     db.execute(f"UPDATE task SET {', '.join(k + ' = ?' for k in f)} WHERE id = ?", (*f.values(), no))
 

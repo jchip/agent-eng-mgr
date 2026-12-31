@@ -9,7 +9,7 @@ from domain.errors import No
 from domain.member import SENIORITY
 from domain.task import Task
 from domain.team import called, lead_only, names_in
-from store import assignment, tasks as task_store
+from store import assignment, reviews, tasks as task_store
 from store.db import get, insert, note, put
 from store.loop_activity import record_reopen
 from store.machines import MachineRepo
@@ -19,7 +19,7 @@ from store.tasks import LINKS, names, set_lists
 from .lead_items import follows, open_items
 from .lease_admin import free_hint
 from .member_choice import not_for
-from . import ready_assignment
+from . import ready_assignment, review
 from .task_blocking import held
 
 
@@ -116,6 +116,7 @@ def write_task(db, cfg, who, no, edit):
         if edit.before is not None:
             extra.append(f"before {edit.before}")
         t, act = get(db, no), "edited: " + ", ".join(extra)
+        review.edited(db, t, opts, links)
         if "state" in opts:
             new_state(db, cfg, who, t, opts)
         if people.get("look_by"):
@@ -155,6 +156,7 @@ def write_options(db, no, edit):
             emap.discard(no)
             value(db, "escalate_tasks", sorted(emap))
     set_lists(db, no, links, people)
+    reviews.check_links(db)
 
 
 def move_before(db, no, other):
@@ -206,7 +208,7 @@ def new_state(db, cfg, who, t, opts):
         machines = held(db, no)
     Task.from_record(t).check_edit(state, called(cfg, t["member"]), waits, machines)
     assignment.mark_return(db, no, None)
-    if state == "READY" and t["state"] in ("RED", "DONE", "DROPPED"):
+    if state == "READY" and t["state"] in ("RED", "NOGO", "DONE", "DROPPED"):
         record_reopen(db, who, no)
     stops = value(db, "hold_stops") or {}
     if t["state"] == "RUNNING" and opts.get("hold"):

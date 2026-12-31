@@ -8,7 +8,7 @@ from domain.team import called
 from engine.free_members import busy_with_work
 from engine.idle_holds import idle_ok_state
 from engine.lead_items import link_checkin
-from store import loop_activity, loop_notices, loop_tasks
+from store import loop_activity, loop_notices, loop_tasks, reviews
 from store.state import value
 
 
@@ -187,7 +187,11 @@ class Checkins:
             task = f"task {b['task']}:" if b["task"] else ""
             return " ".join(x for x in (who, task, b["text"]) if x)
 
-        decisions = d["urgent"] + [b for b in d["collected"] if b["text"].startswith(("RED:", "RED ("))]
+        pending = reviews.pending(db)
+        def needs_decision(b):
+            return b["text"].startswith(("RED:", "RED (")) or b.get("key") in pending
+
+        decisions = d["urgent"] + [b for b in d["collected"] if needs_decision(b)]
         decide = [item_line(b) for b in decisions]
         give = []
         if d["free"] and d.get("free_urgent"):
@@ -208,7 +212,7 @@ class Checkins:
             give.append(f"free: {summary}")
         for hint_line in d.get("idle_ok_tasks", [])[:3]:
             give.append(hint_line)
-        know = [item_line(b) for b in d["collected"] if not b["text"].startswith(("RED:", "RED ("))]
+        know = [item_line(b) for b in d["collected"] if not needs_decision(b)]
         away = None if d.get("superseded") else self.away_line(cfg, d.get("idle_ok", {}))
         tail = ([away] if away else []) + [d.get("activity") or self._activity(db)]
         lines = []

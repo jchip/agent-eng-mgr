@@ -244,7 +244,9 @@ Verify the fixed command belongs to your team. Leave the label, ID and Run prefi
 - A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
 ```
 
-A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary; a second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
+A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. With `--look-at`, `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary. A second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
+
+A standalone `NOGO` frees the reviewer and appears under Needs the lead. The lead can run `aem resolve 2 --close "Already covered by the new check"` or `aem resolve 2 --repair 3`. The latter shows “repair in task 3” and closes the review when task 3 reaches DONE, immediately if already done. Dropping the repair returns the decision to the lead. Tasks depending on the review wait until it closes. `aem show 2` retains the original verdict, file and decision history.
 
 `aem add ... --before N` or `aem edit TASK --before N` puts a task ahead of READY task N. Both need the same priority. It outranks the usual order within that priority: returned work, `takes_first`, level and age. It blocks nothing: a member who can't take the first task still gets N. All other rules stay, such as `--only`, machines, reservations and who a task is left for. The order survives a restart. The newest move wins, and a changed `--priority` clears it. A choice already made for N is dropped if N hasn't started. `aem show` lists the later tasks under Before.
 

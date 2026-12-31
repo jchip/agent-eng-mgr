@@ -4,6 +4,7 @@ import time
 
 from domain.idle_cache import assess
 from domain.model_roles import effective_model, model_rank
+from domain.task import review_status
 from domain.team import called
 from plugins import machine as machine_plugins
 from store import assignment, loop_notices, tasks as task_store
@@ -56,7 +57,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
 def task_rows(blocked, misfit, member_free, preferred_free, /, db, cfg, states, reservations):
     tasks = []
     for t in task_store.open_tasks(db, ordered=True):
-        why = t["hold"] or t["note"]
+        why = review_status(t) if t["state"] == "NOGO" else t["hold"] or t["note"]
         if t["state"] == "READY":
             why = blocked(db, cfg, t)
             if not why and t["member"]:

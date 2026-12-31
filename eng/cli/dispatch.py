@@ -5,6 +5,7 @@ import sys
 
 from agents import terminal
 from domain.errors import No
+from engine import review
 from store.db import DatabaseError
 from . import chat as chat_cli
 
@@ -196,6 +197,8 @@ def do(b, cmd, who, a):
             raise No("--lead-pane needs --from LEAD")
         return work(b, cmd, who, a)
     who = b.me(who)
+    if cmd == "resolve":
+        return review.resolve(b.team, b.data, who, a["task"], a["close"], a["repair"])
     if cmd in ("schedule", "job", "monitor", "next", "report", "answer", "team"):
         return work(b, cmd, who, a)
     if cmd in ("chat", "inbox"):

@@ -224,6 +224,9 @@ def leaves(db, cfg, i, name, to, wrong):
         held = machines.held(t["id"])
         if held:
             wrong.append(f"task {t['id']} of {name} holds {', '.join(held)}: first aem free --force")
+        if get(db, t["id"])["state"] == "NOGO":
+            put(db, t["id"], member=None)  # The decision belongs to the lead, not a new reviewer.
+            continue
         ready = dict(state="READY", due=None, note=f"{name} left. {t['note']}".strip())
         new = dict(member=to) if t["hold"] else dict(member=to, **ready)
         put(db, t["id"], **new)

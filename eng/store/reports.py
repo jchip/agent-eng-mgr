@@ -14,6 +14,10 @@ def latest(db, no):
                       (no,)).fetchone()
 
 
+def by_id(db, rid):
+    return db.execute("SELECT * FROM report WHERE id=?", (rid,)).fetchone()
+
+
 def edited_after_report(db, no):
     """Use log order even when an edit and a report have the same timestamp."""
     return col(db, "SELECT act LIKE 'edited:%' FROM log WHERE task = ? AND (act LIKE 'edited:%' "

@@ -37,6 +37,9 @@ The lead:
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
           [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
   aem edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
+  aem resolve TASK (--close "REASON" | --repair N)
+                                  close a standalone NO GO now or when repair task N is DONE
+                                  a dropped repair returns the decision to the lead
   aem answer TASK "TEXT" [--file F] [--to MEMBER]
                                   the member goes on with the task, or hand it to a free fitting member
                                   after RED --keep, the member can read the answer with aem next

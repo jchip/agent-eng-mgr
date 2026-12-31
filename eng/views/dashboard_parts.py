@@ -5,7 +5,7 @@ import time
 from domain import assistants
 from domain.machine import holder_label
 from domain.pane_wait import unsent
-from domain.task import is_dependency_reason
+from domain.task import is_dependency_reason, review_status
 from .agy_quota import quota_rows
 from .cells import ago, cells, clean
 from .dashboard_layout import share
@@ -27,6 +27,8 @@ def group(t):
         return "running"
     if t["hold"]:
         return "held"
+    if t["state"] == "NOGO":
+        return "after" if t["repair"] else None
     if t["state"] == "READY":
         return "after" if is_dependency_reason(t["why"]) else "ready"
     return "red" if t["state"] == "RED" else None
@@ -57,6 +59,8 @@ def lead_part(s, now):
         read = (time.strftime("read %H:%M", time.localtime(t["read_at"])) + f" {t['read_count']}x"
                 if t.get("read_at") is not None else "unread")
         sign, colour = ("❓ ", "yellow") if t["state"] == "WAITS" else ("🚨 ", "red")
+        if t["state"] == "NOGO":
+            sign, colour = "NO GO ", "yellow"
         rows.append([(sign, ""), (f"#{t['id']} ", "bold"), (s["called"].get(t["member"], "-"), colour),
                      (f" {ago(now - t['changed'])} {read} ", "dim"), (t["note"] or t["title"], colour)])
     for i, row in enumerate(rows):
@@ -188,12 +192,14 @@ def tasks_part(s, now, width, *, group=group, share=share):
         who = s["called"].get(t["member"]) if g in ("running", "red", "done") else None
         more = f" 👤 {who}" if who else ""
         tail = t.get("why") if g in ("ready", "after", "held") else ago(now - t["changed"]) if g in ("running", "done") else t["note"]
+        verdict = review_status(t) if t.get("verdict") else ""
+        prefix = verdict or (tail if g == "after" else "")
         parts = [(GROUPS[g][0] + " ", ""), (f"#{t['id']:<4} P{t['priority']} ", GROUPS[g][2]),
-                 (f"{tail} · " if g == "after" else "", "yellow"), (t["title"], "dim" if g == "done" else ""),
+                 (f"{prefix} · " if prefix else "", "yellow"), (t["title"], "dim" if g == "done" else ""),
                  (more, "blue"), (f" ({tail})" if tail and g != "after" else "", "dim")]
         return Row(parts, t["id"], f"Task #{t['id']} · {t['state']}", t["title"],
                    f"Priority {t['priority']}   {t['kind']}   {t['level']}", who,
-                   t["done_when"], t.get("why") or t["note"], t["job"],
+                   t["done_when"], verdict, t["note"] if verdict else t.get("why") or t["note"], t["job"],
                    f"Due   {stamp(t['due'])}" if t["due"] else "")
     rows = Rows(items, render, preview=preview)
     counts = "  ".join(f"{sign} {len(groups[g])}" + (f" {word}" if width >= 100 else "") for g, (sign, word, _) in GROUPS.items())
