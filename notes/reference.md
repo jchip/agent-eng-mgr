@@ -243,6 +243,8 @@ Verify the fixed command belongs to your team. Leave the label and the Run prefi
 
 A second look has the level of the work it looks at. `aem add ... --needs-look --look-level L` sets another one. A look task reports `GO` or `NOGO`, not `DONE`. `NOGO` sends the work back to its builder with the file and frees the reviewer at once. A first normal `NOGO` goes into the 30-minute summary; a second `NOGO`, `--escalate` (on task or report), a deadline at risk, or a configured `limits.nogo_now` keyword wakes the lead at once.
 
+`aem add ... --before N` or `aem edit TASK --before N` puts a task ahead of READY task N. Both need the same priority. It outranks the usual order within that priority: returned work, `takes_first`, level and age. It blocks nothing: a member who can't take the first task still gets N. All other rules stay, such as `--only`, machines, reservations and who a task is left for. The order survives a restart. The newest move wins, and a changed `--priority` clears it. A choice already made for N is dropped if N hasn't started. `aem show` lists the later tasks under Before.
+
 The same report twice within 5 minutes is stored and told to the lead once. A priority 1 or 2 task that only busy members may take for 15 minutes goes into the check-in, with what would free it.
 
 ## Large idle contexts

@@ -5,7 +5,7 @@ from typing import Callable
 
 from domain.queue import TaskQueue
 from domain.team import called
-from store import queue
+from store import assignment, queue
 from . import ready_assignment
 
 
@@ -72,7 +72,7 @@ class Picker:
         takes = cfg["members"][who].get("takes_first", ())
         leave = {t["id"] for t in fits if who not in first and t["level"] not in takes
                  and any(self.misfit(db, cfg, t, n) is None for n in first)}
-        ordered = TaskQueue.ordered(fits, cfg, who, deferred, leave, side_only)
+        ordered = TaskQueue.ordered(fits, cfg, who, deferred, leave, side_only, assignment.order(db))
         if mine is not None:
             ordered.sort(key=lambda t: t["id"] != mine["id"])
         return ordered, why

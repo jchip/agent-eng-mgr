@@ -28,7 +28,7 @@ Members:
   aem status [--json] [--last N]    aem show TASK
   aem stats [--hours N]           per member: time worked, waited and free, tasks done, notices to the lead per hour
 The lead:
-  aem add "TITLE" --kind K [--priority 1-3] [--level L] [--seniority RANK] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
+  aem add "TITLE" --kind K [--priority 1-3] [--before N] [--level L] [--seniority RANK] [--job F] [--done-when T] [--minutes N] [--not-before HH:MM]
           [--quiet HH:MM-HH:MM] [--after N,N] [--look-at N,N] [--continues N] [--needs-look] [--look-by WHO,WHO]
           [--look-level L] [--machines M,M] [--only WHO,WHO] [--never WHO,WHO] [--side] [--escalate] [--hold WHY]
   aem edit TASK [the same options] [--title T] [--state READY|WAITS|DROPPED]
@@ -65,6 +65,7 @@ The lead:
                                   dry: it only says what it would type
 
 WHO is a member or a group. --after waits for the second look too. --look-at waits for the work.
+--before N: goes ahead of READY task N of the same priority, whatever the usual order says. N never waits for it.
 --continues N: this task goes on from task N; AEM does not clear the context if this member did N last.
 --side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.
 --hold: stops the task or keeps it back, until --state READY. Its member gets it back first.

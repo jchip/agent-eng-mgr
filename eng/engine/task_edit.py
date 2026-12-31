@@ -19,6 +19,7 @@ from store.tasks import LINKS, names, set_lists
 from .lead_items import follows, open_items
 from .lease_admin import free_hint
 from .member_choice import not_for
+from . import ready_assignment
 from .task_blocking import held
 
 
@@ -30,6 +31,7 @@ class Edit:
     minimum: Optional[str]
     quiet: Optional[str]
     escalate: Optional[bool]
+    before: Optional[int]
 
 
 class TaskEditor:
@@ -49,6 +51,10 @@ class TaskEditor:
         with self.data() as db:
             no, before, act = write_task(db, cfg, who, no, edit)
             write_options(db, no, edit)
+            if before and before["priority"] != get(db, no)["priority"]:
+                assignment.forget_order(db, no)
+            if edit.before is not None:
+                move_before(db, no, edit.before)
             if before and before["state"] == "RUNNING" and "machines" in edit.links:
                 repo = MachineRepo(db)
                 current, wanted = set(repo.held(no)), set(edit.links["machines"])
@@ -67,7 +73,7 @@ class TaskEditor:
 
 
 def parse_options(cfg, no, opts, *, clock, whose):
-    minimum = opts.pop("seniority", None)
+    minimum, before = opts.pop("seniority", None), opts.pop("before", None)
     if minimum is not None and minimum != "" and minimum not in SENIORITY:
         raise No(f"unknown seniority: {minimum}. Known: {', '.join(SENIORITY)}")
     links = {k: opts.pop(k) for k in LINKS if k in opts}
@@ -91,7 +97,7 @@ def parse_options(cfg, no, opts, *, clock, whose):
         opts["needs_look"] = True
     if opts.get("hold"):
         opts["state"] = "WAITS"
-    return Edit(opts, links, people, minimum, quiet, escalate)
+    return Edit(opts, links, people, minimum, quiet, escalate, before)
 
 
 def write_task(db, cfg, who, no, edit):
@@ -107,6 +113,8 @@ def write_task(db, cfg, who, no, edit):
         extra = [*opts, *links, *people, *(["quiet"] if edit.quiet is not None else []), *(["escalate"] if edit.escalate is not None else [])]
         if edit.minimum is not None:
             extra.append("seniority")
+        if edit.before is not None:
+            extra.append(f"before {edit.before}")
         t, act = get(db, no), "edited: " + ", ".join(extra)
         if "state" in opts:
             new_state(db, cfg, who, t, opts)
@@ -147,6 +155,23 @@ def write_options(db, no, edit):
             emap.discard(no)
             value(db, "escalate_tasks", sorted(emap))
     set_lists(db, no, links, people)
+
+
+def move_before(db, no, other):
+    t, target = get(db, no), get(db, other)
+    if other == no:
+        raise No(f"task {no} cannot come before itself")
+    if t["state"] not in ("READY", "WAITS"):
+        raise No(f"task {no} is {t['state']}: --before is for a task that has yet to start")
+    if target["state"] != "READY":
+        raise No(f"task {other} is {target['state']}: --before needs a READY task")
+    if target["priority"] != t["priority"]:
+        raise No(f"task {other} has priority {target['priority']} and task {no} has {t['priority']}: --before needs the same")
+    assignment.move_before(db, no, other)
+    # A choice made in the old order must not go out. If this task has a member already, nothing is stale.
+    if t["state"] == "READY" and not ready_assignment.chosen(db, no):
+        for n in assignment.later(db, no):
+            ready_assignment.release(db, n)
 
 
 def check_assignees(db, cfg, who, no, edit):

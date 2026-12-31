@@ -4,7 +4,7 @@ import time
 from domain.assistants import member as assistant
 from domain.machine import Machine
 from domain.member import rank_order
-from store import loop_notices, loop_tasks, queue
+from store import assignment, loop_notices, loop_tasks, queue
 from store.machines import MachineRepo
 from store.state import value
 
@@ -74,7 +74,7 @@ def plan(picker, db, cfg, states, candidates, now):
                for who, wait in candidates.items() if who not in kept}
     result = dict(kept)
     if any(choices.values()):
-        result.update(match(cfg, choices, capacity(db, cfg, tasks, kept)))
+        result.update(match(cfg, choices, capacity(db, cfg, tasks, kept), assignment.order(db)))
     if value(db, "mode") == "live":
         before = value(db, KEY) or {}
         after = {who: before[who] if who in kept else dict(task=t["id"], at=now, wait=candidates[who])
@@ -105,7 +105,7 @@ def capacity(db, cfg, tasks, kept):
     return room
 
 
-def match(cfg, choices, room):
+def match(cfg, choices, room, before=()):
     members = cfg["members"]
     tasks = {t["id"]: t for options in choices.values() for t in options}
     order = {who: [t["id"] for t in options] for who, options in choices.items()}
@@ -125,6 +125,8 @@ def match(cfg, choices, room):
         offers = [(who, no) for who, no in offers if no is not None]
         if not offers:
             break
+        offered = {no for _, no in offers}
+        offers = [(who, no) for who, no in offers if not any((first, no) in before for first in offered)]
         best = {no: next(w for w in eligible[no] if w not in selected) for _, no in offers}
         _, no = next((offer for offer in offers if best[offer[1]] == offer[0]), offers[0])
         selected[best[no]] = no
@@ -163,6 +165,10 @@ def matches(db, cfg, notice, pick):
         return False
     selected, _ = pick(db, cfg, who, assignment_only=True)
     return selected is not None and selected["id"] == no
+
+
+def chosen(db, task):
+    return any(item["task"] == task for item in (value(db, KEY) or {}).values())
 
 
 def release(db, task):

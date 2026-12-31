@@ -100,6 +100,7 @@ def task_commands(add):
             c.add_argument(name, default=argparse.SUPPRESS, **options)
         opt("--kind", required=new)
         opt("--priority", type=int, choices=(1, 2, 3))
+        opt("--before", type=whole, metavar="N")
         opt("--seniority", choices=SENIORITY if new else (*SENIORITY, ""))
         opt("--minutes", type=whole)
         opt("--continues", type=whole)

@@ -231,6 +231,7 @@ class WorkHandoff:
         escalate = no in set(value(db, "escalate_tasks") or [])
         rows = [("Job", t["job"]), ("Done when", t["done_when"]), ("Seniority", assignment.minimum(db, no)),
                 ("Machines", linked["machines"]),
+                ("Before", ", ".join(map(str, sorted(assignment.later(db, no))))),
                 ("After", linked["after"]), ("Looks at", linked["look_at"]), ("Continues", t["continues"]),
                 ("Only", who["only"]), ("Never", who["never"]),
                 ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
