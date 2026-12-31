@@ -9,6 +9,7 @@ _BANNER = re.compile(r">_ OpenAI Codex \(v([0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?)\
 _LENGTHS = (8, 20, 23, 27, 29, 30, 32, 32, 33, 30, 30, 28, 24, 20, 11)
 _TIPS_INTRO = "To get started, describe a task or try one of these commands:"
 _TIPS_CMDS = ("/init", "/status", "/permissions", "/model", "/review")
+_NO_LOCAL_LENGTHS = (5, 17, 22, 23, 28, 29, 31, 32, 32, 33, 30, 30, 29, 25, 22, 18, 8)
 
 
 def _braille(char):
@@ -22,20 +23,23 @@ def without_art(rows, width, *, allow_no_local=False):
     if not isinstance(width, int) or width < 1:
         return None
     occupied = [i for i, row in enumerate(rows) if row.strip()]
+    lengths = _LENGTHS
     if len(occupied) == len(_LENGTHS) + 3:
         mode = rows[occupied.pop()].strip()
         if not mode.lower().startswith("local  ") or mode[5:].lstrip(" ") != "⌃x b cycle":
             return None
+    elif allow_no_local and len(occupied) == len(_NO_LOCAL_LENGTHS) + 2:
+        lengths = _NO_LOCAL_LENGTHS
     elif not allow_no_local or len(occupied) != len(_LENGTHS) + 2:
         return None
     banner, location = (rows[i].strip() for i in occupied[:2])
     if not banner.startswith(">_ ") or not (location == "~" or location.startswith(("~/", "/"))):
         return None
     art = occupied[2:]
-    if art != list(range(art[0], art[0] + len(_LENGTHS))):
+    if art != list(range(art[0], art[0] + len(lengths))):
         return None
     spans = []
-    for at, length in zip(art, _LENGTHS):
+    for at, length in zip(art, lengths):
         row = rows[at]
         content = row.strip(" ")
         if (len(content) != length or not any(_braille(c) for c in content)

@@ -12,13 +12,14 @@ from agents.codex_input import Frame, _PLACEHOLDER
 from engine.team_observation import codex_empty, lead_agent
 
 LENGTHS = (8, 20, 23, 27, 29, 30, 32, 32, 33, 30, 30, 28, 24, 20, 11)
+ALT_LENGTHS = (5, 17, 22, 23, 28, 29, 31, 32, 32, 33, 30, 30, 29, 25, 22, 18, 8)
 WIDTH = 190
 
 
-def screen(width=WIDTH):
+def screen(width=WIDTH, lengths=LENGTHS):
     rows = [""] * 43
     rows[1], rows[2] = ">_ generic client", "~/sample"
-    for i, length in enumerate(LENGTHS):
+    for i, length in enumerate(lengths):
         pattern = "".join(chr(0x2801 + (i * 37 + j * 17) % 254) for j in range(length))
         rows[14 + i] = " " * ((width - length) // 2) + pattern
     rows[36], rows[39] = "Local  ⌃x b cycle", _PLACEHOLDER
@@ -34,7 +35,16 @@ def fresh(rows):
 
 class StartupArt(unittest.TestCase):
     def test_verified_ruled_reset_with_art_and_no_local_mode(self):
-        rows = screen()
+        for lengths in (LENGTHS, ALT_LENGTHS):
+            with self.subTest(lengths=lengths):
+                self.check_reset(lengths)
+
+    def check_reset(self, lengths):
+        rows = screen(lengths=lengths)
+        art = range(14, 14 + len(lengths))
+        if lengths == ALT_LENGTHS:
+            self.assertFalse(fresh(rows))
+            self.assertFalse(codex_empty("\n".join(rows), WIDTH))
         rows[1], rows[2], rows[36] = ">_ OpenAI Codex (v0.180.0)", "/sample", ""
         rows[38] = rows[40] = "─" * WIDTH
         rows[41] = f"  {queue.FOOTER} · {queue.OTHER} · Ready"
@@ -46,6 +56,7 @@ class StartupArt(unittest.TestCase):
             frame = Frame(tuple(copy), 39, 2, WIDTH, len(copy), native_placeholder=dim)
             return codex_layout.verified_frame(frame, lambda: layout)
 
+        self.assertEqual(shown({36: "Local  ⌃x b cycle"}).fresh(), lengths == LENGTHS)
         after = shown()
         self.assertTrue(after.fresh())
         self.assertTrue(after.cleared(queue.frame()))
@@ -58,8 +69,9 @@ class StartupArt(unittest.TestCase):
                                codex_layout.Layout(("model", "context", "thread"))).fresh())
         for changes in ({1: ">_ OpenAI Codex (v0.1.0)"}, {1: ">_ OpenAI Codex (v0.180.0-sample)"},
                         {2: "~/sample"}, {20: ""}, {20: rows[20][:-1]},
-                        {i: " " * 5 + rows[i] for i in range(14, 29)},
-                        {i: "" for i in range(14, 29)}, {31: "earlier reply"}, {38: "", 40: ""},
+                        {20: rows[20][:-1] + "x"}, {13: rows[14], 14: ""},
+                        {i: " " * 5 + rows[i] for i in art},
+                        {i: "" for i in art}, {31: "earlier reply"}, {38: "", 40: ""},
                         {38: rows[38][1:]}, {40: ""}, {42: "  ? for shortcuts"},
                         {41: rows[41].replace(f" · {queue.OTHER}", "")}, {41: rows[41].replace("Ready", "Working")}):
             with self.subTest(changes=changes):
