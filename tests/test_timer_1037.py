@@ -4,6 +4,7 @@ and external /clear guard with optional restart (6)."""
 import json, os, subprocess, sys, time, unittest
 from unittest import mock
 
+from private_tmux import PrivateTmux
 from test_eng import ROOT, Case, eng
 from test_ctx import FakeLive
 from test_checks import CONTROL_SCRIPT
@@ -680,12 +681,14 @@ class TestTypeLine1037(Case):
     def setUp(self):
         super().setUp()
         self.sock = os.path.join(self.dir, "tl-tmux")
-        self.addCleanup(self._tmux, "kill-server")
-        self._tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "90", "-y", "24", "cat")
+        server = PrivateTmux(socket=self.sock, env=dict(HOME=self.dir, ZDOTDIR=None, TMUX_TMPDIR=self.dir))
+        self.addCleanup(server.close)
+        self._tmux("new-session", "-d", "-s", "t", "-x", "90", "-y", "24", "cat")
+        self.assertEqual(self._tmux("display-message", "-p", "#{pid}"), str(server.pid))
         self.pane = self._tmux("list-panes", "-t", "t", "-F", "#{pane_id}")
 
     def _tmux(self, *args):
-        r = subprocess.run(["tmux", "-S", self.sock, *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["tmux", "-N", "-S", self.sock, *args], capture_output=True, text=True, timeout=10)
         return r.stdout.strip()
 
     def _set_dora(self, state_out):

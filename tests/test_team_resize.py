@@ -2,6 +2,7 @@
 import fcntl, json, os, signal, subprocess, sys, time, unittest
 from unittest import mock
 
+from private_tmux import PrivateTmux
 from test_eng import Case, eng
 from test_window import FAKE
 from domain.model_roles import assign_roles, model_target
@@ -94,10 +95,13 @@ class Managed(Case):
         p = mock.patch.dict(os.environ, HOME=self.dir); p.start(); self.addCleanup(p.stop); os.environ.pop("TMUX_PANE", None)
         self.fake = Launcher(self)
         p = mock.patch.object(team_resize, "team_launch", self.fake); p.start(); self.addCleanup(p.stop)
-        self.addCleanup(self.tmux, "kill-server")
         conf = os.path.join(self.dir, "conf")
         with open(conf, "w") as f: f.write(f"set -g base-index 1\nset -g renumber-windows {self.renumber}\n")
-        self.tmux("-f", conf, "new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "-n", "lead", "cat")
+        server = PrivateTmux(socket=os.path.join(self.dir, "own"), config=conf,
+                             env=dict(HOME=self.dir, ZDOTDIR=None, TMUX_TMPDIR=self.dir))
+        self.addCleanup(server.close)
+        self.tmux("new-session", "-d", "-s", "t", "-x", "90", "-y", "30", "-n", "lead", "cat")
+        self.assertEqual(self.tmux("display-message", "-p", "#{pid}"), str(server.pid))
         self.tmux("new-window", "-d", "-n", "loop", "cat")
         cfg = eng.team(); at = self.windows()
         cfg["meta"].update(tmux=os.path.join(self.dir, "own"), lead_panes={"lead": at[1][1]}, loop_pane=at[2][1])
@@ -112,7 +116,7 @@ class Managed(Case):
         self.first = eng.team()
 
     def tmux(self, *a):
-        return subprocess.run(["tmux", "-S", os.path.join(self.dir, "own"), *a], capture_output=True, text=True, timeout=20).stdout.strip()
+        return subprocess.run(["tmux", "-N", "-S", os.path.join(self.dir, "own"), *a], capture_output=True, text=True, timeout=20).stdout.strip()
 
     def until(self, f):
         end = time.monotonic() + 20

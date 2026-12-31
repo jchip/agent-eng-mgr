@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from private_tmux import PrivateTmux
 from test_eng import Case, ROOT, eng
 from test_team_launch import CODEX_OPTIONS, PYTHON
 from agents import codex_provider
@@ -54,7 +55,6 @@ class AddMember(Case):
         self.program = str(Path(ROOT, "eng", "eng.py"))
         self.socket = str(self.root / "socket")
         self.cfg = {"meta": {"tmux": self.socket}}
-        self.addCleanup(self.tmux, "kill-server")
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
             for name in ("agy", "claude", "codex"):
                 fake = self.root / name
@@ -62,10 +62,14 @@ class AddMember(Case):
                 fake.chmod(0o700)
             lead = self.root / "lead.py"
             lead.write_text(LEAD)
-            self.tmux("-f", "/dev/null", "new-session", "-ds", "current", "-n", "lead", "-c", self.dir,
+            self.server = PrivateTmux(socket=self.socket, env=dict(HOME=self.dir, ZDOTDIR=None, TMUX_TMPDIR=self.dir,
+                                                             PATH=os.environ["PATH"]))
+            self.addCleanup(self.server.close)
+            self.session("-ds", "current", "-n", "lead", "-c", self.dir,
                       sys.executable, str(lead))
             self.tmux("new-window", "-d", "-t", "current:", "-n", "spare", "cat")
             self.tmux("new-window", "-d", "-t", "current:", "-n", "other", "cat")
+        self.assertEqual(self.tmux("display-message", "-p", "#{pid}").strip(), str(self.server.pid))
         self.caller = self.tmux("display-message", "-pt", "current:lead", "#{pane_id}").strip()
         self.spare = self.tmux("display-message", "-pt", "current:spare", "#{pane_id}").strip()
         cfg = eng.team()
@@ -79,6 +83,10 @@ class AddMember(Case):
         result = window.tmux(self.cfg, *args)
         self.assertIsNotNone(result, args)
         return result
+
+    def session(self, *args):
+        """A new session on the owned server only. Production's tmux call would start a replacement for an ended one."""
+        self.server.run("new-session", *args)
 
     def calls(self, count, folder=None):
         """A verified process may not have run its first line yet, so wait for its call."""
@@ -565,7 +573,7 @@ class AddMember(Case):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("identifies a member", result.stderr)
         pane, _, _ = self.codex_lead()
-        self.tmux("new-session", "-ds", "linked", "cat")
+        self.session("-ds", "linked", "cat")
         self.tmux("link-window", "-s", "current:spare", "-t", "linked:")
         result = self.detached(pane, "--apply")
         self.assertNotEqual(result.returncode, 0)
@@ -611,9 +619,17 @@ class AddMember(Case):
         self.assertFalse((self.root / "calls").exists())
         self.assertFalse(Path(self.team, "launch.json").exists())
 
+    def test_a_fixture_session_never_starts_a_replacement_server(self):
+        self.addCleanup(window.tmux, self.cfg, "kill-server")       # ends a replacement if this test fails
+        for end in (lambda: self.server.run("kill-server"), self.server.close):
+            end()
+            with self.assertRaises((OSError, RuntimeError, subprocess.CalledProcessError)):
+                self.session("-d", "cat")
+            self.assertIsNone(self.server.answers())
+
     def test_detached_refuses_a_window_link_created_at_launch(self):
         pane, _, _ = self.codex_lead()
-        self.tmux("new-session", "-ds", "linked", "cat")
+        self.session("-ds", "linked", "cat")
         driver = self.driver("import team_launch\nfrom unittest.mock import patch\n"
                              "real = team_launch._new_window\n"
                              "def linked(cfg, caller, argv, names):\n"
