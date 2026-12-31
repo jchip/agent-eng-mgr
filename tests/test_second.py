@@ -62,8 +62,10 @@ class WaitsForAnswer(Loop):
         a = self.add(only=["ada"]); self.gets("ada", a); eng.report("ada", a, "QUESTION", "which?")
         self.set("ada", "idle", 130, used=900000)
         got = self.round()
-        self.assertTrue(any("AEM types no save" in n[3] for n in got), got)
-        self.assertFalse(any(n[0] == "ACT" and "eng save" in n[3] for n in got), got)
+        self.assertTrue(any("QUESTION: which?" in n[3] for n in got), got)
+        self.assertFalse(any(n[0] == "ACT" and any(cmd in n[3] for cmd in ("eng save", "eng clear")) for n in got), got)
+        self.assertNotIn("eng.py save", self.log())
+        self.assertNotIn("eng.py clear", self.log())
 
 
 class WaitsWithSend(SendLoop):
