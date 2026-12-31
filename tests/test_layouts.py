@@ -3,6 +3,7 @@ import time
 from unittest.mock import patch
 
 from test_eng import Case, eng
+from test_dashboard_views import selected_row
 import dash
 import loop
 
@@ -15,7 +16,7 @@ class Layouts(Case):
 
     def draw(self, keys=b"", width=180, height=42):
         self.screen.keys(keys)
-        frame = self.screen.lines(width, height)
+        self.frame = frame = self.screen.lines(width, height)
         self.assertEqual(len(frame), height)
         self.assertEqual({dash.cells("".join(text for text, _ in row)) for row in frame}, {width})
         return dash.plain(frame).split("\n")
@@ -64,9 +65,9 @@ class Layouts(Case):
                     for text in ("NEEDS THE LEAD", "1 notice waiting", "Which format?", "Members", "Tasks"):
                         self.assertIn(text, "\n".join(primary))
                     self.assertNotIn("Machines", "\n".join(primary))
-                    focused = self.draw(b"\x1b[Z\x1b[F", width, height)
+                    self.draw(b"\x1b[Z\x1b[F", width, height)
                     self.assertEqual(self.screen.nav.pane, "NEEDS THE LEAD")
-                    self.assertIn("> ❓", "\n".join(focused))
+                    self.assertTrue(selected_row(self.frame).startswith("❓ "))
                     popup = "\n".join(self.draw(b" ", width, height))
                     self.assertIn("Needs the lead", popup)
                     self.assertIn("Which format?", popup)
@@ -84,7 +85,8 @@ class Layouts(Case):
                 self.assertEqual(sum("alert " in row for row in rows), count)
                 self.assertIn("Members", "\n".join(rows))
                 self.assertIn("available work", "\n".join(rows))
-                self.assertIn("> 💀 alert 11", "\n".join(self.draw(b"\t\x1b[F", width, height)))
+                self.draw(b"\t\x1b[F", width, height)
+                self.assertTrue(selected_row(self.frame).startswith("💀 alert 11"))
 
     def test_alerts_in_tiny_layout_and_no_lost_rows_after_resolution(self):
         task = self.add("waiting")
@@ -96,7 +98,8 @@ class Layouts(Case):
         for keys, title in ((b"L", "Members"), (b"\t", "Tasks"), (b"\t", "NEEDS THE LEAD")):
             rows = self.draw(keys, 44, 4)
             self.assertIn(title, rows[1])
-            self.assertTrue(rows[2].startswith("> "))
+            self.assertEqual(rows[2], selected_row(self.frame).rstrip())
+            self.assertTrue(rows[2].startswith(("🧭 ", "📥 ", "❓ ")))
         for width, height in ((1, 1), (30, 2), (48, 8), (140, 40)):
             self.draw(width=width, height=height)
             frame = self.screen.lines(width, height)

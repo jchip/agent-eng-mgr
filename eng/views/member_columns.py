@@ -96,7 +96,7 @@ def columns(specs, width, *, frame=False, min_name=4):
     age_w = max([1, *(cells(r.since) for r in specs)])
     brain_w = max([5, *(cells(r.brain_val) for r in specs)])
     quota_w = max([4, *(cells(r.quota_val) for r in specs)])
-    inner = width - (4 if frame else 0) - 2  # Leave room for the selection marker in any row.
+    inner = width - (4 if frame else 0)
     fixed = 3 + 1 + badge_w + 8 + (age_w + 1) + (2 + brain_w + 1) + (2 + quota_w + 1)
     leads = [r for r in specs if r.lead]
     if leads and not compact:

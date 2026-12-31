@@ -1,6 +1,6 @@
 """Read-only navigation. Selection follows item IDs across refreshes."""
 import re
-from .cells import cells, clean, cut
+from .cells import cells, clean, cut, line
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
 _LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins")}
@@ -185,12 +185,8 @@ class Navigation:
         self.selected[title] = rows[i].key
         start = max(0, min(i - count // 2, len(rows) - count))
         visible = rows[start:start + count]
-        marker = "> "
-        if title == "Members":
-            indent = (" " * cells(marker), "")
-            visible = [[indent, *row] for row in visible]
-        text = "".join(t for t, _ in rows[i])
-        visible[i - start] = [(cut(marker + text, max(0, width)), "focus")]
+        text = "".join(t for t, _ in line(visible[i - start], width))
+        visible[i - start] = [(text, "focus")]
         return sign, title, "focus", f"{i + 1}/{len(rows)}  {more}", visible
 
     def overlay(self, frame, width):

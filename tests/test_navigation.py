@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from test_eng import Case, eng
 import test_dash_1140
+from test_dashboard_views import selected_row
 import dash
 import loop
 
@@ -23,7 +24,7 @@ class Navigation(Case):
 
     def draw(self, keys=b"", width=80, height=24):
         self.screen.keys(keys)
-        frame = self.screen.lines(width, height)
+        self.frame = frame = self.screen.lines(width, height)
         self.assertEqual(len(frame), height)
         self.assertEqual({dash.cells("".join(t for t, _ in r)) for r in frame}, {width})
         return dash.plain(frame)
@@ -34,7 +35,7 @@ class Navigation(Case):
             focused = [text for row in frame for text, colour in row if colour == "focus" and text]
             self.assertEqual(len(focused), 2)
             self.assertIn("Members", focused[0])
-            self.assertTrue(focused[1].startswith("> "))
+            self.assertTrue(focused[1].startswith("🧭 "))
 
     def test_window_shortcuts_use_selected_member(self):
         self.draw()
@@ -120,7 +121,7 @@ class Navigation(Case):
         self.draw(width=38, height=8)
         focused = self.draw(b"\t\x1b[B", 38, 8)
         self.assertIn("Tasks", focused.splitlines()[0])
-        self.assertIn("selected row", next(row for row in focused.splitlines() if row.startswith("> ")))
+        self.assertIn("selected row", selected_row(self.frame))
         opened = self.draw(b" ", 38, 8)
         self.assertIn("detail start", opened)
         self.assertNotIn("detail end", opened)

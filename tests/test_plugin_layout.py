@@ -85,6 +85,25 @@ class PluginLayout(Case):
         self.assertIs(self.nav.popup, popup)
         self.assertEqual((self.nav.layout, self.nav.pane), ("C", "Tasks"))
 
+    def test_focus_only_changes_row_style_in_every_pane(self):
+        self.data["dead"] = ["Sample alert"]
+        self.rows("検査")
+        for width, height in ((24, 24), (48, 24), (140, 40)):
+            for layout in "ABC":
+                self.nav.layout = layout
+                frame = self.draw(width=width, height=height).splitlines()
+                for _ in self.nav.panes:
+                    pane = self.nav.pane
+                    with self.subTest(width=width, layout=layout, pane=pane):
+                        title, selected = self.focus
+                        self.assertIn(pane, title)
+                        self.assertTrue(selected.strip())
+                        index = next(i for i, row in enumerate(frame) if selected.rstrip() in row)
+                        before = frame[index]
+                        frame = self.draw(b"\t", width, height).splitlines()
+                        self.assertNotEqual(self.nav.pane, pane)
+                        self.assertEqual(frame[index], before)
+
     def test_focused_row_survives_compact_and_full_layout_boundaries(self):
         self.data["dead"] = [f"Notice {i}" for i in range(5)]
         self.rows(*(f"plugin-{i:02d}" for i in range(24)))
@@ -96,13 +115,13 @@ class PluginLayout(Case):
                 if width >= 25:
                     self.assertIn("Plugins", frame)
                 if height >= 2:
-                    self.assertIn("> plugin-23", frame)
+                    self.assertTrue(self.focus[1].startswith("plugin-23 "))
         self.draw(b"llf")
         for width, height in ((28, 2), (30, 3), (32, 4), (80, 8), (130, 36)):
             with self.subTest(layout="B", size=(width, height)):
-                frame = self.draw(width=width, height=height)
+                self.draw(width=width, height=height)
                 self.assertEqual((self.nav.layout, self.nav.pane), ("B", "Plugins"))
-                self.assertIn("> plugin-23", frame)
+                self.assertTrue(self.focus[1].startswith("plugin-23 "))
 
     def test_private_tmux_uses_the_configured_plugin_renderer(self):
         config = eng.team()
@@ -116,7 +135,7 @@ class PluginLayout(Case):
         def wait_for(*words):
             deadline = time.monotonic() + 8
             while True:
-                screen = tmux("capture-pane", "-p", "-t", "sample")
+                screen = tmux("capture-pane", "-p", "-e", "-t", "sample")
                 if all(word in screen for word in words):
                     return
                 self.assertLess(time.monotonic(), deadline, screen)
@@ -127,8 +146,9 @@ class PluginLayout(Case):
         self.addCleanup(tmux, "kill-server")
         wait_for("Members", "C L layout")
         tmux("send-keys", "-t", "sample", "L", "F")
-        wait_for("[f]", "> example-check", "C L layout")
+        focused = "46mexample-check "  # Cyan background begins at the first character.
+        wait_for("[f]", focused, "C L layout")
         tmux("send-keys", "-t", "sample", "Space")
         wait_for("Plugin · example-check", "fixture command")
         tmux("send-keys", "-t", "sample", "Escape", "L", "L", "f")
-        wait_for("[f]", "> example-check", "B L layout")
+        wait_for("[f]", focused, "B L layout")

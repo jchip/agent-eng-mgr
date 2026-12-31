@@ -12,6 +12,7 @@ from test_eng import eng
 import test_window
 from agents import claude_probe
 from views.cells import cells
+from test_dashboard_views import selected_row
 import dash
 import loop
 import window
@@ -90,8 +91,7 @@ class ClaudeEffortViews(test_window.Windows):
                     screen = dash.Screen(False)
                     screen.keys(b"L")
                     for key, label, level in ((("lead", "lead"), "sample-lead", "xhigh"), ("ada", "sample-member", "low")):
-                        view = dash.plain(screen.lines(width, 24))
-                        line = next(text for text in view.splitlines() if text.startswith("> "))
+                        line = selected_row(screen.lines(width, 24))
                         self.assertLessEqual(cells(line), width)
                         self.assertIn("🧠   4k", line)
                         if key != "ada":

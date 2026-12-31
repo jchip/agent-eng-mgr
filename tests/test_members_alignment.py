@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case
+from test_dashboard_views import selected_row
 import dash
 from views.cells import cells
 
@@ -101,7 +102,8 @@ class MembersAlignment(Case):
             "gpt-0.1", "Sample Nova", "test-4-6", "gpt-0.1-mini", "Sample Helios", None)
         efforts = ("xhigh", "high", "medium", "low", None, None)
         states = ("idle ", "idle ", "working ", "idle ", "waiting ", "out ")
-        tails = ("2 unread", "2 unread", "#1 Verify", "free", "#2 Check", "out: break")
+        tails = ("2 unread", "2 unread", "#1 Verify", "free", "#2 Check", "out: break") if full_models else (
+            "2 unread", "2 unread", "#1 Veri…", "free", "#2 Chec…", "out: br…")
 
         name_cols = {_col(ln, tok) for ln, tok in zip(lines, names)}
         model_cols = {_col(ln, tok, start=6) for ln, tok in zip(lines, models) if tok}
@@ -147,33 +149,39 @@ class MembersAlignment(Case):
             for layout in ("A", "C"):
                 with self.subTest(width=width, layout=layout):
                     nav = dash.Navigation()
-                    lead_selected = self._member_lines(data, now, width, height, layout, nav)
+                    lines = self._member_lines(data, now, width, height, layout, nav)
                     nav.keys(b"\x1b[B\x1b[B")
                     member_selected = self._member_lines(data, now, width, height, layout, nav)
                     self.assertEqual(nav.selected["Members"], "m1")
-                    for lines, index in ((lead_selected, 0), (member_selected, 2)):
-                        self.assertEqual(len(lines), 6)
-                        icons = ("🧭", "🧭", "🟢", "💤", "⏳", "🌙")
-                        prefixes = [border + ("> " if i == index else "  ") + icon for i, icon in enumerate(icons)]
-                        self.assertTrue(all(ln.startswith(p) for ln, p in zip(lines, prefixes)), lines)
-                        if border:
-                            self._assert_aligned(lines)
-                        else:
-                            for tokens in (("🧠",) * 6, ("🔋", "🔋", "🆘", "🔋", "🔋", "🔋"),
-                                           ("2 unread", "2 unread", "#1", "free", "#2", "out:")):
-                                self.assertEqual(len({_col(ln, tok) for ln, tok in zip(lines, tokens)}), 1, lines)
-                    self.assertEqual(lead_selected[1], member_selected[1])
+                    self.assertEqual(lines, member_selected)
+                    self.assertEqual(len(lines), 6)
+                    icons = ("🧭", "🧭", "🟢", "💤", "⏳", "🌙")
+                    self.assertTrue(all(ln.startswith(border + icon) for ln, icon in zip(lines, icons)), lines)
+                    if border:
+                        self._assert_aligned(lines)
+                    else:
+                        for tokens in (("🧠",) * 6, ("🔋", "🔋", "🆘", "🔋", "🔋", "🔋"),
+                                       ("2 unread", "2 unread", "#1", "free", "#2", "out:")):
+                            self.assertEqual(len({_col(ln, tok) for ln, tok in zip(lines, tokens)}), 1, lines)
 
-    def test_selection_padding_applies_only_to_focused_members(self):
+    def test_focus_moves_between_members_and_tasks_without_shifting_rows(self):
         now, data = _mixed_snapshot()
         nav = dash.Navigation()
-        members = dash.plain(dash.picture(data, 190, 43, now, nav)).splitlines()
-        self.assertEqual(sum(ln.startswith("│ 🏃 ") for ln in members), 2)
-        nav.keys(b"b")
-        tasks = dash.plain(dash.picture(data, 190, 43, now, nav)).splitlines()
-        self.assertEqual(sum(ln.startswith("│ 🧭 ") for ln in tasks), 2)
-        self.assertEqual(sum(ln.startswith("│ > 🏃 ") for ln in tasks), 1)
-        self.assertEqual(sum(ln.startswith("│ 🏃 ") for ln in tasks), 1)
+        for key, icon in ((b"a", "🧭"), (b"\x1b[B\x1b[B", "🟢"), (b"b", "🏃")):
+            nav.keys(key)
+            frame = dash.picture(data, 190, 43, now, nav)
+            self.assertTrue(selected_row(frame).startswith(icon + " "))
+            lines = dash.plain(frame).splitlines()
+            for prefix in ("│ 🧭 ", "│ 🏃 "):
+                self.assertEqual(sum(ln.startswith(prefix) for ln in lines), 2)
+
+    def test_members_use_all_inner_cells_before_truncating(self):
+        now, data = _mixed_snapshot()
+        for width, frame in ((60, False), (64, True)):
+            part = dash.members_part(data, now, width, frame=frame)
+            lead = dash.plain([part[4][0]])
+            self.assertTrue(lead.endswith("2 unread"))
+            self.assertEqual(cells(lead), 60)
 
     def test_regular_80_columns_aligns_all_visible_columns(self):
         now, data = _mixed_snapshot()
@@ -228,7 +236,7 @@ class MembersAlignment(Case):
                     frame = screen.lines(width, 24)
                     rendered = ["".join(t for t, _ in row) for row in frame]
                     self.assertEqual({cells(ln) for ln in rendered}, {width})
-                    selected = next(ln for ln in rendered if ln.startswith("> "))
+                    selected = selected_row(frame)
                     self.assertIn("2 unread", selected)
                     self.assertIn("🧠68% left", selected)
                     screen.keys(b" ")
@@ -246,8 +254,8 @@ class MembersAlignment(Case):
         with patch("dash.snapshot", return_value=data), patch("time.time", return_value=now):
             for width, height in ((40, 24), (50, 24), (60, 24), (72, 24), (130, 42), (190, 42)):
                 with self.subTest(width=width):
-                    line = next(row for row in dash.plain(dash.Screen(False).lines(width, height)).splitlines()
-                                if "> 🧭 " in row)
+                    line = selected_row(dash.Screen(False).lines(width, height))
+                    self.assertTrue(line.startswith("🧭 "))
                     self.assertIn("1234 unread", line)
                     self.assertIn("🧠68% left", line)
                     if width >= 60:

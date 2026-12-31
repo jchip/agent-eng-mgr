@@ -13,6 +13,7 @@ from test_eng import Case, eng
 from domain.errors import No
 from domain.notice import notice
 from store import loop_notices
+from test_dashboard_views import selected_row
 import dash
 import lead_wake
 import loop
@@ -84,8 +85,7 @@ class LeadContext(Case):
             for width in (40, 80, 140):
                 screen = dash.Screen(False)
                 screen.keys(b"L")
-                view = dash.plain(screen.lines(width, 24))
-                line = next(line for line in view.splitlines() if line.startswith("> "))
+                line = selected_row(screen.lines(width, 24))
                 self.assertNotIn(pane, line)
                 for text in ("lead", "0 unread", "🧠0% left"):
                     self.assertIn(text, line)

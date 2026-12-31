@@ -8,6 +8,11 @@ import dash
 from views import dashboard_layout, dashboard_parts
 
 
+def selected_row(frame):
+    _, selected = [text for row in frame for text, colour in row if colour == "focus"]
+    return selected
+
+
 class DashboardViews(Case):
     def test_dashboard_names_aem_and_preserves_monitor_text(self):
         data = dash.snapshot()
@@ -30,8 +35,7 @@ class DashboardViews(Case):
                     screen = dash.Screen(False)
                     screen.keys(b"L")
                     for key, level in ((("lead", "lead"), "xhigh"), ("ada", "low")):
-                        view = dash.plain(screen.lines(width, 24))
-                        line = next(text for text in view.splitlines() if text.startswith("> "))
+                        line = selected_row(screen.lines(width, 24))
                         if width >= 80:
                             self.assertIn("gpt-0.1-sample " + level, line)
                             self.assertIn("🔋 70%", line)
