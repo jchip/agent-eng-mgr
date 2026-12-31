@@ -5,6 +5,7 @@ import re
 import subprocess
 from unicodedata import category, east_asian_width
 
+from agents.agy_hint import AUTO_PROMPT, auto_hint
 from agents.agy_status import _AD, _AUTO_PREFIX, _CUSTOM_LABEL, _PERCENT, _custom_status, _model_status
 from domain.assistants import PROFILES
 
@@ -28,10 +29,6 @@ _ACTIVE = re.compile(r"(?:press )?esc to interrupt|.+ \((?:[^)]* )?esc to interr
 _RULE = re.compile(r"─+")
 _DIVIDER = re.compile(rf"─+(?: *ctx {_PERCENT} *─*)?", re.I)
 _PROMPT = re.compile(r">(?: .*)?")
-_AUTO_PROMPT = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
-_COLOR_RESET = r"\x1b\[(?:0|39)?m"
-_AUTO_STYLE = re.compile(rf"\x1b\[94m>{_COLOR_RESET} \x1b\[90m{re.escape(_AUTO_PROMPT[2:])}{_COLOR_RESET}")
-_SGR = re.compile(r"\x1b\[[0-9;]*m")
 _POSITION = ("#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
 _SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
 
@@ -194,18 +191,11 @@ def _frame(rows, cursor_y, cursor_x, *, pane_width=None):
     return top, width, draft, rows[bottom + 1:]
 
 
-def plain_capture(styled):
-    return _SGR.sub("", styled)
-
-
-def _auto_empty(rows, frame, styled):
+def _hint_only(rows, frame, model, styled):
+    """The composer holds only agy's own hint. Without the auto prefix, the footer must name a plain model."""
     top, _, draft, footer = frame
-    match = _FOOTER.fullmatch(footer[0].rstrip())
-    if draft != [_AUTO_PROMPT] or not styled or not match or not match[2].startswith(_AUTO_PREFIX):
-        return False
-    if plain_capture(styled).rstrip().replace("\r\n", "\n").split("\n") != rows:
-        return False
-    return bool(_AUTO_STYLE.fullmatch(styled.split("\n")[top + 1].rstrip("\r")))
+    auto = _FOOTER.fullmatch(footer[0].rstrip())[2].startswith(_AUTO_PREFIX)
+    return len(draft) == 1 and (auto or " · " not in model) and auto_hint(rows, top + 1, styled)
 
 
 def _framed_status(rows, frame, cursor_x, styled):
@@ -237,7 +227,7 @@ def _framed_status(rows, frame, cursor_x, styled):
         result["state"] = "waiting"
     elif hint == _INTERRUPT or _ACTIVE.fullmatch(above):
         result["state"] = "busy"
-    elif cursor_x != 2 or (draft not in ([">"], ["> "]) and not _auto_empty(rows, frame, styled)):
+    elif cursor_x != 2 or (draft not in ([">"], ["> "]) and not _hint_only(rows, frame, result["model"], styled)):
         result["state"] = "waiting"
     else:
         result["state"] = "idle"
@@ -311,7 +301,7 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
         text = tmux(cfg, "capture-pane", "-p", "-t", pane)
         y, x = int(y), int(x)
         styled = None
-        if text and x == 2 and 0 <= y < len(rows := text.split("\n")) and rows[y].rstrip("\r") == _AUTO_PROMPT:
+        if text and x == 2 and 0 <= y < len(rows := text.split("\n")) and rows[y].rstrip("\r") == AUTO_PROMPT:
             proof = tmux(cfg, *position_args, ";", "capture-pane", "-p", "-e", "-t", pane)
             same, _, painted = (proof or "").partition("\n")
             if same == where.rstrip("\r\n"):
@@ -332,7 +322,7 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
 def _agy_nonempty(screen, _width):
     rows = screen.splitlines()
     prompt = next((i for i in range(len(rows) - 1, -1, -1)
-                   if rows[i].strip() in (">", _AUTO_PROMPT)), None)
+                   if rows[i].strip() in (">", AUTO_PROMPT)), None)
     top = next((i for i in range((prompt or 0) - 1, -1, -1)
                 if rows[i].strip() and set(rows[i].strip()) == {"─"}), None)
     return bool(top is not None and any(row.strip() for row in rows[:top]))

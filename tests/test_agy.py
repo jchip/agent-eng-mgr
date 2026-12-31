@@ -54,14 +54,14 @@ class AgyObservation(unittest.TestCase):
                 text, y = screen(footer="? for shortcuts    " + label)
                 self.assertEqual(observe(text, y, 2, 0), {"state": "unreadable"})
 
-    def test_auto_placeholder_needs_exact_colors_and_same_plain_capture(self):
+    def test_auto_placeholder_needs_a_hint_style_and_same_plain_capture(self):
         text, y = screen(prompt=f"> {AUTO_TEXT}", footer=AUTO_FOOTER, before=("Earlier turn",))
         good = f"\033[94m>\033[39m \033[90m{AUTO_TEXT}\033[39m"
         styled = text.replace(f"> {AUTO_TEXT}", good)
         expected = {"state": "idle", "model": "Example Model", "effort": "high"}
         self.assertEqual(observe(text, y, 2, 0, styled=styled), expected)
         self.assertEqual(observe(text, y, 2, 0, styled=styled.replace("[39m", "[0m")), expected)
-        for bad in (None, text, styled.replace("[94m", "[34m"), styled.replace("[90m", "[2m"),
+        for bad in (None, text, styled.replace("[94m", "[7m"), styled.replace("[90m", "[37m"),
                     styled.replace("[39m", "[22m"), styled.replace("Earlier turn", "Changed turn")):
             with self.subTest(styled=bad):
                 self.assertEqual(observe(text, y, 2, 0, styled=bad), {**expected, "state": "waiting"})

@@ -4,6 +4,7 @@ import re
 import time
 
 from . import agy
+from .agy_hint import plain_capture
 from .guard import InputLineGuard
 
 
@@ -36,7 +37,7 @@ class Capture:
                 or not re.fullmatch(r"\$[0-9]+", fields[4]) or not re.fullmatch(r"@[0-9]+", fields[5])
                 or fields[9:] != ["0", "0", "agy"]):
             raise ValueError("pinned agy foreground unavailable")
-        return cls(tuple(fields[:6]), *map(int, fields[6:9]), agy.plain_capture(screen).rstrip("\n"), screen)
+        return cls(tuple(fields[:6]), *map(int, fields[6:9]), plain_capture(screen).rstrip("\n"), screen)
 
     def survey(self):
         return agy.active_survey(agy.screen_rows(self.screen)[self.y + 2:])

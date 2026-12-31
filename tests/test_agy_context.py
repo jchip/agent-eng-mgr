@@ -15,6 +15,7 @@ from unittest.mock import patch
 from test_eng import ROOT, eng
 import test_window
 from agents.agy_delivery import Capture, cleared
+from agents.guard import InputLineGuard
 from domain.values import ActionKind, FixedLine
 import loop
 import window
@@ -204,6 +205,36 @@ class Proof(unittest.TestCase):
         self.assertFalse(cleared(lambda: next(frames), idle, lambda: None))
 
 
+class Appearing(unittest.TestCase):
+    """The hint appears after the first check, before the guard reads the composer."""
+    def attempt(self, style, x=2, footer=AUTO_FOOTER):
+        def capture(text, painted, x=2):
+            rows = ["old conversation", RULE, "> " + text, RULE, footer]
+            styled = "\n".join([*rows[:2], "\033[94m>\033[39m " + painted, *rows[3:]])
+            return Capture(("12", "34", "%9", "56", "$0", "@1"), 2, x, 240, "\n".join(rows), styled)
+
+        original, sent = capture("", ""), []
+        original.idle()
+        hint = capture(AUTO_TEXT, f"\033[{style}m{AUTO_TEXT}\033[0m", x)
+
+        def send(*words):
+            sent.append(words)  # Stop at the literal text. The private tmux tests cover the echo.
+
+        line = FixedLine(ActionKind.NEXT, "ben", program="/sample/eng.py", folder="/sample")
+        why = InputLineGuard.type_safely("%9", line, lambda: hint.input_text(original), send)
+        return why, len(sent)
+
+    def test_guarded_next_types_over_the_hint_but_never_over_text(self):
+        for style in (90, 2, "2;90", "38;5;244", "38;2;128;128;128"):
+            with self.subTest(style=style):
+                self.assertEqual(self.attempt(style), ("could not type the line", 1))
+        blocked = ("a text stands in its input line", 0)
+        for style in (0, 1, 37, 34, 7, "2;34", "2;7", "90;4", "90;41", "38;5;252", "38;5;12", "38;2;128;40;40", "38"):
+            with self.subTest(style=style):
+                self.assertEqual(self.attempt(style), blocked)
+        self.assertEqual(self.attempt(90, x=3), blocked)
+
+
 class Adapter(test_window.Windows):
     @classmethod
     def setUpClass(cls):
@@ -329,7 +360,7 @@ class Adapter(test_window.Windows):
         self.assertIn("Run: python3", self.capture())
 
     def test_auto_mode_near_matches_and_dialogs_never_receive_literal_input(self):
-        for first in (auto_screen(color=0), auto_screen(color=2), auto_screen(prompt=AUTO_TEXT + " draft"),
+        for first in (auto_screen(color=0), auto_screen(color=37), auto_screen(color="2;7"), auto_screen(prompt=AUTO_TEXT + " draft"),
                       auto_screen(column=4), auto_screen(footer=AUTO_FOOTER + "\r\n" + CONFIRM),
                       auto_screen().replace("old conversation", CONFIRM),
                       auto_screen(footer=AUTO_FOOTER.replace("auto ·", "other ·"))):
@@ -337,6 +368,19 @@ class Adapter(test_window.Windows):
                 self.launch(first=first, echo=AUTO_FOOTER)
                 self.blocked(loop.line(loop.NEXT, "ben"))
                 self.assertNotIn("Run: python3", self.capture())
+
+    def test_a_dim_or_grey_hint_takes_the_fixed_member_line(self):
+        link = "\033]8;;https://example.com\033\\page\033]8;;\033\\ \033[4:3mold\033[0m conversation"
+        for name, first, echo in (
+                ("dim", auto_screen(color=2), AUTO_FOOTER), ("256 grey", auto_screen(color="38;5;244"), AUTO_FOOTER),
+                ("padded", auto_screen(prompt=AUTO_TEXT + " " * 9), AUTO_FOOTER),
+                ("history", auto_screen().replace("old conversation", link), AUTO_FOOTER),
+                ("no auto prefix", auto_screen(footer=FOOTER), FOOTER)):
+            with self.subTest(name):
+                self.launch(first=first, echo=echo, history=link if name == "history" else "old conversation")
+                self.assertEqual(loop.agy_state(eng.team(), self.target)["state"], "idle")
+                self.received.unlink(missing_ok=True)
+                self.delivered(loop.line(loop.NEXT, "ben"))
 
     def test_exact_active_survey_gets_one_skip_then_fixed_command(self):
         for lead in (False, True):
