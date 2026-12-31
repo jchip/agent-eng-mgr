@@ -137,11 +137,15 @@ class Delivery:
             raise Refused("member placement conflicts with a configured lead pane")
         return pane, probes[pane], (members[self.who],)
 
-    def resolve(self, expected=None):
+    def resolve(self, expected=None, *, require_managed=False):
         with open(Path(self.folder, "team.json"), encoding="utf-8") as source:
             cfg = json.load(source)
         if ConfigValidator.validate(cfg):
             raise Refused("team settings are invalid")
+        if require_managed:
+            member = cfg["members"].get(self.who, {})
+            if member.get("agent") != "codex" or member.get("manage_context") is not True:
+                raise Refused("/compact requires a managed Codex member", 6)
         self.project = cfg["meta"]["project"]
         pin = read_server_pin(self.folder, timeout=min(0.3, self.remaining()))
         if not pin or len(pin) != 2 or not all(isinstance(p, str) and p.isdecimal() for p in pin):
@@ -269,7 +273,7 @@ def _stdin(deadline):
 
 def fixed_line(raw, folder, who, lead):
     actions = (ActionKind.COMPACT, ActionKind.WAKE_LEAD, ActionKind.INBOX) if lead else (
-        ActionKind.CLEAR, ActionKind.NEXT, ActionKind.SAVE, ActionKind.STOP, ActionKind.INBOX)
+        ActionKind.CLEAR, ActionKind.COMPACT, ActionKind.NEXT, ActionKind.SAVE, ActionKind.STOP, ActionKind.INBOX)
     for action in actions:
         fixed = FixedLine(action, who, program=_PROGRAM, folder=folder)
         if fixed == raw and clean(fixed) == fixed:
@@ -290,7 +294,7 @@ def main():
         if not PLAIN.fullmatch(args.who) or (args.pid is not None and args.pid <= 0):
             raise Refused("invalid identity or PID", 6)
         line = fixed_line(_stdin(delivery.deadline), delivery.folder, args.who, args.lead)
-        target = delivery.resolve()
+        target = delivery.resolve(require_managed=True) if line == "/compact" and not args.lead else delivery.resolve()
         with _pane_lock(*target.pane[:3]):
             queued = delivery.deliver(line, target)
     except (Refused, No, OSError, ValueError, TypeError, DatabaseError, subprocess.SubprocessError) as error:

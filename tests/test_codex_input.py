@@ -770,6 +770,63 @@ probe.foreground = foreground
         self.assertEqual(self.send("/compact", "--lead", who="worker").returncode, 4)
         self.assertEqual(self.received(), expected)
 
+    def managed_member(self):
+        self.cfg["members"]["worker"].update(agent="codex", manage_context=True, send=["send"], answer_send=["answer"])
+        self.configure()
+
+    def test_only_managed_member_gets_exact_compact_once(self):
+        self.pane(mode="paste-burst")
+        self.managed_member()
+        for value in (False, 1, "true"):
+            self.cfg["members"]["worker"]["manage_context"] = value
+            self.configure()
+            self.assertNotEqual(self.send("/compact").returncode, 0)
+        self.managed_member()
+        for bad in (" /compact", "/compact ", "/compact extra", "/compact\n/clear", "/compact\n\n"):
+            self.assertEqual(self.send(bad).returncode, 6)
+        self.cfg["members"]["other"].update(agent="codex", manage_context=True, send=["send"], answer_send=["answer"])
+        self.configure()
+        self.assertEqual(self.send("/compact", who="other").returncode, 4)
+        self.assertFalse((self.path / "paste-events").exists())
+        self.enters_once(self.send("/compact\n"), "/compact")
+        self.assertEqual(self.received(), ["/compact"])
+
+    def test_managed_member_compact_rechecks_composer_and_pin(self):
+        self.managed_member()
+        for active in ("• Working (3s • esc to interrupt)", "Press enter to confirm or esc to cancel"):
+            pane = self.pane(above=active)
+            self.assertEqual(self.send("/compact").returncode, 2)
+            self.assertFalse((self.path / "paste-events").exists())
+            self.tmux("kill-pane", "-t", pane)
+        pane = self.pane()
+        self.tmux("send-keys", "-l", "-t", pane, "draft")
+        self.assertEqual(self.send("/compact").returncode, 2)
+        self.assertFalse((self.path / "enter-events").exists())
+        self.tmux("kill-pane", "-t", pane)
+        (self.path / "paste-events").unlink()
+        self.pane(mode="dialog")
+        self.refuses_enter(self.send("/compact"), "/compact", "approval dialog is open")
+        with sqlite3.connect(self.path / "eng.db") as db:
+            state.discard(db, state.SERVER_PIN)
+        self.assertEqual(self.send("/compact").returncode, 4)
+        self.assertEqual(self.received(), [])
+
+    def test_revoked_management_stops_member_compact_before_enter(self):
+        self.managed_member()
+        self.pane()
+        seam = """
+import json
+original = a.Delivery.send
+def revoke(self, target, frame=None, line=None):
+    original(self, target, frame, line)
+    path = Path(self.folder, 'team.json')
+    cfg = json.loads(path.read_text())
+    cfg['members'][self.who]['manage_context'] = False
+    path.write_text(json.dumps(cfg))
+a.Delivery.send = revoke
+"""
+        self.refuses_enter(self.send("/compact", seam=seam), "/compact", "team placement or process changed")
+
     def test_compact_only_to_pinned_lead(self):
         pane = self.pane(marker="")
         self.assertEqual(self.send("/compact", "--lead", who="owner").returncode, 4)

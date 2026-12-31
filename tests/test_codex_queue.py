@@ -392,7 +392,7 @@ class QueueDelivery(unittest.TestCase):
 
     def test_slash_actions_keep_the_guarded_route(self):
         self.delivery.project = "example"
-        for action, lead in ((ActionKind.CLEAR, False), (ActionKind.COMPACT, True)):
+        for action, lead in ((ActionKind.CLEAR, False), (ActionKind.COMPACT, False), (ActionKind.COMPACT, True)):
             with self.subTest(action=action):
                 self.delivery.capture.return_value = frame(lead=lead)
                 self.assertEqual(self.invoke(action, lead=lead)[:2], (2, "guarded composer fallback"))

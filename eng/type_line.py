@@ -35,7 +35,7 @@ def fixed_line(args, member):
         if loop.is_agy(member):
             kinds = (loop.NEXT, loop.STOP)
             if member.get("manage_context") is True:
-                kinds += (loop.SAVE, loop.CLEAR)
+                kinds += (loop.SAVE, loop.CLEAR, loop.COMPACT)
         allowed = (*(loop.line(kind, args.who) for kind in kinds), inbox)
     return next((line for line in allowed if line == raw), None)
 

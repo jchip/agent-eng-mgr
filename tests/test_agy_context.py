@@ -20,6 +20,7 @@ import test_agy_question as question
 import test_window
 from agents.agy_delivery import Capture, cleared, settle
 from domain.values import ActionKind, FixedLine
+from store.state import SERVER_PIN, discard
 import loop
 import type_line
 import window
@@ -327,7 +328,7 @@ class Adapter(test_window.Windows):
         for value in (None, False, 1, "true"):
             self.blocked(line, manage=value)
         self.blocked("/clear")
-        self.blocked("/compact", manage=True)
+        self.blocked("/compact")
         self.blocked(self.notices(), manage=True)
         self.blocked(line, manage=True, prompt="x")
         self.blocked(" " + line, manage=True)
@@ -452,6 +453,41 @@ class Adapter(test_window.Windows):
         self.assertEqual(sent, [])
         self.assertEqual(self.tmux("display-message", "-p", "-t", self.target, "#{pane_in_mode}"), "1")
         self.assertIn(SURVEY, self.capture())
+
+    def test_only_managed_member_gets_exact_compact_once(self):
+        self.launch(echo=COMPACT)
+        for value in (None, False, 1, "true"):
+            self.blocked("/compact", manage=value)
+        for bad in (" /compact", "/compact ", "/compact extra", "/compact\n/clear", "/compact\n\n"):
+            self.blocked(bad, manage=True)
+        self.blocked("/compact", manage=True, who="other")
+        self.assertNotIn("/compact", self.capture())
+        self.settings(lambda cfg: cfg["members"]["ben"].update(manage_context=True))
+        self.delivered("/compact")
+
+    def test_member_compact_rechecks_composer_and_pin(self):
+        for first in (screen(prompt="draft"), screen(footer="esc to interrupt    Example Model · medium"),
+                      screen(footer=FOOTER + "\r\n" + CONFIRM)):
+            with self.subTest(first=first):
+                self.launch(first=first)
+                self.blocked("/compact", manage=True)
+                self.assertEqual(self.keys, [])
+        self.launch(echo=COMPACT + "\n" + CONFIRM)
+        self.blocked("/compact", manage=True)
+        self.assertEqual([key for key, _ in self.keys], ["-l -- '/compact'"])
+        self.launch(echo=COMPACT)
+        with eng.data() as db:
+            discard(db, SERVER_PIN)
+        self.blocked("/compact", manage=True)
+        self.assertEqual(self.keys, [])
+
+    def test_revoked_management_stops_member_compact_before_enter(self):
+        self.launch(echo=COMPACT)
+        def manage(enabled):
+            self.settings(lambda cfg: cfg["members"]["ben"].update(manage_context=enabled))
+        manage(True)
+        self.blocked("/compact", change=lambda: manage(False))
+        self.assertEqual([key for key, _ in self.keys], ["-l -- '/compact'"])
 
     def test_selected_compact_goes_to_the_lead_once(self):
         self.launch(lead=True, echo=COMPACT)
