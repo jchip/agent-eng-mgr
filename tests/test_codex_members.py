@@ -168,12 +168,15 @@ class CodexMembers(Windows):
         self.configure(send=self.send)
         self.add(only=["ben"])
         self.live()
-        self.round()
         judge = loop.judge
         def changed(*args):
             actions = judge(*args)
-            self.tmux("copy-mode", "-t", pane)
+            self.tmux("copy-mode", "-t", pane)      # after the observation, before delivery
             return actions
         with mock.patch("loop.judge", changed):
-            self.round(200)
+            self.round()
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}").strip(), "1")
         self.assertFalse(self.sent.exists())
+        self.tmux("send-keys", "-t", pane, "-X", "cancel")
+        self.round()
+        self.assertEqual(self.sent.read_text().splitlines(), [f"{pane} {loop.line('next', 'ben')}"])
