@@ -181,7 +181,7 @@ def _identity(frame, state):
     return {"state": state, **({"session": footer.thread_id} if footer.thread_id else {})}
 
 
-def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None):
+def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None, metrics=None):
     """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
     if not pane:
         return dict(state="gone")
@@ -206,6 +206,8 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, activity=None):
                 history = rows[:prompt[0]]
                 start = _history_start(history, size[0]) if seen["state"] == "idle" and size[1:] == [0] else None
                 seen.update(activity(tmux, cfg, pane, text, history, start, _history_message, {"1", "2"}))
+        if metrics:
+            seen.update(metrics(tmux, cfg, pane, seen, "\n".join(text.split("\n")[y + 1:])))
         return seen
     except (ValueError, OSError, subprocess.TimeoutExpired):
         return dict(state="unreadable")

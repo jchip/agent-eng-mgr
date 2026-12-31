@@ -10,6 +10,7 @@ from typing import Callable, Mapping, Optional
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
 from agents.codex_layout import LAUNCH_OPTIONS, observed_frame
+from agents.codex_snapshot import observed_metrics
 from agents.codex_provider import provider_overrides
 from domain.assistants import PROFILES, Profile, profile
 from domain.errors import ValidationError
@@ -175,7 +176,8 @@ def _interactive(name, model, prompt, *, executable, named=False, options=(), in
 ADAPTERS = {
     "claude": Adapter(PROFILES["claude"], message=_claude_message,
                       launch=partial(_interactive, executable="claude", named=True)),
-    "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity),
+    "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity,
+                                                  metrics=observed_metrics),
                      lambda screen, width: not codex_empty(screen, width),
                      launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
                      launch_overrides=provider_overrides, member_sender=("agents/codex_input.py",),

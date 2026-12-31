@@ -21,6 +21,12 @@ For both the native queue and tmux, Codex shows the project before the fixed com
 
 Delivery requires the pinned tmux server, a verified foreground Codex process, and an empty supported composer. Wrapped drafts, dialogs, active terminal work, and unreadable screens cause refusal. A clear succeeds when a chat with visible history gives way to the blank startup view, seen twice in the same foreground process. The context percentage proves nothing and is ignored. If the footer names the thread, the new chat must also show a different thread ID. The adapter refuses a clear on an already blank chat because there is no visible change to verify. It also refuses one while the footer shows a UUID whose meaning it cannot verify.
 
+## Provider metrics
+
+A custom status provider can hide the model, effort and context. When AEM launches Codex with its snapshot relay, it reads those values from `TEAM_DIR/status/ID.json`. The file must be at most 15 seconds old and newer than the Codex process. The launch arguments of the live foreground process must name it for the member or lead of that pane.
+
+The snapshot only fills values that the screen does not show. It never sets the state, the thread or permission to type. Its model is for display and never changes a role. Without a good snapshot, AEM uses the screen alone.
+
 ## Thread identity
 
 [AEM starts new Codex sessions](start-team.md#codex-queue-delivery) with a process-specific footer that includes the thread ID. The adapter accepts that exact launch format with an optional model and, for a lead, its fixed startup command. Existing sessions keep their settings. For sessions you launch yourself, use one of the layouts below.

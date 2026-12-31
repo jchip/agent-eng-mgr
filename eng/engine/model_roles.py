@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import replace
 
+from agents.codex_snapshot import SOURCE as SNAPSHOT
 from agents.member_probe import external
 from domain.model_roles import UNKNOWN, assign_roles, blocked, effective_model, model_rank, model_target
 from domain.notice import notice
@@ -21,6 +22,7 @@ def refresh(db, seen, current, identities):
         member = current["members"][who]
         model = state.get("model")
         if ("model" not in member or state["state"] not in ("idle", "busy", "waiting")
+                or state.get("model_source") == SNAPSHOT
                 or not isinstance(model, str) or not model.strip() or model.strip() in ("?", "<synthetic>")):
             continue
         model = " ".join(model.split())[:256]
