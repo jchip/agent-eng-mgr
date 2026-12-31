@@ -80,7 +80,7 @@ class Timed(Case):
         self.live()
         task = self.add(only=["ada"])
         self.gets("ada", task)
-        self.cli("job", "run", "--name", "job label", "--", sys.executable, "-c", "print('job output')")
+        self.cli("job", "run", "--eta", "1m", "--name", "job label", "--", sys.executable, "-c", "print('job output')")
         self.finish("Exit   0")
         with patch("loop._run_cmd", side_effect=[(2, "busy", "", None), (0, "typed", "", None)]) as run:
             self.wake_round("busy")
@@ -145,22 +145,17 @@ class Timed(Case):
             self.finish("Exit   0", "monitor")
             self.wake_round()
             self.assertIn("monitor 1", eng.next_task("ada"))
-            self.cli("job", "run", "--wake", "fail", "--", sys.executable, "-c", "raise SystemExit(5)")
+            self.cli("job", "run", "--eta", "1m", "--", sys.executable, "-c", "raise SystemExit(5)")
             self.finish("Exit   5", item="2")
             self.wake_round()
             self.assertIn("exit 5", eng.next_task("ada"))
-            for item, wake, rc in (("3", "never", 5), ("4", "fail", 0)):
-                self.cli("job", "run", "--wake", wake, "--", sys.executable, "-c", f"raise SystemExit({rc})")
-                self.finish(f"Exit   {rc}", item=item)
-                self.wake_round()
-                self.assertNotIn(f"job {item}", eng.next_task("ada"))
         self.assertEqual([c.args[:2] for c in send.call_args_list], [(["answer"], fixed.strip())] * 2)
 
     def test_missing_answer_send_leaves_the_result_for_manual_next(self):
         self.gate()
         self.external(can_answer=False)
         self.live()
-        self.cli("job", "run", "--", sys.executable, "-c", "pass")
+        self.cli("job", "run", "--eta", "1m", "--", sys.executable, "-c", "pass")
         self.finish("Exit   0")
         with patch("loop.invoke_send") as send, patch("window.type_line") as typed:
             self.wake_round()
@@ -172,18 +167,36 @@ class Timed(Case):
         self.gate()
         self.external()
         self.live()
-        self.cli("job", "run", "--", sys.executable, "-c", "pass")
+        self.cli("job", "run", "--eta", "1m", "--", sys.executable, "-c", "pass")
         self.finish("Exit   0")
+        def alert(text, key):
+            with eng.data() as db:
+                loop.process_notice(db, "ada", text, key)
+                return loop.value(db, "timed_wakes")["ada"]
+
+        with eng.data() as db:
+            pending = loop.value(db, "timed_wakes")["ada"]
+        self.assertEqual(alert("before claim", "one"), pending)
         with patch("loop.run_send") as send:
             self.wake_round()
         send.assert_called_once()
         with patch("loop.invoke_send", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 loop.run_send(*send.call_args.args)
-        with patch("loop.invoke_send") as invoke:
+        self.assertIsNone(alert("outside AEM", "two"))
+        with patch("loop.invoke_send", return_value=(True, "typed")) as invoke:
             self.wake_round()
-        invoke.assert_not_called()
-        self.assertIn("job 1", eng.next_task("ada"))
+            invoke.assert_not_called()
+            first, second = eng.next_task("ada"), eng.next_task("ada")
+            for text in ("job 1", "before claim", "outside AEM"):
+                self.assertEqual(first.count(text), 1)
+                self.assertNotIn(text, second)
+            self.assertEqual(alert("another command", "three"), loop.TIMED_WAKE + "process three")
+            self.wake_round()
+            self.wake_round()
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[:2], (["answer"], loop.line(loop.NEXT, "ada")))
+        self.assertIn("another command", eng.next_task("ada"))
 
     def test_schedule_pause_resume_and_single_catchup(self):
         self.cli("schedule", "add", "--every", "2m", "--name", "progress", "--max-runs", "2")
@@ -202,7 +215,7 @@ class Timed(Case):
     def test_command_monitor_and_script_show_timing_in_dashboard(self):
         self.gate()
         self.cli("monitor", "add", "--every", "30s", "--name", "sample", "--", sys.executable, "-V")
-        self.cli("job", "run", "--stdin", "--in", "1h", body="echo hello\n")
+        self.cli("job", "run", "--eta", "1m", "--stdin", "--in", "1h", body="echo hello\n")
         view = dash.Screen(False)
         view.lines(120, 35)
         view.keys(b"\t")
@@ -220,7 +233,7 @@ class Timed(Case):
 
     def test_dry_off_gate_and_owner(self):
         self.gate(refuse=True)
-        self.cli("job", "run", "--", sys.executable, "-V")
+        self.cli("job", "run", "--eta", "1m", "--", sys.executable, "-V")
         self.tick()
         with self.assertRaises(SystemExit):
             self.cli("job", "cancel", "1", who="ben")
@@ -232,7 +245,7 @@ class Timed(Case):
 
     def test_job_runs_once_and_machine_returns(self):
         self.gate()
-        self.cli("job", "run", "--machine", "bench", "--", sys.executable, "-c", "print('finished')")
+        self.cli("job", "run", "--eta", "1m", "--machine", "bench", "--", sys.executable, "-c", "print('finished')")
         self.live()
         self.tick()
         self.finish("Exit   0")
@@ -249,30 +262,34 @@ class Timed(Case):
                 "os.write(2, b'late-')\n"
                 "time.sleep(0.2)\n"
                 "os.write(2, b'signal\\n')\n")
-        self.cli("job", "run", "--timeout", "5s", "--wake-match", "late-signal", "--", sys.executable, "-c", code)
-        self.finish("Exit   0")
+        self.cli("monitor", "add", "--every", "10s", "--max-runs", "1", "--timeout", "5s",
+                 "--wake-match", "late-signal", "--", sys.executable, "-c", code)
+        self.tick(11)
+        self.finish("Exit   0", "monitor")
         with eng.data() as db:
             path = Path(TimedRepo(db).get(1)["last"]["log"])
         log = path.read_bytes()
         self.assertEqual(len(log), 1 << 20)
         self.assertEqual(log.count(b"[AEM: log truncated"), 1)
         self.assertNotIn(b"late-signal", log)
-        self.assertIn("[AEM: log truncated", self.cli("job", "log", "1"))
-        self.assertIn("job 1", eng.next_task("ada"))
+        self.assertIn("[AEM: log truncated", self.cli("monitor", "log", "1"))
+        self.assertIn("monitor 1", eng.next_task("ada"))
 
     def test_exact_log_limit_does_not_truncate_or_match_the_marker(self):
         self.gate()
         self.live()
         for item, extra in ((1, 0), (2, 1)):
             code = f"import sys; sys.stdout.buffer.write(b'x' * ((1 << 20) + {extra}))"
-            self.cli("job", "run", "--wake-match", "log truncated", "--", sys.executable, "-c", code)
-            self.finish("Exit   0", item=str(item))
+            self.cli("monitor", "add", "--every", "10s", "--max-runs", "1", "--wake-match", "log truncated", "--",
+                     sys.executable, "-c", code)
+            self.tick(11)
+            self.finish("Exit   0", "monitor", item=str(item))
             with eng.data() as db:
                 path = Path(TimedRepo(db).get(item)["last"]["log"])
             log = path.read_bytes()
             self.assertEqual(len(log), 1 << 20)
             self.assertEqual(log.count(b"[AEM: log truncated"), extra)
-            self.assertNotIn(f"job {item}", eng.next_task("ada"))
+            self.assertNotIn(f"monitor {item}", eng.next_task("ada"))
 
     def test_archive_list_is_lead_only_and_lists_only_old_settled_artifacts(self):
         now = time.time()
@@ -320,13 +337,13 @@ class Timed(Case):
         f = Path(self.dir, "script")
         f.write_text("#!/bin/sh\necho before\n")
         f.chmod(0o700)
-        self.cli("job", "run", "--file", str(f))
+        self.cli("job", "run", "--eta", "1m", "--file", str(f))
         f.write_text("#!/bin/sh\necho after\n")
         self.live()
         self.finish("Exit   0")
         self.assertIn("changed", self.cli("job", "show", "1"))
         self.assertIn("after", self.cli("job", "log", "1"))
-        self.cli("job", "run", "--file", str(f))
+        self.cli("job", "run", "--eta", "1m", "--file", str(f))
         f.rename(f.with_suffix(".moved"))
         self.tick()
         self.assertIn("missing", self.cli("job", "show", "2"))
@@ -335,7 +352,7 @@ class Timed(Case):
     def test_re_adoption_and_cancel(self):
         self.gate()
         self.live()
-        self.cli("job", "run", "--timeout", "6s", "--", sys.executable, "-c", "import time; time.sleep(10)")
+        self.cli("job", "run", "--eta", "1m", "--timeout", "6s", "--", sys.executable, "-c", "import time; time.sleep(10)")
         self.tick()
         self.runner = loop.JobRunner(eng.folder(), loop.timed_notice, loop.machine_blocked)
         self.tick()
@@ -346,7 +363,7 @@ class Timed(Case):
     def test_timeout_and_match(self):
         self.gate()
         self.live()
-        self.cli("job", "run", "--timeout", "1s", "--wake-match", "signal", "--",
+        self.cli("job", "run", "--eta", "1m", "--timeout", "1s", "--",
                  sys.executable, "-c", "import time; print('signal', flush=True); time.sleep(10)")
         self.finish("timed out")
         self.assertIn("timed out", eng.next_task("ada"))
@@ -356,7 +373,7 @@ class Timed(Case):
         self.live()
         task = self.add(machines=["bench"])
         self.gets("ben", task)
-        self.cli("job", "run", "--machine", "bench", "--stdin", body="echo ready")
+        self.cli("job", "run", "--eta", "1m", "--machine", "bench", "--stdin", body="echo ready")
         self.tick()
         self.assertIn("waiting", self.cli("job", "list"))
         self.done("ben", task)
@@ -364,7 +381,7 @@ class Timed(Case):
         self.assertIn("ready", self.cli("job", "log", "1"))
 
     def test_disabled_gate_and_invalid_triggers(self):
-        for argv in (("job", "run", "--", sys.executable, "-V"),
+        for argv in (("job", "run", "--eta", "1m", "--", sys.executable, "-V"),
                      ("schedule", "add", "--every", "1s"), ("schedule", "add", "--max-runs", "0"),
                      ("schedule", "add", "--daily", "24:02")):
             with self.assertRaises(SystemExit):
@@ -408,7 +425,7 @@ class Timed(Case):
 
     def test_no_new_work_while_out(self):
         self.gate()
-        self.cli("job", "run", "--", sys.executable, "-V")
+        self.cli("job", "run", "--eta", "1m", "--", sys.executable, "-V")
         self.live()
         eng.out("lead", "ada", "away")
         self.tick()
@@ -419,7 +436,7 @@ class Timed(Case):
     def test_file_must_be_regular(self):
         self.gate()
         with self.assertRaisesRegex(SystemExit, "regular file"):
-            self.cli("job", "run", "--file", self.dir)
+            self.cli("job", "run", "--eta", "1m", "--file", self.dir)
 
     def test_log_monitor_skips_old_lines_and_resumes_from_offset(self):
         path = Path(self.dir, "sample.log")
@@ -537,7 +554,7 @@ class Timed(Case):
     def test_lost_wrapper_retains_machine_and_warns_lead(self):
         from store.machines import MachineRepo
         self.gate()
-        self.cli("job", "run", "--machine", "bench", "--", sys.executable, "-V")
+        self.cli("job", "run", "--eta", "1m", "--machine", "bench", "--", sys.executable, "-V")
         self.live()
         with eng.data() as db:
             repo = TimedRepo(db)
@@ -550,7 +567,7 @@ class Timed(Case):
 
     def test_output_cannot_control_the_terminal(self):
         self.gate()
-        self.cli("job", "run", "--name", "sample\x1b[2J", "--", sys.executable, "-c", "print('\\x1b[2J')")
+        self.cli("job", "run", "--eta", "1m", "--name", "sample\x1b[2J", "--", sys.executable, "-c", "print('\\x1b[2J')")
         self.live()
         self.finish("Exit   0")
         for text in (self.cli("job", "show", "1"), self.cli("job", "log", "1"), eng.next_task("ada")):

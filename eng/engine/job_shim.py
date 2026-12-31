@@ -1,4 +1,4 @@
-"""Detached supervisor for one run. Only the parent of the command signals it."""
+"""Detached supervisor for one run. Only the parent of the command signals it and the processes that come from it."""
 from array import array
 import fcntl
 import hashlib
@@ -13,21 +13,27 @@ import sys
 import termios
 import time
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))      # it runs isolated, as a script
+from engine.job_progress import Progress
 
 LOG_LIMIT = 1 << 20
 CHUNK = 65536
+GRACE = 2                       # seconds after TERM, and again after KILL
+# The hard limit also counts the time in which the computer sleeps.
+CLOCK = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
 TRUNCATED = b"\n[AEM: log truncated at the per-run size limit]\n"
 
 
 class LogOutput:
-    def __init__(self, file, pattern):
-        self.file = file
+    def __init__(self, file, pattern, progress):
+        self.file, self.progress = file, progress
         self.needle = pattern.encode() if pattern else b""
         self.tail = b""
         self.match = self.truncated = False
         self.error = None
 
     def write(self, chunk):
+        self.progress.output(chunk)
         if self.needle and not self.match:
             data = self.tail + chunk
             self.match = self.needle in data
@@ -41,6 +47,7 @@ class LogOutput:
                 self.file.seek(LOG_LIMIT - len(TRUNCATED))
                 self.file.write(TRUNCATED)
                 self.truncated = True
+            self.file.flush()           # the log is read while the job runs
         except OSError as error:
             # Continue draining so a log write error cannot stall the command.
             self.error = error
@@ -88,56 +95,105 @@ def execute(spec, base, output):
         argv = ["/bin/sh", str(script)]
     cancel = base.with_suffix(".cancel")
     if cancel.exists():
-        return -1, "cancelled"
-    with subprocess.Popen([*spec["gate"], *argv], cwd=spec["cwd"], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
-        fd = child.stdout.fileno()
-        deadline = time.monotonic() + spec["timeout"]
-        result = None
-        while child.poll() is None:
-            if cancel.exists() or time.monotonic() >= deadline:
-                # The unreaped child pins its process group ID until wait().
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(child.pid, sig)
-                    except ProcessLookupError:
-                        break
-                    except PermissionError:
-                        # Some systems return EPERM for a group with only a zombie.
-                        if child.poll() is not None:
-                            break
-                        child.send_signal(sig)
-                    if sig == signal.SIGTERM:
-                        grace = time.monotonic() + 2
-                        while (left := grace - time.monotonic()) > 0:
-                            fd = pump(fd, output, left)
-                child.wait()
-                result = "cancelled" if cancel.exists() else "timed out"
-                break
-            fd = pump(fd, output, min(0.1, max(0, deadline - time.monotonic())))
-        if fd is not None:
-            drain_buffer(fd, output)
-        return child.returncode, result or ("refused" if child.returncode == 126 else "finished")
+        return -1, "cancelled", False
+    child = subprocess.Popen([*spec["gate"], *argv], cwd=spec["cwd"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    fd, progress, result, ssh = child.stdout.fileno(), output.progress, None, False
+    deadline = time.clock_gettime(CLOCK) + spec["timeout"]
+    while child.poll() is None:
+        left = deadline - time.clock_gettime(CLOCK)
+        if cancel.exists() or left <= 0:
+            fd, ssh = stop(child.pid, fd, output)
+            result = "cancelled" if cancel.exists() else "timed out"
+            break
+        fd = pump(fd, output, min(0.1, left))
+        progress.tick(child.pid)
+    if fd is not None:
+        drain_buffer(fd, output)
+    child.stdout.close()
+    if result:
+        try:
+            child.wait(GRACE)
+        except subprocess.TimeoutExpired:       # not even KILL ended it
+            child.returncode = -signal.SIGKILL
+    progress.finish(ssh, settle(child.pid, progress) is None)
+    return child.returncode, summary(result or ("refused" if child.returncode == 126 else "finished"), progress), bool(
+        result and progress.survivors)
+
+
+def settle(root, progress):
+    """What is left after the end, or None if that can't be read. The last processes may take a moment."""
+    for _ in range(5):
+        found = progress.look(root)
+        if found is not None and not found:
+            break
+        time.sleep(0.1)
+    return found
+
+
+def stop(root, fd, output):
+    """TERM, then KILL, for the group and for descendants with a group of their own. Returns (fd, whether an ssh was stopped).
+
+    The caller must not have reaped root: until then nobody else can get its process group ID. Nothing holds the ID of a
+    process outside the group. It is signalled only right after a look that shows the same process."""
+    progress, outside, ssh = output.progress, {}, False
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        signalled, until = None, time.monotonic() + GRACE
+        while signalled is None or (left := until - time.monotonic()) > 0:
+            if signalled is not None:
+                fd = pump(fd, output, min(0.2, left))
+            found = progress.look(root)
+            if found is not None:
+                # A descendant loses its place in the family when its parent ends.
+                outside = {pid: p for pid, p in progress.known.items()
+                           if (pid in found and p.group != root) or (pid in outside and outside[pid].same(p))}
+                if not found and not outside:
+                    return fd, ssh
+                ssh = ssh or any(p.name == "ssh" for p in [*found.values(), *outside.values()])
+                for pid in outside.keys() - (signalled or set()):
+                    send(os.kill, pid, sig)
+            if signalled is None:
+                send(os.killpg, root, sig)
+                signalled = set()
+            if found is not None:
+                signalled |= outside.keys()
+    return fd, ssh
+
+
+def send(kill, target, sig):
+    try:
+        kill(target, sig)
+    except (ProcessLookupError, PermissionError):
+        pass                    # it has ended, is a zombie or isn't ours. The next look tells
+
+
+def summary(result, progress):
+    if progress.survivors:
+        result += "; still alive: " + ", ".join(progress.survivors)
+    if progress.ssh:
+        result += "; it used ssh, so the remote side may still run"
+    return result
 
 
 def main():
     os.umask(0o077)
     base = Path(sys.argv[1])
-    changed = match = False
+    changed = match = uncertain = False
     try:
         spec = json.load(sys.stdin)
         if spec.get("sha256"):
             changed = digest(spec["argv"][0]) != spec["sha256"]
         with base.open("xb") as log:
-            output = LogOutput(log, spec.get("match"))
-            rc, result = execute(spec, base, output)
+            output = LogOutput(log, spec.get("match"), Progress(base))
+            rc, result, uncertain = execute(spec, base, output)
             match = output.match
             if output.error:
                 raise output.error
     except Exception as error:
         rc, result = -1, str(error)
     temp = base.with_suffix(".tmp")
-    temp.write_text(json.dumps(dict(rc=rc, result=result, ended=time.time(), changed=changed, match=match)))
+    temp.write_text(json.dumps(dict(rc=rc, result=result, ended=time.time(), changed=changed, match=match,
+                               **({"uncertain": True} if uncertain else {}))))
     temp.replace(base.with_suffix(".exit"))
 
 

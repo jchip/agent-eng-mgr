@@ -4,8 +4,8 @@ from .cells import cells, clean, cut, line
 from .chat_state import PASTE, ChatState
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
-_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins", "Usage")}
-_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f", b"h"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
+_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins", "Jobs", "Usage")}
+_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f", b"j", b"h"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
 
 
 class Rows:
@@ -173,7 +173,7 @@ class Navigation:
             self._direct = False
             self._focus_layout()
             return True
-        if self.layout != "D" or key.lower() in (b"q", b"l") or key.lower() in _SHORTCUTS:
+        if self.layout != "D" or key.lower() in (b"q", b"l") or (key.lower() in _SHORTCUTS and key.lower() != b"j"):
             return False
         self.chat.key(key)
         return True

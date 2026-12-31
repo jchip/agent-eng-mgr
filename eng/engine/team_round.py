@@ -49,6 +49,7 @@ class Observation:
     timers: dict
     waits: dict
     agy_models: Optional[dict] = None
+    processes: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ class Observer:
     lead_context: Callable
     timer: Callable
     agy_model: Optional[Callable] = None
+    processes: Optional[Callable] = None
 
     def observe(self, configured, baseline):
         pinned = any(self.numbered(m) or _needs_pin(m) for m in configured["members"].values())
@@ -82,10 +84,11 @@ class Observer:
         agy_models = model_roles.read_agy(self.agy_model, cfg, server) if read_models else {}
         lead_context = self.lead_context(configured, baseline.server, seat)
         now = time.time()
+        processes = self.processes(cfg, seat, states, now) if self.processes else None
         timers = {who: self.timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
         waits = {key: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor")))
                  for key, u in baseline.untils.items()}
-        return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits, agy_models)
+        return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits, agy_models, processes)
 
     def _states(self, cfg, seat, unpinned):
         lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
@@ -278,6 +281,7 @@ class Planner:
     rules: Rules
     keep: Callable
     log: Callable
+    processes: Optional[Callable] = None
 
     def plan(self, db, seen, check_notices):
         cfg, states, now, rules = seen.cfg, seen.states, seen.now, self.rules
@@ -285,6 +289,8 @@ class Planner:
         restarted = self.panes.restarted(db, seen)
         value(db, "beat", now)  # Eligibility uses the observations recorded in this transaction.
         found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
+        if self.processes:
+            found += self.processes(db, cfg, seen.processes, now)
         model_warnings = model_roles.agy_notices(db, seen, self.panes.team())
         actions = rules.batch(db, found + self.panes.notices(seen, restarted) + model_roles.unknown_notices(cfg), now)
         for n in actions:

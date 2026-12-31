@@ -10,6 +10,7 @@ from .agy_quota import quota_rows
 from .cells import ago, cells, clean
 from .context import model_parts
 from .dashboard_layout import share
+from .jobs import job_lead_rows
 from .member_columns import RowSpec, cap_label, columns, context_value, name_cap, render_row
 from .navigation import Row, Rows
 from .timers import stamp
@@ -67,6 +68,7 @@ def lead_part(s, now):
             sign, colour = "NO GO ", "yellow"
         rows.append([(sign, ""), (f"#{t['id']} ", "bold"), (s["called"].get(t["member"], "-"), colour),
                      (f" {ago(now - t['changed'])} {read} ", "dim"), (t["note"] or t["title"], colour)])
+    rows.extend(job_lead_rows(s, now))
     for i, row in enumerate(rows):
         text = "".join(t for t, _ in row)
         rows[i] = Row(row, (row[0][0], row[1][0] if len(row) > 2 or row[0][0] == "💀 " else ""), "Needs the lead", text)

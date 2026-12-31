@@ -64,6 +64,14 @@ class TimedRepo:
             query += " AND status NOT IN ('cancelled','done')"
         return [self.record(r) for r in self.db.execute(query + " ORDER BY due, id", (kind, kind))]
 
+    def jobs(self, watch_tokens=(), limit=20):
+        rows = self.items("job")
+        active = [r for r in rows if r["status"] not in ("cancelled", "done")]
+        ended = [r for r in reversed(rows) if r["status"] in ("cancelled", "done")]
+        kept = [r for r in ended if r["last"].get("token") in watch_tokens]
+        extra = [r for r in ended if r["last"].get("token") not in watch_tokens][:limit]
+        return active + kept + extra
+
     def archive_candidates(self, cutoff, item):
         if not self.exists():
             return []

@@ -155,12 +155,22 @@ def timed_notice(team, keep, wake_prefix, /, db, item, now, why, uncertain):
     if who in team()["members"] and not uncertain:
         message(db, who, text)
         if item["kind"] in ("job", "monitor"):
-            # One fixed next reads all results waiting for this owner.
-            wakes = value(db, "timed_wakes") or {}
-            if who not in wakes:
-                value(db, "timed_wakes", {**wakes, who: wake_prefix + item["last"]["token"]})
+            _wake(db, who, wake_prefix + item["last"]["token"])
     else:
         keep(db, [notice("NOW", f"timed {item['last']['token']}", None, None, text, "lead")], now)
+
+
+def process_notice(wake_prefix, /, db, who, text, key):
+    """Queued for the owner's next fixed command."""
+    message(db, who, text)
+    _wake(db, who, wake_prefix + "process " + key)
+
+
+def _wake(db, who, key):
+    # One fixed next reads all pending messages. None means a sender already claimed it.
+    wakes = value(db, "timed_wakes") or {}
+    if who not in wakes:
+        value(db, "timed_wakes", {**wakes, who: key})
 
 
 def machine_blocked(no_machine, /, db, cfg, machine):

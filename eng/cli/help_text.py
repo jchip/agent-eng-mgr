@@ -21,8 +21,12 @@ Members:
   aem schedule add --name NAME [--in 5m] [--message TEXT]
   aem monitor add --every 30s --log FILE --match TEXT
   aem monitor add --every 30s -- COMMAND [ARG ...]
-  aem job run [--at HH:MM] [--timeout 30m] [--machine M] -- COMMAND [ARG ...]
-                                  jobs and monitors require meta.shell_gate. Also accept --file F or --stdin
+  aem job run --eta 12m [--heartbeat 2m] [--timeout 36m] [--at HH:MM | --every 1h] [--machine M] -- COMMAND [ARG ...]
+                                  --eta is required per job and counts from each start. --timeout defaults to 3 x ETA or 10m, whichever is greater
+                                  Jobs and command monitors require meta.shell_gate and also accept --file F or --stdin
+                                  Set meta.job_hosting to true only after testing the wrapper to enable background enforcement
+  aem job extend ID 10m "WHY" | cancel ID | log ID
+                                  revise the ETA to 10m from now, request cancellation or read the log and acknowledge the check-in
   aem schedule|monitor|job list [--all] | show N | pause N | resume N | cancel N
   aem plugin try NAME             validate one configured machine snapshot without changing team state
   aem free MACHINE [--force]      --force: the lead, for any holder

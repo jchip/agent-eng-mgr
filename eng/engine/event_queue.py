@@ -43,7 +43,7 @@ class TimedEvents:
     def __init__(self, folder, team, check_ttl):
         self.folder, self.team = Path(folder), team
         self.watch = TimedWatch(folder, check_ttl)
-        self.settings = self.machines = self.machine_path = None
+        self.settings = self.machines = self.machine_path = self.cfg = None
         self.last_attempt = None
         self.retry_after = 0
 
@@ -54,7 +54,8 @@ class TimedEvents:
         settings = revision(self.folder / "team.json")
         changed = settings != self.settings or self.machine_path is None
         if changed:
-            self.machine_path = self.folder / os.path.expanduser(self.team().get("machines_db") or "machines.db")
+            self.cfg = self.team()
+            self.machine_path = self.folder / os.path.expanduser(self.cfg.get("machines_db") or "machines.db")
             self.settings = settings
         current = (revision(self.machine_path), revision(self.machine_path.with_name(self.machine_path.name + "-wal")))
         changed = changed or current != self.machines
@@ -69,7 +70,7 @@ class TimedEvents:
         waiting = plan.waiting if changed or last is None or wall < last else tuple(t for t in plan.waiting if t > last)
         expiry = tuple(t for t in plan.expiry if (last is None or t > last)) if plan.waiting else ()
         due = min((*plan.active, *waiting, *expiry), default=None)
-        if runner.jobs_ready(plan.jobs):
+        if runner.jobs_ready(plan.jobs) or runner.watch_ready(plan.watched, self.cfg, wall):
             due = wall
         queue.set("timed", None if due is None else max(self.retry_after, mono + max(0, due - wall)))
         return plan.keep_awake

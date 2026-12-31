@@ -20,7 +20,7 @@ from engine.checkpoint import Checkpoint
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
 from engine import host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
-from engine import chat_delivery, usage
+from engine import chat_delivery, job_process, usage
 from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
                                    _emit_clear, record_clear_context, clear_progressed)
@@ -130,7 +130,7 @@ last_step = partial(claude_transcript.last_step, lambda r, content: _is_compact_
 # --- the rules
 def judge(db, cfg, states, now):
     return task_alerts.judge(db, cfg, states, now, of_reports, of_time, (of_machine_holds, of_p1_busy, of_timed_machine),
-                             (of_bottleneck, prepare_timed), of_out_member, of_member, external, never_type, assign_ready, cache_advice)
+                             (of_bottleneck, prepare_timed), of_out_member, of_member, never_type, assign_ready, cache_advice)
 
 
 def assign_ready(db, cfg, states, now):
@@ -241,9 +241,13 @@ def log_round(db, cfg, states, acts_found, d, out, now):
     return round_support.log_round(_folder, _source.rest_until, _source.blocked, _source.misfit, ROUNDS_KEEP, db, cfg, states, acts_found, d, out, now)
 
 
+process_notice = partial(round_support.process_notice, TIMED_WAKE)
+
+
 def _planner():
     return team_round.Planner(team_round.PaneWatch(_team, numbered, needs_pane),
-                              team_round.Rules(judge, of_jams, collect_batch, checkin), keep, log)
+                              team_round.Rules(judge, of_jams, collect_batch, checkin), keep, log,
+                              partial(job_process.apply, process_notice))
 
 
 def _dispatcher():
@@ -257,7 +261,7 @@ def _build_round():
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
         observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer,
-                                     partial(agy_model.reading, _terminal)),
+                                     partial(agy_model.reading, _terminal), job_process.observe),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,

@@ -223,7 +223,7 @@ def main(b, argv):
     if argv and argv[0] in ("job", "monitor", "schedule") and "--" in argv:
         index = argv.index("--")
         argv, command = argv[:index], argv[index + 1:]
-    if argv and argv[0] in ("idle-ok", "hold-machine", "out", "later") and "-h" not in argv and "--help" not in argv:
+    if argv and argv[0] in ("idle-ok", "hold-machine", "out", "later", "job") and "-h" not in argv and "--help" not in argv:
         a = {"cmd": argv[0], **vars(p.subcommands[argv[0]].parse_intermixed_args(argv[1:]))}
     elif batch.asked(argv):
         a = batch.parse(argv[1:])

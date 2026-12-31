@@ -105,7 +105,8 @@ class ConfigValidator:
         if "meta" in c:
             meta = self.fields("meta", c["meta"], {"project": str, "lead": list},
                                {"repo": str, "lead_panes": dict, "lead_agents": dict, "tmux": str, "terminal": dict,
-                                "shell_gate": list, "lead_models": dict, "model_defaults": dict, "loop_pane": str})
+                                "shell_gate": list, "job_hosting": bool, "lead_models": dict, "model_defaults": dict,
+                                "loop_pane": str})
             if "terminal" in meta or "tmux" in meta:
                 try:
                     selection(c)

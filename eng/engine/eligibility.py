@@ -3,6 +3,7 @@ import subprocess
 
 from agents import terminal_observe
 from agents.adapters import adapter
+from agents.member_probe import external
 from domain.assistants import member as assistant
 from domain.errors import No
 from domain.idle_cache import WAIT_COMPACT as WAIT_COMPACT
@@ -65,6 +66,11 @@ def can_type_ctx(m):
     if m.get("manage_context") and (assistant(m).external or m.get("state") or m.get("send")):
         return bool(m.get("send") and m.get("answer_send"))
     return not assistant(m).external and (not m.get("state") or bool(m.get("send") and m.get("answer_send")))
+
+
+def can_wake(m):
+    """True when AEM has a way to type a timed wake to this member: answer_send, or the pane of a native member."""
+    return bool(m.get("answer_send") or not (external(m) or m.get("send")))
 
 
 def uses_send(m, what):

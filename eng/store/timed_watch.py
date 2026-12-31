@@ -1,9 +1,10 @@
 """Read a new deadline plan only when the team's SQLite data version changes."""
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .loop_notices import failed_wake
 from .state import read
 
 
@@ -14,6 +15,7 @@ class Plan:
     jobs: tuple = ()
     expiry: tuple = ()
     keep_awake: bool = False
+    watched: tuple = field(default=(), compare=False)      # running jobs, with all that their check-ins depend on
 
 
 def read_plan(db, check_ttl):
@@ -50,7 +52,22 @@ def read_plan(db, check_ttl):
             expiry.extend(h["until"] for h in (settings.get("machine_holds") or {}).values() if h.get("until"))
             expiry.extend(c["ok_at"] + check_ttl + .001 for c in (settings.get("checks") or {}).values()
                           if c.get("ok_at") is not None and c.get("busy"))
-        return Plan(tuple(due["active"]), tuple(due["waiting"]), tuple(jobs), tuple(expiry), needed or (live and hosted))
+        return Plan(tuple(due["active"]), tuple(due["waiting"]), tuple(jobs), tuple(expiry), needed or (live and hosted),
+                    watched(db, legacy))
+
+
+def watched(db, legacy):
+    """(item, saved watch, answer, state of the owner, its failed wake) of each running job."""
+    rows = db.execute("""SELECT t.id, t.kind, t.name, t.owner, t.status, t.spec, r.started, r.log, r.token
+                         FROM timed t JOIN job_run r ON r.id = (SELECT max(id) FROM job_run WHERE item = t.id)
+                         WHERE t.kind = 'job' AND t.status = 'running' AND r.log IS NOT NULL""").fetchall()
+    if not rows:
+        return ()
+    saved = [setting(db, name, legacy) or {} for name in ("job_watch", "job_answers", "states", "timed_wakes")]
+    return tuple((dict(id=no, kind=kind, name=name, owner=owner, status=status, spec=json.loads(spec),
+                       last=dict(started=started, log=log, token=token)),
+                  saved[0].get(token), saved[1].get(token), saved[2].get(owner) or {}, failed_wake(db, owner, saved[3]))
+                 for no, kind, name, owner, status, spec, started, log, token in rows)
 
 
 def setting(db, name, legacy):

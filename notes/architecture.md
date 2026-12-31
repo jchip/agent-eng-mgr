@@ -681,7 +681,7 @@ The current detached `aem run` supervisor is documented in [Engine recovery](ref
 ### 7.4 Hosted Jobs, Monitors, and Schedules (`engine/job_runner.py`, `engine/job_shim.py`)
 
 #### What to run (`Payload`)
-- `Command(argv)`: one-line command (`aem job run -- cargo test -j 4`).
+- `Command(argv)`: one-line command (`aem job run --eta 12m -- cargo test -j 4`).
 - `Script(body, interpreter)`: stdin script stored in `job.script_body`, materialized to `<team_dir>/jobs/<job_id>/script` (`0700`) before launch.
 - `ScriptFile(path, args, initial_sha256, initial_mtime)`: path to an executable or shebang script (`.sh`, `.py`, etc.). Before each launch, `JobRunner` stats and hashes the file:
   - Missing file -> run fails immediately (`exit_code = -1`, `error = "script file missing"`), no process spawned, wakes owner.
@@ -695,13 +695,12 @@ The current detached `aem run` supervisor is documented in [Engine recovery](ref
   - Repeating (`EveryInterval` / `DailyAt`): runs once immediately (not once per missed interval) and advances `next_run_at` strictly past `now`.
 
 #### Process Survival, Shell Gate, Cancellation, Machine Lease, and Cleanup
-- **Detached execution (`job_shim.py`)**: `JobRunner` spawns `python3 -m engine.job_shim <run_meta.json>` with `start_new_session=True` so the job has its own process group (`pgid == pid`) and survives `Engine` crashes or restarts.
-- **Same user and shell gate**: `job_shim.py` runs as the same OS user as the team and wraps execution through `ShellGate` (`meta.shell_gate` in `team.json`). If the shell gate refuses the command, `job_shim.py` exits non-zero, records `refused_by_gate = True`, and wakes the owner with the exit code and log path. A job is never a way around a refused command.
-- **Timeout and cancel**: `job_shim.py` enforces `job.timeout` (default 30 min, configurable via `--timeout` and `limits.job_timeout_minutes`). On timeout or `aem job cancel ID`, `os.killpg(pgid, SIGTERM)` followed after 2s by `SIGKILL` ends the job and every child it started, and nothing else.
-- **Exit handoff & restart re-adoption**: `job_shim.py` writes stdout+stderr to `<team_dir>/jobs/<job_id>/<run_id>.log` and atomically writes `<run_id>.exit.json` (`rc`, `ended_at`, `timed_out`, `refused_by_gate`) in a `finally` block. On restart, `JobRunner.reconcile()` checks each `RUNNING` `job_run`: reads `.exit.json` if present, verifies `pid_alive(pid)` + `proc_start` match if still running, or marks crashed if gone.
-- **Machine lease**: a job with `--machine M` acquires a `Lease(holder_kind="job", holder_id=job.id, until=now + timeout)` stored in `use.job_machine_use` (leaving `use.machine_use`'s 5 columns untouched for older teams) through `MachineRepo` before launching and releases it on finish/cancel. If `M` is in use, held, or unavailable, the job enters `JobState.WAITING_MACHINE` and retries on each round or machine release.
-- **Wake delivery (`WakePolicy`)**: `ALWAYS`, `ON_FAIL`, `ON_MATCH(pattern)`, `NEVER`. Wake text carries `job_id`, `exit_code`, and `log_path`. If owner is a member, `ActionExecutor` queues the wake message in `TeamRepo` (with exit code and log path) and delivers `FixedLine(ActionKind.WAKE_JOB, ...)` (`Run: ... eng.py job show <id>`): through `InputLineGuard.type_safely` for `ClaudeAgent`, or through `answer_send` + `InputLineGuard` (never `send`) for `AgyAgent`. If `answer_send` is absent or the input line is non-empty, delivery fails closed, keeps the wake message queued, and emits a `NOW` lead notice. If owner is the lead or has left the team, delivered as a lead notice. The same `ActionKind.WAKE_JOB` path handles `Monitor` and `Schedule` member wakes.
-- **Log retention**: `JobRunner.cleanup_logs()` keeps the newest `limits.job_logs_keep` (default 20) run logs per job and removes logs of terminal jobs older than 7 days.
+- **Launch and recovery**. The runner commits the run and passes a lock to a detached shim. The shim launches the configured `meta.shell_gate` and command in a new session. It records output in a bounded log, publishes a `.progress` snapshot and writes an `.exit` result. After restart the runner uses the lock and result to resume observation or report a lost run without replaying it.
+- **Check-ins**. Each new job needs an ETA measured from each start. A missed ETA or promised heartbeat prompts the owner. A blocked or unreachable owner, five minutes without an answer or a second missed ETA brings the issue to the lead. An extension updates the ETA only.
+- **Timeout and cancel**. The default job timeout is the greater of three times the ETA and ten minutes. On timeout or cancellation the shim sends TERM and then KILL as needed to the local group, checks known descendants and reports survivors. Remote work may continue.
+- **Machine lease**. A job requesting a machine waits until it can claim it. An uncertain outcome leaves the claim for review.
+- **Delivery**. Every job end queues a result for the owner. Members read pending messages with the fixed `aem next` command. Leads use `aem notices`. Only command monitors can filter results.
+- **Retention**. The lead can list eligible completed runs for [manual archival](reference.md#archive-completed-runs).
 
 ### 7.5 Plugin Runtime, Isolation, Lifecycle, and First Plugin (`eng/plugins/`)
 
@@ -802,24 +801,24 @@ All human-facing and JSON outputs render from the same read-only `Snapshot` buil
 | `DashCmd` | `aem dash [--watch]` | One-shot read-only `DashboardView` snapshot by default; optional `--watch` foreground viewer (exits on `q`, never a background daemon). |
 | `NoticesCmd` | `aem notices [--json]` | Prints unread lead notices (plus `db_fault.txt` if SQLite is broken), marks them read, resets lead-wake retries, and exits immediately. Sole lead notice command once `aem wait` is deleted in Step 10. |
 | `RunCmd` | `aem run [--rounds N]` | Runs `Supervisor` (or single-process `Engine` directly when `--rounds N` is passed in tests). |
-| `JobCmd` | `aem job run\|list\|show\|log\|pause\|resume\|cancel ...` | Manages hosted background `Job`s (`--file`, `--stdin`, `-- <cmd>`, `--at`, `--in`, `--every`, `--daily`, `--until`, `--max-runs`, `--wake`, `--cwd`, `--timeout`, `--machine`). |
+| `JobCmd` | `aem job run\|list\|show\|extend\|log\|pause\|resume\|cancel ...` | Manages hosted background `Job`s (`--file`, `--stdin`, `-- <cmd>`, `--at`, `--in`, `--every`, `--daily`, `--until`, `--max-runs`, `--eta`, `--heartbeat`, `--cwd`, `--timeout`, `--machine`). |
 | `MonitorCmd` | `aem monitor add\|list\|pause\|resume\|cancel ...` | Manages standalone `LogMonitor` and `CommandMonitor` items. |
 | `ScheduleCmd` | `aem schedule add\|list\|pause\|resume\|cancel ...` | Manages standalone `Schedule` items that fire a job or wake a member/lead. |
 | `PluginCmd` | `aem plugin list\|try\|enable\|disable\|new ...` | Lists team plugins, tests a plugin on a read-only DB copy (`try`), enables/disables with SHA-256 pinning (lead-only, hot-reloaded), or scaffolds a working plugin + test (`new KIND NAME`). |
 
-Improved `aem job` subcommand grammar:
+Example job commands
+
 ```text
-aem job run [--name LABEL] [--cwd DIR] [--timeout 30m] [--machine M]
-            [--at HH:MM | --in 20m | --every 10m | --daily 02:00]
+aem job run --eta 12m [--heartbeat 2m] [--timeout 36m] [--name LABEL] [--cwd DIR] [--machine M]
+            [--at HH:MM | --in 20m | --every 1h | --daily 02:00]
             [--until HH:MM] [--max-runs N]
-            [--wake always|fail|never | --wake-match TEXT]
             (--file PATH [-- ARGS...] | --stdin | -- CMD [ARGS...])
 aem job list [--all]
 aem job show ID
-aem job log ID [--run N] [--tail 50]
+aem job extend ID 10m "Two batches remain"
+aem job log ID
 aem job pause ID | resume ID | cancel ID
 ```
-Note: `--wake-match TEXT` avoids argparse ambiguity between a 1-arg `--wake fail` and a 2-arg `--wake match "FAILED"` (while still accepting `--wake match TEXT` as an alias for convenience).
 
 ---
 

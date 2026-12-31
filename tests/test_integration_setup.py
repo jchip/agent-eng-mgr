@@ -93,7 +93,11 @@ class Integration(unittest.TestCase):
                 state, changed = setup.configure(agent, apply=True)
                 self.assertEqual(state, "changed")
                 self.assertEqual(changed, max((self.home / f[agent]).stat().st_mtime for f in (HOOKS, LINES) if agent in f))
-                self.assertEqual(self.group(agent), {event: [self.entry(agent)] for event in EVENTS[agent]})
+                job = self.entry(agent, shlex.join(["python3", str(setup.JOB_HOOK), agent]))
+                if agent == "agy":
+                    job = {"matcher": "*", "hooks": [job]}
+                expected = {event: [self.entry(agent)] for event in EVENTS[agent]}
+                self.assertEqual(self.group(agent), {**expected, "PreToolUse": [job]})
                 if agent in LINES:
                     self.assertIn("/eng/agents/statusline.py", self.load(LINES[agent])["statusLine"]["command"])
                 self.assertEqual((self.home / HOOKS[agent]).stat().st_mode & 0o777, 0o600)
@@ -164,6 +168,16 @@ class Integration(unittest.TestCase):
                         self.refused(agent, restore=True)
         self.write(HOOKS["agy"], {"copy": {"Stop": [self.entry("agy")]}})
         self.refused("agy")
+
+    def test_edited_job_hook_is_never_overwritten(self):
+        for agent, path in HOOKS.items():
+            self.state(agent, apply=True)
+            settings = self.load(path)
+            group = settings["aem" if agent == "agy" else "hooks"]
+            group["PreToolUse"][0]["matcher"] = "other"
+            self.write(path, settings)
+            self.refused(agent)
+            self.refused(agent, restore=True)
 
     def test_refuses_unsupported_settings(self):
         for agent in HOOKS:

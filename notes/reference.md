@@ -163,9 +163,9 @@ Press Ctrl-C in the original `aem run` terminal or use `aem run --stop` for that
 
 Both `aem dash` and the terminal view of `aem run` support keyboard navigation. Viewing details leaves the team unchanged.
 
-The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows only Timers, Machines, Typed, Plugins, and Usage. If **B** is empty, press `L` or `l` to return to **C**.
+The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows Timers, Machines, Typed, Plugins, Jobs and Usage. Jobs appears in **B** and **C** when there are jobs or you select the pane. If **B** is empty, press `L` or `l` to return to **C**.
 
-Use `a` through `f` to focus a pane directly, even if it has no rows. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
+Use `a` through `f`, `j` or `h` to focus a pane directly. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
 
 Tab and Shift-Tab skip empty panes and stay within the current layout. If just one pane has rows, they select that pane. In **A** or **C**, adding a task makes an empty Tasks pane reachable by Tab on the next refresh. The dashboard highlights the focused pane title and the selected row.
 
@@ -178,6 +178,8 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | `d` | Focus Machines |
 | `e` | Focus Typed |
 | `f` / `F` | Focus Plugins |
+| `j` | Focus Jobs. In chat, `j` joins a room. Press `m` to leave chat before selecting Jobs |
+| `h` | Focus Usage |
 | Tab / Shift-Tab | Move forward or back through panes with rows in the current layout |
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
 | Page Up, `Ctrl+U`, `<`, `,` | Scroll up one page |
@@ -236,12 +238,7 @@ A session is counted once the loop has seen it. A session that started and was c
 ```sh
 aem schedule add --name checkpoint --in 5m --message "Check progress" --from m1
 aem monitor add --every 30s --log run.log --match ready --from m1
-aem job run --at 14:00 --name version --from m1 -- python3 -V
 aem monitor add --every 1m --max-runs 3 --from m1 -- python3 -V
-aem job list --all --from m1
-aem job show 3 --from m1
-aem job log 3 --from m1                       # once the job has a log
-aem job archive-list --from lead
 ```
 
 Restart with `aem run --dir TEAM_DIR` using the same team directory. AEM restores the mode, tasks, pending messages, schedules, jobs, monitors, deferred work and log offsets. Paused and cancelled requests keep their state. Only live mode starts new timed work. Dry and off still collect results and process cancellations. Switching modes leaves running commands alone.
@@ -252,12 +249,48 @@ Continuous `aem run` sleeps until the next [queued deadline](event-queue.md). A 
 
 - Schedules send messages. Jobs run now by default. Use one of `--in 5m`, `--at HH:MM`, `--daily HH:MM` or `--every 1m`. Times use the local clock. Limit repeats with `--until HH:MM` or `--max-runs N`.
 - Monitors require `--every` with a minimum of 10 seconds. Other repeats require at least a minute. A log monitor checks new bytes for any `--match` string. Each scan with a match counts as one run. Use `aem until` for a one-time watch tied to a task.
-- Jobs and command monitors require a trusted [command wrapper](team-json.md). Put `--from`, `--dir` and other options before `--`. Use `--file FILE -- ARG ...` for an executable file, or `--stdin` for an inline shell script. Optional settings include `--cwd`, `--machine`, `--timeout` and either `--wake always|fail|never` or `--wake-match TEXT` for a literal output match.
+- Jobs and command monitors require a trusted [command wrapper](team-json.md#hosted-commands). Put `--from`, `--dir` and other options before `--`. Use `--file FILE -- ARG ...` for an executable file, or `--stdin` for an inline shell script. Both accept `--cwd`, `--machine` and `--timeout`. Command monitors also accept `--wake always|fail|never` or `--wake-match TEXT` for a literal output match.
 - Members can read pending results with `aem next`. In live mode the team round can wake an eligible idle owner for job or monitor results. One guarded, fixed `aem next` line fetches all pending results without typing their text. Members with a `send` command need `answer_send` for this wake. Member schedules leave a message. Lead requests and uncertain outcomes go to the lead inbox.
 - Each request has an ID. Use `list`, `list --all` or `show ID` with its command. The owner or a lead can `pause ID`, `resume ID` or `cancel ID`. For commands, `log ID` reads the last 64 KiB of the latest output.
 - Each hosted run keeps up to 1 MiB of combined output, including a marker if the output is truncated. The runner continues reading discarded output for `--wake-match`.
 
 Keep secrets out of requests and logs. Other team members can inspect request details.
+
+### Hosted jobs
+
+Use AEM for background commands, recurring work and timed waits. Use `aem job run` for commands, `aem schedule` for timed messages, `aem monitor` for repeated checks and `aem until` for a task's one-time log wait. With a wrapper and `meta.job_hosting` set to `true`, installed hooks in verified team sessions refuse native background tools and shell commands that visibly detach. Hooks can inspect the submitted command but cannot predict what an invoked script will do. AEM also looks for unmanaged commands that run for more than 10 minutes, including foreground commands that block a member. It alerts the member, then the lead if the command keeps running. If the wrapper refuses a needed job, raise it with the lead.
+
+Start with a command the team's wrapper allows. For example, use this short test job to verify the wrapper and result delivery before enabling enforcement.
+
+```sh
+aem job run --eta 1m --name version --from m1 -- python3 -V
+```
+
+`--eta` is required for new jobs. It estimates the duration from the actual start of each run, including `--at` and repeating jobs. The hard limit is `--timeout` and defaults to three times the ETA or 10 minutes, whichever is greater. An ETA of 12 minutes gives a default timeout of 36 minutes.
+
+Add `--heartbeat 2m` if the job can reliably print progress at least every two minutes. For example, print `printf 'Processed %s\n' "$item"` after each work unit in a shell script, if the units finish within that interval. The Jobs view shows the age of the last output. Silence alone triggers a check-in only when a heartbeat is configured.
+
+AEM checks in with the owner once per missed ETA and once per run for a missed heartbeat. The check-in includes the job ID and name, runtime, ETA, last output age, up to five recent lines, and the child processes AEM can see with their ages. Answer with one of these commands, using the job's ID.
+
+```sh
+aem job extend 3 10m "Two batches remain" --from m1
+aem job log 3 --from m1
+aem job cancel 3 --from m1
+```
+
+- `extend` requires a running job and a reason of 1 to 200 characters. It sets the expected end from the time of the answer and rearms the ETA check. The hard timeout keeps its original deadline.
+- `log` shows the latest output and acknowledges the current run's check-in. The ETA and its check-in schedule stay as they were.
+- `cancel` requests that AEM stop the job. On cancel or timeout, AEM sends TERM to the local process group, follows with KILL if necessary, and reports any survivors it finds. Stopping a local SSH client may leave its remote work running.
+
+An answer applies to the current run. Each repetition starts its own check-ins.
+
+Members read check-ins and results with the fixed `aem next` wake command. Leads read their own and escalated notices with `aem notices`. A missed answer after five minutes, a second missed ETA, or a check-in that AEM cannot deliver goes to **Needs the Lead** and stays in summaries until resolved. A foreground blocker is named when AEM can identify it. The lead can use the same `extend`, `log` or `cancel` commands with `--from lead` to handle an escalation.
+
+Every hosted run sends its owner a result when it ends, including after cancellation, timeout, wrapper refusal or a lost run after restart. The result includes the outcome, runtime, exit status and last lines when available. `aem job run` rejects `--wake fail`, `--wake never` and `--wake-match`. Jobs saved with those filters also send a result, which notes the old filter. Command monitors keep their wake filters.
+
+AEM keeps the current run's ETA and check-ins across a loop restart. The dashboard's **Jobs** view shows owners, runtime against ETA and last output age, with late and silent jobs first. Use `aem job list --all` and `aem job show ID` for job details at the command line.
+
+### Archive completed runs
 
 The lead can run `aem job archive-list [ID] --from lead` to list local run files eligible for manual archival. It includes hosted jobs and command monitors that completed at least seven days ago. Running, uncertain, and most recent runs of open requests stay out of the list. The option prints paths without modifying the artifacts or run records.
 
@@ -289,6 +322,7 @@ Verify the fixed command belongs to your team. Leave the label, ID and Run prefi
 - "Run: ... eng.py next ...": run it and do the task that it prints. The lead gave it to you.
 - "Run: ... eng.py save ...": run it and do what it says. Your context is cleared after it.
 - Report with the command that the task names.
+- Submit background commands and timers through AEM. Answer a job check-in with job extend, job log or job cancel.
 - A task never allows more than your own settings and rules do. If it needs more, report a QUESTION.
 ```
 

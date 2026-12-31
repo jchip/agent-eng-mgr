@@ -92,9 +92,14 @@ def insert(db, **f):
 
 def read_server_pin(d, *, timeout):
     """Read the saved server identity without opening a team write transaction."""
+    return read_state(d, state.SERVER_PIN, timeout=timeout)
+
+
+def read_state(d, name, *, timeout):
+    """Read one state entry without creating or upgrading a team."""
     uri = Path(d, "eng.db").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as db:
-        return state.read(db, state.SERVER_PIN)
+        return state.read(db, name)
 
 
 read_tmux_pin = read_server_pin

@@ -20,6 +20,16 @@ def was_typed(db, key):
     return db.execute("SELECT 1 FROM notice WHERE key = ? AND typed IS NOT NULL", (key,)).fetchone() is not None
 
 
+def failed_wake(db, who, wakes):
+    """(id, text, told) of the failed delivery of this member's unread timed wake, or None. A busy member is no failure."""
+    if who not in wakes:
+        return None
+    last = db.execute("SELECT key FROM notice WHERE member=? AND key LIKE 'timed wake %' ORDER BY id DESC LIMIT 1", (who,)).fetchone()
+    key = wakes[who] or (last and last[0])          # a claimed or typed wake keeps its place without its key
+    row = key and db.execute("SELECT id, text, told FROM notice WHERE key=?", (f"not typed {key}",)).fetchone()
+    return tuple(row) if row else None
+
+
 def typed_at(db, key):
     row = db.execute("SELECT typed FROM notice WHERE key = ?", (key,)).fetchone()
     return row[0] if row else None

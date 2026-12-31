@@ -27,6 +27,7 @@ def details(item):
     if spec.get("message"):
         rows.append("Message   " + spec["message"])
     if spec.get("argv") or spec.get("script"):
+        rows.extend(f"{label}   {spec[key]}s" for key, label in (("eta", "ETA"), ("heartbeat", "Heartbeat")) if key in spec)
         rows.extend([f"Timeout   {spec['timeout']}s", "Directory   " + spec["cwd"]])
         if spec.get("script"):
             rows.extend(["Script   /bin/sh", spec["script"]])

@@ -75,7 +75,7 @@ class IntegrationFlow(unittest.TestCase):
     def configured_hooks(self, agent):
         path = self.hooks[agent]
         groups = json.loads(path.read_bytes())[self.group(agent)]
-        self.assertEqual(set(groups), {*EVENTS[agent], OTHER_EVENT[agent]})
+        self.assertEqual(set(groups), {*EVENTS[agent], OTHER_EVENT[agent], "PreToolUse"})
         self.assertEqual(groups[OTHER_EVENT[agent]], [])
         commands = {}
         for event in EVENTS[agent]:

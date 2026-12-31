@@ -1,4 +1,4 @@
-"""Add or remove AEM's status line wrapper and lifecycle hooks in one assistant's user settings."""
+"""Add or remove AEM's status line wrapper and hooks in one assistant's user settings."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,9 @@ from agents import statusline_setup
 from agents.statusline import invalid_constant, unique_object
 
 LIFECYCLE = Path(__file__).resolve().with_name("lifecycle.py")
+JOB_HOOK = LIFECYCLE.parents[1] / "engine/job_hook.py"
 MARK = "/eng/agents/lifecycle.py"
+JOB_MARK = "/eng/engine/job_hook.py"
 EVENTS = {"claude": ("SessionStart", "UserPromptSubmit", "Stop"),
           "codex": ("SessionStart", "UserPromptSubmit", "Stop"),
           "agy": ("SessionStart", "PreInvocation", "Stop")}
@@ -24,19 +26,22 @@ def files(agent):
     return line.parent, line if agent == "claude" else home / ".gemini/config/hooks.json", line
 
 
-def entry(agent, command):
+def entry(agent, command, event):
     hook = {"type": "command", "command": command}
-    return hook if agent == "agy" else {"hooks": [hook]}
+    if agent != "agy":
+        return {"hooks": [hook]}
+    return {"matcher": "*", "hooks": [hook]} if event == "PreToolUse" else hook
 
 
-def is_own(value, agent):
+def is_own(value, agent, event):
+    mark = JOB_MARK if event == "PreToolUse" else MARK
     try:
-        command = (value if agent == "agy" else value["hooks"][0])["command"]
+        command = (value if agent == "agy" and event != "PreToolUse" else value["hooks"][0])["command"]
         words = shlex.split(command)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return False
-    return (len(words) == 3 and words[0] == "python3" and words[1].endswith(MARK) and words[2] == agent
-            and shlex.join(words) == command and value == entry(agent, command))
+    return (len(words) == 3 and words[0] == "python3" and words[1].endswith(mark) and words[2] == agent
+            and shlex.join(words) == command and value == entry(agent, command, event))
 
 
 def set_hooks(data, agent, restore):
@@ -47,26 +52,27 @@ def set_hooks(data, agent, restore):
     if not restore and (data.get("disableAllHooks") or groups.get("enabled", True) is not True):
         raise ValueError("the hooks are disabled")
     places, removed = {}, False
-    for event in EVENTS[agent]:
+    for event in (*EVENTS[agent], "PreToolUse"):
         entries = groups.get(event, [])
         if not isinstance(entries, list):
             raise ValueError(f"unsupported {event} hooks")
-        others = [value for value in entries if not is_own(value, agent)]
-        places[event] = next((i for i, value in enumerate(entries) if is_own(value, agent)), len(entries))
+        others = [value for value in entries if not is_own(value, agent, event)]
+        places[event] = next((i for i, value in enumerate(entries) if is_own(value, agent, event)), len(entries))
         if len(others) < len(entries):
             removed = True
             groups[event] = others
             if not others:
                 del groups[event]
-    if MARK in json.dumps(groups if agent == "claude" else data):
+    remaining = json.dumps(groups if agent == "claude" else data)
+    if MARK in remaining or JOB_MARK in remaining:
         raise ValueError("an installed hook was edited, change it by hand")
     if restore:
         if removed and not groups:
             del data[name]
         return
-    command = shlex.join(["python3", str(LIFECYCLE), agent])
     for event, place in places.items():
-        groups.setdefault(event, []).insert(place, entry(agent, command))
+        command = shlex.join(["python3", str(JOB_HOOK if event == "PreToolUse" else LIFECYCLE), agent])
+        groups.setdefault(event, []).insert(place, entry(agent, command, event))
     data[name] = groups
 
 
@@ -97,7 +103,7 @@ def configure(agent, apply=False, restore=False):
         raise ValueError(f"unsupported assistant {agent}")
     folder, hooks, line = files(agent)
     if not restore:
-        for needed in (folder, LIFECYCLE):
+        for needed in (folder, LIFECYCLE, JOB_HOOK):
             if not needed.exists():
                 raise FileNotFoundError(f"cannot find {needed}")
     paths = list(dict.fromkeys(path.resolve() for path in (hooks, line) if path))  # A linked file stays linked.

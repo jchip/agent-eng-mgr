@@ -13,6 +13,7 @@ from store.machines import MachineRepo
 from store.queue import running, side_running
 from store.state import value
 from . import idle_rotation, wait_compact
+from .eligibility import can_wake
 
 
 def in_quiet_time(cfg, now):
@@ -24,7 +25,7 @@ def in_quiet_time(cfg, now):
 
 
 def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks,
-          of_out_member, of_member, external, never_type, assign_ready, cache_advice):
+          of_out_member, of_member, never_type, assign_ready, cache_advice):
     """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
     out = of_reports(db, cfg, now)
 
@@ -53,7 +54,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
                     and not never_type(db, who, s["state"], what=Action.NEXT, answer=True)
                     and not loop_notices.was_typed(db, key)):
                 out.insert(pos, notice("ACT", key, who, None, "a timed result is ready", "", Action.NEXT.value))
-        elif (key and s["state"] == "idle" and (m.get("answer_send") or not (external(m) or m.get("send")))
+        elif (key and s["state"] == "idle" and can_wake(m)
               and not never_type(db, who, s["state"], what=Action.NEXT.value, answer=True)
               and not loop_notices.was_typed(db, key)):
             tell("ACT", key, who, None, "a timed result is ready", Action.NEXT.value)

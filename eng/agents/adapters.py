@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Callable, Mapping, Optional
 
-from agents import agy_lead, terminal_read
+from agents import agy_lead, terminal_read, tool_calls
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
 from agents.codex_layout import LAUNCH_OPTIONS, observed_frame
@@ -117,6 +117,7 @@ class Adapter:
     launch_overrides: Optional[Callable] = None
     reset_sender: Optional[Callable] = None
     reset_observer: Optional[Callable] = None
+    pending_call: Optional[Callable] = None
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -192,11 +193,11 @@ def _interactive(name, model, prompt, *, executable, named=False, options=(), in
 
 
 ADAPTERS = {
-    "claude": Adapter(PROFILES["claude"], message=_claude_message,
+    "claude": Adapter(PROFILES["claude"], message=_claude_message, pending_call=tool_calls.claude,
                       launch=partial(_interactive, executable="claude", named=True)),
     "codex": Adapter(PROFILES["codex"], partial(codex_state, observe_frame=observed_frame, activity=_pane_activity,
                                                   metrics=observed_metrics),
-                     lambda screen, width: not codex_empty(screen, width),
+                     lambda screen, width: not codex_empty(screen, width), pending_call=tool_calls.codex,
                      launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
                      launch_overrides=provider_overrides, member_sender=("agents/codex_input.py",),
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),

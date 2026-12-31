@@ -8,8 +8,10 @@ import time
 
 from domain.clock import ClockTime
 from domain.errors import No
+from domain.job_gate import jobs_enabled
 from domain.team import lead_only
 from domain.timed import Trigger, duration
+from engine import job_answers
 from engine.job_shim import digest as file_digest
 from engine.logs import log_anchor, open_log
 from store.db import folder
@@ -17,14 +19,21 @@ from store.timed import TimedRepo
 from views.timed import details
 from views.timers import stamp
 
+REASON_MOST = 200
+RUN_HOW = "aem job run --eta 12m -- COMMAND"
+
 
 def register(add):
     for kind in ("schedule", "job", "monitor"):
         parser = add(kind)
         actions = ["list", "show", "pause", "resume", "cancel"]
-        actions += ["add"] if kind == "schedule" else ["run", "log", "archive-list"] if kind == "job" else ["add", "log"]
+        actions += ["add"] if kind == "schedule" else ["run", "extend", "log", "archive-list"] if kind == "job" else ["add", "log"]
         parser.add_argument("operation", choices=actions)
         parser.add_argument("id", type=int, nargs="?")
+        if kind == "job":
+            parser.add_argument("extra", nargs="*", metavar="TIME WHY", help="for extend")
+            parser.add_argument("--eta", help="how long you expect each run to take, such as 12m")
+            parser.add_argument("--heartbeat", help="how often the job promises to print something")
         parser.add_argument("--name")
         parser.add_argument("--all", action="store_true")
         timing = parser.add_mutually_exclusive_group()
@@ -42,11 +51,25 @@ def register(add):
         payload.add_argument("--file")
         payload.add_argument("--stdin", action="store_true")
         parser.add_argument("--cwd", default=".")
-        parser.add_argument("--timeout", default="30m" if kind == "job" else "10s")
+        parser.add_argument("--timeout", default=None if kind == "job" else "10s",
+                            help="hard limit. A job gets 3 times its ETA, at least 10m" if kind == "job" else None)
         parser.add_argument("--machine")
         wake = parser.add_mutually_exclusive_group()
         wake.add_argument("--wake", choices=("always", "fail", "never"), default="always")
         wake.add_argument("--wake-match")
+
+
+def job_limits(args):
+    """The ETA, heartbeat and hard limit of a new job. Every end of a job wakes its owner."""
+    if args["wake"] != "always" or args["wake_match"] is not None:
+        raise No("every job end wakes its owner: leave out --wake and --wake-match. A command monitor can filter")
+    if args.get("eta") is None:
+        raise No(f"say how long the job should take, such as: {RUN_HOW}. It is a guess, --timeout is the limit")
+    eta = duration(args["eta"])
+    limits = dict(eta=eta, timeout=duration(args["timeout"]) if args["timeout"] is not None else max(3 * eta, 600))
+    if args.get("heartbeat") is not None:
+        limits["heartbeat"] = duration(args["heartbeat"])
+    return limits
 
 
 def payload(kind, args, cfg):
@@ -56,8 +79,9 @@ def payload(kind, args, cfg):
         return dict(message=args["message"], wake="always")
     if args.get("log") is not None or args.get("match"):
         return log_spec(args)
-    if not cfg["meta"].get("shell_gate"):
+    if not (jobs_enabled(cfg) if kind == "job" else cfg["meta"].get("shell_gate")):
         raise No("set meta.shell_gate to the team's command wrapper before hosting commands")
+    limits = job_limits(args) if kind == "job" else dict(timeout=duration(args["timeout"]))
     machine = args["machine"]
     if machine and machine not in cfg.get("machines", {}):
         raise No(f"unknown machine: {machine}")
@@ -79,7 +103,7 @@ def payload(kind, args, cfg):
         raise No("supply --file, --stdin or -- COMMAND")
     if args["wake_match"] == "":
         raise No("empty match")
-    return dict(argv=argv, script=script, sha256=digest, cwd=str(cwd), timeout=duration(args["timeout"]),
+    return dict(argv=argv, script=script, sha256=digest, cwd=str(cwd), **limits,
                 machine=machine, wake=args["wake"], match=args["wake_match"])
 
 
@@ -116,6 +140,7 @@ def run(kind, who, args, cfg, data):
     if who not in cfg["members"] and who not in cfg["meta"]["lead"]:
         raise No("unknown owner")
     op, item = args["operation"], args["id"]
+    check_arguments(args)
     if op == "archive-list":
         lead_only(cfg, who, "list runs for archival")
         with data() as db:
@@ -127,7 +152,8 @@ def run(kind, who, args, cfg, data):
         due, spec = request(kind, args, cfg)
         with data() as db:
             item = TimedRepo(db).add(kind, args["name"] or kind, who, due, spec)
-        return f"{kind} {item} scheduled for {stamp(due)}"
+        limits = f". ETA {spec['eta']}s, hard limit {spec['timeout']}s" if "eta" in spec else ""
+        return f"{kind} {item} scheduled for {stamp(due)}{limits}"
     with data() as db:
         repo = TimedRepo(db)
         if op == "list":
@@ -138,14 +164,50 @@ def run(kind, who, args, cfg, data):
             return "\n".join([f"{kind} {item}  {row['name']}  {row['owner']}  {row['status']}", *details(row)])
         if who != row["owner"] and who not in cfg["meta"]["lead"]:
             raise No("only the owner or lead may do that")
+        if op == "extend":
+            return extend(db, job_answers.running(row, op), args["extra"])
         if op != "log":
+            if kind == "job" and op == "cancel" and row["status"] == "running":
+                job_answers.record(db, row, op, time.time())
             return change(repo, row, op)
         path = row["last"].get("log")
     if not path:
         raise No("no log yet")
     with open_log(path) as (f, info):
         f.seek(max(0, info.st_size - 65536))
-        return f.read(65536).decode(errors="replace")
+        text = f.read(65536).decode(errors="replace")
+    if kind == "job":
+        acknowledge(data, row)
+    return text
+
+
+def check_arguments(args):
+    op, extra = args["operation"], args.get("extra") or []
+    if op == "extend" and len(extra) != 2:
+        raise No('use: aem job extend ID 10m "WHY"')
+    if op != "extend" and extra:
+        raise No(f"unexpected arguments: {' '.join(extra)}")
+    if op != "run" and (args.get("eta") is not None or args.get("heartbeat") is not None):
+        raise No("--eta and --heartbeat are for job run")
+
+
+def extend(db, row, extra):
+    more, why = duration(extra[0]), " ".join(extra[1].split())
+    if not why or len(why) > REASON_MOST:
+        raise No(f"say why in 1 to {REASON_MOST} characters")
+    now = time.time()
+    answer = job_answers.record(db, row, "extend", now, why, more)
+    limit = row["last"]["started"] + row["spec"]["timeout"]
+    first = ", which comes first" if limit < answer["eta_at"] else ""
+    return f"job {row['id']} is now expected at {stamp(answer['eta_at'])}. The hard limit stays {stamp(limit)}{first}"
+
+
+def acknowledge(data, row):
+    """Reading the log of a running job answers its check-in. A newer run is not answered."""
+    with data() as db:
+        now = TimedRepo(db).get(row["id"], "job")
+        if now["status"] == "running" and now["last"]["token"] == row["last"]["token"]:
+            job_answers.record(db, now, "log", time.time())
 
 
 def archive_list(rows):
@@ -167,7 +229,7 @@ def archive_list(rows):
                     fcntl.flock(stream.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
             except OSError:
                 continue
-        paths = [base.with_suffix(ext) for ext in (".log", ".sh", ".exit", ".lock", ".cancel")]
+        paths = [base.with_suffix(ext) for ext in (".log", ".sh", ".exit", ".lock", ".cancel", ".progress")]
         files = [str(path) for path in paths if not path.is_symlink() and path.is_file()]
         if files:
             found.append({k: row[k] for k in ("run", "item", "kind", "ended")} | {"files": files})

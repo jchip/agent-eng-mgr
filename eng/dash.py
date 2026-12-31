@@ -7,14 +7,14 @@ from typing import Callable
 from domain.errors import No
 from domain.machine import holder_label
 from domain.team import called
-from engine import chat_dashboard
+from engine import chat_dashboard, job_progress
 from engine.lead_items import open_items
 from store.dashboard import done_since
 from store.db import DatabaseError, folder, snapshot_db, transaction
 from store.notices import typed_history
 from store.state import SERVER_PIN, read
 from store.timed import TimedRepo
-from views import chat, dashboard_layout, dashboard_parts
+from views import chat, dashboard_layout, dashboard_parts, jobs
 from views.cells import ago, cells, clean, cut, line
 from views.dashboard_layout import COLOURS, MODES, TALL, WIDE, focused_index, navigation_footer, panel, plain, share
 from views.dashboard_parts import GROUPS, STATES, TYPED, group, lead_part, lead_rows, typed_part
@@ -54,7 +54,6 @@ def _configured():
         raise No("the dashboard needs AEM startup")
     return _source
 
-
 # --- what it shows
 def copied():
     return snapshot_db(folder(), _configured().team().get("machines_db"))
@@ -65,9 +64,10 @@ def snapshot():
     cfg, day = source.team(), time.mktime((*time.localtime()[:3], 0, 0, 0, 0, 0, -1))
     with copied() as db:
         s = source.status(lambda: nullcontext(db))
-        for key in ("untils", "deferred", "reservations"):
+        for key in ("untils", "deferred", "reservations", "job_watch", "job_answers", "job_process"):
             s[key] = read(db, key) or {}
         s["timed"] = [dashboard_item(r) for r in TimedRepo(db).items(active=True)]
+        s["jobs"] = TimedRepo(db).jobs(s["job_watch"])
         s["checks"] = cfg.get("checks", [])
         s["check_state"] = read(db, "checks") or {}
         s["machine_plugins"] = cfg.get("machine_plugins", [])
@@ -80,6 +80,8 @@ def snapshot():
     s["terminal"] = window.terminal_name(cfg)
     s["called"] = {w: called(cfg, w) for w in cfg["members"]}
     s["context"] = {w: m.get("context") for w, m in cfg["members"].items()}
+    s["job_progress"] = {j["last"]["token"]: job_progress.read(j["last"]["log"])
+                         for j in s["jobs"] if j["last"].get("token") and j["last"].get("log")}
     return s
 
 
@@ -136,6 +138,8 @@ def picture(s, width, height, now, nav=None):
     frame = wide and height >= TALL
     primary = [members_part(s, now, left, frame=frame), tasks_part(s, now, left)]
     side = [timers_part(s, now), machines_part(s), typed_part(s), plugins_part(s, now)]
+    if (jobs_p := jobs.jobs_part(s, now, width - left - 1 if wide else width))[4] or (nav and nav.pane == "Jobs"):
+        side.append(jobs_p)
     if (usage := usage_part(s, now))[4]:
         side.append(usage)
     return dashboard_layout.picture(
@@ -147,7 +151,6 @@ def picture(s, width, height, now, nav=None):
 
 def painted(lines, *, clear=False, previous=()):
     return dashboard_layout.painted(lines, colours=COLOURS, clear=clear, previous=previous)
-
 
 # --- the window
 def member_window(key, switch=False):
@@ -171,7 +174,6 @@ def member_window(key, switch=False):
         return window.location(cfg, pane)
     except (No, DatabaseError, OSError, subprocess.SubprocessError):
         return None
-
 
 class Screen:
     """The last good data and the faults. A fault is shown, and written to loop.log once."""

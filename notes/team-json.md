@@ -11,6 +11,7 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `meta.lead` | yes | Names that may add tasks, edit them and change the settings |
 | `meta.repo` | no | The repo, for people who read the file |
 | `meta.shell_gate` | for hosted commands | Argument list beginning with the absolute path of a trusted wrapper. The runner appends the requested command and arguments. Exit 126 signals refusal. |
+| `meta.job_hosting` | no | Set to `true` to opt in to AEM background-work enforcement when a shell gate is configured. Defaults to `false`. |
 | `meta.lead_panes.<name>` | no | The terminal pane of a lead, so that the lead's commands need no `--from`. In `live` mode, when a notice needs the lead and no `aem wait` is alive, the loop types one fixed line (`Run: ... eng.py notices ...`) into this pane when it is idle with an empty prompt, retrying after 5 minutes and then every 10 minutes. After 3 unread tries, or if the lead pane is gone, the dashboard shows it in red |
 | `meta.lead_agents.<name>` | no | The assistant of this lead, one of the IDs that `members.<id>.agent` takes. Each lead has its own. Default: `claude` |
 | `meta.lead_models.<name>` | no | A configured lead's launch model |
@@ -116,7 +117,15 @@ Configure only trusted commands and scripts. The loop executes the `run` argumen
 
 ## Hosted commands
 
-Without `meta.shell_gate`, jobs and command monitors are disabled. Message schedules and log monitors still work. The lead supplies the wrapper. It runs as the team user in the requested working directory with the team's environment and must enforce the team's policy on every invocation. This includes checking executable files and any script passed to `/bin/sh`. The wrapper must wait for completion and keep children in its process group. Allowing arbitrary commands or a shell that forwards unchecked arguments would give members the team's full OS access.
+`aem team integrate` reports the team's hosted job setup.
+
+- **Off** means `meta.shell_gate` is missing. Jobs and command monitors are disabled. Message schedules and log monitors still work.
+- **Wrapper-only mode** means a gate is configured and `meta.job_hosting` is omitted or `false`. AEM submits jobs and command monitors through the wrapper, which can refuse either. A wrapper that only accepts its monitor command can continue serving that monitor. Background-work enforcement is off.
+- **Opted in** means a gate is configured and the lead set `meta.job_hosting` to `true`. This enables background-work enforcement for eligible team sessions. The same wrapper still decides which commands may run.
+
+As the lead, export the team's current settings with `aem config > team-settings.json`. Add `shell_gate` inside `meta`, for example `"shell_gate": ["/path/to/job-wrapper"]`, and apply the whole file with `aem config team-settings.json --from LEAD`. Any fixed wrapper arguments go after its absolute path. The runner appends the requested command and arguments. Run a small [test job](reference.md#hosted-jobs) that the team needs the wrapper to allow. Confirm it completes and its owner sees the result before setting `meta.job_hosting` to `true`. Apply the settings and run `aem team integrate --apply --from LEAD` to set up the assistant integrations. The integration command reports the configuration without running the wrapper.
+
+Use a trusted synchronous wrapper owned by the team operator. It runs as the team user in the requested working directory with the team's environment. Check the allowed executable, arguments, working directory and any script passed to `/bin/sh` on every invocation. Keep allowed programs and scripts protected from untrusted writes. Wait for the command to finish, keep its children in the job's process group and return its exit status. Refuse anything outside the allowlist with exit 126. A shell that forwards unchecked commands would give members the team's full OS access.
 
 Changing a script file after scheduling runs the current version through the wrapper and records a change indicator. The digest is informational. Inline scripts are stored with the request and visible in dashboard details. Existing project checks keep their separate configuration.
 
@@ -136,7 +145,7 @@ The poll prints one line such as `Ticket poll EX-1 EX-2` for new, edited, or reo
 
 The poller writes `tickets.state.json` beside the wrapper. It tracks the newest timestamp for each ID, including closed issues, and keeps timestamps for IDs absent from a list. An edit or reopening must advance the issue's timestamp to produce a notice. A fresh state reports all non-closed issues on the first successful poll. When upgrading, keep the state file. The first successful poll keeps its saved timestamps and drops the old append data without replaying it.
 
-Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `aem config`. When upgrading, find the previous three monitors with `aem monitor list`, retire them with `aem monitor cancel ID`, and wait for any previous poll to exit. Register one command monitor so matching output wakes the lead for changes and failures.
+Set `meta.shell_gate` to `["/path/to/python3", "-I", "/path/to/poller/ticket_poll.py"]` in the local team settings and apply them as the lead with `aem config`. This wrapper is for the ticket monitor, so leave `meta.job_hosting` off. AEM uses the same setup rules for any filename. When upgrading, find the previous three monitors with `aem monitor list`, retire them with `aem monitor cancel ID`, and wait for any previous poll to exit. Register one command monitor so matching output wakes the lead for changes and failures.
 
 ```sh
 aem monitor add --name ticket-poll --every 15s --cwd /path/to/poller --timeout 12s --wake-match 'Ticket poll' -- poll-tickets

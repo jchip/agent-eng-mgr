@@ -2,6 +2,7 @@
 from views.cells import ago
 from store import chains, dashboard, loop_notices, reports, tasks
 from store.state import read, value
+from .job_watch import open_escalations
 from .work_reports import RED_KEEP_LABEL
 
 
@@ -62,6 +63,10 @@ def inbox(db, unread, now, command, who):
         age = ago(now - t["changed"])
         rows.append(dict(direct, mark="STILL OPEN", key=key, task=no, member=t["member"], at=t["changed"],
                          text=f"{line} (open {age})  {close}", helper="", types=None))
+    for e in open_escalations(db):
+        direct = pending.pop(e["key"], {})
+        rows.append(dict(direct, mark="STILL OPEN", key=e["key"], task=None, member=e["owner"], at=e["at"], helper="",
+                         types=None, text=f"{e['text']} (open {ago(now - e['at'])})  {e['close']}".rstrip()))
     return rows + list(pending.values())
 
 
@@ -70,6 +75,7 @@ def reminders(db, cfg, now):
     if now - read(db, "last_lead_prompt", 0) < gap:
         return 0, None
     due = [t["changed"] for t in open_items(db) if now - (t["read_at"] or t["changed"]) >= gap]
+    due += [e["at"] for e in open_escalations(db) if now - e["at"] >= gap]
     return len(due), min(due, default=None)
 
 

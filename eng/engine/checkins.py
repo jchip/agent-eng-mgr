@@ -7,6 +7,7 @@ from domain.notice import notice
 from domain.team import called
 from engine.free_members import busy_with_work
 from engine.idle_holds import idle_ok_state
+from engine.job_watch import open_escalations
 from engine.lead_items import link_checkin
 from engine.lead_policy import JOIN
 from store import loop_activity, loop_notices, loop_tasks, reviews
@@ -197,7 +198,8 @@ class Checkins:
             return b["text"].startswith(("RED:", "RED (")) or b.get("key") in pending
 
         decisions = d["urgent"] + [b for b in d["collected"] if needs_decision(b)]
-        decide = [item_line(b) for b in decisions]
+        jobs = [f"{called(cfg, e['owner'])} {e['text']}" for e in open_escalations(db)]
+        decide = jobs + [item_line(b) for b in decisions]
         give = []
         if d["free"] and d.get("free_urgent"):
             give = [f"{called(cfg, f['who'])} free {mins(f['idle'])} ({f['why']}, levels: {', '.join(f['levels'])})"
@@ -228,7 +230,7 @@ class Checkins:
             keep_n = max(1, self.max_lines - len(tail) - 1)
             more = len(lines) - keep_n
             lines = lines[:keep_n] + [f"... and {more} more in loop.log"]
-            decisions = decisions[:keep_n]
+            decisions = decisions[:max(0, keep_n - len(jobs))]
         d["visible_decisions"] = decisions
         lines.extend(tail)
         return "\n".join(lines)

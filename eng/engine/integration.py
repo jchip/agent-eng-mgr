@@ -11,6 +11,7 @@ from typing import Callable
 
 from domain.assistants import member as assistant, profile
 from domain.errors import No
+from domain.job_gate import job_enforcement_enabled, jobs_enabled
 from domain.notice import notice
 from domain.team import called, lead_only
 from engine.progress import completed
@@ -105,6 +106,8 @@ def run(io, who, apply=False, restore=False):
         job = Integration(io, apply, restore)
         lines = [line for agent in job.agents() for line in [*job.agent(agent), *job.footer(agent)]]
         lines += job.manual()
+        if not restore:
+            lines.append(job.hosting())
         if apply and not restore and not job.refused:
             with io.data() as db:
                 value(db, OPTED, dict(lead=who, agents=job.agents(), place=_place(io.folder())))
@@ -172,6 +175,16 @@ class Integration:
 
     def agents(self):
         return list(dict.fromkeys([*self.leads().values(), *(assistant(m).name for m in self.members.values())]))
+
+    def hosting(self):
+        if not jobs_enabled(self.cfg):
+            return ("Hosted jobs are off. Set meta.shell_gate to a trusted synchronous command wrapper in "
+                    "the output of aem config and apply it with aem config FILE --from LEAD. See notes/team-json.md.")
+        if job_enforcement_enabled(self.cfg):
+            return "Hosted jobs use meta.shell_gate. The lead opted in to background-work enforcement for this team."
+        return ("Hosted jobs are in wrapper-only mode. meta.shell_gate may allow only command monitors. "
+                "Background-work enforcement is off. After a successful test job, set meta.job_hosting to true "
+                "to opt in. See notes/team-json.md.")
 
     def save(self):
         with self.io.data() as db:
