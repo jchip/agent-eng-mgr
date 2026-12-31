@@ -22,6 +22,7 @@ STATUS = b'tui.status_line=["model-with-reasoning","context-remaining","thread-i
 HELP = "Usage: codex queue [OPTIONS] --thread <THREAD> --message <TEXT>\n\nOptions:\n  --thread <THREAD>\n  --message <TEXT>\n"
 FOOTER = "gpt-0.1-sample · Context 20% left"
 LAYOUT = codex_layout.Layout(("model", "context", "thread", "state"))
+WELCOME = (">_ OpenAI Codex (v0.1.0)", "~/example", "", "Local  ⌃x b cycle")
 
 
 def frame(footer=f"{FOOTER} · {THREAD} · Ready", *, history=("• Prior answer",), draft="", lead=False,
@@ -81,7 +82,8 @@ class QueueDelivery(unittest.TestCase):
         return code, output.getvalue().strip(), line
 
     def test_enqueues_exact_member_line_in_the_verified_thread(self):
-        sample = frame()
+        sample = frame(f"{FOOTER.replace('20%', '100%')} · {THREAD} · Ready", history=(*WELCOME, "• Prior answer"),
+                       draft="Ask Codex to do anything")._replace(native_placeholder=True)
         events = []
 
         def capture(target):
@@ -114,6 +116,41 @@ class QueueDelivery(unittest.TestCase):
             call(self.binary, "queue", "--help", limit=0.6),
             call(self.binary, "queue", "--thread", THREAD, "--message", str(line)),
         ])
+        self.delivery.send.assert_not_called()
+
+    def test_verified_welcome_uses_the_guarded_path_without_probing_queue(self):
+        for footer, lead in ((f"{FOOTER} · {THREAD} · Ready", False), (f"gpt-0.1-sample · {THREAD} · Ready", True)):
+            with self.subTest(footer=footer, lead=lead):
+                idle = frame(footer, history=WELCOME, draft="Ask Codex to do anything", lead=lead)
+                self.delivery.capture.return_value = idle._replace(native_placeholder=True)
+                self.delivery.attempted = False
+                self.delivery.run.side_effect = [HELP, subprocess.CalledProcessError(1, "queue", stderr="no rollout found")]
+                self.delivery.send.reset_mock()
+                action = ActionKind.WAKE_LEAD if lead else ActionKind.NEXT
+                code, output, line = self.invoke(action, lead=lead)
+                self.assertEqual((code, output), (2, "guarded composer fallback"))
+                self.delivery.send.assert_called_once_with(self.target, self.delivery.capture.return_value, line)
+                self.assertFalse(self.delivery.attempted)
+        self._invocation.assert_not_called()
+        self.delivery.run.assert_not_called()
+
+    def test_welcome_needs_verified_placeholder_and_an_unchanged_frame(self):
+        idle = frame(history=WELCOME, draft="Ask Codex to do anything")
+        self.delivery.capture.return_value = idle
+        code, output, _ = self.invoke(ActionKind.NEXT)
+        self.assertEqual((code, output), (2, "Codex composer is not recognizably idle and empty"))
+        verified = idle._replace(native_placeholder=True)
+        changed = frame(f"{FOOTER} · {OTHER} · Ready", history=WELCOME,
+                        draft="Ask Codex to do anything")._replace(native_placeholder=True)
+        self.delivery.capture.side_effect = [verified, changed]
+        code, output, _ = self.invoke(ActionKind.NEXT)
+        self.assertEqual((code, output), (2, "Codex composer changed before typing"))
+        self.delivery.capture.side_effect = [verified, verified]
+        replaced = self.target._replace(processes=((30, "born"), (31, "replaced")))
+        self.delivery.resolve.side_effect = [self.target, replaced]
+        code, output, _ = self.invoke(ActionKind.NEXT)
+        self.assertEqual((code, output), (4, "team placement or process changed (before typing)"))
+        self.delivery.run.assert_not_called()
         self.delivery.send.assert_not_called()
 
     def test_enqueues_fixed_lead_notices_with_an_unknown_context(self):
@@ -324,7 +361,8 @@ class QueueDelivery(unittest.TestCase):
                 probes.assert_not_called()
 
     def test_any_queue_failure_is_uncertain_without_a_fallback(self):
-        for outcome in (subprocess.CalledProcessError(1, "queue"), subprocess.TimeoutExpired("queue", 1),
+        for outcome in (subprocess.CalledProcessError(1, "queue", stderr="invalid thread-store request: no rollout found"),
+                        subprocess.TimeoutExpired("queue", 1),
                         OSError("could not execute"), f"Queued message {QUEUED} for thread {OTHER}.", ""):
             with self.subTest(outcome=outcome):
                 self.delivery.attempted = False

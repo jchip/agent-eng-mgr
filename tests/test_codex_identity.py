@@ -433,14 +433,14 @@ class PlainCodex(Windows):
 
     def test_managed_member_continues_once_in_the_new_thread(self):
         save, resume = "(one) " + loop.line("save", "ben"), "(one) " + loop.line("next", "ben")
-        self.assertEqual(self.rotate(ready(A), ready(B)), (A, "cleared", [f"{A} {save}", f"{B} {resume}"], ["/clear"]))
+        self.assertEqual(self.rotate(ready(A), ready(B)), (A, "cleared", [f"{A} {save}"], ["/clear", resume]))
         self.assertEqual(self.seen()["session"], B)
 
     def test_managed_member_continues_once_beside_a_passive_warning_count(self):
         hint = "\r\n  ← for agents · ? for shortcuts" + " " * 150 + "⚠ 1 warning · f2 to view"
         save, resume = "(one) " + loop.line("save", "ben"), "(one) " + loop.line("next", "ben")
         self.assertEqual(self.rotate(ready(A) + hint, ready(B) + hint),
-                         (A, "cleared", [f"{A} {save}", f"{B} {resume}"], ["/clear"]))
+                         (A, "cleared", [f"{A} {save}"], ["/clear", resume]))
         self.assertEqual(self.seen()["session"], B)
 
     def test_managed_member_without_a_thread_id_continues_once(self):

@@ -72,6 +72,8 @@ def draw():
     if draft and at_end and mode == "suffix-changed":
         shown = draft[:-1] + "!"
     row = "› " + shown if draft else placeholder
+    if not draft and mode == "native-welcome":
+        row = placeholder[:2] + "\\x1b[2m" + placeholder[2:] + "\\x1b[22m"
     x = 2 + len(draft)
     if mode == "cursor-changed" and draft:
         x -= 1
@@ -148,6 +150,8 @@ while data := os.read(0, 4096):
                 footer = footer.replace("37%", "100%")
             if mode == "stale-transcript":
                 history += "\\r\\n" + old
+        elif mode == "native-welcome":
+            history += "\\r\\n• Prior answer"
         draft = ""
         at_end = False
         draw()
@@ -483,6 +487,30 @@ def observe(run):
     return table
 probe.process_table = observe
 """
+
+    def test_first_fixed_line_in_a_native_welcome_pastes_and_submits_once(self):
+        thread = "01901234-5678-7abc-8def-0123456789ab"
+        self.pane(installed=True, mode="native-welcome", above=INSTALLED_HEADER,
+                  footer=f"{FOOTER} · {thread} · Ready")
+        seam = """
+from agents import codex_layout, codex_queue
+a._LIMIT = 9
+invocation = codex_layout._invocation
+codex_layout._invocation = lambda pid: ([b"codex", *map(os.fsencode, codex_layout.LAUNCH_OPTIONS)], invocation(pid)[1])
+codex_queue._local_binary = lambda *args: ("/fixture/codex",)
+run = a.Delivery.run
+def fixture_run(self, *words, **kwargs):
+    if words[:2] == ("/fixture/codex", "queue"):
+        raise AssertionError("the welcome must reach the composer before probing the queue")
+    return run(self, *words, **kwargs)
+a.Delivery.run = fixture_run
+"""
+        line = self.line("next")
+        result = self.send(line, seam=seam)
+        self.assertEqual((result.returncode, result.stdout), (0, "typed\n"), result)
+        self.assertEqual(self.received(), [line])
+        for name in ("paste-events", "enter-events"):
+            self.assertEqual((self.path / name).read_text().splitlines(), [line])
 
     def test_a_passive_warning_count_allows_fixed_lines_and_a_verified_clear(self):
         warning = "⚠ 1 warning · f2 to view"

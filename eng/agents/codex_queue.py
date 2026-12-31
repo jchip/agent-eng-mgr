@@ -33,6 +33,9 @@ def deliver(delivery, target, idle, footer, line):
         raise TypeError("expected a fixed line")
     if line.startswith("/") or not (thread := footer.thread_id):
         return False
+    # A verified welcome can name its new thread before Codex creates a rollout.
+    if idle.fresh():
+        return False
     pid = target.processes[-1][0]
     try:
         executable = _local_binary(pid, delivery.env)
