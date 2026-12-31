@@ -74,12 +74,21 @@ Set `limits.lead_compact_percent` to a map of lead IDs to whole percentages
 from 1 to 20. For example, `{"lead": 10}` enables automatic compaction for
 `lead` at 10% remaining or less. Other leads still receive just the 20% warning.
 
-At the first verified idle opportunity, the loop checks the percentage again
-and uses the guarded `/compact` path before the usual notice wake. It never
-interrupts work or sends `/clear`. A missing reading, a percentage above
-the configured limit, a changed pane or session, or a live waiter prevents
-delivery. A blocked attempt can
-retry only after fresh verification. No automatic request waits in the queue.
+When an opted-in lead crosses the limit, also while it is busy, AEM queues an
+automatic compaction in the database. At the first verified idle moment, the
+loop checks the percentage again and uses the guarded `/compact` path before the
+usual notice wake. It never interrupts work or sends `/clear`.
+
+A missing reading, a percentage above the limit, a changed pane or session, or a
+live waiter prevents delivery. The queued compaction has no lifetime of its own,
+so a long busy period does not end it. It waits while the prompt cache is at its
+end. A blocked attempt stays queued and needs a new check. The low-context
+warning says that a compaction is queued only if one is.
+
+A recovery to 25% or more, or another process or session, ends each request that
+belongs to the low context, also between the check and the send. A manual
+request at a healthy level stays. A manual request keeps its own time limit,
+which is the `cache_minutes` of that lead.
 
 A pending manual request takes priority. Either kind of compaction counts
 for the current warning episode, even after a loop restart. Recovery to 25%

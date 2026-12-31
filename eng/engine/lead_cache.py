@@ -29,10 +29,11 @@ def request(data, team, observe, server, seats, now, who):
         requests = dict(read(db, "lead_compact_requests") or {})
         prior = requests.get(who, {})
         ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
-        if prior.get("status") == "sending" or (prior.get("status") == "pending"
+        if prior.get("status") == "sending" or (prior.get("status") == "pending" and not prior.get("automatic")
                 and prior.get("pin") == seen["pin"] and 0 <= now - prior.get("at", now) < ttl):
             raise No("lead compaction is already pending")
-        requests[who] = dict(pin=seen["pin"], at=now, status="pending")
+        requests[who] = dict(pin=seen["pin"], session=seen.get("session"), at=now, status="pending",
+                             low_context=lead_low_context.is_low(db, who, seen))
         value(db, "lead_compact_requests", requests)
     return "compaction requested; it will be sent when the lead is idle"
 
@@ -107,21 +108,11 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
         if not seen or seen["state"] != "idle":
             return None
         episodes = dict(read(db, "lead_cache_episodes") or {})
-        requests = dict(read(db, "lead_compact_requests") or {})
-        episode, request = episodes.get(who, {}), requests.get(who, {})
+        episode = episodes.get(who, {})
         ttl = cfg.get("limits", {}).get("cache_minutes", {}).get(who, 30) * 60
         if kind == "compact":
-            if request.get("status") != "pending":
-                if not lead_low_context.automatic(db, cfg, who, seen, request):
-                    return None
-                request = requests[who] = dict(pin=seen["pin"], at=now, automatic=True)
-            expiry = min(request["at"] + ttl, seen.get("cache_ends") or float("inf"))
-            if request.get("pin") != seen["pin"] or now < request["at"] or expiry - now <= 10:
-                request["status"] = "expired"
-                value(db, "lead_compact_requests", requests)
+            if not (expiry := lead_low_context.take(db, cfg, who, seen, now, ttl)):
                 return None
-            request["status"] = "sending"
-            value(db, "lead_compact_requests", requests)
         else:
             start = update_episode(episode, seen, now).get("at", now)       # a turn may have ended since the last look
             expiry = min(start + ttl, seen.get("cache_ends") or float("inf"))
@@ -173,26 +164,11 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
                 state.update(tries=(state.get("tries") or 0) + 1, last_at=now(), pane=pane)
                 value(db, "lead_wake", state)
         else:
-            _finish_compact(db, who, claim["seen"]["pin"], result)
+            lead_low_context.finish(db, who, claim["seen"]["pin"], result, current)
             if result == "sent":
                 mark_turn(db, who, now(), upkeep=True)
         value(db, "lead_send_active", {})
     return result
-
-
-def _finish_compact(db, who, pin, result):
-    requests = dict(read(db, "lead_compact_requests") or {})
-    item = requests.get(who, {})
-    if item.get("status") == "sending" and item.get("pin") == pin:
-        if result == "blocked":
-            item["status"] = "blocked" if item.get("automatic") else "pending"
-        else:
-            item.update(status="done", uncertain=result == "uncertain")
-            low = read(db, lead_low_context.STATE) or {}
-            if low.get(who, {}).get("pin") == item["pin"]:
-                low[who]["compacted"] = True
-                value(db, lead_low_context.STATE, low)
-        value(db, "lead_compact_requests", requests)
 
 
 def claim_notice(data, team, server, seats, observe, checks, now, who):
