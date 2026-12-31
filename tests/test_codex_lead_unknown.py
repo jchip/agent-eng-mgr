@@ -23,7 +23,7 @@ class CodexLeadUnknown(unittest.TestCase):
 
     def test_clear_proof_requires_a_blank_view_and_not_a_percentage(self):
         header = ("generic startup banner",)
-        with patch("agents.codex_input._BANNER", re.compile("generic startup banner")):
+        with patch("agents.codex_startup._BANNER", re.compile("generic startup banner")):
             fresh = frame(footer="gpt-0.1-sample · Context 100% left · ? for shortcuts",
                           prompt="› Ask Codex to do anything", before=header)
             self.assertTrue(fresh.fresh())

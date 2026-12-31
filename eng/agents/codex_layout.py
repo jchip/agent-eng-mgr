@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from agents import codex, codex_input, codex_provider
 from agents.codex_input import Footer, THREAD_ID
+from agents.codex_startup import AGENTS_HINT, LOCAL_MODE
 from domain.model_roles import MODEL_ID, blocked
 from domain.values import ActionKind, FixedLine
 
@@ -46,13 +47,13 @@ class Layout(NamedTuple):
         """Read the status row below the composer. Every shown field must stand in its declared place."""
         rows = [row.strip() for row in codex.below_composer(tail) if row.strip()]
         hint = [part.lower() for row in rows[1:] for part in row.split(" · ")]
-        if not rows or hint not in ([], [codex._SHORTCUTS], [codex_input._AGENTS_HINT, codex._SHORTCUTS]):
+        if not rows or hint not in ([], [codex._SHORTCUTS], [AGENTS_HINT, codex._SHORTCUTS]):
             return None
         left, *right = re.split(r" {2,}", rows[0], maxsplit=1)
-        if right and right[0] != "Local" and not codex_input._LOCAL_MODE.fullmatch(right[0]):
+        if right and right[0] != "Local" and not LOCAL_MODE.fullmatch(right[0]):
             return None
         shown = left.split(" · ")
-        if shown[-1] == codex_input._AGENTS_HINT:
+        if shown[-1] == AGENTS_HINT:
             shown.pop()
         found = {}
         for field in self.fields:

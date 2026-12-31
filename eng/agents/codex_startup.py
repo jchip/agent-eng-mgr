@@ -1,27 +1,37 @@
-"""Strict recognition of optional centered startup art."""
+"""Recognize Codex startup headers and optional centered art."""
 
+import re
 
+AGENTS_HINT = "← for agents"
+LOCAL_MODE = re.compile(r"Local {2,}⌃x b cycle")
+LOCATION = re.compile(r"(?:~|~?/[^\n]+)")
+_BANNER = re.compile(r">_ OpenAI Codex \(v([0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?)\)")
 _LENGTHS = (8, 20, 23, 27, 29, 30, 32, 32, 33, 30, 30, 28, 24, 20, 11)
+_TIPS_INTRO = "To get started, describe a task or try one of these commands:"
+_TIPS_CMDS = ("/init", "/status", "/permissions", "/model", "/review")
 
 
 def _braille(char):
     return "\u2800" <= char <= "\u28ff"
 
 
-def without_art(rows, width):
-    """Remove only a complete art block between the two header lines and local mode."""
+def without_art(rows, width, *, allow_no_local=False):
+    """Remove only a complete art block after the two header lines. Normally local mode follows it."""
     if not any(_braille(char) for row in rows for char in row):
         return rows
     if not isinstance(width, int) or width < 1:
         return None
     occupied = [i for i, row in enumerate(rows) if row.strip()]
-    if len(occupied) != len(_LENGTHS) + 3:
+    if len(occupied) == len(_LENGTHS) + 3:
+        mode = rows[occupied.pop()].strip()
+        if not mode.lower().startswith("local  ") or mode[5:].lstrip(" ") != "⌃x b cycle":
+            return None
+    elif not allow_no_local or len(occupied) != len(_LENGTHS) + 2:
         return None
-    banner, location, mode = (rows[i].strip() for i in (occupied[0], occupied[1], occupied[-1]))
-    if (not banner.startswith(">_ ") or not (location == "~" or location.startswith(("~/", "/")))
-            or not mode.lower().startswith("local  ") or mode[5:].lstrip(" ") != "⌃x b cycle"):
+    banner, location = (rows[i].strip() for i in occupied[:2])
+    if not banner.startswith(">_ ") or not (location == "~" or location.startswith(("~/", "/"))):
         return None
-    art = occupied[2:-1]
+    art = occupied[2:]
     if art != list(range(art[0], art[0] + len(_LENGTHS))):
         return None
     spans = []
@@ -38,3 +48,59 @@ def without_art(rows, width):
     if right - left > 64 or abs(left + right - width) > 2:
         return None
     return [row for i, row in enumerate(rows) if i not in art]
+
+
+def tips_welcome(rows):
+    """True when rows (above the composer/rule) match the first-launch tips layout."""
+    if not rows or rows[-1] != "":
+        return False
+    header = [r.strip() for r in rows if r.strip()]
+    return (len(header) == 8 and header[0].startswith(">_ ")
+            and (header[1] == "~" or header[1].startswith(("~/", "/")))
+            and header[2] == _TIPS_INTRO
+            and all(re.fullmatch(rf"{re.escape(cmd)}\s+\S.*", line) for cmd, line in zip(_TIPS_CMDS, header[3:])))
+
+
+def empty_header(rows, width):
+    """Recognize a startup header for the plain pane observer."""
+    prefix = without_art(rows, width)
+    if prefix is None:
+        return False
+    header = [item for row in prefix if (item := row.strip(" ╭╮╰╯│─"))]
+    if not header:
+        return True
+    if not header[0].startswith(">_ "):
+        return False
+    old = all(row.lower().startswith(("model:", "directory:")) for row in header[1:])
+    new = (len(header) == 3 and (header[1] == "~" or header[1].startswith(("~/", "/")))
+           and header[2].lower() == "local  ⌃x b cycle")
+    return old or new or tips_welcome(prefix)
+
+
+def fresh(frame, separated, footer, *, allow_no_local):
+    """Verify the startup header above a known idle placeholder."""
+    rows = without_art(separated[:frame.y], frame.width, allow_no_local=allow_no_local)
+    if rows is None:
+        return False
+    has_art = len(rows) != frame.y
+    if has_art and not any(AGENTS_HINT in row.strip().split(" · ") for row in frame.rows[frame.y + 1:]):
+        return False
+    header = [r.strip() for r in rows if r.strip()]
+    if has_art and len(header) == 2:
+        # A declared layout without a state field also defaults to ready.
+        return bool(footer.thread_id and "state" in frame.layout.fields and footer.shortcuts
+                    and separated[frame.y - 1] != frame.rows[frame.y - 1]
+                    and separated[frame.y + 1] != frame.rows[frame.y + 1]
+                    and (banner := _BANNER.fullmatch(header[0])) and banner[1] == "0.180.0"
+                    and header[1].startswith("/") and (not footer.location or header[1] == footer.location[0]))
+    if footer.location or (frame.layout and len(header) == 3 and LOCATION.fullmatch(header[1])):
+        return (len(header) == 3 and bool(_BANNER.fullmatch(header[0]))
+                and (not footer.location or header[1] == footer.location[0]) and bool(LOCAL_MODE.fullmatch(header[2])))
+    if header and re.fullmatch(r"╭─+╮", header[0]):
+        if not re.fullmatch(r"╰─+╯", header[-1]) or not all(r.startswith("│") and r.endswith("│") for r in header[1:-1]):
+            return False
+        header = [r[1:-1].strip() for r in header[1:-1] if r[1:-1].strip()]
+    if not header or not _BANNER.fullmatch(header[0]):
+        return False
+    labels = [r.partition(":")[0] for r in header[1:]]
+    return tips_welcome(rows) or labels in ([], ["model"], ["directory"], ["model", "directory"])

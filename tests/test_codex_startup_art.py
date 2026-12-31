@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
+import test_codex_queue as queue
+from agents import codex_layout
 from agents.codex_input import Frame, _PLACEHOLDER
 from engine.team_observation import codex_empty, lead_agent
 
@@ -26,11 +28,43 @@ def screen(width=WIDTH):
 
 
 def fresh(rows):
-    with patch("agents.codex_input._BANNER", re.compile(r">_ generic client")):
+    with patch("agents.codex_startup._BANNER", re.compile(r">_ generic client")):
         return Frame(tuple(rows), 39, 2, WIDTH, 43).fresh()
 
 
 class StartupArt(unittest.TestCase):
+    def test_verified_ruled_reset_with_art_and_no_local_mode(self):
+        rows = screen()
+        rows[1], rows[2], rows[36] = ">_ OpenAI Codex (v0.180.0)", "/sample", ""
+        rows[38] = rows[40] = "─" * WIDTH
+        rows[41] = f"  {queue.FOOTER} · {queue.OTHER} · Ready"
+
+        def shown(changes=None, layout=queue.LAYOUT, dim=True):
+            copy = rows.copy()
+            for i, row in (changes or {}).items():
+                copy[i] = row
+            frame = Frame(tuple(copy), 39, 2, WIDTH, len(copy), native_placeholder=dim)
+            return codex_layout.verified_frame(frame, lambda: layout)
+
+        after = shown()
+        self.assertTrue(after.fresh())
+        self.assertTrue(after.cleared(queue.frame()))
+        self.assertFalse(after.cleared(after))
+        self.assertFalse(after.cleared(queue.frame(queue.FOOTER + " · Ready")))
+        self.assertFalse(codex_empty("\n".join(rows), WIDTH))
+        self.assertFalse(shown(dim=False).fresh())
+        self.assertFalse(shown(layout=None).fresh())
+        self.assertFalse(shown({41: rows[41].removesuffix(" · Ready")},
+                               codex_layout.Layout(("model", "context", "thread"))).fresh())
+        for changes in ({1: ">_ OpenAI Codex (v0.1.0)"}, {1: ">_ OpenAI Codex (v0.180.0-sample)"},
+                        {2: "~/sample"}, {20: ""}, {20: rows[20][:-1]},
+                        {i: " " * 5 + rows[i] for i in range(14, 29)},
+                        {i: "" for i in range(14, 29)}, {31: "earlier reply"}, {38: "", 40: ""},
+                        {38: rows[38][1:]}, {40: ""}, {42: "  ? for shortcuts"},
+                        {41: rows[41].replace(f" · {queue.OTHER}", "")}, {41: rows[41].replace("Ready", "Working")}):
+            with self.subTest(changes=changes):
+                self.assertFalse(shown(changes).fresh())
+
     def test_centered_art_is_fresh_and_empty(self):
         rows = screen()
         self.assertTrue(fresh(rows))
@@ -47,7 +81,7 @@ class StartupArt(unittest.TestCase):
         rows = screen()
         self.assertFalse(codex_empty("\n".join(rows)))
         self.assertFalse(codex_empty("\n".join(rows), WIDTH - 20))
-        with patch("agents.codex_input._BANNER", re.compile(r">_ generic client")):
+        with patch("agents.codex_startup._BANNER", re.compile(r">_ generic client")):
             self.assertFalse(Frame(tuple(rows), 39, 2, WIDTH - 20, 43).fresh())
 
     def test_lead_observation_uses_the_pinned_pane_width(self):

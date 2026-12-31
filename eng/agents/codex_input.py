@@ -13,8 +13,8 @@ if __name__ == "__main__":
     script = Path(__file__).resolve().parents[1] / "cli" / "codex_input.py"
     os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
 
-from agents import codex
-from agents.codex_startup import without_art
+from agents import codex, codex_startup
+from agents.codex_startup import AGENTS_HINT, LOCATION
 from domain.values import FixedLine
 
 
@@ -26,12 +26,8 @@ _ACTIVE_STATUS = re.compile(
     r"(?:\[[0-9:]+\] )?(?:[0-9]+[hms] )*timer running|side[- ]chat(?: · .+)?|"
     r"press enter to confirm(?: or esc to cancel)?)", re.I
 )
-_LOCATION = re.compile(r"(?:~|~?/[^\n]+)")
 _BRANCH = re.compile(r"[\w./@-]+")
-_AGENTS_HINT = "← for agents"
-_LOCAL_MODE = re.compile(r"Local {2,}⌃x b cycle")
 _NATIVE = re.compile(r"codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl)))?")
-_BANNER = re.compile(r">_ OpenAI Codex \(v[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?\)")
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _SGR_PARAMETER = re.compile(r"(?:38|48|58);(?:2;[0-9]+;[0-9]+;[0-9]+|5;[0-9]+)|[0-9]+")
 THREAD_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -84,8 +80,8 @@ class Frame(NamedTuple):
         shortcuts = hints.count(codex._SHORTCUTS)
         if shortcuts > 1:
             return None
-        if _AGENTS_HINT in hints:
-            if hints[-2:] != [_AGENTS_HINT, codex._SHORTCUTS]:
+        if AGENTS_HINT in hints:
+            if hints[-2:] != [AGENTS_HINT, codex._SHORTCUTS]:
                 return None
             fields = fields[:-2]
         else:
@@ -95,18 +91,18 @@ class Frame(NamedTuple):
             return None
         thread = None
         # In the legacy location/branch layout, the branch itself can look like a UUID.
-        if threads and not (len(fields) == 4 and _LOCATION.fullmatch(fields[1]) and threads[0] == fields[2]):
+        if threads and not (len(fields) == 4 and LOCATION.fullmatch(fields[1]) and threads[0] == fields[2]):
             thread = threads[0]
             fields.remove(thread)
         location = ()
-        if len(fields) == 4 and _LOCATION.fullmatch(fields[1]) and _BRANCH.fullmatch(fields[2]):
+        if len(fields) == 4 and LOCATION.fullmatch(fields[1]) and _BRANCH.fullmatch(fields[2]):
             location = tuple(fields[1:3])
             fields = [fields[0], fields[3]]
         models = [field.lower() for field in fields if codex._MODEL.fullmatch(codex._EFFORT.sub("", field.lower()))]
         contexts = [int(m[1] or m[2]) for field in fields if (m := codex._CONTEXT.fullmatch(field.lower()))]
         if len(fields) == 2 and len(models) == len(contexts) == 1 and contexts[0] <= 100:
             return Footer(models[0], contexts[0], location, bool(shortcuts), unverified=thread)
-        if self.lead is True and len(fields) == len(models) == 1 and not contexts and _AGENTS_HINT not in hints:
+        if self.lead is True and len(fields) == len(models) == 1 and not contexts and AGENTS_HINT not in hints:
             return Footer(models[0], None, (), bool(shortcuts), unverified=thread)
         return None
 
@@ -134,32 +130,18 @@ class Frame(NamedTuple):
             return False
         return bool(self.idle()) or codex.observe("\n".join(self.rows), self.y, self.x, False, width=self.width)["state"] == "busy"
 
-    def fresh(self):
+    def fresh(self, *, allow_no_local=True):
         footer = self.idle()
         if not footer or self.rows[self.y] != _PLACEHOLDER:
             return False
-        rows = without_art(codex.separated(self.rows, self.y, self.width)[:self.y], self.width)
-        if rows is None:
-            return False
-        if len(rows) != self.y and not any(_AGENTS_HINT in row for row in self.rows[self.y + 1:]):
-            return False
-        header = [r.strip() for r in rows if r.strip()]
-        if footer.location or (self.layout and len(header) == 3 and _LOCATION.fullmatch(header[1])):
-            return (len(header) == 3 and bool(_BANNER.fullmatch(header[0]))
-                    and header[1] == (footer.location or header[1:])[0] and bool(_LOCAL_MODE.fullmatch(header[2])))
-        if header and re.fullmatch(r"╭─+╮", header[0]):
-            if not re.fullmatch(r"╰─+╯", header[-1]) or not all(r.startswith("│") and r.endswith("│") for r in header[1:-1]):
-                return False
-            header = [r[1:-1].strip() for r in header[1:-1] if r[1:-1].strip()]
-        if not header or not _BANNER.fullmatch(header[0]):
-            return False
-        labels = [r.partition(":")[0] for r in header[1:]]
-        return codex.tips_welcome(rows) or labels in ([], ["model"], ["directory"], ["model", "directory"])
+        separated = codex.separated(self.rows, self.y, self.width)
+        return codex_startup.fresh(self, separated, footer, allow_no_local=allow_no_local)
 
     def cleared(self, previous):
         """A blank startup view. A thread seen before must have given way to another one."""
         before = previous.footer().thread_id
-        return self.fresh() and (before is None or self.footer().thread_id not in (None, before))
+        return (self.fresh(allow_no_local=before is not None)
+                and (before is None or self.footer().thread_id not in (None, before)))
 
     def echo(self, previous, line, end_x, *, exact_capture=True):
         if not (footer := self.footer()):

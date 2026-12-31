@@ -4,7 +4,7 @@ from itertools import product
 import re
 import subprocess
 
-from agents.codex_startup import without_art
+from agents.codex_startup import empty_header
 from domain.model_roles import BLOCKED
 from domain.pane_wait import COMMAND, TEXT
 from domain.values import FixedLine
@@ -30,8 +30,6 @@ _WARNINGS = re.compile(r"( *(?:← for agents · )?\? for shortcuts) {2,}(" + _W
 _PLACEHOLDER = "Ask Codex to do anything"
 _BUSY_HINTS = {"esc to interrupt", "tab to queue message"}
 _PANE_FIELDS = "#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_width} #{history_size}"
-_TIPS_INTRO = "To get started, describe a task or try one of these commands:"
-_TIPS_CMDS = ("/init", "/status", "/permissions", "/model", "/review")
 
 
 def separated(rows, cursor_y, width):
@@ -44,17 +42,6 @@ def separated(rows, cursor_y, width):
         if any(rows[below + 1:]):
             rows[prompt[0] - 1] = rows[below] = ""
     return rows
-
-
-def tips_welcome(rows):
-    """True when rows (above the composer/rule) match the 0.180.0 first-launch tips layout."""
-    if not rows or rows[-1] != "":
-        return False
-    header = [r.strip() for r in rows if r.strip()]
-    return (len(header) == 8 and header[0].startswith(">_ ")
-            and (header[1] == "~" or header[1].startswith(("~/", "/")))
-            and header[2] == _TIPS_INTRO
-            and all(re.fullmatch(rf"{re.escape(cmd)}\s+\S.*", line) for cmd, line in zip(_TIPS_CMDS, header[3:])))
 
 
 def below_composer(rows):
@@ -226,7 +213,7 @@ def _history_start(rows, width):
         boxed = first.startswith("╭") and row.strip().startswith("╰")
         header = rows[:end]
         if (modern or boxed) and any(line.strip(" │").startswith(">_ ") for line in header):
-            return end if _startup_header(header, width) else None
+            return end if empty_header(header, width) else None
     return None
 
 
@@ -316,19 +303,4 @@ def codex_empty(screen, width=None):
                    if rows[i].strip() in ("›", "› Ask Codex to do anything")), None)
     if prompt is None:
         return False
-    return _startup_header(separated(rows, prompt, width)[:prompt], width)
-
-
-def _startup_header(rows, width):
-    prefix = without_art(rows, width)
-    if prefix is None:
-        return False
-    header = [item for row in prefix if (item := row.strip(" ╭╮╰╯│─"))]
-    if not header:
-        return True
-    if not header[0].startswith(">_ "):
-        return False
-    old = all(row.lower().startswith(("model:", "directory:")) for row in header[1:])
-    new = (len(header) == 3 and (header[1] == "~" or header[1].startswith(("~/", "/")))
-           and header[2].lower() == "local  ⌃x b cycle")
-    return old or new or tips_welcome(prefix)
+    return empty_header(separated(rows, prompt, width)[:prompt], width)
