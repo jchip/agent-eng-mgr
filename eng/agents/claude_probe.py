@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import time
 
 from agents.claude_transcript import _EFFORT_LEVELS
 
@@ -27,9 +28,11 @@ def _registrations():
         try:
             with open(file, encoding="utf-8", opener=_private) as f:
                 s = json.load(f)
+                written = os.fstat(f.fileno()).st_mtime
             if (type(s["pid"]) is int and s["pid"] > 0 and os.path.basename(file) == f"{s['pid']}.json"
                     and isinstance(s["sessionId"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", s["sessionId"])):
                 s.pop("_continuation", None)
+                s["_registered_at"] = written
                 yield s
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
@@ -162,14 +165,55 @@ def statusline_model(file, session, written, known_model):
     return {}
 
 
-def claude(sessions, model_process, last_step, /, pane, seat, *, started=None):
+def _hook_state(s, folder, pane, identity, now=None):
+    """Fallback to a valid current matching project hook record for a verified session."""
+    if not folder or not isinstance(identity, (list, tuple)) or len(identity) != 5:
+        return None
+    pid, birth, registered, place, _ = identity
+    if type(pid) is not int or pid <= 0 or not birth or (pid, registered, place) != (s.get("pid"), s.get("procStart"), pane):
+        return None
+    from agents import integration_check, lifecycle
+
+    try:
+        session = lifecycle.safe_id(s.get("sessionId"))
+        times = [s[key] for key in ("sessionSince", "startedAt", "statusUpdatedAt") if s.get(key) is not None]
+        if any(type(at) not in (int, float) or not 0 <= at < float("inf") for at in times):
+            return None
+        born = process_started_at(birth)
+        now = time.time() if now is None else now
+        earliest_birth = born - int(sys.platform.startswith("linux"))
+        if not 0 < born <= now or not earliest_birth <= s.get("_registered_at", now) <= now:
+            return None
+        if not (team_dir := folder() if callable(folder) else folder):
+            return None
+        min_at = max([born, *(at / 1000 for at in times)])
+        with integration_check.open_status(team_dir) as (_, status):
+            payload, mtime = integration_check._read(status, f"claude-{session}.event.json", min_at, now)
+        if not integration_check._event("claude", session, payload, min_at, mtime) or payload["at"] < min_at:
+            return None
+    except (*integration_check._BAD, OverflowError, StopIteration):
+        return None
+    event, at = payload["event"], float(payload["at"])
+    if (event == "UserPromptSubmit" or payload.get("background_task_count", 0) > 0
+            or payload.get("session_cron_count", 0) > 0):
+        return "busy", at
+    if payload.get("fully_idle", event == "Stop"):
+        return "idle", at
+    return None
+
+
+def claude(sessions, model_process, last_step, /, pane, seat, *, started=None, folder=None):
     """The state of the Claude Code session whose program runs in this pane."""
-    s = registration(sessions, pane, seat, started=started)
+    def locate():
+        return registration(sessions, pane, seat, started=started)
+
+    s = locate()
     if s is None:
         return dict(state="gone", since=None, used=0)
     if not s:
         return dict(state="unknown", since=None, used=0)
-    since = s["statusUpdatedAt"] / 1000 if s.get("statusUpdatedAt") else None
+    updated = s.get("statusUpdatedAt")
+    since = updated / 1000 if type(updated) in (int, float) and 0 < updated < float("inf") else None
     state = s.get("status") if isinstance(s.get("status"), str) and s.get("status") else "unknown"
     name = s.get("name") if isinstance(s.get("name"), str) else None
     out = dict(state=state, since=since, used=0, session=s["sessionId"], name=name)
@@ -180,6 +224,10 @@ def claude(sessions, model_process, last_step, /, pane, seat, *, started=None):
     identity = model_process(pane, s)
     if identity:
         out["_model_identity"] = identity
+        if (state == "unknown" and (fallback := _hook_state(s, folder, pane, identity))
+                and locate() == s and model_process(pane, s) == identity):
+            # Hooks report activity without changing native delivery or session evidence.
+            out["hook_state"], out["hook_since"] = fallback
     steps, transcripts = [], []
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         try:
@@ -252,6 +300,15 @@ def process_started(pid):
     except (OSError, ValueError, IndexError, AttributeError):
         pass
     return None
+
+
+def process_started_at(birth):
+    """Convert the kernel birth token to a wall-clock lower bound for usable signals."""
+    if sys.platform == "darwin":
+        return birth[0] + birth[1] / 1e6
+    with open("/proc/stat", encoding="ascii") as file:
+        boot = next(int(row.split()[1]) for row in file if row.startswith("btime "))
+    return boot + 1 + int(birth[1]) / os.sysconf("SC_CLK_TCK")      # the boot time is cut to a full second
 
 
 def model_process(process_started, /, pane, session):

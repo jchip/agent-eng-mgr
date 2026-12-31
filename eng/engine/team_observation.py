@@ -40,6 +40,13 @@ def live_lead_panes(tmux, /, cfg, server):
             and fields[:2] == server and fields[3] == "0"}
 
 
+def display_reading(seen):
+    """Use hook activity in status views while retaining native state for delivery."""
+    if seen and seen.get("state") == "unknown" and seen.get("hook_state"):
+        return {**seen, "state": seen["hook_state"], "since": seen["hook_since"]}
+    return seen
+
+
 def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
     pins = cfg["meta"].get("lead_panes", {})
     live = live_lead_panes(cfg, server) if pins else set()
@@ -57,6 +64,7 @@ def read_lead_context(live_lead_panes, io, /, cfg, server, seat=None):
                 seen = selected.lead_context(io, cfg, pane, seat)
         except Exception:  # A failed probe must not hide the other leads.
             continue
+        seen = display_reading(seen)
         state = seen.get("state") if seen else None
         if state in ("idle", "busy", "waiting") or (state == "shell" and not selected.profile.external):
             fields = ("state", "since", "model", "effort", "quota", "context_unknown", "context_left", *EXACT)

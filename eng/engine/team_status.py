@@ -10,6 +10,7 @@ from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import read
+from .team_observation import display_reading
 
 
 def status(team, data, task_rows, dead, member_rows, machine_details, lead_status, visible_lead_context, shown, cache_advice, /, source=None):
@@ -40,7 +41,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
     return {"project": cfg["meta"]["project"], "dead": warnings, "lead_wake": lw_status,
             **({"model_roles": roles} if roles else {}),
             "loop": {"mode": mode, "beat": of_loop.get("beat"), **({"gap": gap} if gap else {})},
-            "states": seen, "plain": {w: text for w, (text, _) in activity.items()},
+            "states": {w: display_reading(s) for w, s in seen.items()}, "plain": {w: text for w, (text, _) in activity.items()},
             "idle_cache": risks,
             "activity_since": {w: at for w, (_, at) in activity.items()},
             "names": {i: shown(m, seen.get(i), of_loop.get("shuffled")) for i, m in cfg["members"].items()},
@@ -81,7 +82,7 @@ def member_rows(idle_ok_state, rest_until, member_status, /, db, cfg, of_loop, n
     rest = {w: u for w, m in cfg["members"].items()
             if not m.get("out") and not running(db, w) and (u := rest_until(db, cfg, w, now))}
     seen = of_loop.get("states", {})
-    activity = {w: member_status(db, cfg, w, seen.get(w), now) for w in cfg["members"]}
+    activity = {w: member_status(db, cfg, w, display_reading(seen.get(w)), now) for w in cfg["members"]}
     return idle_ok_map, rest, seen, activity
 
 

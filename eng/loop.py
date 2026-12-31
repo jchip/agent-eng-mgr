@@ -120,7 +120,7 @@ signs = partial(member_placement.signs, _seats, lambda seat: tops(seat), lambda 
 placed = partial(member_placement.placed, lambda: _source.data(), lambda cfg: signs(cfg), lambda s: pin(s), _needs_pane, COMMANDS)
 session_of = partial(member_placement.session_of, lambda cfg: placed(cfg), _seats, _claude, lambda m, seat: look(m, seat))
 claude = partial(claude_probe.claude, _sessions, lambda pane, s: model_process(pane, s), lambda file: last_step(file),
-                 started=lambda pid: process_started(pid))
+                 started=lambda pid: process_started(pid), folder=lambda: _source.folder() if _source is not None else None)
 model_process = partial(claude_probe.model_process, lambda pid: process_started(pid))
 _model_config = lambda m: model_config(m)
 retain_models = partial(model_cache.retain_models, _model_config)

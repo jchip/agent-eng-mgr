@@ -5,11 +5,10 @@ import os
 import re
 import stat
 import subprocess
-import sys
 import time
 
 from agents import codex_input, codex_layout
-from agents.claude_probe import process_started
+from agents.claude_probe import process_started, process_started_at as _started_at
 from agents.codex_provider import RELAY
 from domain.model_roles import MODEL_ID
 
@@ -78,14 +77,6 @@ def _path(cfg, pane, argv, entries, env):
     good = (mine and extension == ".json" and os.path.realpath(where) == os.path.join(os.path.realpath(folders[0]), "status")
             and not os.path.islink(path) and _owns(cfg, pane, who, markers))
     return path if good else None
-
-
-def _started_at(birth):
-    if sys.platform == "darwin":
-        return birth[0] + birth[1] / 1e6
-    with open("/proc/stat", encoding="ascii") as file:
-        boot = next(int(row.split()[1]) for row in file if row.startswith("btime "))
-    return boot + 1 + int(birth[1]) / os.sysconf("SC_CLK_TCK")      # the boot time is cut to a full second
 
 
 def _read(path, started):
