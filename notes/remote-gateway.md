@@ -58,7 +58,9 @@ Then run `aem remote-register HOME_FOLDER` once. It reads the gRPC port from the
 
 ## Run
 
-`aem remote-connect HOME_FOLDER` stays in the foreground. Ctrl-C ends it. With `--launch` it first [starts the assistants](remote-members.md#let-the-connector-start-the-assistants). Check the team with `aem status` and the connector with `aem remote-dash HOME_FOLDER`.
+The gateway runs on the AEM host. On the client, `aem remote-connect HOME_FOLDER` connects to the gateway and opens the [adapter dashboard](remote-members.md#the-adapter-dashboard). Add `--launch` to [start the assistants](remote-members.md#let-the-connector-start-the-assistants) first. Press `q` or Ctrl-C to exit the adapter and leave the members running.
+
+Use `--headless` to skip the dashboard. Redirecting input or output also selects headless mode. You can open a separate read-only viewer with `aem remote-dash HOME_FOLDER`.
 
 | What happens | What the connector does |
 | --- | --- |

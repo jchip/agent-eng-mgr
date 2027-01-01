@@ -7,8 +7,8 @@ Central AEM and the standalone remote adapter are independently runnable Python 
 |---|---|---|
 | `aem run` | once per team | Runs the scheduler and embedded local adapter. The default interval is 15 seconds. A terminal also shows the dashboard |
 | `aem remote-gateway CONFIG` | central machine | Offers [HTTPS discovery and administration](remote-gateway.md) and an optional gRPC listener for the team |
-| `aem remote-connect HOME` | once per remote adapter | Runs the [standalone adapter](remote-members.md) and connects to AEM over gRPC or SSH |
-| `aem remote-dash HOME` | remote machine | Shows the adapter's local dashboard |
+| `aem remote-connect HOME` | once per remote adapter | Runs the [standalone adapter](remote-members.md) with its dashboard and connects to AEM over gRPC or SSH |
+| `aem remote-dash HOME` | remote machine | Optional read-only viewer of the adapter dashboard |
 | `aem dash` | everybody | The dashboard alone. A program of its own that copies the data into memory and only reads, so it can't slow or stop a loop. Its faults go to `loop.log` when it runs beside a loop |
 | `aem notices` | the lead | Prints what waits for the lead, marks it as read and ends at once. The loop types this command into the lead's pane |
 | `aem wait` | the lead, in the background | Ends when the lead is needed and prints why, in a few lines |

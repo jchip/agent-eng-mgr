@@ -214,6 +214,8 @@ Press `p` to show **Adapters**. The pane lists this host's embedded adapter and 
 
 Press Enter to open the selected adapter full screen. The view shows its name, host, last contact, members and permitted actions. Members look and move as in the team view, and Space opens the details. Timers of these members have their own pane while there are any. `a`, `c` and Tab change the pane. Enter or `w` switches to a verified local window. Remote members have no window shortcut. Esc restores the team layout and selection.
 
+On a connector's own host, `aem remote-connect SETTINGS [--launch]` is the adapter app. It connects and shows this dashboard in a terminal. `--headless` turns the dashboard off. `q` ends the adapter and leaves the members running. The gateway is a separate server process. See [remote members](remote-members.md#the-adapter-dashboard).
+
 A connector without recent readings appears disconnected and its members appear unknown or gone. The embedded service reports a disconnect after 30 seconds without contact. If no service snapshot exists, the view uses the last loop round for up to three minutes. Stale readings omit model and context details. A stopped loop offers no delivery actions.
 
 Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.

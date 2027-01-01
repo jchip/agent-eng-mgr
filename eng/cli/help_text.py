@@ -75,9 +75,11 @@ The lead:
   aem remote-serve NAME           the central end of one connector. Used by the gateway or a fixed ssh command
   aem remote-gateway CONFIG       optional HTTPS and gRPC server for connectors. See notes/remote-gateway.md
   aem remote-register SETTINGS    enroll once over HTTPS using grpc.json and a private grpc.invite in SETTINGS
-  aem remote-connect SETTINGS     connect prestarted members using grpc.json or ssh.json in SETTINGS
+  aem remote-connect SETTINGS     connect using grpc.json or ssh.json in SETTINGS and open the adapter dashboard
+                                  --headless or redirected input/output skips the dashboard
+                                  q exits the adapter and leaves members running
                                   --launch first starts the members of launch.json. See notes/remote-members.md
-  aem remote-dash CONNECTOR_FOLDER  read the local connector dashboard. q closes it
+  aem remote-dash CONNECTOR_FOLDER  optional read-only viewer of a running adapter. q closes only the viewer
   aem start                       start or restore this team in its terminal. Live if no mode was set. See notes/start-team.md
   aem run                         the supervised loop, once per team. One round every 15 seconds.
                                   In a terminal it shows the dashboard. Use aem run --stop to stop it.

@@ -111,7 +111,15 @@ aem remote-connect HOME_FOLDER  -- ssh, outbound ->  sshd -> aem remote-serve bo
 restrict,command="python3 /path/to/eng/eng.py remote-serve box --dir /path/to/team" ssh-ed25519 AAAA... box
 ```
 
-**Start:** run `aem remote-connect HOME_FOLDER` on the second machine. It stays in the foreground. Ctrl-C ends it.
+Run `aem remote-connect HOME_FOLDER` on the second machine to connect the adapter and open its dashboard.
+
+| Run as | What you see | How to end it |
+| --- | --- | --- |
+| Interactive terminal | The [dashboard](#the-adapter-dashboard) opens automatically | `q` or Ctrl-C |
+| `--headless` | The adapter runs without a dashboard, even in a terminal | Ctrl-C |
+| Redirected input or output | The adapter runs headless automatically | Stop the service or press Ctrl-C |
+
+Ending the adapter stops the connection only. The members keep running.
 
 ### Let the connector start the assistants
 
@@ -129,7 +137,11 @@ Then run `aem remote-connect HOME_FOLDER --launch`:
 
 It writes `members.json` itself, so use a folder without a hand-written one. A later `--launch` takes back the assistants that still run. It stops none. It types only in the tmux session that you call it from. If an ended assistant's window is in another session of that server, start from there or close the window. If a start was lost before its process was recorded and the window can't be found, `--launch` refuses to start that assistant again. Make sure that it does not run, then remove its entry from `launched.json`. Without `--launch` nothing is started.
 
-Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. The dashboard shows local members, connection status, the age of central contact, and pending or uncertain delivery. It uses the Members and Timers panes and the keys of `aem dash`. Timers here are only the deadlines that the connector's own members report. They appear only while there are any. AEM's central schedules, monitors and timed tasks are not in this view. Look for them in `aem dash` on the central team. `a`, `c` and Tab change the pane, arrows, Page Up and Down, Home and End move, and Space opens the details. Enter or `w` goes to the window when the local adapter can verify the target. Press `q` to close the dashboard. With redirected output, the command prints one plain snapshot.
+### The adapter dashboard
+
+The dashboard shows local members, connection status, the age of central contact, and pending or uncertain delivery. It uses the Members and Timers panes and the keys of `aem dash`. Timers here are only the deadlines that the connector's own members report. They appear only while there are any. AEM's central schedules, monitors and timed tasks are not in this view. Look for them in `aem dash` on the central team. `a`, `c` and Tab change the pane, arrows, Page Up and Down, Home and End move, and Space opens the details. Enter or `w` goes to the window when the local adapter can verify the target. Press `q` to end the adapter.
+
+`aem remote-dash HOME_FOLDER` is an optional read-only viewer of the same adapter, for another terminal on that host. There `q` closes only the viewer. With redirected output, it prints one plain snapshot.
 
 | What happens | What the connector does |
 | --- | --- |
