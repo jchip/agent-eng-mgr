@@ -10,6 +10,10 @@ CHUNK = 8 << 20                 # bytes read per file in one sample
 SUPPORTED = ("claude", "codex")
 
 
+def codex_home():
+    return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+
+
 def locate(agent, session):
     """The counter files of this session. A Claude subagent writes its own file."""
     if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", session):
@@ -18,8 +22,7 @@ def locate(agent, session):
         root = os.path.expanduser("~/.claude/projects/*/")
         return sorted(glob.glob(root + f"{session}.jsonl") + glob.glob(root + f"{session}/subagents/*.jsonl"))
     if agent == "codex":
-        root = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-        return sorted(glob.glob(glob.escape(root) + f"/sessions/*/*/*/rollout-*-{session}.jsonl"))
+        return sorted(glob.glob(glob.escape(codex_home()) + f"/sessions/*/*/*/rollout-*-{session}.jsonl"))
     return []
 
 

@@ -1,6 +1,6 @@
-"""Restart one old, cleared member with its exact session. The loop calls step() once a round, and it does one phase.
+"""Restart one old, cleared member with its exact session, or with a new one if the cleared one was never saved. The loop calls step() once a round, and it does one phase.
 
-There is no record of its own. The claim names the old process, launch.json has the restart that is under way,
+There is no record of its own. The claim names the old process and a choice to start anew, launch.json has the restart that is under way,
 and the running process shows the rest:
     old process, no open restart    claimed: stop it and start it again
     open restart                    go on from its saved stage. No signal is sent twice, no line is typed twice
@@ -12,10 +12,12 @@ import time
 import uuid
 
 from agents import resume, shell
+from agents.claude_probe import process_started_at
 from agents.member_lifecycle import local, require
 from agents.terminal_launch import lifecycle
 from domain.errors import No
 from domain.team import called
+from domain.values import SESSION_ID
 from store.state import SERVER_PIN, read, value
 from . import assistant_refresh as claims, embedded_runtime, idle_rotation, integration_restart, lead_cache
 from .lead_relaunch import FENCE, SIGNALLED, STOPPED, STOPPING, TYPED, _mark
@@ -134,11 +136,11 @@ def _claimed(db, who, process, *, fenced=False):
         raise No("the refresh was taken away")
 
 
-def _ready(io, source, db, who, process):
+def _ready(io, source, db, who, process, proven):
     """Everything a stop needs, read anew: settings, launch records, row, recorded clear and the member itself."""
     _claimed(db, who, process, fenced=True)
     cfg, now = source.team(), time.time()
-    found = claims.probe(io, source, db, cfg, who, now) if local(cfg, who) else None
+    found = claims.probe(io, source, db, cfg, who, now, proven) if local(cfg, who) else None
     if not found or found["process"] != process:
         raise No("the member's process changed")
     if reason := claims.judge(db, cfg, who, found, now):
@@ -151,16 +153,19 @@ def _ready(io, source, db, who, process):
         raise No("no original shell, or another restart is open")
     lifecycle(cfg, io.window).check_shell(row)
     seen = found["seen"]
-    return cfg, launch, row, idle_rotation.entry(db, who), seen["session"], (seen.get("_model_identity") or process)[:2]
+    anew = {k: seen.get(k) for k in ("model", "effort")} if found["deferred"] else None     # judge() allowed it
+    return cfg, launch, row, idle_rotation.entry(db, who), seen["session"], (seen.get("_model_identity") or process)[:2], anew
 
 
-def _plan(io, who, cfg, launch, row, clear, session, identity):
+def _plan(io, who, cfg, launch, row, clear, session, identity, anew):
     try:
         plan = resume.plan(cfg, who, io.launch.folder(), clear.get("before"), session, tuple(identity))
     except No as e:
         raise Unavailable(str(e)) from e
     if plan.reason and plan.reason == resume.deferral(cfg, who):
-        raise No(plan.reason)           # only put off
+        if not anew:
+            raise No(plan.reason)       # only put off
+        return resume.anew(cfg, who, io.launch.folder(), session)
     if plan.args is None:
         raise Unavailable(plan.reason)
     return plan
@@ -178,18 +183,32 @@ def _start(io, source, who, process):
         _type(io, source, who, process)
 
 
+def _proven(cfg, who, session, before):
+    """The pair that the disk proves, for resume.absent() under the write lock. This walks folders, so call it outside."""
+    return (session, before) if resume.absent(cfg, who, session, before) else ()
+
+
 def _stop(io, source, who, process):
     """One TERM to the exact process, right after everything was checked twice."""
+    def look():
+        cfg = source.team()
+        with claims._copy(cfg) as db:
+            item = idle_rotation.entry(db, who)
+        return _proven(cfg, who, item.get("session"), item.get("before"))
+
+    proven = look()
     with source.data() as db:
-        first = cfg, launch, row, *_ = _ready(io, source, db, who, process)
+        first = cfg, launch, row, *_ = _ready(io, source, db, who, process, proven)
         plan = _plan(io, who, *first)
+        # Saved before anything is stopped. It must outlast the launch record of the restart.
+        value(db, claims.CLAIM, dict(claims.holder(db), fresh=dict(item=first[3], shows=first[6]) if plan.fresh else None))
     record = launch["panes"][who]
     item = dict(record=record, session=plan.session, token=uuid.uuid4().hex, stage=STOPPING, at=time.time())
-    io.launch._program(cfg, who, plan.args, item["token"], resume=plan.session)
+    io.launch._program(cfg, who, plan.args, item["token"], resume=None if plan.fresh else plan.session)
     try:
-        state = _mark(io, who, item)
+        state, proven = _mark(io, who, item), look()
         with source.data() as db:
-            now = _ready(io, source, db, who, process)
+            now = _ready(io, source, db, who, process, proven)
             if now != first or _plan(io, who, *now) != plan:
                 raise No("the member changed before the stop")
             # What is outside of the locked database may have changed during that look.
@@ -219,8 +238,14 @@ def _type(io, source, who, process):
     row = io.launch._slot(cfg, launch, who, pane)
     if not row:
         raise No("cannot verify the original window")
-    args = shell.command(cfg, who, io.launch.folder(), resume=item["session"])
-    _, line = io.launch._program(cfg, who, args, item["token"], resume=item["session"])
+    with claims._copy(cfg) as db:
+        fresh = (claims.holder(db) or {}).get("fresh")
+    proven = _proven(cfg, who, item["session"], fresh["item"]["before"]) if fresh and item["stage"] != TYPED else ()
+    with source.data() as db:
+        _claimed(db, who, process, fenced=True)
+        session = None if _anew(db, io, cfg, who, item, proven) else item["session"]
+    args = shell.command(cfg, who, io.launch.folder(), resume=session)
+    _, line = io.launch._program(cfg, who, args, item["token"], resume=session)
     if item["stage"] == TYPED:
         new = io.launch.job(row, record["shell"])
         if not new or not shell.launched(new["pid"], line):
@@ -236,20 +261,57 @@ def _type(io, source, who, process):
     embedded_runtime.lifecycle().resume(io.launch, cfg, who, launch, row, line, record["shell"])
 
 
+def _anew(db, io, cfg, who, item, proven):
+    """Whether the saved choice is a new session. Until the line is typed, a thread that was saved meanwhile is resumed."""
+    held = claims.holder(db)
+    fresh = held.get("fresh")
+    if fresh and item["stage"] != TYPED and not resume.absent(cfg, who, item["session"], fresh["item"]["before"], proven):
+        if resume.deferred(cfg, who, io.launch.folder(), item["session"], tuple(held["process"])):
+            raise No("it is not certain whether its cleared thread was saved")
+        value(db, claims.CLAIM, dict(held, fresh=None))
+        return False
+    return bool(fresh)
+
+
 def _give_back(io, source, cfg, who, process, record, log):
-    """The new process must be ours and show the cleared session, idle and unused. Then the member is free again."""
+    """The new process must be ours and idle, with the cleared session or a new one as chosen. Then the member is free again."""
     launch = io.launch.records()
     pane = cfg["members"].get(who, {}).get("pane")
     if not record or not pane or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg)):
         raise No("its new process could not be verified")
+    with claims._copy(cfg) as db:
+        proven, fresh = (), (claims.holder(db) or {}).get("fresh")
+        if fresh:
+            proven = _proven(cfg, who, integration_restart._observe(io, source, db, cfg, who, record).get("session"), fresh["item"]["before"])
     with source.data() as db:
         _claimed(db, who, process)
         session = idle_rotation.entry(db, who).get("session")
         seen = integration_restart._observe(io, source, db, cfg, who, record)
-        if not session or seen.get("session") != session or seen.get("user_prompt"):
+        if fresh := claims.holder(db).get("fresh"):
+            _adopt(db, cfg, who, fresh, seen, record, proven)
+        elif not session or seen.get("session") != session or seen.get("user_prompt"):
             raise No("it does not show its cleared session")
         if io.window.server(cfg) != read(db, SERVER_PIN):
             raise No("the terminal server changed")
         io.forget(db, who)              # what the loop saw belongs to the old process
         claims.release(db, who, process)
     log(f"REFRESH {who} done: process {record['pid']}")
+
+
+def _adopt(db, cfg, who, fresh, seen, record, proven):
+    """A new, unused session takes the place of the cleared one. Its clear and handoff stay those for the next task."""
+    item, session = fresh["item"], seen.get("session")
+    if idle_rotation.entry(db, who).get("phase") not in (None, "cleared"):
+        raise No("another clear of it has begun")
+    idle_rotation.remember(db, who, item)       # a round may have seen the new session first
+    if not idle_rotation.refresh_handoff(db, who, item):
+        raise No("its handoff changed during the restart")
+    if (not isinstance(session, str) or not SESSION_ID.fullmatch(session) or session in (item["session"], item["before"])
+            or not resume.absent(cfg, who, session, item["before"], proven)
+            or not claims.unused(db, cfg, who, seen, process_started_at(record["birth"]))):
+        raise No("it does not show a new, unused session")
+    for key, old in fresh["shows"].items():
+        if old and seen.get(key) and str(seen[key]).lower() != str(old).lower():
+            raise No(f"its {key} changed from {old} to {seen[key]}")
+    new = {k: v for k, v in item.items() if k != "process"}
+    idle_rotation.remember(db, who, dict(new, session=session))

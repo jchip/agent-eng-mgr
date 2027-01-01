@@ -4,7 +4,9 @@ The coordinator still has to see the old process exit before it types the line o
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
+from uuid import UUID
 
 from domain.errors import No
 from domain.values import SESSION_ID
@@ -17,6 +19,7 @@ class Plan:
     session: str
     args: list = None           # None: unavailable, and `reason` says why
     reason: str = ""
+    fresh: bool = False         # `args` start a new session instead of this one
 
 
 def plan(cfg, who, folder, before, after, process):
@@ -47,6 +50,32 @@ def deferred(cfg, who, folder, session, process):
 
     reason = deferral(cfg, who)
     return reason if reason and adapter(cfg["members"][who].get("agent")).unsaved(session, folder, process) == reason else ""
+
+
+def absent(cfg, who, session, before, proven=None):
+    """Whether its assistant proves that this session was never saved. False in any doubt.
+    The full look walks folders. Under a database lock, pass the (session, before) that it proved just now."""
+    from .adapters import adapter
+
+    proof = adapter(cfg["members"][who].get("agent")).absent
+    if not proof or proven is not None and proven != (session, before):
+        return False
+    return proof(session, before, quick=proven is not None)
+
+
+def begun(cfg, who, seen):
+    """When the session in this observation began, if its assistant proves that it is new and unused. Else None."""
+    from .adapters import adapter
+
+    proof = adapter(cfg["members"][who].get("agent")).begun
+    return proof(seen) if proof else None
+
+
+def anew(cfg, who, folder, session):
+    """The normal start of this member, in place of a cleared session that was never saved."""
+    from .shell import command
+
+    return Plan(session, command(cfg, who, folder), fresh=True)
 
 
 def claude_args(args, session, repo):
@@ -94,6 +123,48 @@ def codex_unsaved(session, folder, process):
     if any(os.path.isfile(file) and os.path.getsize(file) for file in locate("codex", session)):
         return ""
     return UNSAVED_THREAD
+
+
+def codex_begun(seen):
+    """The startup view dates its own thread, whatever the shell printed before it. Its UUIDv7 must say the same."""
+    start, session = seen.get("_codex_start"), seen.get("session")
+    if (type(start) not in (int, float) or not isinstance(session, str) or not SESSION_ID.fullmatch(session)
+            or not seen.get("_model_identity") or seen.get("user_prompt")):
+        return None
+    try:
+        thread = UUID(session)
+    except ValueError:
+        return None
+    return start if thread.version == 7 and (thread.int >> 80) / 1000 == start else None
+
+
+def codex_absent(session, before, quick=False):
+    """A file of any kind with this name, or a folder that can't be read, leaves it open.
+    The used thread before it must be there. Else this is not the folder where the member saves."""
+    from .usage_files import codex_home, locate
+
+    if not all(isinstance(value, str) and SESSION_ID.fullmatch(value) for value in (session, before)):
+        return False
+    if quick:
+        return not locate("codex", session)
+    rollout = re.compile(rf"rollout-\d{{4}}-\d\d-\d\dT\d\d-\d\d-\d\d-{re.escape(before)}\.jsonl")
+
+    def refuse(error):
+        raise error
+
+    known = False
+    try:
+        for name in ("sessions", "archived_sessions"):
+            top = os.path.join(codex_home(), name)
+            if name != "sessions" and not os.path.lexists(top):
+                continue
+            for where, folders, files in os.walk(top, onerror=refuse):
+                if any(session in entry for entry in folders + files) or any(os.path.islink(os.path.join(where, f)) for f in folders):
+                    return False
+                known |= any(rollout.fullmatch(file) and os.path.getsize(os.path.join(where, file)) for file in files)
+    except OSError:
+        return False
+    return known
 
 
 def agy_unsaved(session, folder, process):

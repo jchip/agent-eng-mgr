@@ -7,14 +7,16 @@ from agents import resume, shell
 from agents.claude_probe import process_started, process_started_at
 from agents.member_lifecycle import local
 from domain.errors import No
+from domain.model_roles import configured_model
 from store.db import DatabaseError, folder, snapshot_db
-from store import shuffle as roster_store
+from store import loop_notices, shuffle as roster_store
 from store.state import REFRESH_CLAIM as CLAIM, SERVER_PIN, read, value
-from . import idle_rotation, integration_restart, lead_cache, lead_reset_state
+from . import idle_rotation, integration_restart, lead_cache, lead_reset_state, session_activity
 
 MAX_AGE = 12 * 3600
 PROBE_AGE = 10                # a claim uses evidence no older than this
 # CLAIM holds {who, role: member|lead, process: [pid, birth], at} until its owner releases or fails it.
+# A member that starts without its old session also has fresh: {item: its recorded clear, shows: its model and effort}.
 FAILED = "refresh_failed"     # {who: {process, reason, at}}
 
 
@@ -136,9 +138,9 @@ def drop_outdated(db, io, source, cfg, launch, found):
     return gone
 
 
-def probe(io, source, db, cfg, who, now):
+def probe(io, source, db, cfg, who, now, proven=None):
     """The live terminal and process evidence about a due member. None when not due or age is unknown.
-    It only reads db, so a copy will do and no write lock is held."""
+    It only reads db, so a copy will do. Under the write lock, pass what resume.absent() proved before it."""
     try:
         launch = io.launch.records()
     except No:
@@ -159,13 +161,15 @@ def probe(io, source, db, cfg, who, now):
     process = known[0] if owned else known[-1]
     if age(process, now) < MAX_AGE:
         return None                 # it was replaced
-    found = dict(process=process, at=now, cfg=cfg, launch=launch, seen=None, blocked=None, deferred="")
+    found = dict(process=process, at=now, cfg=cfg, launch=launch, seen=None, blocked=None, deferred="", absent=False)
     if not owned:
         return dict(found, blocked="AEM did not start this process, or can't verify it")
     try:
         integration_restart._target(io, db, cfg, read(db, SERVER_PIN), who)
         seen = integration_restart._observe(io, source, db, cfg, who, record)
         found["deferred"] = resume.deferred(cfg, who, io.launch.folder(), seen.get("session"), tuple((seen.get("_model_identity") or process)[:2]))
+        if found["deferred"]:
+            found["absent"] = resume.absent(cfg, who, seen.get("session"), idle_rotation.entry(db, who).get("before"), proven)
         if record.get("shell") and (left := shell.left_behind(record["shell"]["pid"], record["pid"])):
             raise No(f"process {left[0]} would outlive the member and keep its terminal busy")
         found["seen"] = seen            # only after every check
@@ -174,6 +178,35 @@ def probe(io, source, db, cfg, who, now):
     except (OSError, subprocess.SubprocessError, DatabaseError, ValueError, LookupError, TypeError, AttributeError):
         found["blocked"] = "cannot verify the member"
     return found
+
+
+def _not_anew(db, cfg, who, item, old, found):
+    """Why a session that can't be resumed may not be replaced by a new one. "" if it may."""
+    s, process = found["seen"], found["process"]
+    identity = (s.get("_model_identity") or process)[:2]
+    if not found["absent"]:
+        return ", and it is not certain that it never was"
+    if not idle_rotation.refresh_handoff(db, who, item):
+        return ", and its handoff is not verified"
+    asked = loop_notices.by_key(db, item["key"])["at"]
+    if (process_started_at(process[1]) >= asked
+            or item.get("process") and _same(item["process"]) != _same(identity)):
+        return ", and the clear may be that of another process"
+    if not unused(db, cfg, who, s, asked) or not idle_rotation.screen_idle(old) or old.get("background"):
+        return ", and it is not certain that it is unused"
+    model, shown = configured_model(cfg, who), s.get("model")
+    if model and shown and model.lower() != shown.lower():
+        return f", and a new one would start with {model} instead of {shown}"
+    return ""
+
+
+def unused(db, cfg, who, s, since):
+    """Only positive evidence counts, never the size of the context. Older shell output can hide that nobody prompted.
+    Then the assistant's own startup view counts, if its session began after `since`."""
+    start = resume.begun(cfg, who, s)
+    if s.get("user_prompt") is None and start is not None and since < start <= time.time():
+        s = dict(s, user_prompt=False, session_started_at=start)
+    return not s.get("background") and s.get("hook_state") != "busy" and session_activity.fresh(db, who, s) is True
 
 
 def judge(db, cfg, who, found, now):
@@ -195,8 +228,8 @@ def judge(db, cfg, who, found, now):
         integration_restart._require_current_clear(db, who, cfg["members"][who], item, old, s)
         if not item.get("before"):      # a record of an older version. The next clear has it
             return "waiting for the next clear: the last one has no record of the session before it"
-        if found["deferred"]:           # nothing was signalled, and the member stays free for work
-            return f"waiting: {found['deferred']}"
+        if found["deferred"] and (reason := _not_anew(db, cfg, who, item, old, found)):
+            return f"waiting: {found['deferred']}{reason}"      # nothing was signalled, and the member stays free for work
     except No as e:
         return str(e)
     except (DatabaseError, ValueError, LookupError, TypeError, AttributeError):
