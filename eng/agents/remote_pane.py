@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from agents import codex_layout, member_probe, remote_transport, terminal, terminal_windows
+from agents import codex_layout, codex_snapshot, member_probe, remote_transport, terminal, terminal_windows
 from agents.adapters import adapter, ProbeIO
 from agents.pane_timer import Shown
 from agents.remote_session import Session, summary
@@ -46,6 +46,8 @@ class PaneSession(Session):
         self.server = terminal.backend(cfg).server()
         self.actions = Session.actions if self.adapter.member_sender and self.adapter.identity else ()
         probe = dict(codex=member_probe.codex_state, agy=member_probe.agy_state)[agent]
+        if agent == "codex":
+            probe = partial(probe, metrics=partial(codex_snapshot.observed_metrics, bound=(pid, self.birth, session)))
         self.tmux = terminal_windows.legacy_command
         self.timer = Shown(agent)
         self.io = ProbeIO(self.tmux, None, {agent: partial(probe, self.tmux, on_screen=self.timer.screen, folder=lambda: str(folder))})
@@ -72,7 +74,8 @@ class PaneSession(Session):
             # Codex names its thread on the screen or in its own status. Without a name nobody knows which one it is.
             if (before[2] or seen.get("session")) != self.session or self._registration() != before:
                 raise No("bound session changed")
-        return summary({**seen, **self.timer.fields()}, [self.pid, self.birth, self.session, self.pane, *self.server])
+        name = seen.get("session_name") if self.adapter.profile.name == "codex" else None
+        return summary({**seen, **self.timer.fields()}, [self.pid, self.birth, self.session, self.pane, *self.server], session_name=name)
 
     def _submitted(self, since, end):
         """Look only, never type again. The proof must come from the session that was bound, also after it."""

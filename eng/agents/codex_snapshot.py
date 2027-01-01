@@ -11,6 +11,7 @@ from agents import codex_input, codex_layout, terminal_read
 from agents.claude_probe import process_started, process_started_at as _started_at
 from agents.codex_provider import RELAY, builtin_overrides
 from domain.model_roles import MODEL_ID
+from domain.values import PLAIN
 
 
 SOURCE = "snapshot"                 # a model with this source is for display, never for roles
@@ -223,9 +224,10 @@ def _needed(seen, folder, cfg, pane):
     return any(_recent(os.path.join(folder, "status", name + ".json")) for name in owners)
 
 
-def observed_metrics(tmux, cfg, pane, seen, below):
+def observed_metrics(tmux, cfg, pane, seen, below, *, bound=None):
     """The reported state in place of idle or busy, and the reported metrics. {} without a fresh signal of the same process.
-    Drafts, dialogs, copy mode, a shell and an unreadable screen keep their state."""
+    Drafts, dialogs, copy mode, a shell and an unreadable screen keep their state.
+    Only the standalone adapter supplies bound (pid, birth, thread) to request a display label."""
     folder = os.environ.get("ENG_DIR")
     try:
         if seen["state"] == "gone" or not _needed(seen, folder, cfg, pane):
@@ -241,6 +243,10 @@ def observed_metrics(tmux, cfg, pane, seen, below):
         if found and _shows(seen, found[0], below):
             thread = found[0]
             added = prefer(seen, *found, below)
+            if bound and bound == (*process[:2], thread) and seen.get("session") == thread:
+                name = saved[0]["thread"].get("name")
+                if isinstance(name, str) and PLAIN.fullmatch(name):
+                    added["session_name"] = name
             signals.append((saved[1], _RUN_STATES.get(saved[0]["thread"]["agent"]["state"])))
             # Keep the member's counter separate from session, which can authorize delivery and rotation.
             if "session" not in seen and "ENG_MEMBER=" not in process[3]:

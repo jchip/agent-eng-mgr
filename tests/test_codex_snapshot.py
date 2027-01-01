@@ -222,12 +222,46 @@ class Trust(unittest.TestCase):
         self.file.write_text(json.dumps(snapshot()) + " " * codex_snapshot._LIMIT)
         self.assertIsNone(codex_snapshot._read(self.file, started))
 
-    def observe(self, processes, seen=None):
+    def observe(self, processes, seen=None, *, bound=None, below=""):
         with patch.object(codex_snapshot, "_process", side_effect=processes) as process, \
                 patch.dict(os.environ, {"ENG_DIR": self.folder}), \
                 patch.object(codex_snapshot, "_started_at", side_effect=lambda birth: birth[0]):
-            result = codex_snapshot.observed_metrics(None, self.cfg, "%1", seen or {"state": "busy"}, "")
+            result = codex_snapshot.observed_metrics(None, self.cfg, "%1", seen or {"state": "busy"}, below, bound=bound)
         return result, process.call_count
+
+    def test_only_the_bound_adapter_gets_a_name_from_the_same_verified_thread(self):
+        birth = [int(time.time()) - 60, 0]
+        process = (7, birth, self.argv(), ["ENG_MEMBER=ben", "ENG_DIR=" + self.folder])
+        seen, bound = dict(state="idle", session=A), (7, birth, A)
+        data = snapshot()
+        data["thread"]["name"] = "review"
+        self.file.write_text(json.dumps(data))
+
+        def read(binding=bound, screen=seen, after=process, below=""):
+            return self.observe([process, after], screen, bound=binding, below=below)[0]
+
+        ordinary = {**FOUND, "model_source": "snapshot"}
+        self.assertEqual(codex_snapshot.metrics(data), (A, FOUND))
+        self.assertEqual(read(), {**ordinary, "session_name": "review"})
+        for other in (None, (8, birth, A), (7, [birth[0], 1], A), (7, birth, B)):
+            self.assertEqual(read(other), ordinary)
+        self.assertEqual(read(screen=dict(state="idle")), {**ordinary, "_usage_session": A})
+        self.assertNotIn("session_name", read(screen=dict(state="idle", session=B)))
+        self.assertNotIn("session_name", read(below=B))
+        self.assertEqual(read(after=(8, *process[1:])), {})
+        os.utime(self.file, (time.time() - codex_snapshot.MAX_AGE - 1,) * 2)
+        self.assertEqual(read(), {})
+        for bad in (None, 7, [], {}, "a b", "x" * 41, "a\n", "_private"):
+            data["thread"]["name"] = bad
+            self.file.write_text(json.dumps(data))
+            self.assertEqual(read(), ordinary)
+        del data["thread"]["name"]
+        self.file.write_text(json.dumps(data))
+        self.assertEqual(read(), ordinary)
+        self.file.write_text("{")
+        self.assertEqual(read(), {})
+        self.file.unlink()
+        self.assertEqual(read(), {})
 
     def test_a_replaced_process_or_bad_file_gives_nothing(self):
         start = [int(time.time()) - 60, 0]
@@ -525,6 +559,7 @@ class Panes(base.PlainCodex):
         self.file = Path(self.team, "status", "ben.json")
         self.file.parent.mkdir(exist_ok=True)
         data = snapshot(id=before["model"], reasoning_level="high")
+        data["thread"]["name"] = "other"      # a local member's identity and placement never use this label
         data["thread"]["agent"]["state"] = "working"
         self.save(data)
         self.assertEqual(self.seen(), {**before, "state": "busy", "context_left": 58,

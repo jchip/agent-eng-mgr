@@ -66,9 +66,11 @@ def ask(folder, who, op, args):
     raise No("result unknown. Check next or chat before repeating")
 
 
-def summary(seen, identity):
-    """The normalized status. The connector sends the identity only as a mark, and keeps effort, percent and deadlines for its own dashboard."""
+def summary(seen, identity, *, session_name=None):
+    """The connector sends only a mark for the identity. Names, effort, percent and deadlines stay on its dashboard."""
     result = dict(state=seen["state"] if seen["state"] in remote.STATES else "unreadable", session=json.dumps(identity))
+    if name := remote_display.label(session_name, PLAIN):
+        result["session_name"] = name
     used = next((seen[key] for key in ("context_input_tokens", "context_used_tokens", "used") if key in seen), None)
     if type(used) is int and 0 < used < 2**63:
         result["used"] = used
@@ -113,7 +115,7 @@ class Session:
         seen = self.adapter.observe(ProbeIO(None, session), {}, self.who, None)
         if seen.get("session") != self.session or seen.get("_continuation"):
             raise No("bound session changed")
-        return summary(seen, [self.pid, self.birth, self.session, current.get("procStart")])
+        return summary(seen, [self.pid, self.birth, self.session, current.get("procStart")], session_name=current.get("name"))
 
     def act(self, action, args):
         if action not in self.actions or args:

@@ -411,15 +411,16 @@ case "$*" in *Enter*) exit 1;; esac
         driver = self.bind("gil")
         file = Path(self.items["gil"]["folder"], "status/agy-talk-1.json")
         file.write_text(json.dumps(dict(conversation_id="talk-1", workspace=dict(project_dir=str(self.root / "work")), agent_state="working",
-                                        email="sample@example.com", model=dict(display_name="Sample One"),
+                                        email="sample@example.com", name="other", session_name="other", model=dict(display_name="Sample One"),
                                         context_window=dict(total_input_tokens=4321))))
         file.chmod(0o600)
         seen = driver.look()
         seen.pop("session")
+        self.assertNotIn("session_name", seen)
         self.assertEqual({key: seen.get(key) for key in ("state", "model", "used", "email", "conversation_id")},
                          dict(state="busy", model="Sample One", used=4321, email=None, conversation_id=None))
         self.assertEqual(self.act(driver)[0], "session changed before delivery")
-        codex = remote_session.summary(dict(state="idle", context_used_tokens=99, tail="private"), [])
+        codex = remote_session.summary(dict(state="idle", context_used_tokens=99, tail="private", name="other", session_name="other"), [])
         self.assertEqual(codex, dict(state="idle", used=99, session="[]"))
 
     def test_the_local_dashboard_knows_the_pane_and_the_wire_does_not(self):

@@ -18,7 +18,7 @@ from agents.claude_probe import process_started
 from agents.terminal_launch import TmuxLaunch
 from cli import remote
 from domain.errors import No
-from test_remote_panes import FIXTURE, THREAD, frames
+from test_remote_panes import FIXTURE, OTHER, THREAD, frames
 from test_team_launch import PYTHON
 
 # Registers itself as Claude Code does. A file "quiet" in HOME keeps it from that, as a question at its first start would.
@@ -146,6 +146,56 @@ class Launch(unittest.TestCase):
         self.assertEqual((self.windows(), len(self.calls())), (windows, 1))
         members["cleo"]["session"] = "second"
         self.assertEqual(self.json("members.json"), members)
+
+    def test_rename_follows_only_the_current_registration_and_bound_status(self):
+        from agents import codex_snapshot, terminal_read
+        from agents.claude_probe import process_started_at
+        from agents.remote_connector import Connector
+        from test_codex_snapshot import snapshot
+
+        def observe():
+            with patch.object(terminal_read, "capture", wraps=terminal_read.capture) as read, \
+                    patch.object(codex_snapshot, "_process", wraps=codex_snapshot._process) as process, \
+                    patch.object(codex_snapshot, "_read", wraps=codex_snapshot._read) as saved:
+                result = {who: driver.look() for who, driver in drivers.items()}
+                self.assertEqual([call.args[0] for call in saved.call_args_list].count(str(status)), 1)
+                return result, (read.call_args_list, process.call_count)
+
+        self.prepare()
+        drivers = remote_session.bound(self.root, remote._pane_session)
+        settings = [self.root / name for name in ("members.json", "launched.json", "cora/team.json")]
+        before = [file.read_bytes() for file in settings]
+        status = self.root / "cora/status/cora.json"
+        registration = self.home / f".claude/sessions/{drivers['cleo'].pid}.json"
+        original = json.loads(registration.read_text())
+        data = snapshot(THREAD)
+        self.until(lambda: time.time() > process_started_at(drivers["cora"].birth))
+        remote_session.write(status, data)
+        baseline, reads = observe()
+        self.assertFalse(any("session_name" in row for row in baseline.values()))
+        self.assertEqual(baseline["cora"]["used"], 420)
+        connector = Connector(self.root / "journal.json", drivers)
+        self.addCleanup(connector.close)
+        messages = {who: connector._look(who) for who in drivers}
+        valid = ("build-1", "Review_2.0", "x" * 40)
+        for name in (*valid, "bad name", "x" * 41, "invalid\x1b", 7, [], None):
+            with self.subTest(name=name):
+                data["thread"]["name"] = name
+                remote_session.write(status, data)
+                remote_session.write(registration, dict(original, name=name))
+                expected = {"session_name": name} if name in valid else {}
+                self.assertEqual(observe(), ({who: {**row, **expected} for who, row in baseline.items()}, reads))
+        data["thread"]["name"] = "renamed"
+        remote_session.write(status, data)
+        remote_session.write(registration, dict(original, name="renamed"))
+        self.assertEqual({who: connector._look(who) for who in drivers}, messages)
+        self.assertEqual([file.read_bytes() for file in settings], before)
+        remote_session.write(registration, dict(original, sessionId="other", name="wrong"))
+        with self.assertRaisesRegex(No, "bound session unavailable"):
+            drivers["cleo"].look()
+        data["thread"]["id"] = OTHER
+        remote_session.write(status, data)
+        self.assertNotIn("session_name", drivers["cora"].look())
 
     def test_an_ended_one_starts_again_in_its_own_shell(self):
         self.prepare()
