@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -655,10 +656,210 @@ class CodexRefresh(MemberRefresh):
         self.assertEqual(len(self.runs()), 2)
         self.assertEqual((self.runs()[1][-1], self.runs()[1].count("resume")), (self.session, 1))
 
-    def test_an_unsaved_thread_is_final_without_a_signal(self):
+    UNSAVED = "codex: the cleared thread is not saved"
+
+    def save(self):
+        file = self.root / ".codex/sessions/2030/01/01" / f"rollout-2030-01-01T00-00-00-{self.session}.jsonl"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("{}\n")
+        return file
+
+    def failures(self):
+        with eng.data() as db:
+            return read(db, claims.FAILED) or {}
+
+    def waits(self):
+        """Nothing is claimed, signalled, told or logged in any round. Status says why, and the member can work."""
+        log = Path(self.team, "loop.log")
+        lines = log.read_text() if log.exists() else ""
+        with self.no_signal():
+            for _ in range(3):
+                self.step()
+                self.assertIsNone(self.held())
+        self.assertEqual(log.read_text() if log.exists() else "", lines)
+        self.assertEqual((self.alive(), self.stage(), self.notices(), len(self.runs()), self.failures()), (True, None, [], 1, {}))
+        status = eng.status()
+        self.assertRegex(status["refresh"]["one"], f"due for refresh .*, waiting: {self.UNSAVED}")
+        self.assertIn(status["refresh"]["one"], eng.screen(status))
+        self.assertEqual(eng.dash.snapshot()["refresh_failed"], {})
+        with eng.data() as db:
+            self.assertTrue(eng.member_free(db, eng.team(), "one", {"id": 1, "side": False}, None, {}))
+
+    def test_an_unsaved_thread_waits_and_is_refreshed_once_it_is_saved(self):
         self.cleared()
+        self.waits()
+        self.save()
         self.claim()
-        self.unresumable("codex: the cleared thread is not saved")
+        self.until(lambda: self.step() or not self.held())
+        self.assertEqual((self.runs()[1][-1], len(self.runs()), self.failures(), self.notices()), (self.session, 2, {}, []))
+
+    def test_a_thread_lost_after_the_claim_only_puts_it_off(self):
+        self.cleared()
+        file = self.save()
+        self.claim()
+        file.unlink()
+        self.put_off(self.UNSAVED)
+        self.waits()
+
+    def test_a_thread_lost_between_the_look_and_the_plan_only_puts_it_off(self):
+        self.cleared()
+        file = self.save()
+        self.claim()
+        real = member_refresh._plan
+        def plan(*args):
+            file.unlink()
+            return real(*args)
+        with patch.object(member_refresh, "_plan", plan):
+            self.put_off(self.UNSAVED)
+        self.waits()
+
+    def old_failure(self, **changes):
+        """As the version before saved it."""
+        process = [self.record["pid"], self.record["birth"]]
+        self.write(claims.FAILED, {"one": dict(dict(process=process, reason=self.UNSAVED, at=1), **changes)})
+
+    def test_an_outdated_failure_is_dropped_and_then_waits(self):
+        self.cleared()
+        self.old_failure()
+        self.assertIn("one", eng.dash.snapshot()["refresh_failed"])
+        self.step()
+        self.assertRegex(Path(self.team, "loop.log").read_text(), "REFRESH one: dropped an outdated failure")
+        self.waits()
+
+    def test_an_outdated_failure_of_a_saved_thread_is_refreshed(self):
+        self.cleared()
+        self.save()
+        self.old_failure()
+        self.claim()
+        self.assertEqual(self.failures(), {})
+        self.until(lambda: self.step() or not self.held())
+        self.assertEqual((self.runs()[1][-1], self.notices()), (self.session, []))
+
+    def kept(self):
+        before = self.failures()
+        with self.no_signal():
+            for _ in range(2):
+                self.step()
+        self.assertEqual((self.failures(), self.held(), len(self.runs())), (before, None, 1))
+
+    def test_every_other_failure_stays(self):
+        self.cleared()
+        pid, birth = self.record["pid"], self.record["birth"]
+        for changes in (dict(reason="it did not end after the stop signal"), dict(reason=self.UNSAVED + " x"),
+                        dict(reason="claude: the records of the clear are not on disk"),
+                        dict(process=[pid + 1, birth]), dict(process=[pid, [birth[0] - 1, birth[1]]])):
+            with self.subTest(changes=changes):
+                self.old_failure(**changes)
+                if "reason" in changes:
+                    self.kept()
+                    self.assertIn(changes["reason"], eng.dash.snapshot()["refresh_failed"]["one"])
+                else:                   # another process: it was never shown for this one
+                    with eng.data() as db:
+                        self.assertEqual(claims.outdated(db, team_resize.restart_io(), eng.team(), team_launch.records()), {})
+
+    def test_an_unverified_member_or_an_open_restart_keeps_it(self):
+        self.cleared()
+        self.old_failure()
+        io, cfg = team_resize.restart_io(), eng.team()
+        state = team_launch.records()
+        def found(cfg=cfg):
+            with eng.data() as db:
+                return list(claims.outdated(db, io, cfg, team_launch.records()))
+        self.assertEqual(found(), ["one"])
+        with patch.object(team_launch, "verified", return_value=False):
+            self.assertEqual(found(), [])
+        with patch.object(claims, "process_started", return_value=None):
+            self.assertEqual(found(), [])
+        with patch.object(team_launch, "records", return_value=dict(state, relaunch={"one": dict(record=self.record)})):
+            self.assertEqual(found(), [])
+        other = deepcopy(cfg)
+        other["members"]["one"].pop("agent")        # this reason is not a deferral for another assistant
+        self.assertEqual(found(other), [])
+
+    def test_a_file_or_process_error_is_never_eligible(self):
+        self.cleared()
+        self.save()
+        for name in ("agents.usage_files.locate", "agents.shell.left_behind"):
+            with self.subTest(name=name), patch(name, side_effect=OSError("example")), self.no_signal():
+                for _ in range(2):
+                    self.step()
+                    self.assertIsNone(self.held())
+                self.assertIn("cannot verify the member", eng.status()["refresh"]["one"])
+                self.assertEqual((self.failures(), self.notices(), len(self.runs())), ({}, [], 1))
+                with eng.data() as db:
+                    self.assertTrue(eng.member_free(db, eng.team(), "one", {"id": 1, "side": False}, None, {}))
+        self.claim()
+
+    def test_others_can_write_while_an_outdated_failure_is_checked(self):
+        self.cleared()
+        self.old_failure()
+        free = []
+        def watched(real):
+            def call(*args):
+                db = sqlite3.connect(Path(self.team, "eng.db"), timeout=0, isolation_level=None)
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("ROLLBACK")
+                    free.append(True)
+                except sqlite3.OperationalError:
+                    free.append(False)
+                finally:
+                    db.close()
+                return real(*args)
+            return call
+        with patch.object(team_launch, "verified", watched(team_launch.verified)), patch.object(team_launch, "panes", watched(team_launch.panes)):
+            self.step()
+        self.assertEqual(self.failures(), {})
+        self.assertGreaterEqual(len(free), 2)
+        self.assertTrue(all(free), free)
+
+    def test_what_changed_since_the_check_is_not_dropped(self):
+        self.cleared()
+        io, source, cfg, launch = team_resize.restart_io(), shuffle._configured(), eng.team(), team_launch.records()
+        process = [self.record["pid"], self.record["birth"]]
+        def dropped(change):
+            self.old_failure()
+            with eng.data() as db:
+                found = claims.outdated(db, io, cfg, launch)
+            self.assertEqual(list(found), ["one"])
+            change()
+            before = self.failures()
+            with eng.data() as db:
+                gone = claims.drop_outdated(db, io, source, cfg, launch, found)
+            self.assertEqual(self.failures(), {} if gone else before)
+            return gone
+        def configured():
+            new = deepcopy(cfg)
+            new["members"]["one"]["model"] = "small"
+            eng.write(new)
+        claim = dict(who="two", role="member", process=process, at=1)
+        for change, back in ((lambda: self.old_failure(at=2), lambda: None),
+                             (lambda: self.old_failure(reason="it did not end after the stop signal"), lambda: None),
+                             (lambda: self.write(claims.CLAIM, claim), lambda: self.write(claims.CLAIM, {})),
+                             (lambda: self.write("mode", "paused"), lambda: self.write("mode", "live")),
+                             (configured, lambda: eng.write(cfg)),
+                             (lambda: member_refresh._mark(io, "one", dict(record=self.record)), lambda: member_refresh._mark(io, "one", None))):
+            self.assertEqual(dropped(change), [])
+            back()
+        launch = team_launch.records()
+        self.assertEqual(dropped(lambda: None), ["one"])
+
+    def test_an_unrelated_failure_opens_no_write_for_the_cleanup(self):
+        self.cleared()
+        self.old_failure(reason="it did not end after the stop signal")
+        with patch.object(claims, "drop_outdated", side_effect=AssertionError("a write")):
+            self.kept()
+
+    def test_dropping_one_keeps_the_failures_of_others(self):
+        self.cleared()
+        two = team_launch.records()["panes"]["two"]
+        others = {"two": dict(process=[two["pid"], two["birth"]], reason="it did not end after the stop signal", at=1),
+                  "lead": dict(process=[1, [1, 1]], reason=self.UNSAVED, at=1)}
+        self.old_failure()
+        self.write(claims.FAILED, {**self.failures(), **others})
+        self.step()
+        self.assertEqual(self.failures(), others)
+        self.assertEqual(list(eng.dash.snapshot()["refresh_failed"]), ["two"])
 
 
 # Only its own tests run for Codex.

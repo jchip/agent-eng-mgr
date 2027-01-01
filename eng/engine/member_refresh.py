@@ -39,6 +39,12 @@ def step(io, source, tell, log):
         done = {who for who, item in launch.get("relaunch", {}).items()
                 if "stage" in item and who in cfg["members"] and not held
                 and claims.failure(db, who, [item["record"]["pid"], item["record"]["birth"]])}
+        outdated = not held and claims.outdated(db, io, cfg, launch)
+    if outdated:
+        with source.data() as db:
+            outdated = claims.drop_outdated(db, io, source, cfg, launch, outdated)
+        for who in outdated:
+            log(f"REFRESH {who}: dropped an outdated failure. It only waits")
     for who in done:
         _mark(io, who, None)            # its failure was saved, then the loop ended
     if held:
@@ -153,6 +159,8 @@ def _plan(io, who, cfg, launch, row, clear, session, identity):
         plan = resume.plan(cfg, who, io.launch.folder(), clear.get("before"), session, tuple(identity))
     except No as e:
         raise Unavailable(str(e)) from e
+    if plan.reason and plan.reason == resume.deferral(cfg, who):
+        raise No(plan.reason)           # only put off
     if plan.args is None:
         raise Unavailable(plan.reason)
     return plan

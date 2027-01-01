@@ -125,6 +125,7 @@ class Adapter:
     submitted: Optional[Callable] = None
     resume: Optional[Callable] = None        # (launch args, session, folder) -> args that resume exactly it
     unsaved: Optional[Callable] = None       # (session, team folder, process) -> why it cannot be resumed
+    deferral: str = ""                       # the reason of `unsaved` that is normal after a clear: a member's refresh waits
 
     def observe(self, io, cfg, pane, seat):
         if not self.profile.external:
@@ -207,7 +208,7 @@ ADAPTERS = {
                                                   activity=_pane_activity, metrics=observed_metrics,
                                                   hook_observer=hook_observer),
                      lambda screen, width: not codex_empty(screen, width), pending_call=tool_calls.codex,
-                     resume=resume.codex_args, unsaved=resume.codex_unsaved,
+                     resume=resume.codex_args, unsaved=resume.codex_unsaved, deferral=resume.UNSAVED_THREAD,
                      launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
                      launch_overrides=provider_overrides, member_sender=("agents/codex_input.py",),
                      identity=codex_snapshot.identity, sender_pid="--pid",

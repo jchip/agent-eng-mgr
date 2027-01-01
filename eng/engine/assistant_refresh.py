@@ -3,8 +3,9 @@ A member is due by its age and eligible only when its current session is verifie
 import subprocess
 import time
 
-from agents import shell
+from agents import resume, shell
 from agents.claude_probe import process_started, process_started_at
+from agents.member_lifecycle import local
 from domain.errors import No
 from store.db import DatabaseError, folder, snapshot_db
 from store import shuffle as roster_store
@@ -105,6 +106,36 @@ def fail(db, who, process, reason, now):
     return True
 
 
+def outdated(db, io, cfg, launch):
+    """{member: saved failure} where it is only a deferral, as an older version saved it, always before any signal.
+    Each must still run as the same verified process with no restart open. Every other failure counts.
+    It looks at panes and processes, so use a copy of the database."""
+    out = {}
+    for who, item in (read(db, FAILED) or {}).items():
+        try:
+            if not local(cfg, who) or not item.get("reason") or item["reason"] != resume.deferral(cfg, who):
+                continue
+            record, pane = launch.get("panes", {}).get(who, {}), cfg["members"][who].get("pane")
+            if ("birth" in record and item.get("process") == _same([record["pid"], record["birth"]])
+                    and who not in launch.get("relaunch", {}) and process_started(record["pid"]) == record["birth"]
+                    and pane and io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
+                out[who] = item
+        except (No, OSError, subprocess.SubprocessError, ValueError):
+            continue
+    return out
+
+
+def drop_outdated(db, io, source, cfg, launch, found):
+    """Forget what outdated() found, if nothing changed since. Only saved records are compared under the write lock."""
+    saved = read(db, FAILED) or {}
+    if read(db, "mode") != "live" or holder(db) or source.team() != cfg or io.launch.records() != launch:
+        return []                       # the next round looks again
+    gone = [who for who, item in found.items() if saved.get(who) == item]
+    if gone:
+        value(db, FAILED, {who: item for who, item in saved.items() if who not in gone})
+    return gone
+
+
 def probe(io, source, db, cfg, who, now):
     """The live terminal and process evidence about a due member. None when not due or age is unknown.
     It only reads db, so a copy will do and no write lock is held."""
@@ -128,14 +159,16 @@ def probe(io, source, db, cfg, who, now):
     process = known[0] if owned else known[-1]
     if age(process, now) < MAX_AGE:
         return None                 # it was replaced
-    found = dict(process=process, at=now, cfg=cfg, launch=launch, seen=None, blocked=None)
+    found = dict(process=process, at=now, cfg=cfg, launch=launch, seen=None, blocked=None, deferred="")
     if not owned:
         return dict(found, blocked="AEM did not start this process, or can't verify it")
     try:
         integration_restart._target(io, db, cfg, read(db, SERVER_PIN), who)
-        found["seen"] = integration_restart._observe(io, source, db, cfg, who, record)
+        seen = integration_restart._observe(io, source, db, cfg, who, record)
+        found["deferred"] = resume.deferred(cfg, who, io.launch.folder(), seen.get("session"), tuple((seen.get("_model_identity") or process)[:2]))
         if record.get("shell") and (left := shell.left_behind(record["shell"]["pid"], record["pid"])):
-            found.update(seen=None, blocked=f"process {left[0]} would outlive the member and keep its terminal busy")
+            raise No(f"process {left[0]} would outlive the member and keep its terminal busy")
+        found["seen"] = seen            # only after every check
     except No as e:
         found["blocked"] = str(e)
     except (OSError, subprocess.SubprocessError, DatabaseError, ValueError, LookupError, TypeError, AttributeError):
@@ -162,6 +195,8 @@ def judge(db, cfg, who, found, now):
         integration_restart._require_current_clear(db, who, cfg["members"][who], item, old, s)
         if not item.get("before"):      # a record of an older version. The next clear has it
             return "waiting for the next clear: the last one has no record of the session before it"
+        if found["deferred"]:           # nothing was signalled, and the member stays free for work
+            return f"waiting: {found['deferred']}"
     except No as e:
         return str(e)
     except (DatabaseError, ValueError, LookupError, TypeError, AttributeError):

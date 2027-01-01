@@ -9,6 +9,8 @@ from pathlib import Path
 from domain.errors import No
 from domain.values import SESSION_ID
 
+UNSAVED_THREAD = "codex: the cleared thread is not saved"
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -30,6 +32,21 @@ def plan(cfg, who, folder, before, after, process):
     agent = (cfg["members"].get(who) or {}).get("agent") or cfg["meta"].get("lead_agents", {}).get(who)
     reason = adapter(agent).unsaved(after, folder, process)
     return Plan(after, None, reason) if reason else Plan(after, args)
+
+
+def deferral(cfg, who):
+    """The reason for which a member's refresh only waits. "" if its assistant has none."""
+    from .adapters import adapter
+
+    return adapter(cfg["members"][who].get("agent")).deferral
+
+
+def deferred(cfg, who, folder, session, process):
+    """That reason if it applies to this session now, else ""."""
+    from .adapters import adapter
+
+    reason = deferral(cfg, who)
+    return reason if reason and adapter(cfg["members"][who].get("agent")).unsaved(session, folder, process) == reason else ""
 
 
 def claude_args(args, session, repo):
@@ -76,7 +93,7 @@ def codex_unsaved(session, folder, process):
 
     if any(os.path.isfile(file) and os.path.getsize(file) for file in locate("codex", session)):
         return ""
-    return "codex: the cleared thread is not saved"
+    return UNSAVED_THREAD
 
 
 def agy_unsaved(session, folder, process):
