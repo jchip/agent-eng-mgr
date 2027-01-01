@@ -3,6 +3,7 @@ import contextlib
 from datetime import datetime
 import io
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -21,6 +22,15 @@ def limit(**limits):
     cfg = eng.team()
     cfg.setdefault("limits", {}).update(limits)
     eng.config("lead", json.dumps(cfg))
+
+
+@contextlib.contextmanager
+def near_midnight(case):
+    """It is 23:50 for the test, also for a plain time.localtime()."""
+    day, real = time.localtime(case.now), time.localtime
+    case.now = time.mktime((*day[:2], day[2] + 1, 23, 50, 0, 0, 0, -1))
+    with mock.patch("time.localtime", lambda *at: real(*(at or (case.now,)))):
+        yield
 
 
 class Marks(Loop):
@@ -139,14 +149,18 @@ class Free(Loop):
         self.assertIn("cleo free", self.round()[0][3])
 
     def test_quiet_idle_ok_and_out_stay_silent(self):
-        limit(quiet=f"{eng.hm(self.now - 3600)}-{eng.hm(self.now + 3600)}")
+        limit(quiet=f"{eng.hm(self.now - 3600).split()[-1]}-{eng.hm(self.now + 3600).split()[-1]}")
         self.idle("cleo")
         self.assertEqual(self.round(), [])
-        limit(quiet=f"{eng.hm(self.now + 7200)}-{eng.hm(self.now + 10800)}")
-        eng.idle_ok("lead", "cleo", eng.hm(self.now + 1200), "waits")
+        limit(quiet=f"{eng.hm(self.now + 7200).split()[-1]}-{eng.hm(self.now + 10800).split()[-1]}")
+        eng.idle_ok("lead", "cleo", eng.hm(self.now + 1200).split()[-1], "waits")
         self.assertEqual(self.round(), [])
         eng.idle_ok("lead", "cleo", off=True)
         self.assertEqual(len(self.round()), 1)
+
+    def test_quiet_and_idle_ok_work_across_midnight(self):
+        with near_midnight(self):
+            self.test_quiet_idle_ok_and_out_stay_silent()
 
     def test_a_question_of_the_free_member_itself_is_not_told_twice(self):
         self.gets("ada", no := self.add(only=["ada"]))

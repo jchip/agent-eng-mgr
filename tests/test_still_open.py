@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from test_ctx import FakeLive
 from test_eng import eng
+from test_lead_batching import near_midnight
 import dash
 import loop
 from lead_wake import LeadWake
@@ -97,11 +98,15 @@ class StillOpen(FakeLive):
         self.assertEqual(dash.snapshot()["lead"], [])
 
     def test_watch_and_dependent_identified_on_answer(self):
-        eng.until("ada", self.job, self.file, ["done"], eng.hm(self.now + 1200))
+        eng.until("ada", self.job, self.file, ["done"], eng.hm(self.now + 1200).split()[-1])
         follow = self.add(after=[self.job])
         text = eng.answer("lead", self.job, "continue")
         self.assertIn(f"watch {self.file}", text)
         self.assertIn(f"follow-up task {follow}", text)
+
+    def test_watch_ends_after_midnight(self):
+        with near_midnight(self):
+            self.test_watch_and_dependent_identified_on_answer()
 
     def wake(self, later):
         self.now += later

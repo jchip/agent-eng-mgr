@@ -5,6 +5,7 @@ import json
 import os
 from unittest.mock import patch
 
+from test_lead_batching import near_midnight
 from test_loop import Loop, eng
 import lead_wake
 import loop
@@ -21,7 +22,7 @@ class DelayedCheckins(Loop):
     def batch(self, extra=None):
         self.set("ada", ago=600)
         self.set("ben", ago=600)
-        eng.idle_ok("lead", "ben", eng.hm(self.now + 1200), "reserved")
+        eng.idle_ok("lead", "ben", eng.hm(self.now + 1200).split()[-1], "reserved")
         if extra:
             with eng.data() as db:
                 loop.collect_batch(db, [extra], self.now)
@@ -80,6 +81,10 @@ class DelayedCheckins(Loop):
         checkin, = loop.wait("lead", hours=0)
         self.assertIn("ada free", checkin["text"])
         self.assertNotIn("decision", checkin["text"])
+
+    def test_resolved_task_removed_across_midnight(self):
+        with near_midnight(self):
+            self.test_resolved_task_removed_for_wait_too()
 
     def test_new_checkin_replaces_only_earlier_availability(self):
         self.batch(loop.notice("NOW", "event", None, None, "first item", "lead"))
