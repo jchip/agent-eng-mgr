@@ -9,7 +9,7 @@ import stat
 import time
 import uuid
 
-from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_grpc, remote_ssh
+from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_grpc, remote_grpc_pipe, remote_ssh
 from agents.adapters import adapter, ProbeIO
 from agents.remote_connector import Connector, Stream
 from domain import remote
@@ -242,7 +242,7 @@ def dial(root, pane_session, prepare=None):
     private(root)
     transport = remote_grpc if _has_grpc(root) else remote_ssh
     cfg = transport.settings(root)
-    start = remote_grpc.dialer(root, cfg) if transport is remote_grpc else partial(remote_ssh.dial, cfg)
+    start = remote_grpc_pipe.dialer(root, cfg) if transport is remote_grpc else partial(remote_ssh.dial, cfg)
     if prepare:         # once, after the settings are good and before members.json is read. A reconnect stays in start()
         try:
             prepare(root)
