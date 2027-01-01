@@ -41,8 +41,7 @@ def _wait(db, cfg, who, s, now):
     if not task:
         row = waits.declared(db, who, now)
         if row and loop_activity.latest_start(db, row["task"], include_answer=True) <= row["at"]:
-            end = row["not_before"] if row["state"] == "WAIT" else None
-            return Wait(row["task"], f"report {row['id']}", row["at"], end, declared=True)
+            return Wait(row["task"], f"report {row['id']}", row["at"], row["not_before"] if row["state"] == "WAIT" else None, True)
         row = waits.marked(db, who)
         if row and loop_activity.latest_start(db, row["task"], include_answer=True) <= row["at"]:
             return Wait(row["task"], f"marked {row['id']}", row["at"], declared=True)
@@ -114,8 +113,7 @@ def timing(cfg, who, s, since, ceiling=None):
 
 
 def _key(who, wait, since=None):
-    token = wait.identity if wait.declared else f"{wait.identity} {since}"
-    return PREFIX + who + " " + token
+    return PREFIX + who + " " + (wait.identity if wait.declared else f"{wait.identity} {since}")
 
 
 def _work(db, who, s, *, prompt_only=False):
@@ -270,8 +268,7 @@ def explain(db, cfg, who, s, now):
 
 def protected(db, cfg, who, s, now):
     """Keep automatic context resets away from a live wait, even when opted out."""
-    m = _member(cfg, who)
-    if not m:
+    if not (m := _member(cfg, who)):
         return _unnamed(cfg, who) and _declared(db, cfg, who, s, now)
     wait = _wait(db, cfg, who, s, now)
     if s.get("state") == "shell" and not m.get("manage_context"):
@@ -331,8 +328,11 @@ def cache_risk(db, cfg, who, s, now):
             key = _key(who, wait, item["since"])
             if loop_notices.was_typed(db, key):
                 return None, None
-            window = timing(cfg, who, s, item["since"], item["deadline"])
-            return assess(cfg, who, s, now, command=(item["since"], *window, item.get("observed_end"))), key
+            window, end = timing(cfg, who, s, item["since"], item["deadline"]), item.get("observed_end")
+            # The old clock restarted on transcript writes after expiry. Only the shown age goes back.
+            reset = end and wait.at < end < item["since"] and s.get("asked") is not None
+            start = wait.at if reset and _work(db, who, s, prompt_only=True) <= wait.at else item["since"]
+            return assess(cfg, who, s, now, command=(start, *window, end)), key
     return assess(cfg, who, s, now), None
 
 

@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from test_eng import eng
 from test_wait_compact_flow import Waits
+from store.state import value
 
 
 class CommandCache(Waits):
@@ -32,6 +33,37 @@ class CommandCache(Waits):
         risk = eng.status()["idle_cache"]["ada"]
         self.assertEqual((risk["idle_seconds"], risk["risk"]), (10400, "expired"))
         self.assertEqual(self.typed_to(), [])
+
+    def test_a_wait_reset_by_the_old_clock_shows_the_shell_age(self):
+        end = self.start + 400
+        self.command(asked=self.start, cache_ends=end)
+        self.round(400)
+        self.now += 10000
+        reset = self.now
+        with eng.data() as db:      # as saved before transcript writes stopped restarting the clock
+            records = value(db, "wait_compact")
+            records["ada"].update(since=reset, work=reset)
+            value(db, "wait_compact", records)
+
+        def shown(**fields):
+            self.command(ago=self.now - self.start, **{"cache_ends": end, "wrote": reset, **fields})
+            with eng.data() as db:
+                saved = value(db, "wait_compact")["ada"]
+            self.assertEqual([saved[k] for k in ("command", "since", "work", "deadline")],
+                             [self.start, saved["since"], saved["since"], end])
+            return saved["since"], eng.status()["idle_cache"]["ada"]["idle_seconds"]
+
+        self.assertEqual(shown(asked=self.start), (reset, 10400))
+        alerts = len(self.warnings())
+        self.assertEqual(shown(asked=self.start), (reset, 10400))
+        self.assertEqual(shown(), (reset, 0))                       # no prompt evidence
+        self.assertEqual(shown(asked=self.start + 1), (reset, 0))   # a later prompt
+        self.assertEqual((len(self.warnings()), self.typed_to()), (alerts, []))
+        with eng.data() as db:      # the expiry was lost with the reset: nothing is guessed
+            records = value(db, "wait_compact")
+            records["ada"]["observed_end"] = None
+            value(db, "wait_compact", records)
+        self.assertEqual(shown(asked=self.start, cache_ends=None), (reset, 0))
 
     def test_transcript_touch_keeps_threshold_and_missing_deadline_until_new_prompt(self):
         self.command(asked=self.start, cache_ends=self.start + 400)
