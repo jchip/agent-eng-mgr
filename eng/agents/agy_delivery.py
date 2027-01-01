@@ -3,8 +3,8 @@ from dataclasses import dataclass
 import re
 import time
 
-from . import agy, terminal_input
-from .agy_hint import plain_capture
+from . import agy, integration_check, terminal_input
+from .agy_hint import auto_hint, plain_capture
 
 
 _FIELDS = ("pid", "start_time", "pane_id", "pane_pid", "session_id", "window_id", "cursor_y", "cursor_x",
@@ -53,6 +53,12 @@ class Capture:
             return False
         return (not agy._ACTIVE.fullmatch(rows[frame[0] - 1].strip())
                 and not any(re.search(r"[1-9]\d* task\(s\) · /tasks|esc to interrupt", row, re.I) for row in frame[3]))
+
+    def empty(self):
+        """Whether the composer holds nothing of its own, whatever agy does."""
+        rows = agy.screen_rows(self.screen)
+        frame = agy._frame(rows, self.y, self.x)
+        return bool(frame and self.x == 2 and (frame[2] in ([">"], ["> "]) or len(frame[2]) == 1 and auto_hint(rows, self.y, self.styled)))
 
     def check_target(self, original):
         if (self.identity, self.width) != (original.identity, original.width):
@@ -135,6 +141,15 @@ def settle(read):
         if (current := read()) == last:
             return
         last = current
+
+
+def submitted(tmux, cfg, pane, folder, pin, session, since):
+    """Whether this conversation itself reported a new model call since then, and its composer is empty.
+    Neither is enough alone: someone else can start a turn, and a slow screen can look empty before it shows the text."""
+    with integration_check.open_status(folder) as (_, status):
+        data, stamp = integration_check._read(status, f"agy-{session}.event.json", since, time.time())
+        event = integration_check._event("agy", session, data, since, stamp)
+    return bool(event and event[2] == "PreInvocation" and Capture.read(tmux, cfg, pane, pin).empty())
 
 
 def cleared(read, original, verify):

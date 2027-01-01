@@ -32,13 +32,15 @@ class Members(Case):
             value(db, "mode", "live")
 
     def test_requires_opt_in_and_an_exclusive_member(self):
-        self.assertEqual(eng.faults(self.cfg), [])
+        for agent in ("claude", "codex", "agy"):
+            members = dict(self.cfg["members"], ada=dict(self.cfg["members"]["ada"], agent=agent))
+            self.assertEqual(eng.faults(dict(self.cfg, members=members)), [])
         self.no("prestarted", shell.command, self.cfg, "ada", self.team)
         self.no("prestarted", eng.do, "start", "lead", {})
         for who in ("other", "lead"):
             bad = {"box": dict(host="second", members={who: ["next"]})}
             self.assertTrue(eng.faults(dict(self.cfg, remotes=bad)))
-        for extra in (dict(pane="%4"), dict(send=["sample"]), dict(agent="codex"), dict(manage_context=True)):
+        for extra in (dict(pane="%4"), dict(send=["sample"]), dict(agent="other"), dict(manage_context=True)):
             members = dict(self.cfg["members"], ada=dict(self.cfg["members"]["ada"], **extra))
             self.assertTrue(eng.faults(dict(self.cfg, members=members)))
         for actions in ([], ["stop"], ["next", "next"], ["next", "custom"]):
@@ -62,7 +64,7 @@ class Members(Case):
         self.assertEqual(self.task(task)["state"], "RUNNING")
         self.assertIn("second lost", eng.screen(eng.status()))
 
-    def start(self):
+    def start(self, *, timeout=8):
         home = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(home.cleanup)
         self.root = Path(home.name).resolve()
@@ -87,7 +89,7 @@ class Members(Case):
                                                   message=dict(model="sample", usage=dict(input_tokens=1234)))) + "\n")
         self.central = self.launch()
         self.addCleanup(self.stop)
-        end = time.monotonic() + 8
+        end = time.monotonic() + timeout
         while not (self.worker / remote_session.CLAIM).exists() or self.status()["state"] != "idle":
             if self.central.poll() is not None:
                 self.fail(self.central.communicate())

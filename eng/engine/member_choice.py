@@ -180,7 +180,7 @@ def preferred_free(misfit, member_free, /, db, cfg, t, states, reservations, who
     def healthy_idle(n):
         s, m = states_view.get(n, {}), cfg["members"][n]
         return (n not in warned and s.get("state") == "idle" and ready_assignment.available(s)
-                and (not assistant(m).external or m.get("send")))
+                and (not assistant(m).external or m.get("send") or remote_members.owner(cfg.get("remotes", {}), n)))
 
     if soft and who in warned:
         alternatives = [n for n in cfg["members"] if n not in exhausted and healthy_idle(n)

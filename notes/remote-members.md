@@ -1,13 +1,13 @@
 # Opt-in remote members in a private test team
 
-A lead can attach multiple standalone connectors to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The connector uses the shipped Claude Code adapter for prestarted sessions. It can connect locally over pipes or from another machine over SSH.
+A lead can attach multiple standalone connectors to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The connector uses the same shipped adapters for prestarted sessions. It can connect locally over pipes or from another machine over SSH.
 
 Use this integration in a private test team. For connectors on other machines, see [Connect another machine over ssh](#connect-another-machine-over-ssh).
 
 ## Set up a private test
 
 1. Use a temporary team, a private terminal server and a separate, owner-only connector home on a local disk. Give the connector home mode `0700`. Use absolute paths composed of letters, digits, underscores, dots, hyphens and slashes.
-2. In a copy of the team's settings, leave local members unchanged. For each remote member, keep the usual name, group and levels. Choose `"agent": "claude"` or omit it. Remove local pane, window, state, send, answer_send, restart and manage_context settings. Add this top-level field and install the complete settings with `aem config FILE --from LEAD --dir TEAM`.
+2. In a copy of the team's settings, leave local members unchanged. For each remote member, keep the usual name, group and levels. Set `"agent"` to `claude` (the default), `codex` or `agy`. Remove local pane, window, state, send, answer_send, restart and manage_context settings. Add this top-level field and install the complete settings with `aem config FILE --from LEAD --dir TEAM`.
 
 ```json
 "remotes": {
@@ -22,14 +22,16 @@ Use this integration in a private test team. For connectors on other machines, s
 }
 ```
 
-3. Give each connector a separate home. Use a prestarted stand-in with its own private Claude messaging socket, session registration and transcript under that connector's home. In `members.json` there, bind exactly the configured member IDs to their actual process IDs and session IDs. Each process may appear once. The example values are illustrative.
+3. Give each connector a separate home. For Claude Code, use a prestarted stand-in with its own private Claude messaging socket, session registration and transcript under that connector's home. In `members.json` there, bind exactly the configured member IDs to their actual process IDs and session IDs. Each process may appear once. The example values are illustrative.
 
 ```json
 {"m2": {"pid": 1234, "session": "sample"}}
 ```
 
+   For Codex and agy, see [Codex and agy sessions](#codex-and-agy-sessions).
+
 4. Run `aem remote box HOME_FOLDER --from LEAD --dir TEAM` in one foreground terminal and repeat for each connector with its own name and home. Check the common dashboard for host, connector and presence. Use `aem status --json --dir TEAM` for session marks, states and pending actions under `remote`. Start the loop with `aem run --dir TEAM` and choose live mode only for the disposable test team when ready to exercise delivery. Use Ctrl-C to stop the connector. Restart with the same directory after a disconnect.
-5. For a self-contained exercise with a simulated session, run `cd tests` and `python3 -m unittest test_multiple_remote_adapters test_remote_members test_remote test_remote_fencing`. The tests create the private team, registration, socket and transcript. They require no assistant account.
+5. For a self-contained exercise with a simulated session, run `cd tests` and `python3 -m unittest test_multiple_remote_adapters test_remote_members test_remote_panes test_remote test_remote_fencing`. The tests create the private team, registration, socket and transcript. They require no assistant account.
 
 ## Add, remove or move a binding
 
@@ -39,6 +41,45 @@ Use this integration in a private test team. For connectors on other machines, s
 - To rotate a connector's credentials, revoke its old restricted key and install a separate key bound to its intended connector name. Remove the binding to close the old live connection before restoring it. The `host` field is the host label shown in AEM. SSH authenticates the connection through the server's pinned host key and the connector's restricted client key.
 
 A changed binding discards its earlier observation. A queued action is refused and an already claimed action is uncertain. AEM does not resend an uncertain action. Inspect the member session before acting manually.
+
+## Codex and agy sessions
+
+These sessions run in a terminal of the connector's machine. AEM's own guarded senders type the fixed line there. The central team gets only the state, model, token count and a session mark.
+
+1. Choose a private folder for each session (mode `0700`). For Codex this is normally `HOME_FOLDER/m3`. For agy it must be `.temp/eng-mgr` in the project that agy works in, because its hooks write only there.
+2. Start the session yourself in tmux, with `ENG_MEMBER` set to the member and `ENG_DIR` set to that folder. Use the same `HOME` as the connector. With `aem remote`, that is the connector home.
+3. Let the session name its conversation. Codex needs a status line with `thread-id`, or AEM's status snapshot. agy needs AEM's status line and lifecycle hooks.
+4. Add the session to `members.json`. `pid` is the assistant's own process. `folder` can be left out if it is `HOME_FOLDER/m3`.
+
+```json
+{"m3": {"agent": "codex", "pid": 1234, "session": "00000000-0000-4000-8000-000000000001", "pane": "%1",
+        "terminal": {"adapter": "tmux", "socket": "/tmp/sample/tmux.sock"}}}
+```
+
+The connector writes a small `team.json` and `eng.db` into the session's folder. Only the local senders use them. It refuses a folder that belongs to another team or connector. agy writes its evidence only after this `team.json` exists. The first start can therefore stop with `bound session unavailable`. Start the connector again after agy's next status update.
+
+Before each delivery, the connector checks the terminal server, pane, process and its start time, conversation, member and folder. A session that restarts, or gets a new conversation, needs a new entry.
+
+| | Claude Code | Codex | agy |
+| --- | --- | --- | --- |
+| Actions | `next`, `inbox` | `next`, `inbox` | `next`, `inbox` |
+| Channel | messaging socket | terminal | terminal |
+| **Delivered** means | the transcript has the line | the composer submitted the line | agy reported a new model call, and its composer is empty |
+| **Refused** means | nothing was sent | the sender states that it sent no Enter | the sender states that it sent no Enter |
+| **Uncertain** means | anything else | anything else | anything else |
+
+A refusal after typing can leave AEM's line in the composer as a draft. The next delivery is then refused until someone clears it.
+
+### Before you bind agy
+
+For agy, the terminal's answer to Enter proves nothing: the line can still be in the composer. The connector therefore waits up to 3 seconds for two things from the bound session: a `PreInvocation` event that is newer than the delivery, and an empty composer. Without both, the result is **uncertain**. Only this remote path asks for it. Local agy members work as before.
+
+1. Install the agy lifecycle hooks for the connector's user first, as in [Status lines and lifecycle hooks](statusline.md). Without them each wake of this member is uncertain.
+2. Update and restart the connector before you bind agy on the central team. The connector decides the result, and the messages did not change. An older connector would still report Enter as delivered.
+3. Start with one agy member in a test team. Give it one task and check that no notice says `not confirmed`.
+4. To go back, take the member out of `remotes`. Keep it in the roster while it has work.
+
+An uncertain wake is never repeated, also not after a reconnect or restart. The lead gets a notice, and the task stays available to the member. Look at the session: if the line is still in the composer, a person submits or clears it. If the connector stops before the proof, the result is uncertain too.
 
 ## Connect another machine over ssh
 
@@ -89,7 +130,7 @@ Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. Th
 
 ## Commands and access
 
-The connector accepts only structured actions. It constructs the fixed line locally, checks the bound process and session again, and uses the built-in Claude adapter to verify the socket peer and transcript receipt. Each member must allow `next`. Allowing `inbox` also enables automatic inbox wakes. The connector never launches, restarts, clears or stops assistants.
+The connector accepts only structured actions. It constructs the fixed line locally, checks the bound process and session again, and uses the member's built-in adapter to deliver it. For Claude Code, that adapter verifies the socket peer and transcript receipt. Each member must allow `next`. Allowing `inbox` also enables automatic inbox wakes. The connector never launches, restarts, clears or stops assistants.
 
 The member's fixed line supplies its local directory, such as `HOME_FOLDER/m2`. Use that directory as `--dir` with each command below. A private claim selects the member. An explicit `--from` must agree. Each member has one outstanding command at a time.
 

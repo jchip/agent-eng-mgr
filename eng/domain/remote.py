@@ -11,7 +11,7 @@ UNKNOWN = "unknown"             # only the answer to a query: this journal never
 STATES = ("idle", "busy", "waiting", "shell", "unreadable", "gone")
 ID = re.compile("[0-9a-f]{32}")
 _OPTIONAL = "?"
-MEMBER = {"session": str, "actions": list, "last": int}        # of a hello
+MEMBER = {"session": str, "actions": list, "last": int, "agent?": str}        # of a hello
 
 # Fields of each message. A trailing ? marks an optional one. Any other field is refused.
 ACTIONS = {name: {} for name in ("save", "clear", "compact", "stop", "later", "end-wait", "inbox")}

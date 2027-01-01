@@ -80,9 +80,9 @@ class ConfigValidator:
                 m = c.get("members", {}).get(who)
                 if not isinstance(m, dict) or who in meta.get("lead", ()) or who in (".", ".."):
                     self.errors.append(f"{place}: expected a member, never a lead")
-                elif m.get("agent", "claude") != "claude" or any(k in m for k in (
+                elif any(k in m for k in (
                         "pane", "window", "state", "send", "answer_send", "restart", "manage_context")):
-                    self.errors.append(f"{place}: requires a prestarted Claude member without local controls")
+                    self.errors.append(f"{place}: requires a prestarted member without local controls")
                 if self.check(place, actions, list) and actions not in (["next"], ["next", "inbox"], ["inbox", "next"]):
                     self.errors.append(f"{place}: expected next and optionally inbox")
 

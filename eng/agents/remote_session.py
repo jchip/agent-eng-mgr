@@ -17,6 +17,8 @@ from domain.errors import No
 from domain.values import FixedLine, PLAIN
 
 CLAIM = "remote-claim.json"
+CLAUDE = {"pid": int, "session": str}
+PANE_BOUND = {**CLAUDE, "pane": str, "terminal": dict, "folder?": str}
 
 
 def private(root):
@@ -64,6 +66,18 @@ def ask(folder, who, op, args):
     raise No("result unknown. Check next or chat before repeating")
 
 
+def summary(seen, identity):
+    """The normalized status. The connector sends the identity only as a mark, and keeps effort and percent for its own dashboard."""
+    result = dict(state=seen["state"] if seen["state"] in remote.STATES else "unreadable", session=json.dumps(identity))
+    used = next((seen[key] for key in ("context_input_tokens", "context_used_tokens", "used") if key in seen), None)
+    if type(used) is int and 0 < used < 2**63:
+        result["used"] = used
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+ -]{0,255}", seen.get("model") or ""):
+        result["model"] = seen["model"]
+    result.update((name, seen[key]) for name, key in (("effort", "effort"), ("percent", "context_left")) if seen.get(key) is not None)
+    return result
+
+
 class Session:
     actions = ("next", "inbox")
 
@@ -98,15 +112,7 @@ class Session:
         seen = self.adapter.observe(ProbeIO(None, session), {}, self.who, None)
         if seen.get("session") != self.session or seen.get("_continuation"):
             raise No("bound session changed")
-        state = seen["state"] if seen["state"] in remote.STATES else "unreadable"
-        result = dict(state=state, session=json.dumps([self.pid, self.birth, self.session, current.get("procStart")]))
-        if type(seen.get("used")) is int and 0 < seen["used"] < 2**63:
-            result["used"] = seen["used"]
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}", seen.get("model") or ""):
-            result["model"] = seen["model"]
-        if seen.get("effort"):
-            result["effort"] = seen["effort"]
-        return result
+        return summary(seen, [self.pid, self.birth, self.session, current.get("procStart")])
 
     def act(self, action, args):
         if action not in self.actions or args:
@@ -152,22 +158,27 @@ class Session:
             self.pending = None
 
 
-def bound(root):
-    """{member: its driver} of the prestarted sessions that members.json names."""
+def bound(root, pane_session):
+    """{member: its driver} of the prestarted sessions that members.json names. pane_session binds one in a terminal."""
     private(root)
     members = json.loads((root / "members.json").read_text())
-    drivers, pids = {}, set()
+    drivers, pids, folders = {}, set(), set()
     if not isinstance(members, dict) or not members:
         raise No("expected prestarted members")
     for who, item in members.items():
-        remote.fields(item, {"pid": int, "session": str}, who)
-        if not PLAIN.fullmatch(who) or not 0 < item["pid"] < 2**31 or item["pid"] in pids:
+        if not PLAIN.fullmatch(who) or not isinstance(item, dict):
             raise No("expected distinct prestarted members")
+        agent = item.pop("agent", "claude")
+        remote.fields(item, CLAUDE if agent == "claude" else PANE_BOUND, who)
+        folder = Path(item.pop("folder", root / who))
+        if (not 0 < item["pid"] < 2**31 or item["pid"] in pids or folder in folders or not folder.is_absolute()
+                or folder.resolve() != folder or not re.fullmatch(r"[\w./-]+", str(folder), re.A)):
+            raise No("expected distinct prestarted members in plain folders")
         pids.add(item["pid"])
-        folder = root / who
+        folders.add(folder)
         folder.mkdir(mode=0o700, exist_ok=True)
         private(folder)
-        drivers[who] = Session(folder, who, **item)
+        drivers[who] = Session(folder, who, **item) if agent == "claude" else pane_session(root, folder, who, agent, **item)
         drivers[who]._registration()
     return drivers
 
@@ -200,23 +211,24 @@ def _talk(connector, stream, welcomed, deadline):
             driver.poll(connector)
 
 
-def connect():
+def connect(pane_session):
     """The child gets only its own HOME and the two pipes. It has no team directory."""
     root = Path.home()
-    connector = Connector(root / "journal.json", bound(root))
+    private(root)
+    connector = Connector(root / "journal.json", partial(bound, root, pane_session))
     try:
         talk(connector, Stream(0, 1))
     finally:
         connector.close()
 
 
-def dial(root):
+def dial(root, pane_session):
     """Connect the sessions of this user to a central team on another machine. One process and one journal for all connections."""
     root = Path(root).resolve()
     private(root)
     cfg = remote_ssh.settings(root)
     dashboard = remote_display.Snapshot(cfg, partial(write, root / remote_display.FILE), remote_display.read(root))
-    connector = Connector(root / "journal.json", bound(root), f"{cfg['team']}/{cfg['connector']}", dashboard=dashboard)
+    connector = Connector(root / "journal.json", partial(bound, root, pane_session), f"{cfg['team']}/{cfg['connector']}", dashboard=dashboard)
     try:
         connector.beat()
         remote_ssh.dial(cfg, partial(talk, connector), partial(_wait, connector))

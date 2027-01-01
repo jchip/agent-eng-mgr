@@ -201,14 +201,14 @@ def do(b, cmd, who, a):
     if cmd == "remote-dash":
         return b.watch(a["connector_folder"])
     folder = os.environ.get("ENG_DIR")
-    if folder and os.path.isfile(os.path.join(folder, remote.remote_session.CLAIM)) and not os.path.isfile(os.path.join(folder, "team.json")):
+    if folder and remote.local(folder):
         return remote.worker(folder, who, cmd, a)
     if cmd == "remote":
         return b.remote(who, a["name"], a["settings"])
     if cmd == "remote-serve":
         return b.remote_answer(a["name"])
     if cmd == "remote-connect":
-        return remote.remote_session.dial(a["settings"])
+        return remote.dial(a["settings"])
     if cmd in ("init", "plugin", "show", "stats"):
         return basic(b, cmd, who, a)
     if cmd in ("start", "run", "dash", "status", "config"):

@@ -144,6 +144,8 @@ class SendRoute(Route):
     def _changed(self, who, m, now):
         """An external member must be exactly the one that was observed, on the same terminal server."""
         current = now["members"].get(who, {})
+        if "remote" in m and "remote" in current:       # its reading may be newer. The delivery compares the session
+            m, current = ({k: v for k, v in one.items() if k != "remote"} for one in (m, current))
         return ((member(m).external or member(current).external)
                 and (m != current or endpoint(self.seen.cfg) != endpoint(now)))
 

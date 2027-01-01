@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Callable, Mapping, Optional
 
-from agents import agy_lead, resume, terminal_read, tool_calls
+from agents import agy_delivery, agy_lead, agy_snapshot, codex_snapshot, resume, terminal_read, tool_calls
 from agents.agy import _agy_merge, _agy_nonempty, agy_state
 from agents.codex import codex_empty, codex_state
 from agents.codex_hook import observed as hook_observer
@@ -119,6 +119,10 @@ class Adapter:
     reset_sender: Optional[Callable] = None
     reset_observer: Optional[Callable] = None
     pending_call: Optional[Callable] = None
+    identity: Optional[Callable] = None     # (tmux, cfg, pane, folder) -> (pid, birth, session or None) of a prestarted one
+    sender_pid: Optional[str] = None        # the option of member_sender that pins the process
+    # (tmux, cfg, pane, folder, pin, session, since) -> proof of a submission. None: the exit of member_sender proves it
+    submitted: Optional[Callable] = None
     resume: Optional[Callable] = None        # (launch args, session, folder) -> args that resume exactly it
     unsaved: Optional[Callable] = None       # (session, team folder, process) -> why it cannot be resumed
 
@@ -206,10 +210,12 @@ ADAPTERS = {
                      resume=resume.codex_args, unsaved=resume.codex_unsaved,
                      launch=partial(_interactive, executable="codex", options=LAUNCH_OPTIONS),
                      launch_overrides=provider_overrides, member_sender=("agents/codex_input.py",),
+                     identity=codex_snapshot.identity, sender_pid="--pid",
                      lead_sender=LeadSender("agents/codex_input.py", (), _codex_failure)),
     "agy": Adapter(PROFILES["agy"], partial(agy_state, activity=_pane_activity), _agy_nonempty, merge_state=_agy_merge,
                    resume=resume.agy_args, unsaved=resume.agy_unsaved,
                    launch=partial(_interactive, executable="agy", initial=("-i",)), member_sender=("type_line.py", "--prompt", ">"),
+                   identity=agy_snapshot.identity, submitted=agy_delivery.submitted,
                    lead_sender=LeadSender("type_line.py", ("--prompt", ">"), _agy_failure),
                    reset_sender=agy_lead.deliver, reset_observer=agy_lead.reset_observation),
 }

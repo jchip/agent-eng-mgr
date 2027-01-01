@@ -90,6 +90,8 @@ def uses_send(m, what):
 
 def external_send_allowed(db, cfg, who, member, state):
     """External commands need an idle member with a configured pane and any required server pin."""
+    if "remote" in member:
+        return state["state"] == "idle"         # its connector checks the terminal
     policy = assistant(member)
     if not policy.external:
         return True

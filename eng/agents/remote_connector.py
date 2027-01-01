@@ -62,7 +62,7 @@ class Connector:
     """One process, one journal, one thread. The lock is held until the process ends, and each write checks that it still counts."""
 
     def __init__(self, journal, drivers, to=None, dashboard=None):
-        self.file, self.drivers, self.run, self.dial, self.mark = Path(journal), drivers, uuid.uuid4().hex, 0, None
+        self.file, self.run, self.dial, self.mark = Path(journal), uuid.uuid4().hex, 0, None
         self.lock = open(self.file.with_suffix(".lock"), "a", opener=_private)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -70,19 +70,28 @@ class Connector:
             self.lock.close()
             raise No("another connector uses this journal") from None
         try:
-            self.journal = json.loads(self.file.read_text())    # a damaged one stops here. Only the owner may start a new one
-            self.mark = _mark(self.file)
-        except FileNotFoundError:
-            self.journal = dict(id=uuid.uuid4().hex, boot=0, members={})
-        except ValueError:
+            self.journal = self._load_journal()
+            # Binding a terminal can write its local team files. Only the holder may bind.
+            self.drivers = drivers() if callable(drivers) else drivers
+            self.journal["boot"] += 1
+            self._save()
+        except BaseException:
             self.close()
-            raise No(f"cannot read the journal {self.file}") from None
-        self.journal["boot"] += 1
-        self._save()
-        self.workers = {secrets.token_hex(16): who for who in drivers}      # each assistant gets only its own
+            raise
+        self.workers = {secrets.token_hex(16): who for who in self.drivers}      # each assistant gets only its own
         self.shown, self.send = {}, None
         self.to = {"to": to} if to else {}        # the team that this journal is for. Another one refuses it
         self.dashboard = dashboard
+
+    def _load_journal(self):
+        try:
+            journal = json.loads(self.file.read_text())
+            self.mark = _mark(self.file)
+            return journal
+        except FileNotFoundError:
+            return dict(id=uuid.uuid4().hex, boot=0, members={})
+        except ValueError:
+            raise No(f"cannot read the journal {self.file}") from None
 
     def close(self):
         self.lock.close()
@@ -129,7 +138,7 @@ class Connector:
     def connect(self, send):
         """Say hello on a new connection and ask again for what got no answer."""
         self.send, self.shown, self.dial = send, {}, self.dial + 1
-        members = {who: dict(session=self._look(who)["session"], actions=list(d.actions), last=self._of(who)["last"])
+        members = {who: dict(session=self._look(who)["session"], actions=list(d.actions), last=self._of(who)["last"], **self._agent(d))
                    for who, d in self.drivers.items()}
         send(dict(type="hello", version=remote.VERSION, journal=self.journal["id"], run=self.run, boot=self.journal["boot"],
                   dial=self.dial, members=members, **self.to))
@@ -137,6 +146,11 @@ class Connector:
         for who in self.drivers:
             for request in self._of(who)["open"]:
                 send(request)
+
+    def _agent(self, driver):
+        """Claude Code is the default of this field, so an older team understands the hello of its members."""
+        name = driver.adapter.profile.name if hasattr(driver, "adapter") else "claude"
+        return {} if name == "claude" else {"agent": name}
 
     def beat(self, now=None):
         now = time.monotonic() if now is None else now

@@ -111,4 +111,4 @@ class Observer:
 
 
 def _needs_pin(member):
-    return assistant(member).external and assistant(member).numbered
+    return "remote" not in member and assistant(member).external and assistant(member).numbered

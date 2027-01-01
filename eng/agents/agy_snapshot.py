@@ -104,6 +104,16 @@ def _shared(status, pid, session):
     return False
 
 
+def identity(tmux, cfg, pane, folder):
+    """The process in this pane and the conversation that its own hooks named."""
+    process = _process(tmux, cfg, pane)[0]
+    with integration_check.open_status(folder) as (_, status):
+        session, _ = _owner(status, *process)
+        if _shared(status, process[0], session):
+            raise ValueError("another process has this conversation")
+    return (*process, session)
+
+
 def _percent(value):
     return type(value) in (int, float) and 0 <= value <= 100
 

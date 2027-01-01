@@ -6,10 +6,11 @@ import shutil
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import remote_fixture as fixture
 from test_eng import eng
+from agents import remote_session
 from agents.remote_connector import Connector
 from domain import remote
 from engine import remote_hub
@@ -123,6 +124,12 @@ class Actions(test_remote.Ends):
         for _ in range(2):
             self.no("cannot read the journal", Connector, self.far / "journal.json", self.drivers)
         self.assertEqual((self.far / "journal.json").read_text(), "{")
+
+    def test_second_connector_cannot_bind_or_change_local_team_files(self):
+        self.far.chmod(0o700)
+        with patch.object(Path, "home", return_value=self.far), patch.object(remote_session, "bound", Mock()) as bind:
+            self.no("another connector uses this journal", remote_session.connect, None)
+        bind.assert_not_called()
 
     def test_one_live_connector_per_journal(self):
         self.no("another connector uses this journal", Connector, self.far / "journal.json", self.drivers)

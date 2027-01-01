@@ -8,6 +8,7 @@ from domain.member import rank_order
 from store import assignment, loop_activity, loop_notices, loop_tasks, queue, tasks as task_store
 from store.machines import MachineRepo
 from store.state import SERVER_PIN, value
+from .remote_hub import owner
 
 
 KEY = "ready_assignments"
@@ -59,7 +60,7 @@ def current(picker, db, cfg, *, tasks=None, states=None, now=None, exhausted=Non
 
 def valid(picker, db, cfg, who, item, t, states, now, *, check_return=True, exhausted=frozenset()):
     member = cfg["members"].get(who)
-    if t is None or not member or (assistant(member).external and not member.get("send")):
+    if t is None or not member or (assistant(member).external and not member.get("send") and not owner(cfg.get("remotes", {}), who)):
         return False
     if queue.blocked_by_wait(db, who, item.get("wait") is not None or not member.get("send")):
         return False

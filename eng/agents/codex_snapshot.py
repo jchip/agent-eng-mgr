@@ -38,6 +38,11 @@ def _process(tmux, cfg, pane):
     return pid, birth, list(map(os.fsdecode, argv)), list(map(os.fsdecode, entries))
 
 
+def identity(tmux, cfg, pane, folder):
+    """The process in this pane. Its thread is known only from the screen or its status."""
+    return (*_process(tmux, cfg, pane)[:2], None)
+
+
 def _relay(args):
     """Split the launcher's relay from the front of the arguments: the snapshot path or None, and the rest."""
     found, names, rest = {}, set(), args

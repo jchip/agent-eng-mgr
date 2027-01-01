@@ -293,7 +293,7 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["_remote_connector"]:
             try:
-                remote.remote_session.connect()
+                remote.connect()
             except (No, OSError, ValueError) as error:
                 sys.exit(f"connector stopped: {error}")
         elif len(sys.argv) == 6 and sys.argv[1] == "_supervisor":
