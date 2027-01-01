@@ -37,13 +37,15 @@ class Cadence(Loop):
         clock, rounds = [0], []
         def sleep(delay):
             clock[0] += delay
-        def tick():
-            rounds.append(clock[0])
-            if clock[0] == 30:
+            if clock[0] > 30:
                 raise KeyboardInterrupt
-        with patch("loop.time.monotonic", side_effect=lambda: clock[0]), \
+        def tick(*args):
+            rounds.append(clock[0])
+            return None, None
+        # Bound a spin even if the scheduler never sleeps or starts an observation.
+        with patch("loop.time.monotonic", side_effect=(clock[0] for _ in range(500))), \
              patch("loop.time.sleep", side_effect=sleep), \
-             patch("loop.one_round", side_effect=tick), \
+             patch("loop._start_observation", side_effect=tick), \
              patch("loop.run_timed") as timed:
             with self.assertRaises(KeyboardInterrupt):
                 loop.run()
