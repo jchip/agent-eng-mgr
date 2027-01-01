@@ -42,7 +42,7 @@ Target architecture:
 - One `Registry` (`plugins/`) where built-in rules, checks, agents, triggers, dashboard panels, and commands register the exact same way as team plugins in `<team_dir>/plugins/`. External plugins run in time-limited child processes with JSON I/O and cannot reach `store`, `tmux`, or the database.
 - One process (`Engine`) with one timed `EventQueue` for rounds, timers, monitors, schedules, hosted jobs, plugins, and dashboard updates.
 - One small `Supervisor` in the single tmux window `eng-mgr` that watches the engine's heartbeat, restarts it on failure or stall, and is respawned by CLI commands if it dies.
-- Python 3.9+ standard library only.
+- Central AEM and the standalone remote adapter both run on Python 3.9+. Load feature-specific dependencies when the feature runs. The optional gRPC transport uses `grpcio` and `protobuf`.
 
 ---
 
@@ -846,7 +846,7 @@ aem job pause ID | resume ID | cancel ID
 |---|---|
 | **In-Process Dynamic Plugin Loading (`importlib` in `Engine`)** | Python threads cannot be killed on a hang, and in-process code could import `sqlite3` or `Tmux`. Process-isolated JSON proxies are safer and only ~120 lines. |
 | **Event Bus / Pub-Sub Broker** | Single process with direct `Rule -> Action -> ActionExecutor` flow. A bus only hides control flow and complicates debugging. |
-| **ORM / Active Record** | Stdlib only, ~20 small SQLite tables, explicit `ATTACH` and `BEGIN IMMEDIATE` semantics. Handwritten SQL in repositories is simpler, faster, and transparent. |
+| **ORM / Active Record** | With about 20 small SQLite tables, handwritten SQL in repositories keeps `ATTACH` and `BEGIN IMMEDIATE` explicit. |
 | **Dependency Injection Container** | Plain constructor injection wired in one 30-line `AppContext` factory is easy to read and statically traceable. |
 | **Abstract Factory Hierarchy** | One 10-line `AgentFactory.build()` function is enough. |
 | **AsyncIO** | `sqlite3` is synchronous, rounds run every 60s, and subprocesses are small. One `heapq` loop + bounded worker threads for parallel checks/sends is much simpler than viral `async/await`. |
@@ -1175,7 +1175,7 @@ Every step is one bounded job of at most 2 hours. Every step keeps the full test
 
 | Step | Job (<= 2h) | What Is Built | Old Code Deleted | Live Data / Test Check |
 |---:|---|---|---|---|
-| **0** | Baseline + arch guardrails | Start from `wake-lead-1161` (including 1173 lead-screen fix) merged to `main`. Add `tests/test_arch.py` with ratchet checks (stdlib-only, layer rules, SQL/cycle/length/plugin/guard gates tightened in later steps). | None | All test files green. |
+| **0** | Baseline + arch guardrails | Start from `wake-lead-1161` (including 1173 lead-screen fix) merged to `main`. Add `tests/test_arch.py` with ratchet checks (optional dependencies, layer rules, SQL/cycle/length/plugin/guard gates tightened in later steps). | None | All test files green. |
 | **1** | Domain values, enums, and errors | Create `domain/errors.py` and `domain/values.py` (`TaskState`, `ReportKind`, `NoticeMark`, `ActionKind` incl. `WAKE_LEAD` & `WAKE_JOB`, `LoopMode`, `AgentState`, `ScreenState`, `ScreenCheck`, `MachineReachability`, `PluginKind`, `PluginStatus`, `JobState`, `WakeMode`, `Timestamp`, `Duration`, `ClockTime`, `QuietWindow`, `ContextSize`, `Quota`, `Lease` incl. `other_team_missing`, `FixedLine`, etc.). Add pure unit tests. | Delete `No`, `clock`, `hm`, `quiet_window`, `wait_time`, `mins`, `whole`, `words`, `numbers`, `line` from `eng.py`/`loop.py`. | No DB change. All tests green. |
 | **2** | Core domain entities (`Task`, `Machine`, `Notice`, `Report`) | Create `domain/task.py`, `domain/machine.py` (with `other_team_exists` / `Lease.other_team_missing`), `domain/notice.py`. Add pure in-memory domain tests (< 0.1s, zero SQLite). | Delete pure non-DB helpers (`is_look`, `_nogo_urgent`, `notice`, text checks in `checked`, pure transition rules in `new_state`) from `eng.py`/`loop.py`. | No DB change. All tests green. |
 | **3** | `Member`, `TaskQueue`, `Team`, `ConfigValidator`, `ShufflePlan` | Create `domain/member.py`, `queue.py`, `team.py`, `config.py`, `shuffle_plan.py` with pure unit tests covering selection order, `first`/`takes_first`, `rest_minutes`, config validation, stats, and team shuffle planning. | Delete pure non-DB helpers (`faults`, `names_in`, `called`, `lead_only`, `spans`, `union`, `cut`, `plain`, `member`, `leaves`, `heard_of`, `news`). | **Enable hard `test_domain_is_pure` in `test_arch.py`.** No DB change. All tests green. |
@@ -1211,6 +1211,6 @@ A dedicated stdlib-only `ast` test module runs with `python3 -m unittest discove
 | `test_plugin_isolation` | `eng/plugins/`, `examples/plugins/`, `aem plugin new` templates, and `PluginAstGuard` / `PluginRunner` / `ActionExecutor` unit tests with hostile plugin samples. | Fails if any plugin code or plugin host module imports `sqlite3`, `eng.store`, `eng.agents.tmux`, `eng.engine`, or `eng.cli`, invokes `tmux` via subprocess, or opens `.db` files directly. Also tests that `PluginAstGuard` rejects those patterns at `try`/`enable` time, `PluginRunner` passes an allowlisted `env` and neutral temp `cwd`, and `ActionExecutor` rejects `DeliverAction` and `WakeLeadAction` from plugins. |
 | `test_function_length_cap` | Every `FunctionDef` / `AsyncFunctionDef` in `eng/`. | Hard cap: **50 lines** (excluding leading docstring). Fails with `file:line func_name (N lines > 50)`. |
 | `test_file_length_cap` | Every `.py` file in `eng/`. | Hard cap: **350 lines**. Fails with `file (N lines > 350)`. |
-| `test_stdlib_only` | All non-local imports in `eng/`. | Every top-level module name must be in `sys.stdlib_module_names`. |
+| Optional dependencies | Ordinary startup, embedded and SSH adapters | These paths work without the gRPC packages installed. |
 | `test_only_guard_calls_send_literal` | All calls to `Tmux.send_literal` across `eng/`. | Asserts `Tmux.send_literal` is called ONLY inside `eng/agents/guard.py`. Runtime `isinstance(fixed_line, FixedLine)` check inside `InputLineGuard.type_safely()` guarantees no raw string or free text can reach a pane. |
 | `test_emoji_two_cells` | `eng/views/dashboard.py` and `eng/views/cells.py`. | Preserves the `dash` invariant: every `So` symbol (excluding box-drawing `─│╭╮╰╯`) has `east_asian_width == "W"`, and `\ufe0f` never appears. |

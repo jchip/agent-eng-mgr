@@ -1,7 +1,7 @@
 # Design of AEM
 
 ## Shape
-One Python program, standard library only. The product is AEM, the command is `aem`. Generic: nothing about one team or product in the code. Members, machines, limits and texts are in one `team.json`. Another project needs only another folder.
+Central AEM and the standalone remote adapter are independently runnable Python applications. They share the `aem` CLI and the remote protocol. AEM owns scheduling and team state and embeds a local adapter. Each remote adapter owns its local sessions, journal and dashboard. The optional gateway accepts connections for one team. Each team keeps its members, machines, limits and texts in its own `team.json`.
 
 | Command | Who | What it does |
 |---|---|---|

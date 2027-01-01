@@ -1,9 +1,11 @@
 """Guard the architecture across every module."""
 import ast
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
-import sysconfig
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1] / "eng"
@@ -18,6 +20,18 @@ LAYERS = {
 LEGACY = {"eng", "loop", "lead_wake", "dash", "shuffle", "team_launch", "team_resize", "team_start", "team_windows", "window", "type_line"}
 SQL = re.compile(r"\b(SELECT\b.+\bFROM|INSERT\b.+\bINTO|UPDATE\b.+\bSET|DELETE FROM|CREATE TABLE|ALTER TABLE|PRAGMA)\b", re.I | re.S)
 SQL_START = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE\s+INTO|DROP\s+(?:TABLE|INDEX)|CREATE\s+(?:TABLE|INDEX)|ALTER\s+TABLE|PRAGMA)(?=\s|$)", re.I)
+
+# Hides the optional libraries, also installed ones, and tells each attempt, even if its error is caught.
+WITHOUT_OPTIONAL = """
+import runpy, sys
+class Hidden:
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in ("grpc", "google"):
+            print("asked for", name, file=sys.stderr)
+            raise ModuleNotFoundError(name)
+sys.meta_path.insert(0, Hidden())
+sys.path.insert(0, sys.argv.pop(1))
+"""
 
 
 def imports(tree):
@@ -35,15 +49,18 @@ class Architecture(unittest.TestCase):
         cls.sources = {p.relative_to(ROOT): p.read_text() for p in ROOT.rglob("*.py")}
         cls.trees = {p: ast.parse(s) for p, s in cls.sources.items()}
 
-    def test_stdlib_only(self):
-        stdlib = getattr(sys, "stdlib_module_names", None)
-        if stdlib is None:  # Python 3.9
-            root = Path(sysconfig.get_path("stdlib"))
-            stdlib = set(sys.builtin_module_names) | {p.stem for p in root.iterdir()}
-            stdlib.update(p.name.split(".")[0] for p in (root / "lib-dynload").glob("*.so"))
-        for path, tree in self.trees.items():
-            for name in imports(tree):
-                self.assertIn(name.partition(".")[0], set(stdlib) | LEGACY | LAYERS.keys() | {""}, path)
+    def test_ordinary_paths_need_no_optional_library(self):
+        """Only the gateway and its connector may ask for gRPC, and only when they are used."""
+        paths = {"help": "runpy.run_path(sys.path[0] + '/eng.py', run_name='__main__')",
+                 "embedded": "import loop, agents.embedded, engine.embedded_runtime",
+                 "ssh": "import agents.remote_ssh, agents.remote_session, agents.remote_connector, cli.remote"}
+        for name, code in paths.items():
+            with self.subTest(path=name), tempfile.TemporaryDirectory() as home:
+                done = subprocess.run([sys.executable, "-E", "-s", "-c", WITHOUT_OPTIONAL + code, str(ROOT), "--help"], cwd=home,
+                                      env={"HOME": home, "PATH": os.defpath}, capture_output=True, text=True, timeout=30)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                if name == "help":
+                    self.assertIn("usage:", done.stdout)
 
     def test_layers_and_purity(self):
         for path, tree in self.trees.items():
