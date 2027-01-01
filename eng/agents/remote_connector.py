@@ -15,7 +15,7 @@ import select
 import time
 import uuid
 
-from agents import adapter_protocol
+from agents import adapter_protocol, remote_transport
 from domain import remote
 from domain.errors import No, ValidationError
 
@@ -44,7 +44,13 @@ class Stream:
         if len(data) > remote.LIMIT:
             raise ValidationError("the message is too long")
         while data:
-            data = data[os.write(self.sink, data):]
+            try:
+                data = data[os.write(self.sink, data):]
+            except BlockingIOError:
+                if not remote_transport.current.get():
+                    raise
+                remote_transport.check()
+                select.select([], [self.sink], [], .1)
 
     def read(self, wait):
         """The messages that are there. None at the end of the connection."""
@@ -128,6 +134,7 @@ class Connector:
 
     def _look(self, who):
         """The local session never leaves, only a mark that tells two of them apart."""
+        remote_transport.check()
         try:
             seen = dict(self.drivers[who].look())
         except (No, OSError, ValueError):

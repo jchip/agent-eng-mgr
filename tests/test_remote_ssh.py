@@ -116,10 +116,16 @@ class Network(Remote):
                         if select.select([master], [], [], .1)[0]:
                             output += os.read(master, 4096)
                     os.write(master, b"q")
-                    self.assertEqual(dashboard.wait(timeout=5), 0)
+                    # Keep draining the pty. A whole frame can exceed its output buffer.
+                    deadline = time.monotonic() + 5
+                    while dashboard.poll() is None:
+                        self.assertLess(time.monotonic(), deadline)
+                        if select.select([master], [], [], .1)[0]:
+                            os.read(master, 4096)
+                    self.assertEqual(dashboard.returncode, 0)
                 finally:
                     if dashboard.poll() is None:
-                        dashboard.terminate()
+                        dashboard.kill()
         finally:
             os.close(slave)
             os.close(master)
@@ -139,10 +145,12 @@ class Network(Remote):
         self.registration.write_text(json.dumps(dict(local, status="busy")))
         self.until(lambda: snapshot().get("members", {}).get("ada", {}).get("state") == "busy")
         self.assertEqual(snapshot()["contact"], contact)
+        member = snapshot()["members"]["ada"]
+        self.assertEqual((member["assistant"], member["model"], member["state"]), ("claude", "sample", "busy"))
         screen = subprocess.check_output(
             [sys.executable, eng.__file__, "remote-dash", str(self.root)],
-            env=dict(PATH=os.defpath, HOME=str(self.root), ENG_DIR=str(self.worker)), text=True)
-        for shown in ("central.example", "central contact", "ada", "claude", "sample", "busy", "1,234 tokens"):
+            env=dict(PATH=os.defpath, HOME=str(self.root), ENG_DIR=str(self.worker), COLUMNS="120"), text=True, timeout=5)
+        for shown in ("central.example", "central contact", "Members", "ada", "sample", "working", "1,234 tokens"):
             self.assertIn(shown, screen)
         self.assertNotIn(str(self.root), screen)
         self.assertNotIn(local["sessionId"], screen)

@@ -37,6 +37,7 @@ class _Wire(Stream):
     def write(self, data):
         end = time.monotonic() + SEND
         while data:
+            remote_transport.check()
             if not select.select([], [self.sink], [], max(0, end - time.monotonic()))[1]:
                 raise remote_grpc.Unavailable("the gRPC connection stopped accepting messages")
             try:
@@ -73,11 +74,13 @@ def _once(secret, talk):
             raise remote_grpc.Unavailable("no answer from the central team")
 
     with subprocess.Popen([sys.executable, "-m", "agents.remote_grpc_pipe"], cwd=Path(__file__).resolve().parents[1],
+                          stderr=subprocess.DEVNULL if remote_transport.current.get() else None,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as child:
         wire = _Wire(child.stdout.fileno(), child.stdin.fileno())
         try:
             wire.write(SIZE.pack(len(secret)) + secret)
             while not wire.ready and wire.read(.1) is not None:
+                remote_transport.check()
                 if time.monotonic() - began > START:
                     raise remote_grpc.Unavailable("the gateway did not answer in time")
             if wire.ready:

@@ -185,11 +185,18 @@ def register(settings):
     return remote_session.register(settings)
 
 
-def dial(settings, launch=False):
+def dial(settings, launch=False, watch=None):
     prepare = None
     if launch:
         from agents.remote_launch import prepare
-    remote_session.dial(settings, _pane_session, prepare)
+    try:
+        interactive = watch and sys.stdin.isatty() and sys.stdout.isatty()
+        remote_session.dial(settings, _pane_session, prepare, watch if interactive else None)
+    except KeyboardInterrupt:        # also during the initial checks and binding
+        raise SystemExit(130)
+    except (No, OSError, ValueError) as error:
+        from views.cells import clean
+        raise No(clean(str(error)[:500]) or "the connector stopped") from None
 
 
 def _rpc(config, access):

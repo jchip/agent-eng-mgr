@@ -229,11 +229,11 @@ class Screen:
         return ([line([(f"💥 the dashboard: {fault}", "alarm")], width)] + out[1:])[:height] if fault else out
 
 
-def watch(connector=None):
+def watch(connector=None, serve=None):
     """`aem dash`: until q. Beside a loop its input is a pipe, and it ends when the loop does."""
     if connector is not None:
         from cli.remote_dashboard import watch as watch_connector
-        return watch_connector(connector, watch_screen)
+        return watch_connector(connector, watch_screen, serve)
     os.environ["ENG_DIR"] = folder()
     cfg = _configured().team()
     if not sys.stdout.isatty():
@@ -243,16 +243,15 @@ def watch(connector=None):
     keys = sys.stdin.fileno() if own else int(os.environ.pop("ENG_DASH_KEYS", "-1"))
     return watch_screen(screen, window.team_dashboard_title(cfg, sys.stdout), own, keys)
 
-def watch_screen(screen, title, own, keys):
+def watch_screen(screen, title, own, keys, *, done=lambda: False):
     inputs = [sys.stdin.fileno()] if keys < 0 or own else [sys.stdin.fileno(), keys]
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda *_: sys.exit(0))
+    handlers = {sig: signal.signal(sig, lambda *_: sys.exit(0)) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         with title, keys_quiet(sys.stdin if own else sys.stdout):
             sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l")
             last_size = last_second = None
             previous, next_draw = (), 0
-            while True:
+            while not done():
                 size = os.get_terminal_size(sys.stdout.fileno())
                 second, now = int(time.time()), time.monotonic()
                 pending = size != last_size or second != last_second
@@ -270,15 +269,16 @@ def watch_screen(screen, title, own, keys):
                     return None
                 if changed:
                     last_second = None
-    except (KeyboardInterrupt, OSError):            # OSError: the window is closed
+    except (KeyboardInterrupt, OSError, termios.error):            # the window may have closed
         return None
     finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
         try:
             sys.stdout.write(("\x1b[?2004l" if screen.marks else "") + "\x1b[?7h\x1b[?25h\x1b[?1049l")
             sys.stdout.flush()
         except OSError:
             pass
-
 
 def _drain(screen, inputs, keys, own, timeout):
     """Process queued input in order. None ends the dashboard on EOF or an explicit quit."""

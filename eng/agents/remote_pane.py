@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from agents import codex_layout, member_probe, terminal, terminal_windows
+from agents import codex_layout, member_probe, remote_transport, terminal, terminal_windows
 from agents.adapters import adapter, ProbeIO
 from agents.pane_timer import Shown
 from agents.remote_session import Session, summary
@@ -106,6 +106,10 @@ class PaneSession(Session):
             return None
         if ran.returncode == 0:
             return True if not self.adapter.submitted or self._submitted(since, min(end, time.monotonic() + PROOF)) else None
-        print(f"{self.who}: {re.sub('[^ -~]+', ' ', ran.stdout)[:300]}", file=sys.stderr, flush=True)       # stays on this machine
         # Only the sender's own statement proves that no Enter was sent. An exit alone does not.
-        return REFUSED.get(ran.returncode) if ran.stdout.splitlines()[-1:] == [NO_ENTER] else None
+        refusal = REFUSED.get(ran.returncode) if ran.stdout.splitlines()[-1:] == [NO_ENTER] else None
+        if control := remote_transport.current.get():
+            control.note = f"{self.who}: {refusal or 'delivery unconfirmed'}"
+        else:
+            print(f"{self.who}: {re.sub('[^ -~]+', ' ', ran.stdout)[:300]}", file=sys.stderr, flush=True)       # stays on this machine
+        return refusal

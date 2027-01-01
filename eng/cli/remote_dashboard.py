@@ -1,11 +1,11 @@
-"""Read-only operator dashboard for a standalone connector."""
+"""Operator dashboard shared by the standalone connector and a read-only viewer."""
 from contextlib import nullcontext
 from pathlib import Path
 import shutil
 import sys
 import time
 
-from agents import remote_display as display
+from agents import remote_display as display, remote_transport
 from agents.remote_session import private
 from domain.values import PLAIN
 from views import adapter
@@ -19,8 +19,8 @@ def _age(at, now):
 
 
 class Screen:
-    def __init__(self, root, interactive):
-        self.root = root
+    def __init__(self, root, interactive, control=None):
+        self.root, self.control = root, control
         self.board = adapter.Board(adapter.PaneNavigation() if interactive else None)
         self.marks = False
 
@@ -44,7 +44,7 @@ class Screen:
             return "Jump unavailable"
 
     def keys(self, data):
-        return self.board.nav.keys(data, self.jump)
+        return b"\x03" in data or self.board.nav.keys(data, self.jump)
 
     def lines(self, width, height):
         now = time.time()
@@ -57,13 +57,23 @@ class Screen:
         note = f"Local readings {_age(data.get('updated'), now)}" if data and not fresh else None
         members = {name: display.member(row) for name, row in rows.items()}
         timers = adapter_timers_part(None, members, now, current=fresh and state == "connected")
+        if self.control:
+            note = self.control.note or note
+
+        def window(who):
+            # The running connector already checked its panes. Jump still verifies the live target at the key.
+            if self.control:
+                return fresh and bool(members.get(who, {}).get("pane"))
+            return bool(self.target(who, data, rows, now))
+
         return self.board.lines(("Connector", team, host), f"{status} · central contact {_age(data.get('contact'), now)}",
                                 "green" if fresh and state == "connected" else "yellow", note,
-                                members, timers, width, height, now,
-                                window=lambda who: bool(self.target(who, data, rows, now)))
+                                members, timers, width, height, now, window=window)
 
 
-def watch(folder, watch_screen):
+def watch(folder, watch_screen, serve=None):
+    if serve:
+        return _run(folder, watch_screen, serve)
     root = Path(folder).resolve()
     private(root)
     interactive = sys.stdout.isatty() and sys.stdin.isatty()
@@ -71,3 +81,17 @@ def watch(folder, watch_screen):
     if interactive:
         return watch_screen(screen, nullcontext(), True, sys.stdin.fileno())
     return plain(screen.lines(*shutil.get_terminal_size()))
+
+
+def _run(root, watch_screen, serve):
+    """The main thread owns the terminal and signals. Join the connector before releasing its journal."""
+    from concurrent.futures import ThreadPoolExecutor
+    control = remote_transport.Control()
+    screen = Screen(root, True, control)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            task = worker.submit(control.run, serve)
+            watch_screen(screen, nullcontext(), True, sys.stdin.fileno(), done=task.done)
+        finally:
+            control.stop.set()
+    task.result()       # show fatal errors only after the terminal is restored

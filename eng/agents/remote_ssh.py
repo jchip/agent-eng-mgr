@@ -19,6 +19,7 @@ from domain.values import PLAIN
 FILE = "ssh.json"
 WELCOME = 30        # seconds from dialing to the welcome
 FATAL = ("Host key verification failed", "Permission denied")       # a repeat can't help. A person must look
+NETWORK = ("Connection refused", "Connection timed out", "Connection reset", "Could not resolve hostname", "No route to host", "Network is unreachable")
 SPEC = {"host": str, "user": str, "port?": int, "identity": str, "known_hosts": str, "team": str, "connector": str}
 OPTIONS = dict(
     BatchMode="yes", StrictHostKeyChecking="yes", GlobalKnownHostsFile="none", UpdateHostKeys="no", VerifyHostKeyDNS="no",
@@ -64,6 +65,8 @@ def once(argv, talk):
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
             env={"HOME": str(Path.home()), "PATH": os.environ.get("PATH", os.defpath)}) as child:
         try:
+            if remote_transport.current.get():
+                os.set_blocking(child.stdin.fileno(), False)
             talk(Stream(child.stdout.fileno(), child.stdin.fileno()), lambda: welcomed.append(True), deadline)
             why = "the connection ended"
         except json.JSONDecodeError:
@@ -76,7 +79,9 @@ def once(argv, talk):
         told = errors.read().decode(errors="replace")
     if not welcomed and (fatal := next((text for text in FATAL if text in told), None)):
         raise No(f"ssh: {fatal}. Check the key and the known_hosts file with their owner")
-    if not welcomed and (lines := told.split("\n")[-2:-1]) and lines[0].strip():
+    if not welcomed and remote_transport.current.get():       # keep arbitrary stderr off the dashboard
+        why = next((text for text in NETWORK if text in told), why)
+    elif not welcomed and (lines := told.split("\n")[-2:-1]) and lines[0].strip():
         why += ". ssh says: " + "".join(c for c in lines[0] if c.isprintable())[:200]
     return bool(welcomed), why
 
@@ -86,10 +91,16 @@ def _end(child):
         child.stdin.close()
     except OSError:
         pass
-    for stop in (lambda: None, child.terminate, child.kill):
+    control, end = remote_transport.current.get(), time.monotonic() + 3
+    while (left := end - time.monotonic()) > 0 and not (control and control.stop.is_set()):
+        try:
+            return child.wait(timeout=min(.1, left) if control else left)
+        except subprocess.TimeoutExpired:
+            pass
+    for stop in (child.terminate, child.kill):
         stop()
         try:
-            return child.wait(timeout=3)
+            return child.wait(timeout=.5 if control else 3)
         except subprocess.TimeoutExpired:
             continue
 

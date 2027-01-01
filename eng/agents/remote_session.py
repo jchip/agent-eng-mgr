@@ -9,7 +9,7 @@ import stat
 import time
 import uuid
 
-from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_grpc, remote_grpc_pipe, remote_ssh
+from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_grpc, remote_grpc_pipe, remote_ssh, remote_transport
 from agents.adapters import adapter, ProbeIO
 from agents.remote_connector import Connector, Stream
 from domain import remote
@@ -201,11 +201,13 @@ def _talk(connector, stream, welcomed, deadline):
     connector.connect(stream.send)
     while (messages := stream.read(.1)) is not None:
         for message in messages:
+            remote_transport.check()
             connector.receive(message)
             if message["type"] == "welcome":
                 welcomed()
                 for token, who in connector.workers.items():
                     write(connector.drivers[who].folder / CLAIM, dict(who=who, token=token))
+        remote_transport.check()
         deadline()
         connector.beat(background=True)
         for driver in connector.drivers.values():
@@ -237,7 +239,7 @@ def register(root):
     return remote_grpc.register(root)
 
 
-def dial(root, pane_session, prepare=None):
+def dial(root, pane_session, prepare=None, watch=None):
     """Connect the sessions of this user to a central team on another machine. One process and one journal for all connections."""
     root = Path(root).resolve()
     private(root)
@@ -253,7 +255,11 @@ def dial(root, pane_session, prepare=None):
     connector = Connector(root / "journal.json", partial(bound, root, pane_session), f"{cfg['team']}/{cfg['connector']}", dashboard=dashboard)
     try:
         connector.beat()
-        start(partial(talk, connector), partial(_wait, connector))
+        serve = partial(start, partial(talk, connector), partial(_wait, connector))
+        if watch:
+            watch(root, serve)
+        else:
+            serve()
     except KeyboardInterrupt:
         raise SystemExit(130)
     finally:
@@ -266,5 +272,6 @@ def _wait(connector, delay):
     """During reconnect backoff, refresh local readings without a wire."""
     end = time.monotonic() + delay
     while (left := end - time.monotonic()) > 0:
+        remote_transport.check()
         connector.beat()
-        time.sleep(min(left, 2))
+        remote_transport.check(min(left, 2))
