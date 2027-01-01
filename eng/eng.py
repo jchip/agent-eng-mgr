@@ -34,7 +34,7 @@ from engine.workspace_bindings import WorkspaceBindings
 from engine.work_deferral import WorkDeferral, drop_until
 from engine.work_handoff import WorkHandoff, is_look, stopped
 from engine.work_reports import WorkReports, report_file, still, store
-from engine import admin_read, assistant_refresh, integration, lease_admin, member_refresh, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
+from engine import admin_read, assistant_refresh, integration, lease_admin, loop_session, member_refresh, supervisor, task_answer, task_batch, task_edit, team_status, undelivered
 from engine.lease_admin import free_hint
 from cli import dispatch, remote
 from cli.dispatch_bindings import DispatchBindings
@@ -230,6 +230,7 @@ _dispatch = DispatchBindings(
     chat_run=lambda *a, **kw: _chat_run(*a, **kw),
     lead_reset=lambda *a: lead_wake.reset_commands(*a),
     remote=partial(remote.serve, _handoff, _work_reports),
+    idle_confirm=lambda who, ident: loop_session.idle_confirm(data, team, who, ident),
     remote_answer=partial(remote.answer, _handoff, _work_reports, lambda *a: loop.log(*a)),
 )
 

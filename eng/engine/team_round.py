@@ -9,7 +9,7 @@ from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import SERVER_PIN, value
-from . import embedded_runtime, log_wait, member_placement, model_roles, session_activity
+from . import embedded_runtime, idle_pause, log_wait, member_placement, model_roles, session_activity
 from .delivery import update_handout_key
 from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
@@ -219,6 +219,8 @@ class Planner:
             update_handout_key(db, n)
         checkin, decision = rules.checkin(db, cfg, states, now)
         self.keep(db, actions + model_warnings + ([checkin] if checkin else []), now)
+        if ask := idle_pause.observe(db, cfg, states, now):     # it judges what is saved by now
+            self.keep(db, [ask], now)
         return Plan(restarted, actions, decision, checkin)
 
     def _warn_free_ok(self, db, cfg, now):

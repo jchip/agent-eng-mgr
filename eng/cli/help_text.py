@@ -84,6 +84,7 @@ The lead:
   aem dash                        dashboard in any window. M opens chat actions. q ends it
   aem wait [--json]               ends when the lead is needed, and says why in ten lines at most
   aem notices [--json]            prints open decisions and new notices, marks them read, and ends at once
+  aem idle-confirm ID --from LEAD  confirms notice ID: no work and all members idle. Twice, then AEM asks to pause
   aem compact                     asks the loop to compact the idle session of the lead itself once. For a member: aem checkpoint
   aem clear --file FILE | --cancel  queues a manual clear after saving a lead handoff, or cancels it before delivery
   aem lead-guard start|end        pauses or resumes automatic clearing for this lead

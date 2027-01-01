@@ -166,6 +166,8 @@ def member(b, cmd, who, a):
         return b.out(who, a["member"], a["why"].strip(), keep_context=a["keep_context"])
     if cmd == "idle-ok":
         return b.idle_ok(who, a["member"], a["until"], a["why"], a["off"])
+    if cmd == "idle-confirm":
+        return b.idle_confirm(who, a["ident"])
     if cmd == "hold-machine":
         return b.hold_machine(who, a["machine"], a["until"], a["why"], a["off"])
     if cmd == "compact":
@@ -236,7 +238,7 @@ def do(b, cmd, who, a):
         return resource(b, cmd, who, a)
     if cmd == "add" and "batch" in a:
         return batch.run(b, who, a["batch"])
-    if cmd in ("out", "idle-ok", "hold-machine", "compact", "checkpoint", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
+    if cmd in ("out", "idle-ok", "idle-confirm", "hold-machine", "compact", "checkpoint", "save", "later", "stop", "end-wait", "mode", "wait", "notices"):
         return member(b, cmd, who, a)
     if a.get("only"):
         print("WARNING: --only can leave a task waiting. Consider --seniority instead.", file=sys.stderr)

@@ -76,3 +76,4 @@ class DispatchBindings:
     lead_reset: Callable = None
     remote: Callable = None
     remote_answer: Callable = None
+    idle_confirm: Callable = None

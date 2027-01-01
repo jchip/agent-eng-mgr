@@ -22,6 +22,12 @@ def whole(text):
     return int(text)
 
 
+def positive(text):
+    if not whole(text):
+        raise ValueError(text)
+    return int(text)
+
+
 def member_commands(add):
     timed.register(add)
     add("remote", "name", "settings")
@@ -129,6 +135,7 @@ def management_commands(add):
     c.add_argument("--until", dest="until", default=None)
     c.add_argument("--off", action="store_true")
     c.add_argument("why", nargs="?", default="")
+    add("idle-confirm").add_argument("ident", metavar="ID", type=positive)
     add("compact")
     add("checkpoint", "member")
     add("save").add_argument("--file", default="")

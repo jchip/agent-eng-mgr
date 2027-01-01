@@ -149,6 +149,10 @@ aem stats --hours 12                          # per member: time worked, waited,
 ```
 `aem --help` lists all commands. `--from` is only needed when AEM can't tell from the tmux pane who is asking.
 
+## Idle confirmation and pause
+
+When the team looks idle, AEM asks the lead to check that there is no work and all members are idle. The lead replies with `aem idle-confirm ID --from LEAD`, with the ID that the notice text shows. The first question comes after 5 idle minutes, and only after some task has ended. The second comes in a later idle round after the reply. Unread notices hold the question. Reading a notice counts as nothing. After two replies to two different notices, AEM asks the lead to pause until further notice. AEM never switches itself off. The lead checks again and runs `aem mode off --from LEAD`. A mode change resets the count. `aem mode live --from LEAD` resumes when the owner asks for work.
+
 ## Engine recovery
 
 `aem run` starts a detached supervisor that holds the team's `loop.lock` across engine restarts. Closing the terminal or tmux window leaves the engine running. Open `aem dash` in another window to watch it. Headless runs use the same supervisor.

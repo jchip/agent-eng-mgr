@@ -7,7 +7,7 @@ import os
 import re
 import time
 
-from engine import lead_cache, lead_items, lead_reset_state
+from engine import idle_pause, lead_cache, lead_items, lead_reset_state
 from engine.lead_policy import joins
 from domain.clock import mins
 from domain.errors import No
@@ -40,6 +40,14 @@ def save(data, team, folder, command, checked, session_of, later, /, who, file):
     return "saved. End your turn now. If anybody asks you something before the clear, save again"
 
 
+def idle_confirm(data, team, /, who, ident):
+    """The lead's word that notice `ident` is right: no work, and all members idle."""
+    cfg = team()
+    lead_only(cfg, who, "confirm an idle team")
+    with data() as db:
+        return idle_pause.confirm(db, cfg, who, ident, time.time())
+
+
 def mode(data, team, folder, program, placed, seats, look, external, server, numbered, /, who, new):
     cfg, more = team(), ""
     lead_only(cfg, who, "switch the loop")
@@ -66,6 +74,8 @@ def mode(data, team, folder, program, placed, seats, look, external, server, num
                 raise No(f"{terminal_name(cfg)} restarted since the panes were set. Check them and run aem config or aem team apply")
             if not want and srv:
                 value(db, SERVER_PIN, srv)
+        if value(db, "mode") != new:
+            idle_pause.reset(db, time.time())
         value(db, "mode", new)
         loop_notices.mark_actions_told(db, time.time())
         note(db, who, None, f"loop: {new}")
