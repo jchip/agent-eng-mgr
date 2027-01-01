@@ -14,7 +14,7 @@ The team database holds the stable embedded adapter ID and a new generation for 
 
 The worker runs placement and observation probes through the existing assistant and terminal adapters. The version 2 status fields carry state, session identity and available metrics. The local result also preserves native pins, hook evidence, context and other fields needed by existing policy. Local identity stays local. The SSH connector exposes only its journal-scoped session mark. Remote readings still come from the central store. Both appear in the same team status and dashboard. The optional [remote dashboard](remote-members.md) shows only that connector's host.
 
-The only local action on this channel is a member inbox wake. AEM commits the sending claim for the unread token before dispatch. The worker accepts a typed inbox action for that member and session, reconstructs the fixed line from local paths and uses the existing guarded sender. The central readiness check covers live mode, membership, pin, current session, token and claim. The adapter checks again before input. The common driver result distinguishes delivery, proven refusal and uncertainty. A lost reply leaves the token uncertain. SSH retains its durable journal, sequence fence and query recovery.
+The only action sent through the inbox request channel is a member inbox wake. AEM commits the sending claim for the unread token before dispatch. The worker accepts a typed inbox action for that member and session, reconstructs the fixed line from local paths and uses the existing guarded sender. The central readiness check covers live mode, membership, pin, current session, token and claim. The adapter checks again before input. The common driver result distinguishes delivery, proven refusal and uncertainty. A lost reply leaves the token uncertain. SSH retains its durable journal, sequence fence and query recovery.
 
 ## Restart and delivery
 
@@ -33,14 +33,14 @@ The continuous scheduler waits for deadlines and named completion sources. A bou
 
 The worker is trusted code in the same process. Only built-in wiring supplies probes and guards. Incoming messages cannot select a callable, executable, terminal address or command text.
 
-## Lifecycle migration
+## Local member lifecycle
 
-The following capabilities are future work. Neither transport grants them through an inbox or next binding. Keep authorization, desired membership, work ownership, configuration and audit records central. Require an explicit operation grant for the member and host, a current team revision and a matching adapter capability. The adapter owns process discovery, hooks and terminal operations. Reject stale or conflicting evidence. Persist intent before mutation and reconcile uncertain results by operation ID before allowing another attempt.
+The embedded adapter exposes named local operations for detecting, adding, removing, naming and restarting members. Roster checks, work and reservations, and final configuration writes stay in AEM. The same capability handles local CLI operations when the dashboard or engine is absent. Lifecycle requests run under the caller's existing authorization and locks, so a CLI command does not wait for a worker that would need its database lock. The standalone connector offers no lifecycle mutations. Its wire protocol is unchanged.
 
-| Capability | Central decision | Adapter work and acceptance check |
-| --- | --- | --- |
-| Detect | Scope discovery to configured members and the selected endpoint. Detection grants no control. | Move the probes in member placement and startup adoption behind one inventory operation. Return opaque identity and ownership evidence. Duplicate claims and replaced servers must fail closed. |
-| Add | Keep team add preview, lead approval, roster validation and final write in AEM. | Extract launch and registration from team_add. Start only a supported profile and return an ownership receipt. Retrying after a lost reply must find the same child. |
-| Remove | Keep team_resize work and reservation checks. Require explicit removal and recheck membership before detaching. | Separate detachment from stopping. Stop only a proven AEM-owned instance. A reused pane or adopted process must survive. |
-| Rename | Check name uniqueness, old identity and approved team change centrally. | Route the fixed rename and window label through the selected adapter. Verify the same session under the new name before retiring the old pin. Refuse arbitrary text. |
-| Restart | Require an authorized restart and valid handoff or recovery state. | Move restart_owned and integration restart execution behind a pinned operation. Recheck ownership and process birth before stopping. Confirm a new identity before dispatch resumes. Test lost receipts at both stop and launch. |
+| Operation | Adapter check |
+| --- | --- |
+| Detect | Compare the live terminal and process with the recorded launch. Discovery does not authorize a change. |
+| Add | Recheck the caller, terminal and shell. Record the launch stage before input and reconcile a retry using the existing launch token and ownership record. |
+| Remove | Verify the process and pane before stopping. Verify the exact returning shell or dead pane before removing it. |
+| Rename | Derive the label or fixed rename line from the roster. Check window membership or assistant session immediately before applying it. |
+| Restart | Use the original shell and existing recovery stage. Recheck process birth before signalling and retain the exact-session resume plan. |

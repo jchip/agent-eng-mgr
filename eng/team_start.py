@@ -8,7 +8,7 @@ from domain.errors import No
 from domain.team import called, lead_only
 from domain.terminal import endpoint
 from agents.terminal_launch import lifecycle
-from engine import lead_cache, lead_reset_state, start_adoption, supervisor, team_add
+from engine import embedded_runtime, lead_cache, lead_reset_state, start_adoption, supervisor, team_add
 from store.db import folder, note
 from store.state import SERVER_PIN
 import lead_wake
@@ -201,12 +201,8 @@ def prepare(cfg, pin, who=None, *, quiet_leads=()):
     if state != previous:
         launch.save(state)
     for who, args in missing.items():
-        if who in returned:
-            state = launch.records()
-            _, line = launch._program(cfg, who, args, notice=who not in quiet_leads)
-            found[who] = launch._run(cfg, state, who, returned[who], line, state["panes"][who]["shell"])
-        else:
-            found[who] = launch._spawn(cfg, who, session, args, initial, caller=here if adopting else None, notice=who not in quiet_leads)
+        found[who] = _start_target(cfg, who, args, session, returned.get(who), initial,
+                                   here if adopting else None, who not in quiet_leads)
         if not session:
             session = launch.records()["session"][2]
     for who in members:
@@ -214,6 +210,21 @@ def prepare(cfg, pin, who=None, *, quiet_leads=()):
     meta["lead_panes"] = {who: found[who] for who in meta["lead"]}
     meta["loop_pane"] = found[LOOP]
     return bool(missing)
+
+
+def _start_target(cfg, who, args, session, returned, initial, here, notice):
+    adapter = embedded_runtime.lifecycle()
+    member = who in cfg["members"]
+    if returned:
+        state = launch.records()
+        _, line = launch._program(cfg, who, args, notice=notice)
+        parent = state["panes"][who]["shell"]
+        if member:
+            return adapter.resume(launch, cfg, who, state, returned, line, parent, startup=True)
+        return launch._run(cfg, state, who, returned, line, parent)
+    if member:
+        return adapter.spawn(launch, cfg, who, session, args, initial, here)
+    return launch._spawn(cfg, who, session, args, initial, caller=here, notice=notice)
 
 
 def locations(cfg):

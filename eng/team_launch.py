@@ -126,13 +126,15 @@ def _stop(cfg, who, pane, keep):
         raise No(f"cannot verify {who} is idle with empty input")
     original = None
     driver = lifecycle(cfg, window)
-    if "shell" not in record:
-        original, restore = driver.legacy_exit(pane, keep)
     try:
         row = _slot(cfg, state, who, pane)
         if row and "shell" in record:
             driver.check_shell(row)
         if not row or not verified(cfg, state, who, pane, [row]):
+            raise No(f"cannot verify ownership of {who} in {pane}")
+        if "shell" not in record:
+            original, restore = driver.legacy_exit(pane, keep, row)
+        if process_started(record["pid"]) != record["birth"]:
             raise No(f"cannot verify ownership of {who} in {pane}")
         os.kill(record["pid"], signal.SIGTERM)
         for _ in range(40):
@@ -153,8 +155,9 @@ def _stop(cfg, who, pane, keep):
             time.sleep(.05)
         raise No(f"cannot confirm exit of {who} in {pane}")
     finally:
-        if original and any(r[4] == pane and same_session(cfg, state, r) for r in panes(cfg)):
-            driver.restore(pane, restore)
+        current = _slot(cfg, state, who, pane) if original else None
+        if current and current[:5] == row[:5] and (current[5] == row[5] or not current[5] and current[6] == "1"):
+            driver.restore(pane, restore, current)
 
 
 def stop_owned(cfg, who, pane):
@@ -164,7 +167,6 @@ def stop_owned(cfg, who, pane):
         return True
     except (No, OSError, ValueError, subprocess.SubprocessError):
         return False
-
 
 def restart_owned(old_cfg, who, pane, new_cfg, *, integration=False):
     """The caller holds the team write lock and fences tasks before switching models."""
@@ -189,7 +191,7 @@ def restart_owned(old_cfg, who, pane, new_cfg, *, integration=False):
             return _run(new_cfg, state, who, row, line, state["panes"][who]["shell"])
         if not row or row[6] != "1":
             raise No(f"cannot verify dead pane {pane} for {who}")
-        started = driver.respawn(pane, original, repo, login)
+        started = driver.respawn(pane, original, repo, login, row)
         if started[:5] != row[:5]:
             raise No(f"cannot verify restart of {who} in {pane}")
         return _run(new_cfg, state, who, started, line)

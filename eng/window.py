@@ -6,6 +6,7 @@ import time
 
 from agents import terminal_windows
 from agents.terminal_windows import PROMPT, RULE, carriers, strip_dim
+from engine import embedded_runtime
 
 
 tmux = terminal_windows.legacy_command       # callers and tests know these two names
@@ -51,16 +52,9 @@ def seats(cfg):
     return operations(cfg).seats()
 
 
-def title(cfg):
+def title(cfg, *, pin):
     """Give member windows the names of their assigned members."""
-    ops = operations(cfg)
-    windows, names = ops.windows(), {}
-    for member in cfg["members"].values():
-        pane = member.get("pane")
-        if pane in windows:
-            names.setdefault(windows[pane][0], []).append((pane, member["name"]))
-    for window, members in names.items():
-        ops.rename(window, members)
+    embedded_runtime.lifecycle().labels(operations(cfg), cfg, pin)
 
 
 def wanted(cfg):

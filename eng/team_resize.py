@@ -7,13 +7,14 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
+from agents.member_lifecycle import local
 from agents.terminal_launch import lifecycle
 from domain.assistants import member as assistant
 from domain.errors import No
 from domain.model_roles import assign_roles
 from domain.team import called, lead_only
 from domain.team_size import describe, require_managed, resized, restored, runs, strays
-from engine import integration_restart, lead_cache
+from engine import embedded_runtime, integration_restart, lead_cache
 from store import shuffle as roster_store
 from store.db import folder
 from store.state import SERVER_PIN, read, value
@@ -133,7 +134,9 @@ def _run(change, do):
     except FAILURES as e:
         done = "\n  ".join(["done before that:", *change.done]) if change.done else "nothing was changed before that"
         raise No(f"{e}\n  {done}\n  To go on: the same command again. The way back: aem team back") from None
-    window.title(change.source.placed(change.source.team()))
+    cfg = change.source.team()
+    pin = window.server(cfg)
+    window.title(change.source.placed(cfg), pin=pin)
     return "\n".join(["DONE. The way back: aem team back", *lines, *_lost(change)])
 
 
@@ -141,10 +144,8 @@ def _refuse(wrong):
     if wrong:
         raise No("nothing was changed\n  " + "\n  ".join(wrong))
 
-
-# --- what is there now
 def _rows(cfg):
-    return lifecycle(cfg, window).resize_rows()
+    return embedded_runtime.lifecycle().inventory(window, cfg)
 
 
 def _observe(change):
@@ -159,26 +160,32 @@ def _observe(change):
         raise No("the loop's window isn't there: aem start")
     placed = source.placed(cfg)["members"]
     live = [p for p, row in change.rows.items() if row[1] == "0"]
+    adapter = embedded_runtime.lifecycle()
     for who in {**cfg["members"], **change.goal["members"]}:
         pane = placed.get(who, {}).get("pane")
         if pane not in change.rows:
-            pane = next((p for p in live if team_launch.owned(change.goal if who not in cfg["members"] else cfg, who, p)), None)
+            roster = cfg if who in cfg["members"] else change.goal
+            pane = next((p for p in live if adapter.detect(team_launch, roster, who, p)), None)
         change.panes[who] = pane
 
 
 def _problems(change):
     """Why it can't be done now. Nothing has been ended yet."""
     cfg, wrong = change.cfg, []
-    seat = window.seats(cfg)
+    seat, adapter = window.seats(cfg), embedded_runtime.lifecycle()
     for who in [*change.leave, *change.start]:
         pane = change.panes[who]
-        m = {**(cfg["members"].get(who) or change.goal["members"][who]), "pane": pane}
+        roster = cfg if who in cfg["members"] else change.goal
+        m = {**roster["members"][who], "pane": pane}
         name = f"{m['name']} ({who})"
+        if not local(roster, who):
+            wrong.append(f"{name}: lifecycle changes are unavailable for a remote member")
+            continue
         if not change.live(who):
-            if not lifecycle(cfg, window).can_remove_dead and _husk(change, who):
+            if not lifecycle(cfg, window).can_remove_dead and adapter.dead_pane(team_launch, roster, who, pane):
                 wrong.append(f"{name}: cannot remove an unverified dead terminal")
             continue
-        if not team_launch.owned(cfg, who, pane):
+        if not adapter.detect(team_launch, roster, who, pane):
             wrong.append(f"{name}: AEM did not start the session in {pane}")
             continue
         if [p for p, row in change.rows.items() if p != pane and row[3] == change.rows[pane][3]]:
@@ -189,7 +196,7 @@ def _problems(change):
             wrong.append(f"{name}: it is not idle, but {state or 'unknown'}")
         elif seen.get("draft") or not assistant(m).external and window.input_line(cfg, pane) != "":
             wrong.append(f"{name}: a text stands in its input line")
-    for who in change.start:
+    for who in (i for i in change.start if local(change.goal, i)):
         try:
             team_launch.command(change.goal, who)
         except FAILURES as e:
@@ -224,8 +231,6 @@ def _work(db, cfg, who, leaves):
                   for item in TimedRepo(db).items(active=True) if item["owner"] == who]
     return wrong
 
-
-# --- doing it
 def _seated(change, cfg, only=None):
     cfg = deepcopy(cfg)
     for who in only or cfg["members"]:
@@ -238,12 +243,14 @@ def _seated(change, cfg, only=None):
 def _step(change, who):
     """One member. If its new session does not start, team.json says so, and the next try starts it."""
     source, goal = change.source, change.goal["members"].get(who)
-    failed = None
+    failed, adapter = None, embedded_runtime.lifecycle()
     with source.data() as db:
         lead_cache.require_free(db)
         old = source.team()
         cfg, was, pane = deepcopy(old), old["members"].get(who), change.panes[who]
         name = f"{(was or goal)['name']} ({who})"
+        if not local(old if was else change.goal, who):
+            raise No(f"{name}: lifecycle changes are unavailable for a remote member")
         wrong = _work(db, old, who, goal is None) if was else []
         if goal is None:
             del cfg["members"][who]
@@ -254,37 +261,30 @@ def _step(change, who):
             raise No("; ".join(wrong))
         seated = deepcopy(old)
         seated["members"][who] = {**(was or goal), "pane": pane}
-        husk = None if change.live(who) else _husk(change, who)
+        husk = None if change.live(who) else adapter.dead_pane(team_launch, seated, who, pane)
         if goal is None and change.live(who):
-            if not team_launch.stop_owned(seated, who, pane):
+            if not adapter.remove(team_launch, seated, who, pane):
                 raise No(f"{name}: the session in {pane} was not ended. It is busy, or not AEM's")
             change.ended.add(pane)
         if goal:
             cfg = _with(cfg, who, was, goal, pane)
             try:
-                now = (team_launch.restart_owned(seated, who, pane, cfg) if change.live(who)
-                       else team_launch.launch(cfg, who, change.session))
+                now = (adapter.restart(team_launch, seated, who, pane, cfg) if change.live(who)
+                       else adapter.add(team_launch, cfg, who, change.session))
             except FAILURES as e:
-                if not change.live(who) or team_launch.owned(seated, who, pane):
+                if not change.live(who) or adapter.detect(team_launch, seated, who, pane):
                     raise       # nothing has ended
                 failed = No(f"{name}: its session ended, and the new one did not start: {e}")
                 now = pane if pane in _rows(cfg) else None
             change.panes[who] = now
             cfg = _seated(change, cfg, [who])
-        if husk and not failed:
-            lifecycle(cfg, window).remove_dead(husk)
-            change.ended.add(husk)
+        if husk and not failed and adapter.remove_dead(window, seated, who, husk):
+            change.ended.add(pane)
         _forget(db, who)
         _save(change, db, old, cfg, f"{name} {'left' if goal is None else 'ended' if failed else 'started'}")
     if failed:
         raise failed
 
-
-def _husk(change, who):
-    """The pane of an ended session that stays open, if AEM made it for this member. A restart that failed leaves one."""
-    pane = change.panes[who]
-    made = team_launch.records().get("panes", {}).get(who, {})
-    return pane if pane in change.rows and (made.get("pane"), made.get("window")) == (pane, change.rows[pane][3]) else None
 
 
 def _with(cfg, who, was, goal, pane):

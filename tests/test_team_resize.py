@@ -5,6 +5,7 @@ from unittest import mock
 from private_tmux import PrivateTmux
 from test_eng import Case, eng
 from test_window import FAKE
+from agents.terminal_launch import FORM
 from domain.model_roles import assign_roles, model_target
 from domain.team_size import require_managed, resized, restored, same_model
 import loop, shuffle, team_resize, window
@@ -26,6 +27,12 @@ class Launcher:
 
     def records(self):
         return {"panes": {i: {"pane": p, "window": self.at.get(p)} for i, (p, pid) in self.panes.items()}}
+
+    def _slot(self, cfg, state, who, pane):
+        record = state["panes"].get(who, {})
+        rows = self.case.tmux("list-panes", "-a", "-F", FORM)
+        return next((row.split(" ", 7) for row in rows.splitlines()
+                     if row.split()[3:5] == [record.get("window"), pane]), None)
 
     def launch(self, cfg, who, session):
         self.calls.append(("launch", who, " ".join(self.command(cfg, who))))

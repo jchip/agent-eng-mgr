@@ -189,7 +189,7 @@ class ZellijLaunch:
         live = self.client.panes()
         return bool(live and _row(live[0])[:3] == [fields[k] for k in COLUMNS[:3]] and all(r["pane_id"] != pane for r in live))
 
-    def legacy_exit(self, pane, keep):
+    def legacy_exit(self, pane, keep, row=None):
         raise No("cannot end a Zellij process without a recorded shell")
 
     def login(self, pane):

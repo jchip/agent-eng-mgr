@@ -8,9 +8,13 @@ import uuid
 
 from agents import adapter_protocol, session_delivery
 from agents.adapters import adapter
+from agents.member_lifecycle import Lifecycle
 from domain import remote
 from domain.assistants import member as assistant
 from domain.values import FixedLine
+
+
+local_lifecycle = Lifecycle()
 
 
 def _identity(seen):
@@ -45,6 +49,8 @@ def service(look, deliver_line, invoke_send, program, folder, *, identity=None, 
 
 
 class Channel:
+    lifecycle = local_lifecycle
+
     def __init__(self, look, deliver_line, invoke_send, program, folder, identity, generation, probes, reporting):
         self.identity, self.generation, self._reporting = identity, generation, reporting
         self._look, self._probes = look, probes or {}

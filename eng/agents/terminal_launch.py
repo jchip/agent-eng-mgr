@@ -81,24 +81,45 @@ class TmuxLaunch:
         pin, name, title, repo = spec
         create = ["new-window", "-t", pin[2] + ":"] if pin else ["new-session", "-s", name]
         argv = [*create, "-d", "-P", "-F", FORM, "-n", title, "-c", repo, "-e", "ENG_MEMBER="]
-        result = self._guarded(caller, argv, names) if caller else self.run(*argv)
+        if caller:
+            result = self._guarded(caller, argv, names)
+        elif pin:
+            anchor = next((row for row in self.panes() if row[:3] == pin and row[6] == "0" and row[7] == name), None)
+            if anchor is None:
+                raise No("cannot verify the team session before launch")
+            result = self._change(anchor, shlex.join(argv))
+        else:
+            result = self.run(*argv)
         if not result:
             raise No(f"cannot start {title} in {name}, check tmux and session ownership")
         return result.rstrip("\n").split(" ", 7)
 
-    def _guarded(self, caller, argv, names):
-        gate = "#{&&:#{==:#{session_grouped},0},#{==:#{W:#{?#{==:#{window_linked_sessions},1},,1}},}}"
-        for name, expected in zip(COLUMNS, caller[:7]):
-            if not re.fullmatch(r"[$@%]?[0-9]+", expected):
-                raise No("cannot verify the tmux caller")
+    def _identity_gate(self, row):
+        if len(row) != len(COLUMNS):
+            raise No("incomplete tmux target")
+        gate = "1"
+        for name, expected in zip(COLUMNS, row[:7]):
+            empty_pid = name == "pane_pid" and expected == "" and row[6] == "1"
+            if not empty_pid and not re.fullmatch(r"[$@%]?[0-9]+", expected):
+                raise No("cannot verify the tmux target")
             gate = f"#{{&&:{gate},#{{==:#{{{name}}},{expected}}}}}"
+        return gate
+
+    def _change(self, row, command, gate=None):
+        result = self.run("if-shell", "-F", "-t", row[4], gate or self._identity_gate(row), command,
+                          "display-message -p refused")
+        return None if result is None or result.strip() == "refused" else result
+
+    def _guarded(self, caller, argv, names):
+        shared = "#{&&:#{==:#{session_grouped},0},#{==:#{W:#{?#{==:#{window_linked_sessions},1},,1}},}}"
+        gate = f"#{{&&:{self._identity_gate(caller)},{shared}}}"
         for name in sorted(names - {shell.LOOP}):
             if not PLAIN.fullmatch(name):
                 raise No("invalid launch name")
             duplicates = f"#{{W:#{{?#{{==:#{{window_name}},{name}}},1,}}}}"
             gate = f"#{{&&:{gate},#{{==:{duplicates},}}}}"
-        result = self.run("if-shell", "-F", "-t", caller[4], gate, shlex.join(argv), "display-message -p refused")
-        if not result or result.strip() == "refused":
+        result = self._change(caller, shlex.join(argv), gate)
+        if not result:
             raise No("tmux caller or target session changed before launch")
         return result
 
@@ -135,26 +156,27 @@ class TmuxLaunch:
     def remove(self, pane, fields):
         return InputLineGuard.remove_shell(pane, fields, self.run)
 
-    def legacy_exit(self, pane, keep):
+    def legacy_exit(self, pane, keep, row):
         option = ["-t", pane, "remain-on-exit"]
         prior = self.run("show-options", "-pv", *option)
         original = self.run("display-message", "-pt", pane, "#{pane_start_command}")
-        if prior is None or not original or self.run("set-option", "-p", *option, "on" if keep else "off") is None:
+        command = shlex.join(("set-option", "-p", *option, "on" if keep else "off"))
+        if prior is None or not original or self._change(row, command) is None:
             raise No(f"cannot set exit behavior for {pane}")
         return original, ["-p", *option, prior.strip()] if prior.strip() else ["-pu", *option]
 
-    def restore(self, pane, restore):
-        if self.run("set-option", *restore) is None:
+    def restore(self, pane, restore, row):
+        if self._change(row, shlex.join(("set-option", *restore))) is None:
             raise No(f"cannot restore remain-on-exit for {pane}")
 
     def login(self, pane):
         return (self.run("display-message", "-pt", pane, "#{default-shell}") or "").strip()
 
-    def respawn(self, pane, original, repo, login):
-        if self.run("display-message", "-pt", pane, "#{pane_start_command}") != original:
+    def respawn(self, pane, original, repo, login, row):
+        if row[6] != "1" or self.run("display-message", "-pt", pane, "#{pane_start_command}") != original:
             raise No(f"cannot verify dead pane {pane}")
-        result = self.run("respawn-pane", "-t", pane, "-c", repo, "-e", "ENG_MEMBER=", login, "-il",
-                          ";", "display-message", "-pt", pane, FORM)
+        command = shlex.join(("respawn-pane", "-t", pane, "-c", repo, "-e", "ENG_MEMBER=", login, "-il"))
+        result = self._change(row, command + " ; " + shlex.join(("display-message", "-pt", pane, FORM)))
         if not result:
             raise No(f"cannot restart in {pane}")
         return result.rstrip("\n").split(" ", 7)
@@ -170,8 +192,10 @@ class TmuxLaunch:
         listed = self.run("list-panes", "-a", "-F", form) or ""
         return {pane: rest for pane, *rest in (row.split(" ", 6) for row in listed.splitlines())}
 
-    def remove_dead(self, pane):
-        self.run("if-shell", "-F", "-t", pane, "#{pane_dead}", f"kill-pane -t {pane}")
+    def remove_dead(self, row):
+        if row[6] != "1":
+            return False
+        return self._change(row, shlex.join(("kill-pane", "-t", row[4]))) is not None
 
     def titles(self, session):
         listed = self.run("list-panes", "-s", "-t", session, "-F", "#{pane_id}\t#{window_name}")

@@ -47,7 +47,8 @@ class PaneDelivery:
         n = job.notice
         line = self.common.flow.line(n["types"], who)
         try:
-            why = pane.deliver_checked(placed, self.driver, n, line, fresh, commit, lambda: pin, toggle)
+            why = pane.deliver_checked(placed, self.driver, n, line, fresh, commit, lambda: pin, toggle,
+                                       lifecycle=self.common.channel.lifecycle)
             if not why and not recorded:
                 commit()
         except pane.RotationCancelled:

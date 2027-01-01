@@ -94,10 +94,10 @@ class ZellijWindows:
         fields = {name: row[name] for name in (*_IDENTITY, *_POSITION)}
         return self.driver.send(pane, key, fields)
 
-    def rename(self, window, members):
+    def rename(self, window, members, *, pin=None):
         if not _WINDOW.fullmatch(window):
             return
-        pin = self.server()
+        pin = self.server() if pin is None else pin
         panes = {row["pane_id"] for row in self.driver.panes() if row["window_id"] == window and row["pane_dead"] == "0"
                  and [row["pid"], row["start_time"]] == pin}
         if pin and all(pane in panes for pane, _ in members) and self.server() == pin:

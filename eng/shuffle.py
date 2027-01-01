@@ -93,9 +93,10 @@ def shuffle(who, text, do):
             _save(source, db, old, cfg, who, out)
     except Planned:
         return "\n".join(["PLAN, nothing was changed"] + (out or ["the team is the same"]) + compact_notes(cfg))
+    pin = window.server(cfg)
     window.move(cfg, moves)
     now = source.placed(cfg)
-    window.title(now)
+    window.title(now, pin=pin)
     left = [f"NOT MOVED: window of {called(cfg, i)}" for i in window.wanted(now)[0]]
     left += [f"NOT FOUND: {called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
     return "\n".join(["DONE. The way back: aem team back"] + (out or ["the team is the same"]) + left + compact_notes(cfg))

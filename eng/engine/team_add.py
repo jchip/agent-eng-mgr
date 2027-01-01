@@ -20,7 +20,7 @@ from domain.values import ActionKind, FixedLine, PANE, PLAIN
 from store import shuffle as roster
 from store.db import folder, note, snapshot_db
 from store.state import SERVER_PIN, read
-from . import lead_cache
+from . import embedded_runtime, lead_cache
 
 
 @dataclass(frozen=True)
@@ -245,64 +245,12 @@ def _apply(io, db, cfg, who, member, here, args, state, request, previous, earli
             token = previous["token"] if previous else uuid.uuid4().hex
             state["additions"][member] = dict(request, token=token)
             launch.save(state)
-        pane = _start(io, cfg, state, member, args, here, who, lead_pane, earlier)
+        pane = embedded_runtime.lifecycle().add_in_shell(launch, io.window, cfg, state, member, args,
+                                                        here, who, lead_pane, earlier)
     current, _, _ = _caller(io, db, cfg, who, lead_pane)
     if current != here or not launch.owned(cfg, member, pane):
         raise No("caller or new pane changed before saving the member")
     return pane
-
-
-def _start(io, cfg, state, member, args, here, who, lead_pane, row):
-    launch = io.launch
-    addition = state["additions"][member]
-    repo, line = launch._program(cfg, member, args, addition["token"])
-    title = cfg["members"][member]["name"]
-    if row is None:
-        spec = (state["session"], state["name"], title, repo)
-        row = launch._new_window(cfg, here, spec, {member, title})
-        if not launch.same_session(cfg, state, row):
-            raise No("terminal session changed during launch")
-        addition["waiting"] = dict(shell=launch._interactive(row), repo=repo, title=title, caller=here,
-                                   lead=who, detached=bool(lead_pane), token=addition["token"], phase="waiting")
-        launch.save(state)
-    waiting = addition["waiting"]
-    parent = waiting["shell"]
-    driver = lifecycle(cfg, io.window)
-    frame = None
-    try:
-        driver.verify_shell(row[4], repo, title)
-        frame = launch._prompt(cfg, state, row, parent, driver, initial=True)
-        # A crash from this point on must never cause a second submission.
-        waiting["phase"] = "submitting"
-        launch.save(state)
-        launch._type(cfg, state, row, parent, driver, line, frame)
-    except (No, OSError, subprocess.SubprocessError) as exc:
-        if isinstance(exc, launch.PromptTimeout) and waiting["phase"] == "waiting":
-            waiting["phase"] = "retry"
-            launch.save(state)
-            raise No(f"{exc} in {row[4]}. To retry, repeat the same command") from None
-        waiting["phase"] = "failed"
-        removed = _cleanup(launch, driver, cfg, state, row, waiting, frame)
-        if removed:
-            del state["additions"][member]
-        launch.save(state)
-        outcome = "removed the empty shell" if removed else "left the window for inspection"
-        raise No(f"final launch failure in {row[4]}: {exc}. {outcome}") from None
-    return launch._finish(cfg, state, member, row, parent, driver, line, frame[0], addition=True)
-
-
-def _cleanup(launch, driver, cfg, state, row, waiting, frame):
-    """Only before submission. Never wait for a draft or foreground job to disappear."""
-    parent = waiting["shell"]
-    try:
-        driver.verify_shell(row[4], waiting["repo"], waiting["title"])
-        if not launch.same_session(cfg, state, row) or launch.identity(row) != parent:
-            return False
-        before = frame or driver.prompt(row, parent, "")
-        return (before and driver.prompt(row, parent, "") == before and launch.identity(row) == parent
-                and driver.remove(row[4], before[1]))
-    except (No, OSError, subprocess.SubprocessError):
-        return False
 
 
 def _check_names(window, cfg, session, names, target, sessions, carried):

@@ -6,6 +6,7 @@ import time
 from types import ModuleType
 from typing import Callable
 
+from agents.member_lifecycle import local
 from domain.assistants import member as assistant
 from domain.errors import No
 from domain.team import lead_only
@@ -13,7 +14,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices
 from store.db import DatabaseError
 from store.state import SERVER_PIN, read
-from . import idle_rotation, lead_cache, member_context, session_activity, start_adoption
+from . import embedded_runtime, idle_rotation, lead_cache, member_context, session_activity, start_adoption
 from .integration import PENDING
 
 
@@ -30,6 +31,8 @@ class RestartIO:
 
 def _target(io, db, cfg, pin, who):
     m, meta = cfg["members"].get(who, {}), cfg["meta"]
+    if not local(cfg, who):
+        raise No(f"restart is unavailable for {who}: expected a local member")
     pane = m.get("pane")
     if (not pane or m.get("out") or who in meta["lead"] or pane == meta.get("loop_pane")
             or pane in meta.get("lead_panes", {}).values() or not pin or pin != io.window.server(cfg)):
@@ -64,7 +67,7 @@ def recover(io, configured, lead, who, apply):
             if not row or source.team() != cfg or io.window.server(cfg) != pin or io.launch.records() != launch:
                 raise No("cannot verify the original member shell")
             _, line = io.launch._program(cfg, who, io.launch.command(cfg, who))
-            io.launch._run(cfg, launch, who, row, line, record["shell"], preview=not apply)
+            embedded_runtime.lifecycle().resume(io.launch, cfg, who, launch, row, line, record["shell"], preview=not apply)
             if not apply:
                 return f"PLAN: recover {who} in {pane}. Use --apply to launch"
             if not io.launch.owned(cfg, who, pane) or io.launch.records()["panes"][who] == record:
@@ -91,7 +94,7 @@ def restart(io, configured, who):
                 _check_return(io, source, db, cfg, who, pane)
                 if source.team() != cfg or io.window.server(cfg) != pin or io.launch.records() != launch:
                     raise No("member changed during recovery checks")
-                result = io.launch.resume_integration(cfg, launch, who, pane)
+                result = embedded_runtime.lifecycle().resume_integration(io.launch, cfg, who, pane, launch)
             else:
                 if not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg)):
                     raise No("cannot verify ownership")
@@ -101,7 +104,7 @@ def restart(io, configured, who):
                         or io.window.server(cfg) != pin or io.launch.records() != launch
                         or not io.launch.verified(cfg, launch, who, pane, io.launch.panes(cfg))):
                     raise No("member changed during restart checks")
-                result = io.launch.restart_owned(cfg, who, pane, cfg, integration=True)
+                result = embedded_runtime.lifecycle().restart(io.launch, cfg, who, pane, cfg, integration=True)
             if (result != pane or not io.launch.owned(cfg, who, pane)
                     or io.launch.records()["panes"][who] == record):
                 raise No("cannot verify replacement")

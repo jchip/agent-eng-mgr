@@ -5,7 +5,7 @@ from functools import partial
 import time
 import uuid
 
-from agents import remote_display
+from agents import embedded, remote_display
 from domain.assistants import member as assistant
 from domain.errors import No
 from store.state import read, value
@@ -14,6 +14,13 @@ from .round_observation import RoundStart
 
 _current = ContextVar("embedded", default=None)
 KEY = "embedded"
+
+
+def lifecycle():
+    """Use the same local capability with or without a running dashboard or engine."""
+    channel = _current.get()
+    # Keep the caller's authorization and database lock through the operation.
+    return channel.lifecycle if channel is not None else embedded.local_lifecycle
 
 
 def owns(db, generation):

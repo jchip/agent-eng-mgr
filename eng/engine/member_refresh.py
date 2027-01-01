@@ -7,17 +7,17 @@ and the running process shows the rest:
     another process                 started: check the session, then give the member back"""
 from contextlib import contextmanager
 import os
-import signal
 import subprocess
 import time
 import uuid
 
 from agents import resume, shell
+from agents.member_lifecycle import local, require
 from agents.terminal_launch import lifecycle
 from domain.errors import No
 from domain.team import called
 from store.state import SERVER_PIN, read, value
-from . import assistant_refresh as claims, idle_rotation, integration_restart, lead_cache
+from . import assistant_refresh as claims, embedded_runtime, idle_rotation, integration_restart, lead_cache
 from .lead_relaunch import FENCE, SIGNALLED, STOPPED, STOPPING, TYPED, _mark
 from .progress import completed
 
@@ -45,7 +45,7 @@ def step(io, source, tell, log):
         return _advance(io, source, cfg, held, tell, log) if held["role"] == "member" else None
     for who in cfg["members"]:
         record = launch.get("panes", {}).get(who, {})
-        if "birth" in record and claims.age([record["pid"], record["birth"]], now) >= claims.MAX_AGE:
+        if local(cfg, who) and "birth" in record and claims.age([record["pid"], record["birth"]], now) >= claims.MAX_AGE:
             try:
                 claims.claim_member(io, source, who)
             except No:
@@ -132,7 +132,7 @@ def _ready(io, source, db, who, process):
     """Everything a stop needs, read anew: settings, launch records, row, recorded clear and the member itself."""
     _claimed(db, who, process, fenced=True)
     cfg, now = source.team(), time.time()
-    found = claims.probe(io, source, db, cfg, who, now) if who in cfg["members"] else None
+    found = claims.probe(io, source, db, cfg, who, now) if local(cfg, who) else None
     if not found or found["process"] != process:
         raise No("the member's process changed")
     if reason := claims.judge(db, cfg, who, found, now):
@@ -185,9 +185,9 @@ def _stop(io, source, who, process):
             if now != first or _plan(io, who, *now) != plan:
                 raise No("the member changed before the stop")
             # What is outside of the locked database may have changed during that look.
-            if source.team() != cfg or io.launch.records() != state or not io.launch.verified(cfg, state, who, row[4], io.launch.panes(cfg)):
+            if source.team() != cfg:
                 raise No("the settings, launch records or process changed before the stop")
-            os.kill(record["pid"], signal.SIGTERM)
+            embedded_runtime.lifecycle().stop_for_resume(io.launch, cfg, who, row[4], state)
     except (No, *_UNVERIFIED):
         _mark(io, who, None)            # no signal was sent
         raise
@@ -205,6 +205,7 @@ def _type(io, source, who, process):
     cfg, launch = source.team(), io.launch.records()
     item = launch["relaunch"][who]
     record, pane = item["record"], cfg["members"].get(who, {}).get("pane")
+    require(cfg, who, "restart", pane)
     if launch["panes"].get(who) != record or pane != record["pane"] or _lives(io, record):
         raise No("no stopped member to start")
     row = io.launch._slot(cfg, launch, who, pane)
@@ -218,13 +219,13 @@ def _type(io, source, who, process):
             raise No("the start line may have been submitted. It is not typed again")
         io.launch._record(cfg, launch, who, row, dict(new, prompt=record["prompt"]))
         return
-    io.launch._run(cfg, launch, who, row, line, record["shell"], preview=True)
+    embedded_runtime.lifecycle().resume(io.launch, cfg, who, launch, row, line, record["shell"], preview=True)
     with source.data() as db:           # the wait for the prompt can be long
         _claimed(db, who, process, fenced=True)
         if source.team() != cfg or io.launch.records() != launch:
             raise No("the settings or launch records changed before the start")
         launch = _mark(io, who, dict(item, stage=TYPED))
-    io.launch._run(cfg, launch, who, row, line, record["shell"])
+    embedded_runtime.lifecycle().resume(io.launch, cfg, who, launch, row, line, record["shell"])
 
 
 def _give_back(io, source, cfg, who, process, record, log):

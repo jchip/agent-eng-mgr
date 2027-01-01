@@ -2,10 +2,11 @@
 from contextlib import contextmanager
 import os
 import re
+import shlex
 import subprocess
 
 from domain.errors import No
-from domain.values import PANE
+from domain.values import PANE, PLAIN
 from .guard import InputLineGuard
 from .terminal_windows import composer_text, seats
 from .tmux import Tmux
@@ -65,8 +66,20 @@ class TmuxWindows(Tmux):
         listed = (self._run("list-panes", "-a", "-F", form) or "").splitlines()
         return {p: (w, s, int(i), a) for p, w, s, i, a in map(str.split, listed)}
 
-    def rename(self, window, members):
-        self._run("rename-window", "-t", window, "+".join(name for _, name in members))
+    def rename(self, window, members, *, pin=None):
+        pin = self.server() if pin is None else pin
+        if not (pin and re.fullmatch(r"@[0-9]+", window) and members
+                and all(PANE.fullmatch(pane) and PLAIN.fullmatch(name) for pane, name in members)):
+            return
+        pid, born = pin
+        server = f"#{{&&:#{{==:#{{pid}},{pid}}},#{{==:#{{start_time}},{born}}}}}"
+        gate = f"#{{&&:{server},#{{==:#{{window_id}},{window}}}}}"
+        for pane, _ in members:
+            # Expand the pane loop in the same server command as the rename.
+            exists = f"#{{P:#{{?#{{==:#{{pane_id}},{pane}}},1,}},#{{?#{{==:#{{pane_id}},{pane}}},1,}}}}"
+            gate = f"#{{&&:{gate},#{{==:{exists},1}}}}"
+        command = shlex.join(("rename-window", "-t", window, "+".join(name for _, name in members)))
+        self._run("if-shell", "-F", "-t", members[0][0], gate, command)
 
     def move_issues(self, todo):
         return []

@@ -11,7 +11,7 @@ from domain.values import ActionKind as Action, FixedLine
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import SERVER_PIN, value
-from . import idle_rotation, ready_assignment, side_wait
+from . import embedded_runtime, idle_rotation, ready_assignment, side_wait
 from .delivery import previous, reopen_boundary
 from .eligibility import wake_target
 
@@ -200,7 +200,7 @@ def _deliver(db, cfg, pane, n, line, seen, record):
                            lambda: loop_notices.claim_transcript_toggle(db, n["id"]))
 
 
-def deliver_checked(cfg, pane, n, line, seen, record, pin, toggle):
+def deliver_checked(cfg, pane, n, line, seen, record, pin, toggle, *, lifecycle=None):
     target = cfg["members"][n["member"]]["pane"]
     recheck = pane.restore(cfg, target, seen, pin, toggle) if isinstance(line, FixedLine) else None
     if recheck is False:
@@ -211,8 +211,11 @@ def deliver_checked(cfg, pane, n, line, seen, record, pin, toggle):
             raise Changed
         record()
 
+    before_enter = claim if recheck else record
     try:
-        return pane.type_line(cfg, target, line, before_enter=claim if recheck else record, seen=seen)
+        if n["types"] == Action.RENAME:
+            return (lifecycle or embedded_runtime.lifecycle()).rename_session(pane, cfg, n["member"], seen, before_enter)
+        return pane.type_line(cfg, target, line, before_enter=before_enter, seen=seen)
     except Changed:
         return CHANGED
 
