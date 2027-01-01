@@ -70,6 +70,7 @@ def _wait(db, cfg, who, s, now):
             return Wait(no, identity, s["since"])
         item = (value(db, STATE) or {}).get(who, {})
         if (s.get("state") == "idle" and item.get("identity") == identity and "command" in item
+                and _work(db, who, s, prompt_only=True) <= item["since"]
                 and _work(db, who, s) <= item["work"] and not _new_idle(s, item)):
             return Wait(no, identity, item["command"])
     wait = Wait(no, f"observed {run}", at)
@@ -117,8 +118,9 @@ def _key(who, wait, since=None):
     return PREFIX + who + " " + token
 
 
-def _work(db, who, s):
-    return max(s.get("asked") or 0, s.get("wrote") or 0, loop_notices.latest_work_prompt(db, who))
+def _work(db, who, s, *, prompt_only=False):
+    prompt = max(s.get("asked") or 0, loop_notices.latest_work_prompt(db, who))
+    return prompt if prompt_only else max(prompt, s.get("wrote") or 0)
 
 
 def _begin(db, who, s, now, wait, previous):
@@ -141,13 +143,14 @@ def _observation(db, who, s, now, wait, previous):
     work = _work(db, who, s)
     idle_at = _idle_at(s)
     if wait.identity.startswith("command "):
-        # Native shell metadata proves neither an empty prompt nor that a reset leaves work running.
         if state == "idle":
             return previous if _stale_idle(s, previous, now) else {**previous, "idle_at": idle_at}
-        if previous.get("command") == wait.at and work <= previous["work"]:
-            return {**previous, "last_shell": now, "idle_at": None}
+        # Transcript maintenance advances the input guard without restarting the command clock.
+        prompt = _work(db, who, s, prompt_only=True)
+        if previous.get("command") == wait.at and prompt <= previous["since"]:
+            return {**previous, "last_shell": now, "idle_at": None, "work": max(work, previous["work"])}
         return dict(identity=wait.identity, session=session, work=work, command=wait.at,
-                    last_shell=now, since=max(wait.at, work))
+                    last_shell=now, since=max(wait.at, prompt))
     observing = state in QUIET or (state == "shell" and wait.identity.startswith("until "))
     if "since" in previous:
         if state in (*QUIET, "busy") and _compact_in_progress(db, who, wait, previous):
@@ -210,11 +213,9 @@ def _priority(db, who, s):
 
 
 def _eligible(db, cfg, who, s, now, wait, item):
-    if (not wait or item.get("identity") != wait.identity or not _screen(s) or not _nonempty(s)
+    if (not wait or item.get("identity") != wait.identity or not _screen(s) or not _nonempty(s) or _stale_idle(s, item, now)
             or item.get("session") != s.get("session") or _work(db, who, s) > item["work"]
             or not (s.get("session") or assistant(cfg["members"][who]).external)):
-        return False
-    if _stale_idle(s, item, now):
         return False
     due, end = timing(cfg, who, s, item["since"], item.get("deadline"))
     late = wait.declared and cfg["members"][who].get("agent") == "agy"
@@ -243,8 +244,7 @@ def _unnamed(cfg, who):
 
 
 def _declared(db, cfg, who, s, now):
-    wait = _wait(db, cfg, who, s, now)
-    return bool(wait and wait.declared)
+    return bool((wait := _wait(db, cfg, who, s, now)) and wait.declared)
 
 
 def releases(db, cfg, who, s, now, item):

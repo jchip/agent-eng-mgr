@@ -23,6 +23,52 @@ class CommandCache(Waits):
     def warnings(self):
         return [n for n in self.lead_notices() if "command wait" in n["text"]]
 
+    def test_transcript_maintenance_does_not_repeat_an_expired_warning(self):
+        self.command(asked=self.start, wrote=self.start, cache_ends=self.start + 400)
+        self.round(400)
+        self.now += 10000
+        self.command(ago=10400, asked=self.start, wrote=self.now, cache_ends=self.start + 400)
+        self.assertEqual(len(self.warnings()), 1)
+        risk = eng.status()["idle_cache"]["ada"]
+        self.assertEqual((risk["idle_seconds"], risk["risk"]), (10400, "expired"))
+        self.assertEqual(self.typed_to(), [])
+
+    def test_transcript_touch_keeps_threshold_and_missing_deadline_until_new_prompt(self):
+        self.command(asked=self.start, cache_ends=self.start + 400)
+        self.now += 299
+        self.command(ago=299, asked=self.start, wrote=self.now)
+        self.assertEqual(self.warnings(), [])
+        self.round(1)
+        risk = eng.status()["idle_cache"]["ada"]
+        self.assertEqual((risk["idle_seconds"], risk["risk"], risk["source"]), (300, "expiring", "observed"))
+        self.assertEqual(len(self.warnings()), 1)
+        self.command(ago=300, asked=self.now - 2, wrote=self.now - 1)
+        self.assertEqual(eng.status()["idle_cache"]["ada"]["idle_seconds"], 2)
+        self.round(2700)
+        self.assertEqual(len(self.warnings()), 2)
+        self.assertEqual(self.typed_to(), [])
+
+    def test_same_transcript_can_compact_on_idle_but_a_later_write_blocks_delivery(self):
+        self.now += 2700
+        self.command(ago=2700, wrote=self.now)
+        self.idle(used=198000, wrote=self.now)
+        pane = eng.team()["members"]["ada"]["pane"]
+        idle = self.states[pane]
+        readings = iter([idle, dict(idle, wrote=self.now + 1)])
+        with patch("loop.look", lambda m, seat: next(readings) if m["pane"] == pane else None):
+            self.round(1)
+        self.assertIsNone(next(readings, None))
+        self.assertEqual(self.typed_to(), [])
+        self.round()
+        self.assertEqual(self.typed_to(), ["/compact"])
+
+    def test_transcript_timestamp_cannot_mask_a_new_prompt_on_idle(self):
+        self.now += 2700
+        self.command(ago=2700, asked=self.start, wrote=self.now)
+        self.idle(used=198000, asked=self.now - 1, wrote=self.now)
+        self.round()
+        self.assertEqual(self.compacts(), 0)
+
     def test_blocked_then_idle(self):
         self.round(2699)
         self.assertEqual(self.warnings(), [])
