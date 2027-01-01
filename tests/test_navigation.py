@@ -426,6 +426,15 @@ class TmuxNavigation(Case):
         eng.config("lead", json.dumps(cfg))
         env = {"TMUX": f"{socket},{pid},{session[1:]}", "TMUX_PANE": here}
         with patch.dict(os.environ, env):
+            screen = dash.Screen(False)
+            screen.lines(100, 30)
+            screen.keys(b"p")
+            screen.lines(100, 30)
+            screen.keys(b"\r")
+            self.assertEqual(screen.nav.view.selected, names[0])
+            screen.keys(b"\r")
+            self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), local)
+            tmux("select-window", "-t", "home:0")
             for key, pane, location in ((names[0], local, "1 worker"), (("lead", "lead"), lead, "2 lead")):
                 self.assertIn(f"home:{location} {pane}", dash.member_window(key))
                 self.assertTrue(dash.member_window(key, switch=True))
@@ -438,6 +447,9 @@ class TmuxNavigation(Case):
                 self.assertIsNone(dash.member_window(("lead", "lead"), switch=True))
             with eng.data() as db:
                 loop.value(db, "tmux", ["0", "0"])
+            screen.keys(b"w")
+            self.assertEqual(screen.nav.view.hint, "No window in this session")
+            self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), here)
             self.assertIsNone(dash.member_window(names[0], switch=True))
             self.assertIsNone(dash.member_window(("lead", "lead")))
             with eng.data() as db:

@@ -178,7 +178,7 @@ Both `aem dash` and the terminal view of `aem run` support keyboard navigation. 
 
 The dashboard starts in **C**, the full view. **A** shows Needs the Lead above Members and Tasks. With no alerts, A keeps all rows for Members and Tasks and shows “Nothing needs the lead” in the header when space permits. **B** shows Timers, Machines, Typed, Plugins, Jobs and Usage. Jobs appears in **B** and **C** when there are jobs or you select the pane. If **B** is empty, press `L` or `l` to return to **C**.
 
-Use `a` through `f`, `j` or `h` to focus a pane directly. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
+Use `a` through `f`, `j`, `h` or `p` to focus a pane directly. A target in the current layout keeps that layout. A target outside it switches to the full view **C**. Close details with Space or Esc before using a pane key.
 
 Tab and Shift-Tab skip empty panes and stay within the current layout. If just one pane has rows, they select that pane. In **A** or **C**, adding a task makes an empty Tasks pane reachable by Tab on the next refresh. The dashboard highlights the focused pane title and the selected row.
 
@@ -193,6 +193,7 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | `f` / `F` | Focus Plugins |
 | `j` | Focus Jobs. In chat, `j` joins a room. Press `m` to leave chat before selecting Jobs |
 | `h` | Focus Usage |
+| `p` | Focus Adapters. Enter opens the selected adapter |
 | Tab / Shift-Tab | Move forward or back through panes with rows in the current layout |
 | Up / Down or Left / Right | Move one row and scroll to keep it visible |
 | Page Up, `Ctrl+U`, `<`, `,` | Scroll up one page |
@@ -202,6 +203,12 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | Enter / w | With Members focused and details closed, switch to the selected member's or lead's tmux window in the dashboard's session. Enter does nothing on rows without an action. Both keys are ignored while details are open |
 | Esc | Close details and return to the selection |
 | q | Quit standalone `aem dash` |
+
+Press `p` to show **Adapters**. The pane lists this host's embedded adapter and each remote connector. The other panes keep their usual layout until you request it. In chat, `p` leaves chat like the other pane keys.
+
+Press Enter to open the selected adapter full screen. The view shows its name, host, last contact, members and permitted actions. Use Up and Down to select a member. Enter or `w` switches to a verified local window. Remote members have no window shortcut. Esc restores the team layout and selection.
+
+A connector without recent readings appears disconnected and its members appear unreadable or gone. The embedded service reports a disconnect after 30 seconds without contact. If no service snapshot exists, the view uses the last loop round for up to three minutes. Stale readings omit model and context details. A stopped loop offers no delivery actions.
 
 Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
 

@@ -4,8 +4,8 @@ from .cells import cells, clean, cut, line
 from .chat_state import PASTE, ChatState
 
 POPUP_HELP = "Space/Esc close ↑↓ scroll"
-_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins", "Jobs", "Usage")}
-_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f", b"j", b"h"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
+_LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed", "Plugins", "Jobs", "Usage", "Adapters")}
+_SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f", b"j", b"h", b"p"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
 
 
 class Rows:
@@ -122,6 +122,7 @@ class Navigation:
         self.panes = {}
         self.selected = {}
         self.popup = None
+        self.view = None
         self.hint = ""
         self.scroll = 0
         self.page = 1
@@ -193,10 +194,48 @@ class Navigation:
                 self.hint = "No window in this session"
         return bool(found)
 
+    def _view_key(self, key, jump):
+        """A key on an adapter's screen. It never changes the team view behind it."""
+        if self.view.press(key, _motion_delta(key, 8), jump):
+            self.view = None
+
+    def _open_key(self, key):
+        """Enter on an adapter opens it on the whole screen. True if the key did that."""
+        if key not in (b"\r", b"\n") or self.pane != "Adapters" or self.popup or self.pane not in self.panes:
+            return False
+        self.view = self.panes[self.pane][self.index()].open()
+        return True
+
+    def _pane_key(self, key):
+        """A shortcut or Tab chooses another pane. True if the key did that."""
+        if self.popup:
+            return False
+        if key.lower() in _SHORTCUTS:
+            self.pane = _SHORTCUTS[key.lower()]
+            self._direct = True
+            if not self.includes(self.pane):
+                self.layout = "C"
+            self._focus_layout()
+            return True
+        if not self.panes or key not in (b"\t", b"\x1b[Z"):
+            return False
+        # Include an empty starting pane only to find its neighbours.
+        names = [name for name in self._all_panes if name in self.panes or name == self.pane]
+        self.pane = names[(names.index(self.pane) + (1 if key == b"\t" else -1)) % len(names)]
+        self._direct = False
+        return True
+
     def keys(self, data, jump=None):
         """Return True only for an explicit quit. Never forward input to a member."""
         for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
             self.hint = ""
+            if self.view:
+                if key.lower() == b"q":
+                    return True
+                self._view_key(key, jump)
+                continue
+            if self._open_key(key):
+                return False        # drop the rest, so that a repeated Enter can't jump
             if self.chat.modal or key == PASTE:
                 self.chat.key(key)
                 continue
@@ -213,18 +252,7 @@ class Navigation:
                     self._direct = False
                     self._focus_layout()
                 continue
-            if not self.popup and key.lower() in _SHORTCUTS:
-                self.pane = _SHORTCUTS[key.lower()]
-                self._direct = True
-                if not self.includes(self.pane):
-                    self.layout = "C"
-                self._focus_layout()
-                continue
-            if self.panes and not self.popup and key in (b"\t", b"\x1b[Z"):
-                # Include an empty starting pane only to find its neighbours.
-                names = [name for name in self._all_panes if name in self.panes or name == self.pane]
-                self.pane = names[(names.index(self.pane) + (1 if key == b"\t" else -1)) % len(names)]
-                self._direct = False
+            if self._pane_key(key):
                 continue
             if not self.popup and self.pane not in self.panes:
                 continue

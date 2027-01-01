@@ -104,6 +104,7 @@ def navigation_footer(nav, width, height, now):
         tabs = "Tab pane" if len(nav.panes) > 1 else "Tab off (only one pane has rows)"
         windows = len(targets(nav.panes[nav.pane][nav.index()])) if nav.pane == "Members" else 0
         jump = "  Enter/w choose window" if windows > 1 else "  Enter/w window" if windows else ""
+        jump = jump or ("  Enter open" if nav.pane == "Adapters" else "")
         help_text = f"{tabs}  Arrows move  Space details{jump}  PgUp/Dn  Home/End"
     room = max(0, width - len(badge) - 1)
     shown = nav.hint or help_text

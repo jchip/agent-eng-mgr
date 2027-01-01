@@ -7,14 +7,14 @@ from typing import Callable
 from domain.errors import No
 from domain.machine import holder_label
 from domain.team import called
-from engine import chat_dashboard, job_progress
+from engine import chat_dashboard, job_progress, remote_hub
 from engine.lead_items import open_items
 from store.dashboard import done_since
 from store.db import DatabaseError, folder, snapshot_db, transaction
 from store.notices import typed_history
 from store.state import SERVER_PIN, read
 from store.timed import TimedRepo
-from views import chat, dashboard_layout, dashboard_parts, jobs
+from views import adapter, chat, dashboard_layout, dashboard_parts, jobs
 from views.cells import ago, cells, clean, cut, line
 from views.dashboard_layout import COLOURS, MODES, TALL, WIDE, focused_index, navigation_footer, panel, plain, share
 from views.dashboard_parts import GROUPS, STATES, TYPED, group, lead_part, lead_rows, typed_part
@@ -44,11 +44,9 @@ class DashboardSource:
 
 _source = None
 
-
 def bind(source):
     global _source
     _source = source
-
 
 def _configured():
     if _source is None:
@@ -57,7 +55,6 @@ def _configured():
 
 def copied():
     return snapshot_db(folder(), _configured().team().get("machines_db"))
-
 
 def snapshot():
     source = _configured()
@@ -76,6 +73,7 @@ def snapshot():
         s["typed"] = typed_history(db)
         s["token_use"], s["lead_wakes"] = read(db, "token_use"), read(db, "lead_wakes")
         s["lead"], s["refresh_failed"] = open_items(db, s["tasks"]), source.refresh_failed(db)
+        s["adapters"] = adapter.facts(cfg, remote_hub.load(db) if cfg.get("remotes") else {})
     s["folder"] = folder()
     s["terminal"] = window.terminal_name(cfg)
     s["called"] = {w: called(cfg, w) for w in cfg["members"]}
@@ -83,7 +81,6 @@ def snapshot():
     s["job_progress"] = {j["last"]["token"]: job_progress.read(j["last"]["log"])
                          for j in s["jobs"] if j["last"].get("token") and j["last"].get("log")}
     return s
-
 
 def chat_source():
     source = _configured()
@@ -93,7 +90,6 @@ def chat_source():
         with transaction(folder(), source.team().get("machines_db"), 2) as db:
             yield db
     return chat_dashboard.Source(source.chat, source.team, copied, write)
-
 
 def members_part(s, now, width, *, frame=False):
     return dashboard_parts.members_part(s, now, width, quota=_configured().quota(), lead_rows=lead_rows, frame=frame)
@@ -121,6 +117,8 @@ def picture(s, width, height, now, nav=None):
     """Draw the team with the dashboard's current rendering entry points."""
     if nav and nav.layout == "D":
         return chat.picture(nav.chat, width, height)
+    if nav and nav.view:
+        return nav.view.lines(s, width, height, now)
     wide = width >= WIDE
     full = not nav or nav.layout == "C"
     left = width * 3 // 5 if full and wide else width
@@ -142,6 +140,7 @@ def picture(s, width, height, now, nav=None):
         side.append(jobs_p)
     if (usage := usage_part(s, now))[4]:
         side.append(usage)
+    adapter.add(side, s, now, nav)
     return dashboard_layout.picture(
         lead, primary, side, width, height, nav, wide=wide, full=full, frame=frame,
         header=heading, footer=lambda: navigation_footer(nav, width, height, now),
@@ -152,7 +151,6 @@ def picture(s, width, height, now, nav=None):
 def painted(lines, *, clear=False, previous=()):
     return dashboard_layout.painted(lines, colours=COLOURS, clear=clear, previous=previous)
 
-# --- the window
 def member_window(key, switch=False):
     """Resolve the selected ID on demand, using a read-only copy of the team's pins."""
     try:
@@ -163,6 +161,8 @@ def member_window(key, switch=False):
                 pane = cfg["meta"].get("lead_panes", {}).get(key[1]) if key[1] in cfg["meta"]["lead"] else None
                 numbered = True
             else:
+                if remote_hub.owner(cfg.get("remotes", {}), key):
+                    return None
                 placement = source.placed(cfg, db)
                 pane = placement["members"].get(key, {}).get("pane")
                 numbered = key in placement["numbered"]
