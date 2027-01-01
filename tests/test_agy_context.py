@@ -45,6 +45,7 @@ CLEAR = ("> /clear  Clear conversation and start a new one\n\n"
          + "esc to cancel".ljust(len(RULE) - len(LABEL)) + LABEL)
 LOWER = CLEAR.replace("Navigate", "navigate").replace("Select", "select").replace("Complete", "complete")
 SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
+CONTRACTED_SURVEY = "How's the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
 SURVEY_FOOTER = FOOTER + "\r\n" + SURVEY
 
 # A real foreground process named agy that draws only the frames supplied by the test.
@@ -62,14 +63,15 @@ int main(int argc, char **v) {
     setvbuf(stdout, NULL, _IONBF, 0);
     char buf[1024] = "";
     const char *question = "\r\nHow is the CLI experience so far?";
-    int survey = strstr(v[2], question) != NULL;
+    const char *contracted = "\r\nHow's the CLI experience so far?";
+    int survey = strstr(v[2], question) || strstr(v[2], contracted);
     fputs(v[2], stdout);
     for (int c; (c = getchar()) != EOF;) {
         if (survey && c >= '0' && c <= '3') {
             FILE *f = fopen(v[1], "a");
             fprintf(f, "survey %c\n", c);
             fclose(f);
-            survey = strstr(v[6], question) != NULL;
+            survey = strstr(v[6], question) || strstr(v[6], contracted);
             fputs(v[6], stdout);
         } else if (c == '\r' || c == '\n') {
             FILE *f = fopen(v[1], "a");
@@ -119,6 +121,11 @@ class Proof(unittest.TestCase):
         self.assertFalse(near.survey())
         with self.assertRaises(ValueError):
             near.idle(allow_survey=True)
+
+    def test_contracted_survey_cannot_pass_as_custom_status(self):
+        near = self.frame(footer=FOOTER + "\n" + CONTRACTED_SURVEY + " ")
+        with self.assertRaises(ValueError):
+            near.idle(allow_survey=True, confirm_custom=lambda: True)
 
     def test_only_a_new_approval_counts(self):
         idle = self.frame(footer=IDLE)
@@ -391,6 +398,18 @@ class Adapter(test_window.Windows):
                 self.until(self.received.exists)
                 self.assertEqual(self.received.read_text().splitlines(), ["survey 0", fixed])
 
+    def test_contracted_survey_gets_one_skip_then_fixed_member_command(self):
+        self.launch(first=screen(footer=FOOTER + "\r\n" + CONTRACTED_SURVEY))
+        fixed = loop.line(loop.NEXT, "ben")
+        code, output = self.run_cli(fixed)
+        self.assertEqual(code, 0, output)
+        self.until(self.received.exists)
+        self.assertEqual(self.received.read_text().splitlines(), ["survey 0", fixed])
+
+    def test_contracted_survey_next_to_approval_gets_no_input(self):
+        self.launch(first=screen(footer=FOOTER + "\r\n" + CONTRACTED_SURVEY + "\r\n" + CONFIRM))
+        self.blocked(loop.line(loop.NEXT, "ben"))
+
     def test_survey_like_frames_never_receive_skip_or_literal_input(self):
         cases = (
             screen(footer=SURVEY_FOOTER.replace("[0] Skip", "[0] Later")),
@@ -409,8 +428,11 @@ class Adapter(test_window.Windows):
                 self.assertNotIn("Run:", self.capture())
 
     def test_survey_in_history_receives_only_the_fixed_command(self):
-        self.launch(lead=True, history=SURVEY)
-        self.delivered(self.notices(), lead=True)
+        for survey in (SURVEY, CONTRACTED_SURVEY):
+            with self.subTest(survey=survey):
+                self.launch(lead=True, history=survey)
+                self.received.unlink(missing_ok=True)
+                self.delivered(self.notices(), lead=True)
 
     def test_unpinned_survey_and_unlisted_key_receive_no_input(self):
         self.launch(lead=True, first=screen(footer=SURVEY_FOOTER))

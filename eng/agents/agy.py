@@ -24,7 +24,8 @@ _APPROVAL = re.compile(r"requesting permission for:.*|run this command\?|grant r
                        r"press enter to confirm or esc to cancel", re.I)
 _UNSAFE = re.compile(r"\b(?:busy|working|thinking|running|waiting|unknown|unreadable|needs you|esc to (?:cancel|interrupt))\b", re.I)
 _POSITION = ("#{cursor_y} #{cursor_x} #{pane_in_mode} #{pane_dead} #{pane_current_command}\t#{history_size}")
-_SURVEY = "How is the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
+_SURVEY_CHOICES = "the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip"
+_SURVEYS = ("How is " + _SURVEY_CHOICES, "How's " + _SURVEY_CHOICES)
 
 
 def _status(footer):
@@ -35,7 +36,7 @@ def _status(footer):
 
 
 def active_survey(footer):
-    return len(footer) == 2 and footer[1] == _SURVEY
+    return len(footer) == 2 and footer[1] in _SURVEYS
 
 
 def _tool_status(rows):
@@ -109,7 +110,7 @@ def empty_custom(rows, frame, x, *, styled=None):
     for line in map(str.strip, footer):
         if (_DIVIDER.fullmatch(line) or _PROMPT.fullmatch(line) or _OPTION.fullmatch(line)
                 or _APPROVAL.fullmatch(line) or _QUESTION.fullmatch(line) or _CONTROLS.fullmatch(line)
-                or _TOOL.search(line) or _UNSAFE.search(line) or _AD.match(line) or line == _SURVEY
+                or _TOOL.search(line) or _UNSAFE.search(line) or _AD.match(line) or line in _SURVEYS
                 or line.casefold().startswith("? for shortcuts") or any(category(c) == "Cc" for c in line)):
             return False
     return True
