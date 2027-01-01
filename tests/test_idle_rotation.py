@@ -10,7 +10,7 @@ from test_loop import REAL_LOOK
 from test_window import Windows
 import loop
 from domain.values import FixedLine
-from engine import idle_rotation
+from engine import codex_reset, idle_rotation
 from store.reports import messages
 
 
@@ -390,6 +390,98 @@ class Rotation(FakeLive):
         self.assertEqual(self.phase(), "blocked")
         self.assertEqual(len(self.alerts()), 1)
         self.assertEqual(self.inbox(), [])
+
+    def save_then_lose_identity(self):
+        self.native_external("codex", context_left=37, session="thread", _rotation_process=[7, "born"])
+        self.gets("ada", self.add(only=["ada"]))
+        self.round()
+        with patch("loop.invoke_send", return_value=(True, "delivered")):
+            self.round(300)
+        self.screen["state"] = "busy"
+        self.round(1)
+        self.now += 1
+        with patch("loop.session_of", return_value={"session": "thread"}):
+            self.save()
+        del self.screen["session"]
+        self.screen["state"] = "idle"
+        with patch("loop.invoke_send") as send:
+            self.round(3)
+            send.assert_not_called()
+
+    def test_a_short_identity_gap_after_a_save_is_checked_again(self):
+        self.save_then_lose_identity()
+        self.assertEqual((self.phase(), self.alerts()), ("saving", []))
+        self.screen["session"] = "thread"
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(10)
+            send.assert_called_once_with(["answer"], "/clear", retry_busy=False)
+
+    def test_an_identity_that_stays_away_blocks_after_the_recheck(self):
+        self.save_then_lose_identity()
+        with patch("loop.invoke_send") as send:
+            self.round(codex_reset.RECHECK - 1)
+            self.assertEqual(self.phase(), "saving")
+            self.round(1)
+            send.assert_not_called()
+        self.assertEqual(self.phase(), "blocked")
+        self.assertIn("context changed", self.alerts()[0])
+
+    def test_another_process_during_an_identity_gap_is_not_checked_again(self):
+        self.save_then_lose_identity()
+        self.screen["_rotation_process"] = [8, "later"]
+        with patch("loop.invoke_send") as send:
+            self.round(1)
+            send.assert_not_called()
+        self.assertEqual(self.phase(), "blocked")
+
+    def restore_thread(self, **evidence):
+        """The thread is readable again. None removes that piece of evidence."""
+        self.screen["session"] = "thread"
+        for key, value in evidence.items():
+            self.screen.pop(key) if value is None else self.screen.update({key: value})
+        with patch("loop.invoke_send", return_value=(True, "verified")) as send:
+            self.round(10)
+        return [call.args[1] for call in send.call_args_list]
+
+    def test_a_restored_thread_in_another_process_stops(self):
+        self.save_then_lose_identity()
+        self.assertEqual((self.restore_thread(_rotation_process=[8, "later"]), self.phase()), ([], "blocked"))
+
+    def test_a_restored_thread_without_a_process_waits_for_it(self):
+        self.save_then_lose_identity()
+        self.assertEqual((self.restore_thread(_rotation_process=None), self.phase()), ([], "saving"))
+        self.assertEqual(self.restore_thread(_rotation_process=[7, "born"]), ["/clear"])
+
+    def test_a_process_that_stays_unknown_stops_at_the_first_deadline(self):
+        self.save_then_lose_identity()
+        self.assertEqual(self.restore_thread(_rotation_process=None), [])
+        self.round(codex_reset.RECHECK - 11)
+        self.assertEqual(self.phase(), "saving")
+        self.round(1)
+        self.assertEqual(self.phase(), "blocked")
+
+    def test_evidence_that_returns_after_the_deadline_stops(self):
+        self.save_then_lose_identity()
+        self.now += codex_reset.RECHECK
+        self.assertEqual((self.restore_thread(), self.phase()), ([], "blocked"))
+
+    def test_a_planned_clear_needs_the_original_pane_process_and_thread_at_send(self):
+        self.save_then_lose_identity()
+        self.screen["session"] = "thread"
+        cfg = loop.placed(eng.team())
+        with eng.data() as db:
+            item = idle_rotation.entry(db, "ada")
+            good = dict(loop.value(db, "states")["ada"], session="thread", _rotation_process=[7, "born"])
+            key = idle_rotation.CLEAR + item["key"][len(idle_rotation.SAVE):]
+
+            def permits(s, pane=item["pane"]):
+                members = {**cfg["members"], "ada": {**cfg["members"]["ada"], "pane": pane}}
+                return idle_rotation.permits(db, {**cfg, "members": members}, "ada", s, self.now, loop.CLEAR, key)
+
+            self.assertTrue(permits(good))
+            self.assertFalse(permits(good, pane="%9"))
+            for change in (dict(_rotation_process=[8, "later"]), dict(_rotation_process=None), dict(session="other")):
+                self.assertFalse(permits({**good, **change}), change)
 
     def test_codex_resumes_from_a_verified_reset_with_the_fixed_line(self):
         self.native_external("codex", context_left=73)

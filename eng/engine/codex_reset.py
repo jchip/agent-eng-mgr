@@ -5,6 +5,46 @@ from store import loop_activity, loop_notices
 from store.state import value
 
 
+RECHECK = 60        # how long a saved context may be unreadable before it counts as changed
+
+
+def unproven(m, s, item):
+    """After a gap, whether this reading fails to show the original pane, process and thread."""
+    process = s.get("_rotation_process")
+    return "unsure" in item and (item.get("pane") != m.get("pane") or not process or process[:4] != item.get("process")
+                                 or s.get("session") != item.get("session"))
+
+
+def changed(m, s, item):
+    """Whether a planned action of a saved or blocked context has lost its target."""
+    phase = item.get("phase")
+    if phase in ("saving", "blocked") and item.get("session") and item["session"] != s.get("session"):
+        return True
+    return phase == "saving" and unproven(m, s, item)
+
+
+def recheck(member, item, begin, fresh):
+    """For a saved context: None goes on, True waits for missing evidence, False stops."""
+    db, who, s, now = member.db, member.who, member.s, member.now
+    m, process = member.cfg["members"][who], s.get("_rotation_process")
+    lost = begin is None or bool(item.get("session") and not s.get("session"))
+    if m.get("agent") != "codex":
+        return False if lost else None
+    if not lost and "unsure" not in item:
+        return None
+    first = item.get("unsure", now)
+    seen = {**item, "unsure": first}
+    if item.get("pane") != m.get("pane") or (process and item.get("process") not in (None, process[:4])):
+        return False
+    missing = fresh is None or unproven(m, s, seen)
+    if now >= first + RECHECK and (missing or not item.get("matched")):
+        return False
+    if not missing and begin is None:
+        return False
+    value(db, "idle_rotation", {**value(db, "idle_rotation"), who: seen if missing else {**seen, "matched": True}})
+    return True if missing else None
+
+
 def pending(item, agent):
     info = item.get("info") or []
     return (item.get("phase") in ("clearing", "blocked") and (item.get("key") or "").startswith("idle-clear ")

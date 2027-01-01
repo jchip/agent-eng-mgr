@@ -159,7 +159,7 @@ def permits(db, cfg, who, s, now, what, key):
     phase, held = item.get("phase"), (loop_tasks.waiting_for_member(db, who) or {"hold": ""})["hold"]
     if what == Action.STOP:
         return phase != "clearing" and urgent_stop(db, who, key)
-    if phase in ("saving", "blocked") and item.get("session") and item["session"] != s.get("session"):
+    if codex_reset.changed(m, s, item):
         return False
     if phase == "blocked":
         return (what == Action.CLEAR and key == recovery_key(db, who, item) and not held
@@ -301,13 +301,13 @@ def review(member, flow):
     begin, end = window(db, cfg, who, s, item, now)
     if not (phase == "saving" or (screen_idle(s) and begin is not None and now >= begin)):
         return resume(member, item)
-    if phase == "saving" and screen_idle(s) and (begin is None or (item.get("session") and not s.get("session"))):
-        alert(member, blocked(db, who, item, "the context changed before the reset could be verified", now))
+    if phase == "saving" and screen_idle(s) and (held := codex_reset.recheck(member, item, begin, fresh(db, who, s))) is not None:
+        if not held:
+            alert(member, blocked(db, who, item, "the context changed before the reset could be verified", now))
         return not member.pending_stop(db, who)[0]
     info = flow.rotation_source(db, who, s, now)
     if not info and ((end is not None and now >= end) or (end is None and phase == "saving" and now >= item["at"] + IDLE)):
-        item = blocked(db, who, {**item, "session": s.get("session")}, wait_compact.DEADLINE, now)
-        alert(member, item)
+        alert(member, blocked(db, who, {**item, "session": s.get("session")}, wait_compact.DEADLINE, now))
         return not member.pending_stop(db, who)[0]
     if member.pending_stop(db, who)[0]:
         return False
