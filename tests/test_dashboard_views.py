@@ -51,7 +51,7 @@ class DashboardViews(Case):
         data = dash.snapshot()
         data["leads"] = {"backup": "%89"}
         data["lead_wake"].update(count=3, blocked=True, blocked_why="open dialog")
-        for agent in ("agy", "claude", "codex"):
+        for agent, icon in (("agy", "✨"), ("claude", "🔶"), ("codex", "🌀")):
             seen = dict(agent=agent, model="sample" + "x" * 100, state="busy", quota=2, since=40)
             if agent == "codex":
                 seen["context_left"] = 100
@@ -62,21 +62,26 @@ class DashboardViews(Case):
             data["states"]["ada"] = seen
             data["plain"]["ada"] = "works"
             data["activity_since"]["ada"] = 40
-            for width in (40, 80, 110):
+            for width in (40, 59, 80, 110):
                 with self.subTest(agent=agent, width=width):
                     nav = dash.Navigation()
                     nav.layout = "A"
                     panel = dash.members_part(data, 100, width)
                     nav.bind([panel])
                     lead, member = panel[4][:2]
-                    self.assertEqual(lead[0], ("🧭 ", ""))
-                    self.assertEqual(member[0], ("🟢 ", ""))
-                    self.assertIn(("working ", "green"), lead)
+                    for row in (lead, member):
+                        self.assertEqual(row[0], (icon + " ", ""))
+                        self.assertIn(("🟢 ", ""), row)
+                        self.assertEqual(("working ", "green") in row, width >= 60)
+                        self.assertIn("Status   working", row.details)
                     self.assertIn(("blocked", "red"), lead)
-                    metrics = lambda row: [(t, c) for t, c in row if t.startswith(("🧠", "🆘", "working"))]
+                    metrics = lambda row: [(t, c) for t, c in row if t.startswith(("🧠", "🆘", "🟢", "working"))]
                     self.assertCountEqual(metrics(lead), metrics(member))
                     line = dash.plain(dash.panel(panel, 2, width, 3, False, nav)).splitlines()[1]
-                    for part in ("backup (lead)", "3 unread", "🧠100% left" if agent == "codex" else "🧠   4k"):
+                    label = "backup 🧭" if width == 40 else "backup (lead) 🧭"
+                    self.assertEqual(lead.title, "Lead · backup")
+                    self.assertTrue(line.startswith(f"{icon} {label} "), line)
+                    for part in ("3 unread", "🟢 working" if width >= 60 else "🟢", "🧠100% left" if agent == "codex" else "🧠   4k"):
                         self.assertIn(part, line)
                     if width >= 80:
                         self.assertIn("🆘  2%", line)

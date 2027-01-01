@@ -208,7 +208,9 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | Esc | Close details and return to the selection |
 | q | Quit standalone `aem dash` |
 
-In the team view, 🌐 marks a member that is connected through a remote adapter. The adapter can run on the same host.
+In **Members**, the first icon identifies the assistant. 🌀 means Codex, 🔶 Claude Code, ✨ agy and 🤖 an unknown assistant. The name comes next. In the team view, 🧭 after the name marks a lead and 🌐 marks a member connected through a remote adapter. The adapter can run on the same host.
+
+The status icon appears beside its label, such as 💤 idle, 🟢 working or ⏳ waiting. In panes narrower than 60 columns, only the status icon appears. Press `a` to focus Members, use the arrow keys to select a row, and press Space to see the full status and assistant. Esc closes the details.
 
 Press `p` to show **Adapters**. The pane lists this host's embedded adapter and each remote connector. The other panes keep their usual layout until you request it. In chat, `p` leaves chat like the other pane keys.
 

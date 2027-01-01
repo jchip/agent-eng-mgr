@@ -45,10 +45,10 @@ class Picture(Loop):
         snap = dash.snapshot()
         self.assertEqual(snap["states"]["ada"]["since"], old_idle)
         picture = "\n".join(text(self.draw(200, 40)))
-        self.assertRegex(picture, rf"🟢 ada +working +9s .*#{a} new work")
+        self.assertRegex(picture, rf"🔶 ada +🟢 working +9s .*#{a} new work")
         self.now += loop.REMIND - 9
         picture = "\n".join(text(self.draw(200, 40)))
-        self.assertRegex(picture, rf"⏳ ada +waiting +2m .*idle with task {a}")
+        self.assertRegex(picture, rf"🔶 ada +⏳ waiting +2m .*idle with task {a}")
 
     def test_keyboard_footer_follows_panes_with_rows(self):
         s, nav = dash.snapshot(), dash.Navigation()
@@ -79,15 +79,15 @@ class Picture(Loop):
                 self.assertIn("🚀 live", got[0]); self.assertIn("next: now", got[0]); self.assertIn("📁", got[0])
                 self.assertIn("🔥 NEEDS THE LEAD  1", got[1])
                 self.assertRegex(got[2], rf"❓ #{self.ask} ben 0s unread Keep the old format\? ")
-                self.assertRegex(all_, rf"🟢 ada +(opus-9 )?working +2m 🧠 136k 🔋 97% #{self.run_} Repair")
-                self.assertRegex(all_, r"⏳ ben +waiting +2h00 🧠   1k 🆘  3% ")
+                self.assertRegex(all_, rf"🔶 ada +(opus-9 )?🟢 working +2m 🧠 136k 🔋 97% #{self.run_} Repair")
+                self.assertRegex(all_, r"🔶 ben +⏳ waiting +2h00 🧠   1k 🆘  3% ")
                 self.assertRegex(all_, rf"🏃 #{self.run_} +P\d ")
                 self.assertRegex(all_, rf"📥 #{self.ready} +P\d Write the guide")
                 self.assertRegex(all_, rf"🔗 #{self.after} +P\d depends on task {self.ready} · Publish it")
                 self.assertRegex(all_, rf"🧊 #{self.held} +P\d Later work \(not this week\)")
                 self.assertRegex(all_, rf"🔒 bench 👤 ada task {self.run_}")
                 self.assertLess(all_.index("clear ben"), all_.index("next ada"))        # newest first
-        self.assertIn("ada opus-9 working", re.sub(" +", " ", all_))      # the last picture is the wide one
+        self.assertIn("🔶 ada opus-9 🟢 working", re.sub(" +", " ", all_))      # the last picture is the wide one
 
     def test_dependency_labels_in_tasks_status_and_blockers(self):
         first = self.add("Sample prerequisite", only=["ada"])
@@ -117,7 +117,7 @@ class Picture(Loop):
 
     def test_every_line_has_the_width_at_any_size(self):
         self.fill(); s = dash.snapshot()
-        for w in (1, 2, 5, 12, 20, 40, 79, 80, 81, 99, 100, 129, 130, 131, 200, 317):
+        for w in (1, 2, 5, 12, 20, 40, 59, 60, 79, 80, 81, 99, 100, 129, 130, 131, 200, 317):
             for h in (1, 2, 3, 4, 7, 10, 24, 35, 36, 37, 50, 90):
                 got = text(dash.picture(s, w, h, self.now))
                 self.assertEqual((len(got), {dash.cells(x) for x in got}), (h, {w}), (w, h))

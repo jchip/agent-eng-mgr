@@ -95,11 +95,11 @@ class Layouts(Case):
         for i in range(8):
             self.add(f"item {i}")
         self.draw()
-        for keys, title in ((b"LL", "Members"), (b"\t", "Tasks"), (b"\t", "NEEDS THE LEAD")):
+        for keys, title, prefix in ((b"LL", "Members", "🔶 lead 🧭 "), (b"\t", "Tasks", "📥 "), (b"\t", "NEEDS THE LEAD", "❓ ")):
             rows = self.draw(keys, 44, 4)
             self.assertIn(title, rows[1])
             self.assertEqual(rows[2], selected_row(self.frame).rstrip())
-            self.assertTrue(rows[2].startswith(("🧭 ", "📥 ", "❓ ")))
+            self.assertTrue(rows[2].startswith(prefix), rows[2])
         for width, height in ((1, 1), (30, 2), (48, 8), (140, 40)):
             self.draw(width=width, height=height)
             frame = self.screen.lines(width, height)

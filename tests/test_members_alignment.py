@@ -6,6 +6,7 @@ from unittest.mock import patch
 from test_eng import Case
 from test_dashboard_views import selected_row
 import dash
+from views import adapter
 from views.cells import cells
 
 
@@ -76,7 +77,7 @@ class MembersAlignment(Case):
             panel = dash.members_part(data, now, width, frame=width >= dash.WIDE and height >= dash.TALL)
             lines = dash.plain(dash.panel(panel, len(panel[4]), width, len(panel[4]) + (2 if width >= dash.WIDE and height >= dash.TALL else 1),
                                           width >= dash.WIDE and height >= dash.TALL)).splitlines()
-            return [ln for ln in lines if any(icon in ln for icon in ("🧭", "🟢", "💤", "⏳", "🌙"))]
+            return [ln for ln in lines if any(icon in ln for icon in ("🌀", "🔶", "✨"))]
         frame = dash.picture(data, width, height, now, nav)
         rendered = ["".join(t for t, _ in row) for row in frame]
         left = width * 3 // 5 if (not nav or nav.layout == "C") and width >= dash.WIDE else width
@@ -91,7 +92,7 @@ class MembersAlignment(Case):
                 kept.append(ch)
                 pos += w
             part = "".join(kept)
-            if any(icon in part for icon in ("🧭", "🟢", "💤", "⏳", "🌙")):
+            if any(icon in part for icon in ("🌀", "🔶", "✨")):
                 out.append(part)
         return out
 
@@ -109,6 +110,7 @@ class MembersAlignment(Case):
         name_cols = {_col(ln, tok) for ln, tok in zip(lines, names)}
         model_cols = {_col(ln, tok, start=6) for ln, tok in zip(lines, models) if tok}
         state_cols = {_col(ln, tok, start=12) for ln, tok in zip(lines, states)}
+        icon_cols = {_col(ln, icon) for ln, icon in zip(lines, ("💤", "💤", "🟢", "💤", "⏳", "🌙"))}
         brain_cols = {_col(ln, "🧠") for ln in lines}
         battery_cols = {_col(ln, "🆘" if "🆘" in ln else "🔋") for ln in lines}
         tail_cols = {_col(ln, tok, start=20) for ln, tok in zip(lines, tails)}
@@ -119,6 +121,7 @@ class MembersAlignment(Case):
             if effort:
                 self.assertRegex(ln, re.escape(model) + "[^(]*" + re.escape(effort))
         self.assertEqual(len(state_cols), 1, (state_cols, lines))
+        self.assertEqual(icon_cols, {min(state_cols) - 3}, lines)       # right before its word
         self.assertEqual(len(brain_cols), 1, (brain_cols, lines))
         self.assertEqual(len(battery_cols), 1, (battery_cols, lines))
         self.assertEqual(len(tail_cols), 1, (tail_cols, lines))
@@ -157,7 +160,7 @@ class MembersAlignment(Case):
                     self.assertEqual(nav.selected["Members"], "m1")
                     self.assertEqual(lines, member_selected)
                     self.assertEqual(len(lines), 6)
-                    icons = ("🧭", "🧭", "🟢", "💤", "⏳", "🌙")
+                    icons = ("🌀", "✨", "🔶", "🌀", "✨", "🔶")
                     self.assertTrue(all(ln.startswith(border + icon) for ln, icon in zip(lines, icons)), lines)
                     if border:
                         self._assert_aligned(lines)
@@ -169,20 +172,21 @@ class MembersAlignment(Case):
     def test_focus_moves_between_members_and_tasks_without_shifting_rows(self):
         now, data = _mixed_snapshot()
         nav = dash.Navigation()
-        for key, icon in ((b"a", "🧭"), (b"\x1b[B\x1b[B", "🟢"), (b"b", "🏃")):
+        for key, icon in ((b"a", "🌀"), (b"\x1b[B\x1b[B", "🔶"), (b"b", "🏃")):
             nav.keys(key)
             frame = dash.picture(data, 190, 43, now, nav)
             self.assertTrue(selected_row(frame).startswith(icon + " "))
             lines = dash.plain(frame).splitlines()
-            for prefix in ("│ 🧭 ", "│ 🏃 "):
+            for prefix in ("│ 🌀 ", "│ ✨ ", "│ 🔶 ", "│ 🏃 "):
                 self.assertEqual(sum(ln.startswith(prefix) for ln in lines), 2)
 
     def test_members_use_all_inner_cells_before_truncating(self):
         now, data = _mixed_snapshot()
+        data["lead_wake"]["count"] = 22
         for width, frame in ((60, False), (64, True)):
             part = dash.members_part(data, now, width, frame=frame)
             lead = dash.plain([part[4][0]])
-            self.assertTrue(lead.endswith("2 unread"))
+            self.assertTrue(lead.endswith("22 unread"))
             self.assertEqual(cells(lead), 60)
 
     def test_regular_80_columns_aligns_all_visible_columns(self):
@@ -257,11 +261,93 @@ class MembersAlignment(Case):
             for width, height in ((40, 24), (50, 24), (60, 24), (72, 24), (130, 42), (190, 42)):
                 with self.subTest(width=width):
                     line = selected_row(dash.Screen(False).lines(width, height))
-                    self.assertTrue(line.startswith("🧭 "))
+                    self.assertTrue(line.startswith("🌀 "))
+                    self.assertIn(" 🧭 ", line)
+                    self.assertIn("💤", line)
                     self.assertIn("1234 unread", line)
                     self.assertIn("🧠68% left", line)
                     if width >= 60:
                         self.assertIn("🔋 92%", line)
+
+    def test_the_assistant_comes_from_the_reading_then_from_the_settings(self):
+        now, data = _mixed_snapshot()
+        def signs():
+            return {row.key: (row[0][0], next(d for d in row.details if d.startswith("Agent "))) for row in dash.members_part(data, now, 120)[4]}
+        codex, claude, agy, unknown = (("🌀 ", "Agent   Codex"), ("🔶 ", "Agent   Claude Code"), ("✨ ", "Agent   agy"), ("🤖 ", "Agent   unknown"))
+        # An older snapshot has no settings: a reading without a name is that of Claude Code, and no reading is unknown.
+        data["states"]["m4"] = {}
+        self.assertEqual(signs(), {("lead", "manager"): codex, ("lead", "lead"): agy, "m1": claude, "m2": codex, "m3": agy, "m4": unknown})
+        kinds = dict(m1="codex", m2="claude", m3=None, m4="agy")
+        data["adapters"] = dict(members={who: dict(assistant=kind) for who, kind in kinds.items()},
+                                leads=dict(manager=dict(assistant="claude"), lead=dict(assistant="codex")))
+        self.assertEqual(signs(), {("lead", "manager"): codex, ("lead", "lead"): agy, "m1": codex, "m2": codex, "m3": agy, "m4": agy})
+        data["states"], data["lead_context"] = {"m3": dict(state="idle", model="gpt-claude-agy")}, {}
+        self.assertEqual(signs(), {("lead", "manager"): claude, ("lead", "lead"): codex, "m1": codex, "m2": claude, "m3": unknown, "m4": agy})
+
+    def test_settings_name_the_assistant_of_each_lead(self):
+        cfg = dict(meta=dict(lead=["a", "b"], lead_agents={"b": "agy"}), members={"m": dict(agent="codex"), "own": dict(state=["x"])})
+        facts = adapter.facts(cfg)
+        self.assertEqual(facts["leads"], dict(a=dict(assistant="claude"), b=dict(assistant="agy")))
+        self.assertEqual({who: m["assistant"] for who, m in facts["members"].items()}, dict(m="codex", own=None))
+
+    def test_marks_survive_a_cut_and_names_start_together(self):
+        now, data = _mixed_snapshot()
+        data["leads"] = {"管理者-with-a-long-name": "%1", "lead": "%2"}
+        data["lead_context"]["管理者-with-a-long-name"] = data["lead_context"].pop("manager")
+        data["names"]["m3"] = "開発者-with-a-long-name"
+        data["remote"] = {"m3": dict(host="h", presence="online", connector="c")}
+        for width in range(36, 200):
+            for frame in (False, True):
+                part = dash.members_part(data, now, width, frame=frame)
+                lines = ["".join(t for t, _ in row) for row in dash.panel(part, 6, width, 9, frame)[1:7]]
+                self.assertEqual({cells(line) for line in lines}, {width})
+                left = 2 if frame else 0
+                for line, mark, name in zip(lines, ("🧭", "🧭", "", "", "🌐", ""), ("管", "lead", "staff", "senior", "開", "out")):
+                    self.assertEqual(_col(line, name), left + 3, (width, line))
+                    self.assertIn(mark, line, width)
+                if width >= 60:     # every column of every row
+                    for icons in (("💤", "💤", "🟢", "💤", "⏳", "🌙"), ("🧠",) * 6, ("🔋", "🔋", "🆘", "🔋", "🔋", "🔋")):
+                        self.assertEqual(len({_col(line, icon) for line, icon in zip(lines, icons)}), 1, (width, lines))
+
+    def test_a_narrow_row_has_only_the_sign_of_the_status_and_the_details_its_word(self):
+        now, data = _mixed_snapshot()
+        words = ("idle", "idle", "working", "idle", "waiting", "out")
+        for width in (40, 59, 60, 80):
+            rows = dash.members_part(data, now, width)[4]
+            for row, icon, word in zip(rows, ("💤", "💤", "🟢", "💤", "⏳", "🌙"), words):
+                at = [text for text, _ in row].index(icon + " ")
+                self.assertEqual(row[at + 1][0].strip() == word, width >= 60, (width, row))
+                self.assertIn(f"Status   {word}", row.details)
+
+    def test_a_narrow_lead_keeps_its_name_and_context_before_role_and_model(self):
+        now, data = _mixed_snapshot()
+        data["lead_context"]["manager"].update(state="idle", model="gpt-0.1-with-a-long-name")
+        for width in range(40, 60):
+            part = dash.members_part(data, now, width)
+            line = "".join(text for text, _ in dash.panel(part, 6, width, 7, False)[1])
+            self.assertTrue(line.startswith(("🌀 manager 🧭 ", "🌀 manager (lead) 🧭 ")), (width, line))
+            self.assertIn("2 unread 💤 ", line)
+            self.assertIn("🧠68% left", line, width)
+            for row in part[4]:         # a model is readable or not there
+                self.assertFalse([text for text, colour in row if colour == "blue" and cells(text) < 5], (width, row))
+
+    def test_a_long_narrow_lead_drops_its_model_before_its_context(self):
+        now, data = _mixed_snapshot()
+        for count in (2, 123, 1234):
+            data["lead_wake"]["count"] = count
+            for width in range(40, 60):
+                part = dash.members_part(data, now, width)
+                line = "".join(text for text, _ in dash.panel(part, 6, width, 7, False)[1])
+                for piece in (" [bg]", " 🧭 ", f"{count} unread 💤 ", "🧠68% left"):
+                    self.assertTrue(piece in line or piece == " [bg]" and width < 44, (count, width, line))
+
+    def test_a_lead_shows_as_much_of_its_role_as_fits(self):
+        now, data = _mixed_snapshot()
+        for width, label in ((40, "man… [bg] 🧭"), (46, "manager [bg] 🧭"), (50, "manager (lead) [bg] 🧭"), (59, "manager (lead) [bg] 🧭"), (80, "manager [bg] 🧭"), (100, "manager (lead) [bg] 🧭")):
+            row = dash.members_part(data, now, width)[4][0]
+            self.assertEqual(row[1][0].strip(), label, width)
+            self.assertEqual(row.title, "Lead · manager")
+            self.assertIn("2 unread", "".join(text for text, _ in row))
 
 
 if __name__ == "__main__":

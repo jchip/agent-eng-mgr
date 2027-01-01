@@ -105,16 +105,17 @@ class ModelLabel(unittest.TestCase):
             for width in (90, 120):
                 with self.subTest(agent=agent, width=width):
                     for line in lines(team(dict(model="Sample " + "x" * 60, effort="xhigh"), agent=agent), width):
-                        self.assertRegex(line, r"Sample x*… \(xhigh\) +idle")
+                        self.assertRegex(line, r"Sample x*… \(xhigh\) +💤 idle")
 
     def test_no_gap_is_left_where_a_narrow_row_drops_the_effort(self):
-        dropped = 0
+        dropped = set()
         for width in range(40, 80):
             line = lines(team(dict(model="Sample Nova", effort="xhigh")), width)[1]
             if "Sample Nova" in line and "(" not in line:
-                dropped += 1
-                self.assertIn("Sample Nova idle", line)
-        self.assertTrue(dropped)
+                compact = width < 60
+                dropped.add(compact)
+                self.assertIn("Sample Nova 💤 - " if compact else "Sample Nova 💤 idle ", line)
+        self.assertEqual(dropped, {True, False})
 
 
 if __name__ == "__main__":

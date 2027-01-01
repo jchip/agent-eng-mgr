@@ -36,7 +36,41 @@ class Navigation(Case):
             focused = [text for row in frame for text, colour in row if colour == "focus" and text]
             self.assertEqual(len(focused), 2)
             self.assertIn("Members", focused[0])
-            self.assertTrue(focused[1].startswith("🧭 "))
+            self.assertTrue(focused[1].startswith("🔶 lead 🧭 "), focused[1])
+
+    def test_members_keep_their_assistant_and_full_status_in_details_across_resize(self):
+        data = dash.snapshot()
+        data["lead_context"] = {"lead": dict(agent="codex", state="busy")}
+        data["states"]["ada"] = dict(agent="agy", state="idle")
+        data["remote"] = {"ada": dict(host="sample.example", presence="online", connector="sample")}
+        data["adapters"]["members"]["ben"]["assistant"] = None
+        data["plain"].update(ada="free", ben="waits", cleo="works")
+        rows = (
+            (("lead", "lead"), "🌀 lead 🧭", "Codex", "🟢", "working"),
+            ("ada", "✨ ada 🌐", "agy", "💤", "idle"),
+            ("ben", "🤖 ben", "unknown", "⏳", "waiting"),
+            ("cleo", "🔶 cleo", "Claude Code", "🟢", "working"),
+        )
+        with patch("dash.snapshot", return_value=data), patch("dash.member_window", return_value=None):
+            for key, label, assistant, icon, word in rows:
+                for width in (60, 59):
+                    with self.subTest(key=key, width=width):
+                        self.draw(width=width)
+                        line = selected_row(self.frame)
+                        self.assertTrue(line.startswith(label + " "), line)
+                        self.assertIn(icon, line)
+                        if width < 60:
+                            self.assertNotIn(word, line)
+                        else:
+                            self.assertIn(f"{icon} {word}", line)
+                        details = self.draw(b" ", width)
+                        popup_key = self.screen.nav.popup.key
+                        self.draw(b"\x1b", width)
+                        self.assertEqual(popup_key, key)
+                        self.assertIn(f"Agent   {assistant}", details)
+                        self.assertIn(f"Status   {word}", details)
+                        self.assertEqual(selected_row(self.frame), line)
+                self.draw(b"\x1b[B")
 
     def test_window_shortcuts_use_selected_member(self):
         self.draw()

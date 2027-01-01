@@ -199,10 +199,13 @@ class LeadContext(Case):
                     visible = dash.plain(dash.panel(panel, 1, width, 2, False)).splitlines()[1]
                     self.assertIn("[bg]", visible)
                     self.assertIn("🧠   4k", visible)
-                    self.assertIn(("idle", "cyan"), [(text.strip(), colour) for text, colour in row])
+                    if width == 40:
+                        self.assertIn("💤", visible)
+                        self.assertIn("Status   idle", row.details)
                     self.assertIn("Background command running", row.details)
                     self.assertIn("claude-example (high)", row.details)
                     if width >= 80:
+                        self.assertIn(("idle", "cyan"), [(text.strip(), colour) for text, colour in row])
                         self.assertIn("example (high)", visible)
 
             reading.update(state="shell", model=None, effort=None, used=0, context_unknown=True)

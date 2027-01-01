@@ -19,8 +19,10 @@ from .timers import stamp
 # Only signs with a consistent two-cell terminal width.
 STATES = {"works": ("🟢", "working", "green"), "waits": ("⏳", "waiting", "yellow"),
           "free": ("💤", "idle", "cyan"), "out": ("🌙", "out", "dim")}
+ASSISTANTS = {"codex": ("🌀", "Codex"), "claude": ("🔶", "Claude Code"), "agy": ("✨", "agy")}
 # An adapter knows no tasks, so its states map to the words of a member or lead without one.
 ADAPTER_STATES = {"busy": "works", "idle": "free", "shell": "free", "waiting": "waits", "gone": "gone"}
+LEAD, REMOTE = " 🧭", " 🌐"
 GROUPS = {"running": ("🏃", "running", "green"), "ready": ("📥", "ready", "cyan"), "after": ("🔗", "waiting", "yellow"),
           "red": ("🚨", "red", "red"), "held": ("🧊", "on hold", "dim"), "done": ("✅", "done today", "dim")}
 TYPED = {"next": "👉", "clear": "🧹", "compact": "📦", "save": "💾", "rename": "🔖", "restart": "🔄", "stop": "🛑",
@@ -82,9 +84,18 @@ def lead_part(s, now):
     return "🎉", "Nothing needs the lead", "green", "", []
 
 
-def _row_spec(key, title, label, seen, status, tail, details, *, at, now, quota, limit=None, risk=None):
+def _identified(s, kind, who, seen):
+    """(the reading, its assistant). The settings fill in what the reading does not say. An older snapshot has no settings,
+    and there a reading without a name is that of Claude Code. None: nobody knows. A model or member name is no evidence."""
+    settings = s.get("adapters", {}).get(kind, {})
+    name = seen.get("agent") or (settings[who]["assistant"] if who in settings else assistants.profile().name if seen else None)
+    return dict(seen, agent=name) if name and not seen.get("agent") else seen, name
+
+
+def _row_spec(key, title, label, mark, seen, assistant, status, tail, details, *, at, now, quota, limit=None, risk=None):
     agent = assistants.member(seen)
-    sign, word, colour = ("👻", "gone", "red") if status == "gone" else STATES.get(status, ("❔", "unknown", "dim"))
+    sign, name = ASSISTANTS.get(assistant, ("🤖", agent.label if assistant else "unknown"))
+    status_sign, word, colour = ("👻", "gone", "red") if status == "gone" else STATES.get(status, ("❔", "unknown", "dim"))
     lead = isinstance(key, tuple)
     badge = ("CACHE! ", "red" if risk["risk"] == "expired" else "yellow") if risk and risk["warn"] else None
     used, brain_val = context_value(seen, agent)
@@ -99,9 +110,16 @@ def _row_spec(key, title, label, seen, status, tail, details, *, at, now, quota,
     model = raw_model if exact else raw_model.removeprefix(assistants.profile().name + "-")
     model, effort = model_parts(model, clean(seen.get("effort") or ""))
     tail_cells = sum(cells(clean(t)) for t, _ in tail) if lead else 0
-    return RowSpec(key, title, lead, "🧭" if lead else sign, label, badge, model, effort, exact,
-                   word, colour, since, used, "🧠", brain_val, brain_colour, left, low, battery_sign,
+    return RowSpec(key, title, lead, sign, name, label, mark, badge, model, effort, exact,
+                   status_sign, word, colour, since, used, "🧠", brain_val, brain_colour, left, low, battery_sign,
                    quota_val, tail, tail_cells, details, agent, seen)
+
+
+def _lead_label(name, background, room, limit):
+    """The mark already tells that it is a lead. So its role never cuts a short name. The background sign can."""
+    role, bg = "" if name.lower() == "lead" else " (lead)", " [bg]" if background else ""
+    role = next((text for text, need in ((role + bg, min(cells(clean(name)), 12)), (bg, 4)) if room - cells(text) >= need), "")
+    return cap_label(name, role, min(limit, max(4, room - cells(role))) + cells(role))
 
 
 def _lead_specs(s, width, now, quota):
@@ -110,43 +128,34 @@ def _lead_specs(s, width, now, quota):
         alarm = "gone" if pane and wake["lead_gone"] else "blocked" if wake["blocked"] else "unanswered" if wake["unanswered"] else ""
         count = wake["count"]
         seen = s.get("lead_context", {}).get(name, {})
-        if "agent" not in seen and "context_left" in seen:
+        if "agent" not in seen and "context_left" in seen and name not in s.get("adapters", {}).get("leads", {}):
             seen = dict(seen, agent=assistants.LEGACY_PERCENT)
+        seen, assistant = _identified(s, "leads", name, seen)
         background = seen.get("state") == "shell"
         status = {"busy": "works", "idle": "free", "shell": "free", "waiting": "waits"}.get(seen.get("state"))
-        role = ("" if name.lower() == "lead" else " (lead)") + (" [bg]" if background else "")
         unread = f"{count} unread"
         inbox = [(unread + (" " if alarm else ""), "yellow" if count else "dim"), (alarm, "red")]
-        if width < 60:
-            compact_role = "" if name.lower() == "lead" else " (lead)"
-            room = width - 6 - cells(unread + " 🧠100% left")
-            if background and room - cells(role) >= 4:
-                compact_role = role
-            limit = min(cells(clean(name)), max(4, room - cells(compact_role)), 12) + cells(compact_role)
-            label = cap_label(name, compact_role, limit)
-        else:
-            cap = name_cap(width)
-            base_cap = min(22 if width >= 100 else 12, max(4, cap - cells(role)))
-            label = cap_label(name, role, base_cap + cells(role))
+        room = name_cap(width) if width >= 60 else width - 9 - cells(unread + " 🧠" + context_value(seen, assistants.member(seen))[1])
+        label = _lead_label(name, background, room - cells(LEAD), 22 if width >= 100 else 12)
         details = [f"Pane   {pane or 'not configured'}", "Shared lead inbox", f"Unread   {count}",
                    f"Attempts   {wake['tries']}", f"Last attempt   {stamp(wake['last_at'])}" if wake["last_at"] else "",
                    alarm, wake.get("blocked_why"), "Background command running" if background else ""]
         if reset := wake.get("resets", {}).get(name):
             details.append(f"Lead reset   {reset['phase']}")
-            for label, key, at in (("Clear", "before", "clear_at"), ("Restore", "after", "restore_at")):
+            for step, key, at in (("Clear", "before", "clear_at"), ("Restore", "after", "restore_at")):
                 if reset.get(at):
-                    details.append(f"{label}   {stamp(reset[at])}   {reset[key + '_text']}")
+                    details.append(f"{step}   {stamp(reset[at])}   {reset[key + '_text']}")
             if problem := reset.get("problem") or reset.get("waiting"):
                 details.append(problem)
-        specs.append(_row_spec(("lead", name), f"Lead · {name}", label, seen, status, inbox, details,
+        specs.append(_row_spec(("lead", name), f"Lead · {name}", label, LEAD, seen, assistant, status, inbox, details,
                                at=seen.get("since"), now=now, quota=quota))
     return specs
 
 
-def _member_spec(who, name, seen, status, tail, details, width, *, prefix="", **more):
-    """The prefix is only in the row. The title keeps the plain name."""
-    label = cap_label(prefix + name, "", 22 if width >= 100 else 12)
-    return _row_spec(who, f"Member · {name}", label, seen, status, tail, details, **more)
+def _member_spec(who, name, seen, assistant, status, tail, details, width, *, mark="", **more):
+    """The mark is only in the row. The title keeps the plain name."""
+    label = cap_label(name, "", (22 if width >= 100 else 12) - cells(mark))
+    return _row_spec(who, f"Member · {name}", label, mark, seen, assistant, status, tail, details, **more)
 
 
 def _member_specs(s, width, now, quota):
@@ -154,6 +163,7 @@ def _member_specs(s, width, now, quota):
     specs = []
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
+        seen, assistant = _identified(s, "members", who, seen)
         status = "gone" if seen.get("state") == "gone" and who not in s["out"] else re.split(r"[ :,]", plain)[0]
         at = s.get("activity_since", {}).get(who, seen.get("since"))
         text = "; ".join(f"#{n} {title[n]}" for n in has) or plain
@@ -174,8 +184,8 @@ def _member_specs(s, width, now, quota):
             details.append(f"Seniority   {role['seniority']}")
             if role["family_rank"] == "unknown" and role["seniority"] != "unknown":
                 details.append("Unknown model family")
-        specs.append(_member_spec(who, s["names"][who], seen, status, [(text, "" if has else "dim")], details, width,
-                                  prefix="🌐 " if link else "", at=at, now=now, quota=quota, limit=s["context"].get(who), risk=risk))
+        specs.append(_member_spec(who, s["names"][who], seen, assistant, status, [(text, "" if has else "dim")], details, width,
+                                  mark=REMOTE if link else "", at=at, now=now, quota=quota, limit=s["context"].get(who), risk=risk))
     return specs
 
 
@@ -191,9 +201,9 @@ def _adapter_spec(who, row, width):
     waiting = " · ".join(filter(None, (delivery, "request pending" if row.get("pending") is True else "")))
     background = "background command running" if state == "shell" else ""
     pane = text("pane") if PANE.fullmatch(text("pane")) else ""
-    details = [f"State   {state or 'unreadable'}", waiting, "" if agent else "Agent   unknown",
+    details = [f"State   {state or 'unreadable'}", waiting,
                f"PID   {number('pid')}" if number("pid") else "", f"Pane   {pane}" if pane else ""]
-    return _member_spec(who, text("name") or who, seen, ADAPTER_STATES.get(state),
+    return _member_spec(who, text("name") or who, seen, agent, ADAPTER_STATES.get(state),
                         [(waiting + (" " if waiting and background else ""), "yellow"), (background, "dim")], details, width,
                         at=None, now=None, quota=None)
 

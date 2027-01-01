@@ -147,7 +147,9 @@ def facts(cfg, saved=None):
         members[who] = dict(assistant=None if m.get("state") else profile.name,
                             window=who not in bound and bool(m.get("pane")),
                             actions=bound.get(who, ["inbox"] if sends and m.get("pane") else []))
-    return dict(members=members, epochs=(saved or {}).get("epochs", {}))
+    meta = cfg.get("meta", {})
+    leads = {who: dict(assistant=meta.get("lead_agents", {}).get(who, "claude")) for who in meta.get("lead", [])}
+    return dict(members=members, leads=leads, epochs=(saved or {}).get("epochs", {}))
 
 
 def _row(s, who, state, current, delivery=None):

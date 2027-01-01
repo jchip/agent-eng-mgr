@@ -53,7 +53,7 @@ class AgyDashboard(TestCase):
                     for detail in ("Gemini Neon (high)", "Context   4,200 tokens"):
                         self.assertIn(detail, selected.details)
         for _, line, _ in self.rows(100, effort=None):
-            self.assertIn("Gemini Neon idle", line)
+            self.assertIn("Gemini Neon 💤 idle", line)
         for _, line, _ in self.rows(100, model=None):
             self.assertNotIn("high", line)
 

@@ -55,8 +55,8 @@ class AdapterMembers(unittest.TestCase):
 
     def test_status_model_percent_and_exact_tokens(self):
         rows = {row.key: row for row in part(ROWS)[4]}
-        for who, shown in dict(m1=("🟢", "working", "claude-test-4-6 (medium)"[7:], "136k"), m2=("💤", "idle", "gpt-0.1-mini (low)", "77% left"),
-                               m3=("⏳", "waiting", "Sample Helios (High)"), m4=("👻", "gone")).items():
+        for who, shown in dict(m1=("🔶", "🟢 working", "claude-test-4-6 (medium)"[7:], "136k"), m2=("🌀", "💤 idle", "gpt-0.1-mini (low)", "77% left"),
+                               m3=("✨", "⏳ waiting", "Sample Helios (High)"), m4=("🌀", "👻 gone")).items():
             for piece in shown:
                 self.assertIn(piece, text(rows[who]))
         self.assertLessEqual({"Context   69,123 tokens", "Context remaining   77%", "Agent   Codex", "State   idle"}, set(rows["m2"].details))
@@ -77,8 +77,8 @@ class AdapterMembers(unittest.TestCase):
         for row in ({}, dict(state="unreadable"), dict.fromkeys(remote_display.member({}))):
             with self.subTest(row=row):
                 shown = part({"m": row})[4][0]
-                self.assertEqual(text(shown).split(), ["❔", "m", "unknown", "-", "🧠", "-", "🔋", "-"])
-                self.assertEqual(shown.details, ["State   unreadable", "Agent   unknown"])
+                self.assertEqual(text(shown).split(), ["🤖", "m", "❔", "unknown", "-", "🧠", "-", "🔋", "-"])
+                self.assertEqual(shown.details, ["State   unreadable", "Status   unknown", "Agent   unknown"])
         self.assertEqual(part({})[:4], ("👥", "Members", "blue", ""))
         self.assertEqual(part({})[4], [])
         for row in part(ROWS)[4]:
@@ -88,7 +88,7 @@ class AdapterMembers(unittest.TestCase):
         bad = dict(assistant="other", state=["busy"], model=7, effort={}, used=True, percent=101, pending="yes", delivery="secret",
                    pid=-1, pane="%1; x", session="secret", pin=["secret"], birth="secret", name=3)
         row = part({"m": bad})[4][0]
-        self.assertEqual(row.details, ["State   unreadable", "Agent   unknown"])
+        self.assertEqual(row.details, ["State   unreadable", "Status   unknown", "Agent   unknown"])
         self.assertNotIn("secret", text(row) + row.title)
         row = part({"m": dict(ROWS["m1"], name="a\x1b[2Jb", model="x\x1b]0;y\x07z", effort="lo\nw", state="busy\x1b")})[4][0]
         self.assertFalse([c for c in text(row) + "".join(row.details) if ord(c) < 32])
