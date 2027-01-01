@@ -12,7 +12,7 @@ from store import loop_activity, loop_tasks
 from store.db import get
 from store.queue import running, side_running
 from store.state import value
-from . import log_wait, side_wait
+from . import log_wait, side_wait, task_activity
 
 
 def deferred_tasks_summary(db, now):
@@ -69,6 +69,11 @@ class IdleStatus:
         if m.get("out"):
             return f"out: {m['out']}", None
         mine = running(db, who) or side_running(db, who)
+        if mine and mine["id"] in (warnings := task_activity.warnings(db)):
+            other = side_running(db, who)
+            if not other or other["id"] in warnings:
+                return f"nobody is working on task {mine['id']}", None
+            mine = other
         task = f" on task {mine['id']}" if mine else ""
         state = s["state"] if s else None
         at = s.get("since") if s else None

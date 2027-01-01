@@ -148,7 +148,7 @@ def render(s, hm, away):
     out += [f"  {undelivered_line(row, s['names'], hm)}" for row in s.get("undelivered", ())]
     out.append("TASKS")
     for t in s["tasks"]:
-        if t["state"] != "RUNNING":
+        if t["state"] != "RUNNING" or t.get("unattended"):
             why = f" ({t['why'][:80]})" if t["why"] else ""
             out.append(f"  {t['state']:<6}{t['id']:>5} P{t['priority']} {t['title'][:60]}{why}")
     out += [f"  {s['ended'].get('DONE', 0)} done, {s['ended'].get('DROPPED', 0)} dropped", "MACHINES"]

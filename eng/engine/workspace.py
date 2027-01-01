@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from engine import chat, lead_cache, remote_hub
+from engine import chat, lead_cache, remote_hub, task_activity
 from domain.clock import ClockTime
 from domain.errors import No
 from domain.idle_cache import compact_notes
@@ -213,6 +213,7 @@ def idle_ok(b, who, target, until=None, why="", off=False):
         active, _ = b.idle_ok_state(db, cfg, now)
         active[member] = {"since": now, "until": at, "why": why}
         b.value(db, "idle_ok", active)
+        task_activity.pause(db, member)
         pending = [w for w in (b.value(db, "idle_ok_expired") or []) if w != member]
         b.value(db, "idle_ok_expired", pending)
         b.note(db, who, None, f"{name} is idle-ok until {b.hm(at)}: {why}")

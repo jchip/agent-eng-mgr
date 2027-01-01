@@ -213,7 +213,7 @@ def tasks_part(s, now, width, *, group=group, share=share):
         more = f" 👤 {who}" if who else ""
         tail = t.get("why") if g in ("ready", "after", "held") else ago(now - t["changed"]) if g in ("running", "done") else t["note"]
         verdict = review_status(t) if t.get("verdict") else ""
-        prefix = verdict or (tail if g == "after" else "")
+        prefix = t["why"] if t.get("unattended") else verdict or (tail if g == "after" else "")
         parts = [(GROUPS[g][0] + " ", ""), (f"#{t['id']:<4} P{t['priority']} ", GROUPS[g][2]),
                  (f"{prefix} · " if prefix else "", "yellow"), (t["title"], "dim" if g == "done" else ""),
                  (more, "blue"), (f" ({tail})" if tail and g != "after" else "", "dim")]

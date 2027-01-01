@@ -78,11 +78,10 @@ class Rule1And2FirstMember(PickCase):
         # Now no first member is free -> ada takes t3 at once.
         self.gets("ada", t3)
 
-    def test_rule1_side_task_does_not_make_first_member_busy_for_ordinary(self):
-        s = self.add("watch", side=True)
+    def test_rule1_first_member_can_take_higher_priority_work_beside_side_task(self):
+        s = self.add("watch", side=True, priority=2)
         self.gets("dora", s)
-        a = self.add("ordinary", level="low")
-        # dora only has a side task, so dora is still free for ordinary work.
+        a = self.add("ordinary", level="low", priority=1)
         self.refused("ada", a, "left for dora (first)")
         self.gets("dora", a)
 

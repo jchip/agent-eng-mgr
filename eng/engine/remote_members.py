@@ -12,7 +12,7 @@ from domain.errors import No
 from store import chat_eligible, loop_notices, reports, tasks
 from store.db import get
 from store.state import value
-from . import chat, session_activity
+from . import chat, session_activity, task_activity
 from .remote_hub import BINDING_CHANGED, KEY, QUEUED, WAIT, binding, load, outcome, owner, presence, reading, submit
 from .work_handoff import is_look
 
@@ -137,6 +137,7 @@ def _work(db, handoff, work_reports, who, op, args, request_id):
             result["needs_central_files"] = t["id"]
             return
         session_activity.worked(db, member)
+        task_activity.picked(db, member, t["id"])
         fields = {k: t[k] for k in ("id", "title", "kind", "level", "priority", "done_when", "side", "due")}
         answers = [r["line"] for r in reports.questions_and_answers(db, t["id"]) if r["state"] == "ANSWER"]
         result["tasks"].append(dict(fields, answers=answers, look=is_look(db, t),

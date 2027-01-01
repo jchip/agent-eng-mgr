@@ -28,6 +28,7 @@ ADDED_RECORDS = {
     "clear_contexts": Records("member_clear_context", "member", dict(typed=float, used=int, confirmed=float)),
     "claude_models": Records("member_claude_model", "member", dict(config=list, identity=list, model=str)),
     "claude_model_epochs": Records("member_claude_model_epoch", "member", dict(generation=int), int),
+    "task_activity": Records("task_activity", "task_id", dict(start=int, member=str, focus=bool, since=float, warned=bool)),
     "ready_assignments": Records("member_ready_assignment", "member", dict(task=int, at=float, wait=int)),
 }
 REFRESH_CLAIM = "refresh_active"

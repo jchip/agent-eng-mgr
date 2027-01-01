@@ -11,7 +11,7 @@ from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import SERVER_PIN, read
-from . import embedded_runtime, remote_hub, undelivered
+from . import embedded_runtime, remote_hub, task_activity, undelivered
 from .team_observation import display_reading
 
 
@@ -62,6 +62,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
 
 def task_rows(blocked, misfit, member_free, preferred_free, /, db, cfg, states, reservations):
     tasks = []
+    warnings = task_activity.warnings(db)
     for t in task_store.open_tasks(db, ordered=True):
         why = review_status(t) if t["state"] == "NOGO" else t["hold"] or t["note"]
         if t["state"] == "READY":
@@ -78,6 +79,8 @@ def task_rows(blocked, misfit, member_free, preferred_free, /, db, cfg, states, 
                         if why:
                             break
         row = {**dict(t), "why": why}
+        if t["state"] == "RUNNING" and t["id"] in warnings:
+            row.update(unattended=True, why="nobody is working on it")
         if minimum := assignment.minimum(db, t["id"]):
             row["seniority"] = minimum
         tasks.append(row)

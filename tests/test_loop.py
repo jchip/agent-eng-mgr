@@ -45,6 +45,7 @@ class Rules(Loop):
         self.one(self.round(20), "ACT", "ada", a, "Run: eng next")
         self.assertEqual(self.round(60), [])                                    # once
         self.one(self.round(120), "NOW", None, None, f"ada task {a}: idle for 5 min with a task")
+        self.one(self.round(3600), "NOW", None, None, f"ada task {a}: nobody is working")
         self.assertEqual(self.round(3600), [])
         self.set("ada", ago=130); self.one(self.round(), "ACT", "ada", a, "Run: eng next")      # idle again, so again
         self.assertIn(f"WOULD type to ada task {a}: \"{loop.line('next', 'ada')}\": idle for", self.log())
@@ -125,8 +126,8 @@ class Rules(Loop):
         self.edit(a, state="DROPPED"); b = self.add()
         self.one(self.round(), "ACT", "ada", b, "this task fits")
 
-    def test_a_side_task_is_no_task(self):
-        a = self.add(side=True); self.gets("ada", a); b = self.add(); self.set("ada", ago=300)
+    def test_a_side_task_allows_higher_priority_wake(self):
+        a = self.add(side=True, priority=2); self.gets("ada", a); b = self.add(priority=1); self.set("ada", ago=300)
         self.one(self.round(130), "ACT", "ada", b, "this task fits")
 
     def test_nothing_fits(self):
@@ -166,6 +167,7 @@ class Rules(Loop):
 
     def test_time_is_over(self):
         a = self.add(minutes=10); self.gets("ada", a)
+        self.set("ada", "busy")
         self.assertEqual(self.round(590), []); self.assertEqual(self.round(20), [])         # collected
         self.one(self.round(loop.LATER), "NOW", None, None, "its time ended"); self.assertEqual(self.round(600), [])
 
@@ -178,6 +180,7 @@ class Rules(Loop):
         eng.free("ada", "bench"); self.assertEqual(self.round(), [])
 
     def test_a_machine_without_an_end_time(self):
+        self.set("ada", "busy")
         a = self.add(machines=["bench"]); self.gets("ada", a); self.assertEqual(self.round(9999), [])
         eng.report("ada", a, "QUESTION", "A or B?")
         self.assertIn("WAITS and still holds bench, with no end time", self.round()[0][3])

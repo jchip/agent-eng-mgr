@@ -144,9 +144,10 @@ class Choice(Case):
         self.no("wait for itself", self.edit, a, after=[a])
         self.gets("ada", a)
 
-    def test_one_task_each_but_a_side_task_does_not_count(self):
-        a = self.add(side=True); b = self.add(); c = self.add()
-        self.gets("ada", a); self.gets("ada", b)
+    def test_higher_priority_main_can_start_beside_side_task(self):
+        a = self.add(side=True, priority=2); self.gets("ada", a)
+        b = self.add(priority=1); c = self.add()
+        self.gets("ada", b)
         self.gets("ada", b)
         self.assertEqual(self.task(c)["state"], "READY")
 

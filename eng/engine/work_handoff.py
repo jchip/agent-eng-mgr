@@ -13,7 +13,7 @@ from store.db import get, note, put
 from store.queue import running, side_running
 from store.state import value
 from store.tasks import LINKS, names
-from . import log_wait, ready_assignment, session_activity, undelivered
+from . import log_wait, ready_assignment, session_activity, task_activity, undelivered
 
 NAMES = ("only", "never", "look_by")
 
@@ -101,6 +101,7 @@ class WorkHandoff:
     def present(self, db, who, t, head, out):
         """Adds the lines that tell a member its task."""
         session_activity.worked(db, who)
+        task_activity.picked(db, who, t["id"])
         look = is_look(db, t)
         word = "GO|NOGO" if look else "DONE"
         rep = f"{self.format_command('report', who)} {t['id']} {word} \"<one line>\" --file <report file>"
@@ -226,7 +227,7 @@ class WorkHandoff:
                 ("Only", who["only"]), ("Never", who["never"]),
                 ("Needs a look", t["needs_look"] and (f"by {who['look_by']}" if who["look_by"] else "yes")),
                 ("Look level", t["look_level"]),
-                ("Side task", t["side"] and "it leaves its member free for others"),
+                ("Side task", t["side"] and "allows other work while waiting"),
                 ("Escalate", escalate and "yes"),
                 ("Minutes", t["minutes"]),
                 ("Not before", self.hm(t["not_before"])), ("Quiet", quiet), ("State file", state_file),

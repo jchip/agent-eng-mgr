@@ -12,7 +12,7 @@ from store.db import get
 from store.machines import MachineRepo
 from store.queue import running, side_running
 from store.state import value
-from . import idle_rotation, log_wait, wait_compact
+from . import idle_rotation, log_wait, task_activity, wait_compact
 from .eligibility import can_wake
 
 
@@ -32,6 +32,7 @@ def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks
     def tell(mark, key, member, task, text, types=None):
         out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
+    task_activity.observe(db, states, now, tell)
     for check in machine_checks:
         check(db, cfg, now, tell)
     for check in team_checks:

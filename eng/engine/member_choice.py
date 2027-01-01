@@ -6,7 +6,7 @@ from domain.member import Member, rank_order
 from domain.team import called
 from store import assignment, queue, reports, tasks as task_store
 from store.state import value
-from . import assistant_refresh, ready_assignment, remote_members
+from . import assistant_refresh, ready_assignment, remote_members, task_activity
 
 
 def not_for(names, /, db, cfg, t, who, *, ignore_only=False):
@@ -144,7 +144,8 @@ def member_free(rest_until, running, side_running, external, /, db, cfg, who, t,
         return False
     if running(db, who) is not None:
         return False
-    if t["side"] and side_running(db, who) is not None:
+    aside = side_running(db, who)
+    if aside and (t["side"] or task_activity.resume_first(db, aside, t)):
         return False
     if not t["side"]:
         my_res = next((int(tid) for tid, r in reservations.items() if r.get("member") == who), None)

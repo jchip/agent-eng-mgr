@@ -119,9 +119,9 @@ class Returns(FakeLive):
 
     def test_crossed_handouts_do_not_keep_each_other_open(self):
         side = self.question(side=True)
-        other = self.add(side=True, only=["ada"])
+        other = self.add(side=True, only=["ada"], priority=3)
         self.gets("ada", other)
-        main = self.add()
+        main = self.add(priority=1)
         self.gets("ben", main)
         eng.report("ben", main, "QUESTION", "which?")
         self.set("ada", ago=loop.REMIND)

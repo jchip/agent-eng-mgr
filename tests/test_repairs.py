@@ -230,7 +230,8 @@ class Repairs(Case):
         self.assertIn(f"bench is yours until {eng.hm(eng.clock(soon))}", eng.take("ada", "bench", a, soon))
 
     def test_next_names_the_side_tasks(self):
-        a = self.add("a long watch", side=True); self.gets("ada", a); b = self.add(); self.gets("ada", b)
+        a = self.add("a long watch", side=True, priority=2); self.gets("ada", a)
+        b = self.add(priority=1); self.gets("ada", b)
         self.assertIn(f"Side task {a} runs with you too: a long watch", eng.next_task("ada"))
         self.assertIn(f"Side task {a} ", self.done("ada", b)); self.assertNotIn("Side task", eng.next_task("ben"))
 

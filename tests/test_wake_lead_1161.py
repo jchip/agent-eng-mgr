@@ -453,9 +453,10 @@ class SideTaskAfterClear(Loop):
         self.assertIn("Start now, don't ask first.", out)
         self.assertNotIn("NO TASK FITS", out)
 
-    def test_running_side_task_still_allows_fitting_main_task(self):
+    def test_waiting_side_task_still_allows_fitting_main_task(self):
         s = self.add("watch logs", side=True, only=["ada"])
         self.gets("ada", s)
+        eng.until("ada", s, self.file, ["finished"], time.strftime("%H:%M", time.localtime(self.now + 20 * MIN)))
         m = self.add("main work", only=["ada"])
         self.set("ada", "idle", 130, used=0, session="sess-ada")
         self.run_live()

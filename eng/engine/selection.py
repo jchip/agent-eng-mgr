@@ -6,7 +6,7 @@ from typing import Callable
 from domain.queue import TaskQueue
 from domain.team import called
 from store import assignment, queue
-from . import ready_assignment
+from . import ready_assignment, task_activity
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,8 @@ class Picker:
         if not reason and t["side"] and aside:
             return "one side task at a time"
         if not reason and not t["side"]:
+            if task_activity.resume_first(db, aside, t):
+                return f"resume side task {aside['id']} first"
             return self.reservation(db, cfg, who, t["id"], my_res, reservations, states, now, exhausted)
         return reason
 

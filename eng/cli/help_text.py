@@ -96,7 +96,7 @@ On add, --with-look queues an independent review after DONE. Use {task}, {job}, 
 --then N implies --with-look and makes existing task N wait for GO. After --look-rounds rejections (default 3), the lead decides.
 --before N: goes ahead of READY task N of the same priority, whatever the usual order says. N never waits for it.
 --continues N: this task goes on from task N; AEM does not clear the context if this member did N last.
---side: a long watch that leaves its member free for other tasks. It starts beside a running task, one side task at a time.
+--side: one watch beside a main task. While waiting it allows other work. Otherwise only higher priority work goes first.
 --hold: stops the task or keeps it back, until --state READY. Its member gets it back first.
 --seniority sets a minimum of junior, senior, staff, srstaff or principal. Edit with "" to clear it.
 --only can leave a task waiting for a particular member.

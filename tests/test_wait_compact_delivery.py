@@ -1,4 +1,5 @@
 """Deliver a planned wait compaction once, with a mocked wait policy, fake panes and a controlled clock."""
+import time
 from unittest.mock import patch
 
 from test_ctx import FakeLive
@@ -37,6 +38,11 @@ class Base(FakeLive):
         self.gets("ada", self.task_id)
         self.see()
 
+    def watch(self):
+        # The mocked delivery policy does not register the wait seen by the task observer.
+        by = time.strftime("%H:%M", time.localtime(self.now + 2 * 3600))
+        eng.until("ada", self.task_id, self.file, ["finished"], by)
+
     def see(self, state="idle", **more):
         self.set("ada", state, 1500, **{"used": 40_000, "cache_ends": self.now + 900, **more})
 
@@ -55,6 +61,7 @@ class Base(FakeLive):
 
 class NativePane(Base):
     def test_one_compact_without_task_change_or_later_notice(self):
+        self.watch()
         before = self.task(self.task_id)
         for later in (0, 60, 400, 4000):                # small context, and long before the cache ends
             self.round(later)
@@ -63,6 +70,7 @@ class NativePane(Base):
         self.assertEqual(self.task(self.task_id), before)
 
     def test_a_later_wait_gets_its_own_compact(self):
+        self.watch()
         self.round()
         self.keys = [WAIT_COMPACT + "ada 1 8"]
         self.round(600)
@@ -128,6 +136,7 @@ class ManagedSender(Base):
         self.addCleanup(p.stop)
 
     def test_one_fixed_line_through_answer_send(self):
+        self.watch()
         before = self.task(self.task_id)
         for later in (0, 60, 400, 4000):
             self.round(later)
