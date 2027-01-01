@@ -143,8 +143,10 @@ def _lead_specs(s, width, now, quota):
     return specs
 
 
-def _member_spec(who, name, seen, status, tail, details, width, **more):
-    return _row_spec(who, f"Member · {name}", cap_label(name, "", 22 if width >= 100 else 12), seen, status, tail, details, **more)
+def _member_spec(who, name, seen, status, tail, details, width, *, prefix="", **more):
+    """The prefix is only in the row. The title keeps the plain name."""
+    label = cap_label(prefix + name, "", 22 if width >= 100 else 12)
+    return _row_spec(who, f"Member · {name}", label, seen, status, tail, details, **more)
 
 
 def _member_specs(s, width, now, quota):
@@ -173,7 +175,7 @@ def _member_specs(s, width, now, quota):
             if role["family_rank"] == "unknown" and role["seniority"] != "unknown":
                 details.append("Unknown model family")
         specs.append(_member_spec(who, s["names"][who], seen, status, [(text, "" if has else "dim")], details, width,
-                                  at=at, now=now, quota=quota, limit=s["context"].get(who), risk=risk))
+                                  prefix="🌐 " if link else "", at=at, now=now, quota=quota, limit=s["context"].get(who), risk=risk))
     return specs
 
 
