@@ -1,7 +1,10 @@
 """Open decisions and receipts for the specific reports the lead saw."""
+import time
+
 from views.cells import ago
 from store import chains, dashboard, loop_notices, reports, tasks
 from store.state import read, value
+from . import task_activity
 from .job_watch import open_escalations
 from .work_reports import RED_KEEP_LABEL
 
@@ -20,6 +23,8 @@ def open_items(db, rows=None):
     """Shared by the dashboard and lead inbox. Reading a report leaves it open."""
     looks = dashboard.look_tasks(db)
     receipts = read(db, "lead_reads") or {}
+    activity = read(db, task_activity.KEY) or {}
+    waits = read(db, "untils") or {}
     items = []
     for t in tasks.open_tasks(db) if rows is None else rows:
         nogo = t["state"] == "NOGO"
@@ -27,6 +32,14 @@ def open_items(db, rows=None):
             continue
         if t["state"] == "RED" and t["id"] in looks:
             continue
+        no = str(t["id"])
+        item = activity.get(no, {})
+        if (t["state"] == "RUNNING" and (shell := item.get("shell")) and no not in waits
+                and item["member"] == t["member"] and item["start"] == task_activity.start_id(db, t["id"])):
+            receipt = receipts.get(shell["key"], {})
+            items.append(dict(t, shell=True, report_key=shell["key"], changed=shell["since"],
+                              note=task_activity.shell_text(shell["since"], time.time()),
+                              read_at=receipt.get("at"), read_count=receipt.get("count", 0)))
         chain = chains.source(db, t["id"]) if t["state"] == "WAITS" else None
         verdict = t["verdict_report"] if nogo else chain and chain["stopped"]
         latest = reports.by_id(db, verdict) if verdict else reports.latest(db, t["id"])
@@ -54,6 +67,10 @@ def inbox(db, unread, now, command, who):
     for t in open_items(db):
         no, key = t["id"], t["report_key"]
         direct = pending.pop(key, {})
+        if t.get("shell"):
+            rows.append(dict(mark="STILL OPEN", key=key, task=no, member=t["member"], at=t["changed"],
+                             text=t["note"], helper="", types=None))
+            continue
         line = direct.get("text") or t["note"] or t["title"]
         close = (f'{command("answer", who)} {no} "<answer>"' if t["member"]
                  else f'{command("edit", who)} {no} --state READY')
@@ -74,7 +91,7 @@ def reminders(db, cfg, now):
     gap = cfg.get("limits", {}).get("open_again_minutes", 30) * 60
     if now - read(db, "last_lead_prompt", 0) < gap:
         return 0, None
-    due = [t["changed"] for t in open_items(db) if now - (t["read_at"] or t["changed"]) >= gap]
+    due = [t["changed"] for t in open_items(db) if not t.get("shell") and now - (t["read_at"] or t["changed"]) >= gap]
     due += [e["at"] for e in open_escalations(db) if now - e["at"] >= gap]
     return len(due), min(due, default=None)
 
@@ -95,7 +112,7 @@ def link_checkin(db, key, shown):
         if receipt.get("checkin") == key:
             del receipt["checkin"]
     for b in shown:
-        if b["key"].startswith("report "):
+        if b["key"].startswith(("report ", "shell-over ")):
             updated.setdefault(b["key"], {})["checkin"] = key
     updated = {k: r for k, r in updated.items() if r}
     if receipts != updated:

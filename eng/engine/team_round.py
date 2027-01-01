@@ -83,6 +83,7 @@ class Recorder:
                         and old.get("draft") == s.get("draft")
                         and (not managed or old.get("session") == s.get("session")))
                 s["since"] = old["since"] if same else now
+                s["since_estimated"] = True
                 if managed and s["state"] == "idle":
                     s["idle_since_estimated"] = old.get("idle_since_estimated", True) if same else old.get("state") != "busy"
             if s["state"] == "busy" and (old.get("state") in ("idle", "shell") or (managed and old.get("state") != "busy")):

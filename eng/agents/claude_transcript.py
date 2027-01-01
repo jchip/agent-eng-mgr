@@ -33,10 +33,25 @@ def _is_compact_user(r, content):
     return False
 
 
-def _remember_prompt(out, at, content):
-    out["asked"] = at
+def _remember_prompt(out, at, content, *, queued=False):
+    """Scan backwards past consecutive offers to the same member, keeping asked at the newest prompt."""
     if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
         content = content[0].get("text")
+    target = None
+    if queued and isinstance(content, str):
+        line = FixedLine.unlabelled(unnamed(content))
+        if " next --dir " in line and FixedLine.is_fixed(line):
+            _, folder, _, who = line.rsplit(" ", 3)
+            target = [folder, who]
+    if offer := out.get("queued_next"):
+        if target == offer[1:]:
+            return False
+        out["before_next"] = at
+        return True
+    out["asked"] = at
+    if target:
+        out["queued_next"] = [at, *target]
+        return False
     if prompt := FixedLine.lead_checkpoint_prompt(content):
         out["lead_checkpoint_prompt"] = prompt
     return True
@@ -46,7 +61,7 @@ def last_step(is_compact_user, spin, /, file):
     """The context and the end of the cache after the last answer of the model, and when somebody last asked it.
     Only the end of the file is read. If nobody asked in it, its first time counts: it was before that."""
     lines = transcript_tail(file)
-    out, asked_found, context_done, events = {}, False, False, []
+    out, prompt_done, context_done, events = {}, False, False, []
     spin_window, spin_turn = spin()
     cutoff = time.time() - spin_window
     for text in lines:
@@ -60,7 +75,7 @@ def last_step(is_compact_user, spin, /, file):
             at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
             if "model" not in out and r.get("type") == "assistant":
                 out.update(answer_model(r, at))
-            if context_done or ("used" in out and asked_found and at < cutoff - spin_turn):
+            if context_done or ("used" in out and prompt_done and at < cutoff - spin_turn):
                 if "model" in out:
                     break
                 context_done = True
@@ -70,8 +85,8 @@ def last_step(is_compact_user, spin, /, file):
                 if str(r["attachment"].get("prompt") or "").strip() == "/compact":
                     continue
                 events.append((at, "ask"))
-                if not asked_found:
-                    asked_found = _remember_prompt(out, at, r["attachment"].get("prompt"))
+                if not prompt_done:
+                    prompt_done = _remember_prompt(out, at, r["attachment"].get("prompt"), queued=True)
                 continue
             said = r["message"]
             if r["type"] == "user":
@@ -79,10 +94,10 @@ def last_step(is_compact_user, spin, /, file):
                     continue
                 if not any(p["type"] == "tool_result" for p in said["content"] if isinstance(p, dict)):
                     events.append((at, "ask"))
-                    if not asked_found:
-                        asked_found = _remember_prompt(out, at, said["content"])
+                    if not prompt_done:
+                        prompt_done = _remember_prompt(out, at, said["content"])
                     continue
-            if not asked_found:
+            if not prompt_done and "queued_next" not in out:
                 out["asked"] = at
             if r["type"] != "assistant" or said.get("model") == "<synthetic>":
                 continue

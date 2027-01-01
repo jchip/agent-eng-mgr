@@ -8,7 +8,7 @@ from domain.team import called
 from engine.free_members import busy_with_work
 from engine.idle_holds import idle_ok_state
 from engine.job_watch import open_escalations
-from engine.lead_items import link_checkin
+from engine.lead_items import link_checkin, open_items
 from engine.lead_policy import JOIN
 from store import loop_activity, loop_notices, loop_tasks, reviews
 from store.state import value
@@ -60,6 +60,8 @@ class Checkins:
                 continue
             if n["key"] in seen or n["key"] in existing:
                 continue
+            if n["key"].startswith("shell-over "):
+                batch = [b for b in batch if b["member"] != n["member"] or not b["key"].startswith("mostly_waits ")]
             seen.add(n["key"])
             batch.append(dict(at=now, mark=n["mark"], key=n["key"], member=n["member"],
                               task=n["task"], text=n["text"], helper=n["helper"]))
@@ -243,8 +245,9 @@ class Checkins:
         parts = ", ".join(f"{r[1]} {r[0]}" for r in done_self)
         return f"self: AEM did {total_self} acts" + (f" ({parts})" if parts else "")
 
-    def refresh(self, db, cfg, now, *, superseded=False, delivering=False):
+    def refresh(self, db, cfg, now, *, next_urgent=None, delivering=False):
         """Only the latest unread check-in carries availability. Keep independent events and act counts."""
+        superseded = next_urgent is not None
         last = value(db, "checkin_last") or {}
         pending = last.get("pending")
         if not pending:
@@ -252,6 +255,15 @@ class Checkins:
         row = loop_notices.by_key(db, pending["key"])
         if not row or row["told"] is not None:
             return
+        if pending.get("shells"):
+            # Only the newest unread check-in can be refreshed when a command finishes.
+            active = {t["report_key"]: t["note"] for t in open_items(db) if t.get("shell")}
+            urgent = [b for b in pending["urgent"] if b["key"] not in pending["shells"]]
+            target = next_urgent if superseded else urgent
+            target.extend(dict(b, text=active[b["key"]]) for b in pending["urgent"] if b["key"] in active)
+            pending = dict(pending, urgent=urgent)
+            if not pending["urgent"] and not pending["free_urgent"]:
+                loop_notices.postpone(db, row["id"])
         events = pending["urgent"] or pending["collected"]
         if events and not (superseded or delivering) and (pending["urgent"] or not pending["free_urgent"]):
             return  # These events still warrant a wake. Rebuild the text only at delivery.
@@ -296,7 +308,7 @@ class Checkins:
                 value(db, "checkin_skip", d["skip_reason"])
                 self.log(now, f"SKIP checkin: {d['skip_reason']}")
             return None, d
-        self.refresh(db, cfg, now, superseded=True)
+        self.refresh(db, cfg, now, next_urgent=d["urgent"])
         d["activity"] = self._activity(db)
         text = self.format(db, cfg, d, now)
         seq = (value(db, "checkin_seq") or 0) + 1
@@ -309,9 +321,10 @@ class Checkins:
             rem = [w for w in (value(db, "idle_ok_expired") or []) if w not in d["expired_told"]]
             value(db, "idle_ok_expired", rem)
         value(db, "checkin_skip", "")
-        if d["free"] or d["idle_ok"] or any(m.get("out") for m in cfg["members"].values()):
+        shells = [b["key"] for b in d["urgent"] if b["key"].startswith("shell-over ")]
+        if shells or d["free"] or d["idle_ok"] or any(m.get("out") for m in cfg["members"].values()):
             d["snapshot"]["pending"] = dict(key=key, urgent=d["urgent"], collected=d["collected"],
-                                             free_urgent=d["free_urgent"], activity=d["activity"])
+                                             free_urgent=d["free_urgent"], activity=d["activity"], shells=shells)
         value(db, "checkin_last", d["snapshot"])
         self.log(now, f"BATCH {d['count']} items, oldest {mins(d['oldest'])}, reason: {d['reason']}")
         return notice("NOW", key, None, None, text, "lead"), d

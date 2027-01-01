@@ -24,14 +24,14 @@ def in_quiet_time(cfg, now):
 
 
 def judge(db, cfg, states, now, of_reports, of_time, machine_checks, team_checks,
-          of_out_member, of_member, never_type, assign_ready, cache_advice):
+          of_out_member, of_member, never_type, assign_ready, cache_advice, stuck):
     """All that is to be done now, as notices. The mark is ACT, NOW or LATER. A key counts only once."""
     out = of_reports(db, cfg, now)
 
     def tell(mark, key, member, task, text, types=None):
         out.append(notice(mark, key, member, task, text, "" if types else "lead", types))
     of_time(db, now, tell)
-    task_activity.observe(db, states, now, tell)
+    task_activity.observe(db, cfg, states, now, tell, stuck)
     for check in machine_checks:
         check(db, cfg, now, tell)
     for check in team_checks:

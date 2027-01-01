@@ -10,7 +10,7 @@ from domain.notice import notice
 from domain.team import called
 from store.queue import running
 from store.state import value
-from . import ready_assignment
+from . import ready_assignment, task_activity
 
 
 def ps_secs(text):
@@ -111,6 +111,7 @@ class JamDetection:
 
     def _member_notices(self, db, cfg, states, now, pane_lock):
         untils = value(db, "untils") or {}
+        escalated = {item["member"] for item in (value(db, task_activity.KEY) or {}).values() if item.get("shell")}
         hist, sample = self._sample_history(db, now)
         out = []
         combined_locks = set()
@@ -135,7 +136,8 @@ class JamDetection:
                 if lock:
                     msg += f", in queue at {os.path.basename(lock)}"
                 active_log_wait = str(mine["id"]) in untils
-                if self._mostly_waits(db, cfg, who, m, s, mine, msg, now, out, not active_log_wait) and lock:
+                if self._mostly_waits(db, cfg, who, m, s, mine, msg, now, out,
+                                      offer_side=not active_log_wait, escalated=who in escalated) and lock:
                     combined_locks.add(lock)
             if s.get("used", 0) >= self.worth and s.get("short_turns", 0) > self.spin_turns and s.get("all_short"):
                 out.append(notice("LATER", f"spin {who} {int(now // 3600)}", who, mine and mine["id"],
@@ -144,7 +146,7 @@ class JamDetection:
         value(db, "wait_hist", hist)
         return out, combined_locks
 
-    def _mostly_waits(self, db, cfg, who, m, s, mine, msg, now, out, offer_side):
+    def _mostly_waits(self, db, cfg, who, m, s, mine, msg, now, out, *, offer_side, escalated):
         if m.get("waits_ok"):
             key = f"waits_ok {who} {mine['id']} {int(now // 3600)}"
             prev_waits = value(db, "jam_log_waits")
@@ -153,7 +155,7 @@ class JamDetection:
                 waits_logged[who] = key
                 value(db, "jam_log_waits", waits_logged)
                 self.log(now, f"WAITS ok: {called(cfg, who)} {msg}")
-        else:
+        elif not escalated:
             out.append(notice("LATER", f"mostly_waits {who} {mine['id']} {int(now // 3600)}",
                               who, mine["id"], msg, "lead"))
         # Offer a fitting READY side task (without machine conflict) to a mostly-waiting member
@@ -170,7 +172,7 @@ class JamDetection:
                             key = f"{base} {int(now // 3600)}"
                         out.append(notice("ACT", key, who, side["id"],
                                           f"mostly waits on task {mine['id']}, side task {side['id']} fits", "", self.next_line))
-        return not m.get("waits_ok")
+        return not escalated and not m.get("waits_ok")
 
     def _queue_notices(self, db, queues, combined_locks, now):
         out = []

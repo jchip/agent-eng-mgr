@@ -204,7 +204,7 @@ class Member:
         for u in ended:
             self.wait_ended(u)
         if state == "shell":
-            self.shell(mine, mine_u)
+            self.shell(mine)
         elif mine:
             if not mine_u:
                 self.remind(mine, clearing, never)
@@ -271,23 +271,12 @@ class Member:
         elif state in ("idle", "shell"):
             types(Action.NEXT.value, f"until {ukey}", u["task"], why_ended, allow_shell=True)
 
-    def shell(self, mine, mine_u):
-        db, cfg, who, now, tell = self.db, self.cfg, self.who, self.now, self.tell
-        idle, m, episode, types = now - self.s["since"], cfg["members"][who], self.episode, self.types
-        if mine and not mine_u:
-            waited = min(idle, now - mine["changed"])
-            if mine["minutes"] and waited > mine["minutes"] * 60:
-                handed = int(loop_activity.latest_start(db, mine["id"]))
-                tell("NOW", f"shell-over {who} {mine['id']} {handed}", who, mine["id"],
-                     f"waits for a command for {mins(waited)} (over {mine['minutes']} min) without aem until")
-            elif waited >= self.timing.stuck:
-                tell("LATER", f"shell {episode} {mine['id']}", who, mine["id"],
-                     f"a command of its own runs for {mins(idle)}, and it does nothing else")
+    def shell(self, mine):
         if not mine and self.ready_due():    # a Claude Code member with only a leftover shell counts as free
             t = self.ready_task()
             if t:
-                types(Action.NEXT.value, self.next_key(t["id"]), t["id"],
-                      f"no task for {mins(idle)}, a command of its own runs, this task fits", allow_shell=True)
+                self.types(Action.NEXT.value, self.next_key(t["id"]), t["id"],
+                           f"no task for {mins(self.now - self.s['since'])}, a command of its own runs, this task fits", allow_shell=True)
 
     def remind(self, mine, clearing, never):
         db, who, now, tell = self.db, self.who, self.now, self.tell

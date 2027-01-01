@@ -1,6 +1,7 @@
 """Track which running task has evidence of work across loop rounds."""
 import time
 
+from domain.clock import mins
 from store import loop_activity, loop_tasks
 from store.state import value
 
@@ -34,7 +35,9 @@ def picked(db, who, no):
     for item in saved.values():
         if item["member"] == who:
             item["focus"] = False
-    saved[str(no)] = dict(member=who, start=start_id(db, no), focus=True, since=time.time())
+            item.pop("shell", None)
+    now = time.time()
+    saved[str(no)] = dict(member=who, start=start_id(db, no), focus=True, since=now, picked=now)
     value(db, KEY, saved)
 
 
@@ -53,14 +56,51 @@ def warnings(db):
             and item["start"] == start_id(db, int(k))}
 
 
-def observe(db, states, now, tell):
+def shell_text(since, now):
+    return (f"has waited {mins(now - since)} for its own command without aem until. "
+            "Inspect the process and log for progress or a shared blocker. Set a follow-up time.")
+
+
+def _excused(cfg, who, task, now):
+    return cfg["members"].get(who, {}).get("out") or task["hold"] or (task["not_before"] or 0) > now
+
+
+def _shell(db, cfg, s, task, item, now, tell, stuck):
+    """Age the current command only on the handout that owns it. Transcript writes are not progress."""
+    who, no = item["member"], task["id"]
+    if _excused(cfg, who, task, now) or s.get("presence") in ("offline", "lost"):
+        return
+    at = item.get("picked") or loop_activity.latest_start(db, no, include_answer=True) or task["changed"]
+    # The offer and a newer prompt can both arrive between rounds.
+    asked, queued = s.get("asked"), s.get("queued_next")
+    if not queued or queued != [asked, value(db, "folder"), who] or item.get("session") != s.get("session"):
+        item["session"] = s.get("session")
+        item["prompt"] = max(s.get("session_started_at") or 0, asked or 0)
+    else:
+        item["prompt"] = max(item.get("prompt", 0), s.get("before_next", 0))
+    began, last = s["since"], item.get("command")
+    source = [s.get(k) for k in ("session", "connector", "epoch")]
+    if last and s.get("since_estimated"):       # the estimate starts again after each failed reading, the command doesn't
+        began = last["since"] if last.get("source") == source else now
+    item["command"] = dict(source=source, since=began)
+    since = max(at, began, item["prompt"])
+    due = task["due"]
+    limit = min(stuck, task["minutes"] * 60) if task["minutes"] else stuck
+    if now - since < limit and not (due and since < due <= now):
+        return
+    key = f"shell-over {who} {no} {item['start']} {s.get('session', '')} {float(began)} {float(since)}"
+    item["shell"] = dict(key=key, since=since)
+    tell("NOW", key, who, no, shell_text(since, now))
+
+
+def observe(db, cfg, states, now, tell, stuck):
     saved, current = value(db, KEY) or {}, {}
     waits = value(db, "untils") or {}
     # A pending wake has no pickup yet. Credit busy time to just one handed-out task.
     focus = {}
-    for t in loop_tasks.running_tasks(db):
+    tasks = {str(t["id"]): t for t in loop_tasks.running_tasks(db)}
+    for key, t in tasks.items():
         no, who = t["id"], t["member"]
-        key = str(no)
         wait = waits.get(key)
         if (wait and not wait.get("ended")) or waiting(db, who, states.get(who, {}), now):
             continue
@@ -74,10 +114,18 @@ def observe(db, states, now, tell):
             focus[who] = key
     for key, item in current.items():
         no, who = int(key), item["member"]
-        state = states.get(who, {}).get("state")
+        s = states.get(who, {})
+        state = s.get("state")
+        shell = item.pop("shell", None)
+        if shell and state not in ("busy", "shell", "idle", "waiting") and not _excused(cfg, who, tasks[key], now):
+            item["shell"] = shell       # a failed or missing reading is no recovery
+        if state in ("busy", "idle", "waiting"):
+            item.pop("command", None)
         if state in ("busy", "shell") and focus.get(who) == key:
             item.pop("since", None)
             item.pop("warned", None)
+            if state == "shell":
+                _shell(db, cfg, s, tasks[key], item, now, tell, stuck)
             continue
         since = item.setdefault("since", now)
         report = loop_activity.latest_member_report(db, no, who, since)

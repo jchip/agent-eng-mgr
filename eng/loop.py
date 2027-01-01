@@ -130,7 +130,7 @@ last_step = partial(claude_transcript.last_step, lambda r, content: _is_compact_
 # --- the rules
 def judge(db, cfg, states, now):
     return task_alerts.judge(db, cfg, states, now, of_reports, of_time, (of_machine_holds, of_p1_busy, of_timed_machine),
-                             (of_bottleneck, prepare_timed), of_out_member, of_member, never_type, assign_ready, cache_advice)
+                             (of_bottleneck, prepare_timed), of_out_member, of_member, never_type, assign_ready, cache_advice, STUCK)
 
 def assign_ready(db, cfg, states, now):
     candidates = {}

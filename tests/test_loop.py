@@ -58,8 +58,9 @@ class Rules(Loop):
         a = self.add(); self.gets("ada", a); self.set("ada", "shell", 9999, used=900000, cache_ends=self.now + 60)
         got = self.round(); self.one(got, "ACT", "ada", a, "Run: eng compact")
         self.assertIn('WOULD type to ada task 1: "/compact"', self.log())
-        self.now += 1600; self.set("ada", "shell", 9999); self.assertEqual(self.round(), [])
-        self.one(self.round(loop.LATER), "NOW", None, None, f"ada task {a}: a command of its own runs for")
+        self.now += 1600; self.set("ada", "shell", 9999)
+        self.one(self.round(), "NOW", None, None, f"decide: ada task {a}: has waited 27 min")
+        self.assertEqual(self.round(loop.LATER), [])
 
     def test_a_leftover_shell_hides_no_ready_task(self):
         self.set("ada", "shell", 100); self.assertEqual(self.round(100), [])            # nothing is READY, under FREE_WAIT
