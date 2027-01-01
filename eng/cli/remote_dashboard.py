@@ -1,7 +1,6 @@
 """Read-only operator dashboard for a standalone connector."""
 from contextlib import nullcontext
 from pathlib import Path
-import re
 import shutil
 import sys
 import time
@@ -12,7 +11,7 @@ from domain.values import PLAIN
 from views import adapter
 from views.cells import ago
 from views.dashboard_layout import plain
-from views.navigation import _motion_delta
+from views.timers import adapter_timers_part
 
 
 def _age(at, now):
@@ -21,8 +20,8 @@ def _age(at, now):
 
 class Screen:
     def __init__(self, root, interactive):
-        self.root, self.interactive = root, interactive
-        self.names, self.selected, self.hint = [], None, ""
+        self.root = root
+        self.board = adapter.Board(adapter.PaneNavigation() if interactive else None)
         self.marks = False
 
     def paste_mode(self):
@@ -32,34 +31,22 @@ class Screen:
         data = display.read(self.root)
         rows = data.get("members")
         rows = {name: row for name, row in rows.items() if PLAIN.fullmatch(name) and isinstance(row, dict)} if isinstance(rows, dict) else {}
-        self.names = sorted(rows)
-        if self.selected not in rows:
-            self.selected = next(iter(self.names), None)
         return data, rows
 
-    def jump(self, data, rows, now):
-        if self.interactive and self.selected in rows and display.fresh(data, now):
-            return display.target(self.root, self.selected, rows[self.selected])
+    def target(self, who, data, rows, now):
+        if who in rows and display.fresh(data, now):
+            return display.target(self.root, who, rows[who])
+
+    def jump(self, who):
+        """Everything is read and verified again at the key. Returns why not."""
+        target = self.target(who, *self.data(), time.time())
+        if not target or not target[0].focus(target[1]):
+            return "Jump unavailable"
 
     def keys(self, data):
-        self.hint = ""
-        for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
-            if key.lower() == b"q":
-                return True
-            if key in (b"\r", b"\n"):
-                who = self.selected
-                state, rows = self.data()
-                target = self.jump(state, rows, time.time()) if who == self.selected else None
-                if not target or not target[0].focus(target[1]):
-                    self.hint = "Jump unavailable"
-                return False
-            if self.names and (delta := _motion_delta(key, 8)):
-                self.selected = adapter.move(self.names, self.selected, delta)
-        return False
+        return self.board.nav.keys(data, self.jump)
 
     def lines(self, width, height):
-        if width < 1 or height < 1:
-            return []
         now = time.time()
         data, rows = self.data()
         team = display.label(data.get("team"), display.TEAM)
@@ -69,16 +56,11 @@ class Screen:
         status = state if fresh or state == "stopped" else "snapshot stale" if data else "waiting for snapshot"
         note = f"Local readings {_age(data.get('updated'), now)}" if data and not fresh else None
         members = {name: display.member(row) for name, row in rows.items()}
-        seen = members.get(self.selected, {})
-        detail = " · ".join(filter(None, (seen.get("terminal"), seen.get("pane"), f"PID {seen['pid']}" if seen.get("pid") else None)))
-        footer = None
-        if self.interactive:
-            available = " · Enter jump" if self.jump(data, rows, now) else ""
-            footer = self.hint or f"↑↓ select{available} · q close"
-        return adapter.screen(("Connector", team, host),
-                              f"{status} · central contact {_age(data.get('contact'), now)}",
-                              "green" if fresh and state == "connected" else "yellow",
-                              note, members, self.selected, detail, footer, width, height)
+        timers = adapter_timers_part(None, members, now, current=fresh and state == "connected")
+        return self.board.lines(("Connector", team, host), f"{status} · central contact {_age(data.get('contact'), now)}",
+                                "green" if fresh and state == "connected" else "yellow", note,
+                                members, timers, width, height, now,
+                                window=lambda who: bool(self.target(who, data, rows, now)))
 
 
 def watch(folder, watch_screen):

@@ -208,11 +208,13 @@ Tab and Shift-Tab skip empty panes and stay within the current layout. If just o
 | Esc | Close details and return to the selection |
 | q | Quit standalone `aem dash` |
 
+In the team view, 🌐 marks a member that is connected through a remote adapter. The adapter can run on the same host.
+
 Press `p` to show **Adapters**. The pane lists this host's embedded adapter and each remote connector. The other panes keep their usual layout until you request it. In chat, `p` leaves chat like the other pane keys.
 
-Press Enter to open the selected adapter full screen. The view shows its name, host, last contact, members and permitted actions. Use Up and Down to select a member. Enter or `w` switches to a verified local window. Remote members have no window shortcut. Esc restores the team layout and selection.
+Press Enter to open the selected adapter full screen. The view shows its name, host, last contact, members and permitted actions. Members look and move as in the team view, and Space opens the details. Timers of these members have their own pane while there are any. `a`, `c` and Tab change the pane. Enter or `w` switches to a verified local window. Remote members have no window shortcut. Esc restores the team layout and selection.
 
-A connector without recent readings appears disconnected and its members appear unreadable or gone. The embedded service reports a disconnect after 30 seconds without contact. If no service snapshot exists, the view uses the last loop round for up to three minutes. Stale readings omit model and context details. A stopped loop offers no delivery actions.
+A connector without recent readings appears disconnected and its members appear unknown or gone. The embedded service reports a disconnect after 30 seconds without contact. If no service snapshot exists, the view uses the last loop round for up to three minutes. Stale readings omit model and context details. A stopped loop offers no delivery actions.
 
 Members starts with the leads, their configured panes and unread count. Lead details show delivery attempts and any reason the shared inbox is blocked. Leads stay outside the worker pool. Member and lead details show the tmux session, window, and pane ID even for another session. Missing or stale locations show as unavailable. Open questions appear under Needs the Lead. Typed scrolls through the recorded history, newest first.
 

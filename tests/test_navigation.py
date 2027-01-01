@@ -448,7 +448,7 @@ class TmuxNavigation(Case):
             with eng.data() as db:
                 loop.value(db, "tmux", ["0", "0"])
             screen.keys(b"w")
-            self.assertEqual(screen.nav.view.hint, "No window in this session")
+            self.assertEqual(screen.nav.view.nav.hint, "No window in this session")
             self.assertEqual(tmux("display-message", "-p", "-t", "home:", "#{pane_id}"), here)
             self.assertIsNone(dash.member_window(names[0], switch=True))
             self.assertIsNone(dash.member_window(("lead", "lead")))

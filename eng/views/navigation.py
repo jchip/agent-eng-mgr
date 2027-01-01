@@ -8,6 +8,10 @@ _LAYOUT_PANES = {"A": ("Members", "Tasks"), "B": ("Timers", "Machines", "Typed",
 _SHORTCUTS = dict(zip((b"a", b"b", b"c", b"d", b"e", b"f", b"j", b"h", b"p"), _LAYOUT_PANES["A"] + _LAYOUT_PANES["B"]))
 
 
+KEYS = re.compile(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", re.S)
+ENTER = (b"\r", b"\n", b"w")
+
+
 class Rows:
     """Format only the visible slice of a long list."""
     def __init__(self, items, render, *, preview=None):
@@ -194,11 +198,6 @@ class Navigation:
                 self.hint = "No window in this session"
         return bool(found)
 
-    def _view_key(self, key, jump):
-        """A key on an adapter's screen. It never changes the team view behind it."""
-        if self.view.press(key, _motion_delta(key, 8), jump):
-            self.view = None
-
     def _open_key(self, key):
         """Enter on an adapter opens it on the whole screen. True if the key did that."""
         if key not in (b"\r", b"\n") or self.pane != "Adapters" or self.popup or self.pane not in self.panes:
@@ -227,12 +226,15 @@ class Navigation:
 
     def keys(self, data, jump=None):
         """Return True only for an explicit quit. Never forward input to a member."""
-        for key in re.findall(rb"\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", data, re.S):
+        for key in KEYS.findall(data):
             self.hint = ""
-            if self.view:
-                if key.lower() == b"q":
+            if self.view:       # an adapter's screen has its own navigation. The team view behind it stays as it is
+                if self.view.keys(key, jump):
                     return True
-                self._view_key(key, jump)
+                if self.view.nav.left:
+                    self.view = None
+                if key in ENTER:
+                    return False
                 continue
             if self._open_key(key):
                 return False        # drop the rest, so that a repeated Enter can't jump
@@ -256,7 +258,7 @@ class Navigation:
                 continue
             if not self.popup and self.pane not in self.panes:
                 continue
-            if key in (b"\r", b"\n", b"w"):
+            if key in ENTER:
                 # Drop the rest of this read, so that a repeated key can't choose.
                 if self._window_key(jump):
                     return False

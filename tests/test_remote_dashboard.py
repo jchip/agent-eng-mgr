@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_window import TmuxCase
 from agents import claude_probe, remote_display
@@ -50,9 +50,12 @@ class Display(unittest.TestCase):
         connector.beat()
         screen = Screen(self.root, False)
         text = plain(screen.lines(100, 15))
-        for shown in ("Sample team", "sample.example", "sample-model high", "1,234 tokens", "80% left", "uncertain", "request pending"):
+        for shown in ("Sample team", "sample.example", "sample-model (high)", "80% left", "delivery uncertain", "request pending", "PID 10"):
             self.assertIn(shown, text)
         self.assertNotIn("private-protocol", self.path.read_text())
+        self.assertEqual(len(text.splitlines()), 6)     # no selection, keys or padding in a plain picture
+        self.assertNotIn("close", text)
+        self.assertEqual(len(screen.lines(100, 4)), 4)
 
     def test_selection_survives_refresh_and_unavailable_jump_only_updates_the_hint(self):
         members = {who: dict(assistant=who, state="idle", pid=10) for who in ("agy", "codex")}
@@ -63,17 +66,112 @@ class Display(unittest.TestCase):
             text = plain(screen.lines(80, 15))
             self.assertIn("snapshot stale", text)
             self.assertIn("central contact 1m ago", text)
-            self.assertNotIn("Enter jump", text)
+            self.assertNotIn("Enter/w", text)
             self.assertFalse(screen.keys(b"\x1b[B"))
-            self.assertEqual(screen.selected, "codex")
+            self.assertEqual(screen.board.selected, "codex")
             members["claude"] = dict(assistant="claude", state="busy", pid=20)
             write(self.path, data)
             screen.lines(80, 15)
-            self.assertEqual(screen.selected, "codex")
+            self.assertEqual(screen.board.selected, "codex")
             self.assertFalse(screen.keys(b"\rx"))
-            self.assertEqual(screen.hint, "Jump unavailable")
+            self.assertEqual(screen.board.nav.hint, "Jump unavailable")
+            self.assertIn("Jump unavailable", plain(screen.lines(80, 15)))
+            self.assertIn("PID   10", plain(screen.lines(80, 15)) + plain((screen.keys(b" "), screen.lines(80, 15))[1]))
+            self.assertFalse(screen.keys(b"\x1b\x1b\x1b"))      # there is no screen to go back to
+            self.assertIn("Unsupported", plain((screen.keys(b"p"), screen.lines(80, 15))[1]))
             self.assertTrue(screen.keys(b"q"))
             target.assert_not_called()
+
+    def test_only_checked_fields_of_a_snapshot_are_shown(self):
+        row = dict(assistant="claude", state="idle", pid="private-pid", terminal="private-terminal", pane="private-pane", model="private\x1bmodel")
+        write(self.path, dict(version=1, updated=time.time(), state="connected", members=dict(ada=row)))
+        screen = Screen(self.root, True)
+        screen.lines(80, 20)
+        screen.keys(b" ")
+        text = plain(screen.lines(80, 20)) + plain(Screen(self.root, False).lines(80, 20))
+        self.assertIn("Member · ada", text)
+        self.assertNotIn("private", text)
+
+    def test_no_snapshot_and_no_members_are_told(self):
+        for interactive in (True, False):
+            screen = Screen(self.root, interactive)
+            for data, words in ((None, "waiting for snapshot"), (dict(version=1, updated=time.time(), state="connected", members={}), "connected")):
+                write(self.path, data) if data else self.path.unlink(missing_ok=True)
+                for width, height in ((80, 10), (20, 4), (3, 2), (1, 1)):
+                    text = plain(screen.lines(width, height))
+                    if width == 80:
+                        self.assertIn(words, text)
+                        self.assertIn("Members", text)
+                if interactive:
+                    self.assertFalse(screen.keys(b" \r\x1b[B\t"))
+
+    def test_a_plain_picture_keeps_exact_tokens_beside_the_standard_columns(self):
+        now = time.time()
+        row = dict(assistant="codex", state="idle", model="sample-model", used=1234567, percent=80, pid=4321, terminal="tmux", pane="%17")
+        none = dict(assistant="claude", state="idle", pid=4322)
+        for age in (0, 50):                 # a stale picture says so, and keeps its last readings
+            write(self.path, dict(version=1, updated=now - age, contact=now - age, state="connected", members=dict(ada=row, ben=none)))
+            text = plain(Screen(self.root, False).lines(120, 15))
+            ada, ben = (next(line for line in text.splitlines() if who in line) for who in ("ada", "ben"))
+            self.assertIn("80% left", ada)
+            self.assertTrue(ada.rstrip().endswith("1,234,567 tokens · tmux · %17 · PID 4321"), ada)
+            self.assertTrue(ben.rstrip().endswith("PID 4322"), ben)
+            self.assertNotIn("tokens", ben)
+            self.assertEqual("snapshot stale" in text, bool(age))
+        for width in range(20, 120):        # a piece is whole or not there
+            ada = next(line for line in plain(Screen(self.root, False).lines(width, 15)).splitlines() if "ada" in line)
+            self.assertEqual("1,2" in ada, "1,234,567 tokens" in ada, width)
+            self.assertEqual("PID" in ada, "PID 4321" in ada, width)
+        self.assertNotIn("1,234,567", plain(Screen(self.root, True).lines(120, 15)))       # there the details have it
+
+    def test_the_focus_stays_when_the_last_timer_is_no_longer_shown(self):
+        now = time.time()
+        row = dict(assistant="claude", state="idle", pid=10, timer_end=now + 900)
+        data = dict(version=1, updated=now, contact=now, state="connected", members=dict(ada=row))
+        for change in (dict(members=dict(ada=dict(row, timer_end=now - 5))), dict(updated=now - 50), dict(state="disconnected")):
+            with self.subTest(change=list(change)), patch.object(remote_display, "target", return_value=(Mock(), "%1")) as target:
+                write(self.path, data)
+                screen = Screen(self.root, True)
+                screen.lines(80, 15)
+                screen.keys(b"c")
+                write(self.path, {**data, **change})
+                self.assertIn("Tab pane  Timer gone · a Members", plain(screen.lines(80, 15)))
+                target.reset_mock()
+                self.assertFalse(screen.keys(b"\r"))
+                target.assert_not_called()
+                screen.keys(b"a")
+                self.assertNotIn("Timer gone", plain(screen.lines(80, 15)))
+        write(self.path, {**data, "members": {}})
+        screen = Screen(self.root, True)
+        self.assertIn("No rows", plain(screen.lines(80, 15)))       # without members there is no pane to go to
+
+    def test_timers_of_a_current_snapshot_and_plain_size(self):
+        now = time.time()
+        row = dict(assistant="claude", state="idle", pid=10, timer_end=now + 900)
+        data = dict(version=1, updated=now, contact=now, state="connected", members=dict(ada=row, ben=dict(row, timer_end=now - 5)))
+        write(self.path, data)
+        screen = Screen(self.root, True)
+        text = plain(screen.lines(80, 15))
+        self.assertIn("[c] ⏰ Timers", text)
+        self.assertEqual(text.count("Timer "), 1)
+        screen.keys(b"\t")
+        with patch.object(remote_display, "target", return_value=(Mock(), "%1")) as target:
+            self.assertFalse(screen.keys(b"\r"))
+            target.assert_not_called()
+            screen.keys(b"a\x1b[H")
+            self.assertFalse(screen.keys(b"\r\rq"))      # one jump, whatever else was typed ahead
+            target.assert_called_once()
+            target.return_value[0].focus.assert_called_once()
+            self.assertTrue(screen.keys(b"\x1bq"))
+        for change, timers in ((dict(), True), (dict(state="disconnected"), False), (dict(updated=now - 50), False)):
+            write(self.path, {**data, **change})
+            self.assertEqual("Timers" in plain(screen.lines(80, 15)), timers, change)
+            full = Screen(self.root, False).lines(80, 24)
+            self.assertEqual(("Timers" in plain(full), len(full)), (timers, 7 if timers else 6 if change.get("updated") else 5))
+            for height in range(1, 9):
+                lines = Screen(self.root, False).lines(80, height)
+                self.assertTrue(0 < len(lines) <= height)
+                self.assertTrue(plain(lines).strip())
 
     def test_an_unknown_version_or_symlink_is_not_read(self):
         write(self.path, {"version": 999})
@@ -101,13 +199,13 @@ class Jump(TmuxCase):
         write(path, data)
         screen = Screen(root, True)
         with patch.dict(os.environ, TMUX=f"{self.server.socket},{server},{session[1:]}", TMUX_PANE=current):
-            self.assertIn("Enter jump", plain(screen.lines(80, 15)))
+            self.assertIn("Enter/w window", plain(screen.lines(80, 15)))
             member["pin"] = [server, "0"]
             write(path, data)
             self.assertFalse(screen.keys(b"\r"))
-            self.assertEqual(screen.hint, "Jump unavailable")
+            self.assertEqual(screen.board.nav.hint, "Jump unavailable")
             self.assertEqual(self.tmux("display-message", "-p", "#{pane_id}"), current)
             member["pin"] = [server, start]
             write(path, data)
-            self.assertFalse(screen.keys(b"\r"))
+            self.assertFalse(screen.keys(b"w"))
             self.assertEqual(self.tmux("display-message", "-p", "#{pane_id}"), pane)

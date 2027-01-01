@@ -76,11 +76,15 @@ class AdapterView(Case):
     def test_identity_age_state_and_permitted_actions_without_private_fields(self):
         self.draw(b"p")
         view = self.draw(b"\x1b[H\x1b[B\r", now=self.now + 7)
-        for shown in ("Adapter · one · one.example", "connected · contact 7s ago", "claude sample-model · idle · 1,234 tokens",
-                      "permitted: next, inbox"):
+        for shown in ("Adapter · one · one.example", "connected · contact 7s ago", "idle", "sample-model", "permitted: next, inbox"):
             self.assertIn(shown, view)
+        details = self.draw(b" ")
+        for shown in ("Member · ", "1,234 tokens", "Permitted   next, inbox"):
+            self.assertIn(shown, details)
         for hidden in ("private-", "%987"):
-            self.assertNotIn(hidden, view)
+            self.assertNotIn(hidden, view + details)
+        self.draw(b"\x1b")
+        self.assertIsNotNone(self.nav.view)     # the first Esc only closes the details
         self.draw(b"\x1b")
         view = self.open(0)
         self.assertIn("Adapter · embedded · this host", view)
@@ -92,17 +96,134 @@ class AdapterView(Case):
         self.open(1)
         self.assertIn("Jump unsupported for a remote member", self.draw(b"\r"))
         self.assertIn("Jump unsupported for a remote member", self.draw(b"w"))
-        for key in (b"a", b"L", b"M", b" ", b"p", b"\t"):
+        for key in (b"b", b"L", b"M", b"j", b"p", b"x"):
             self.assertIn("Unsupported here", self.draw(key), key)
+            self.assertEqual((self.nav.view.nav.layout, self.nav.view.nav.pane), ("C", "Members"), key)
         self.assertEqual((self.jumps, self.nav.layout, self.nav.pane), ([], "C", "Adapters"))
         self.draw(b"\x1b")
         self.open(0)
         self.draw(b"\r")
+        self.draw(b" ")
+        self.draw(b"\r")        # not from open details
+        self.draw(b"w")
+        self.draw(b"\x1b")
         self.assertEqual(self.jumps, [self.names[0]])
+        self.data["adapters"]["members"][self.names[0]]["window"] = False
+        self.assertNotIn("Enter/w", self.draw())
+        self.assertIn("No window in this session", self.draw(b"\r"))
+        self.assertEqual(self.jumps, [self.names[0]])
+        self.data["adapters"]["members"][self.names[0]]["window"] = True
+        self.draw()
         self.jump = lambda who: False
         self.assertIn("No window in this session", self.draw(b"\r"))
         self.draw(b"q")
         self.assertTrue(self.quit)
+
+    def test_it_moves_marks_and_explains_like_the_team_view(self):
+        """Ten members of one connector, in a view with room for a few."""
+        self.open(1)
+        link, reading = self.data["remote"][self.names[1]], self.data["states"][self.names[1]]
+        del self.data["remote"][self.names[1]]
+        names = [f"m{n:02}" for n in range(10)]
+        for who in names:
+            self.data["members"][who], self.data["called"][who] = [], f"Name {who}"
+            self.data["remote"][who], self.data["states"][who] = dict(link), dict(reading)
+        nav = self.nav.view.nav
+        for keys, at in ((b"", 0), (b"\x1b[B", 1), (b"\x1b[F", 9), (b"\x1b[B", 9), (b"\x1b[A", 8), (b"\x1b[H", 0), (b"\x1b[6~", 4), (b"\x1b[5~", 0), (b"..", 8), (b"\t", 8)):
+            view = self.draw(keys, height=8)
+            self.assertEqual(nav.selected["Members"], names[at], keys)
+            self.assertIn(f"{at + 1}/10", view)
+            self.assertIn(f"Name {names[at]}", view)
+        frame = dash.picture(self.data, 120, 8, self.now, self.nav)
+        self.assertEqual([text.split()[2] for row in frame[3:-1] for text, colour in row if colour == "focus"], ["m08"])
+        self.assertIn("Member · Name m08", self.draw(b" ", height=12))
+        del self.data["remote"]["m08"]
+        gone = self.draw(height=12)         # the details end with their member, and another one is marked
+        self.assertNotIn("Name m08", gone)
+        self.assertIsNone(nav.popup)
+        self.assertEqual(nav.selected["Members"], "m00")
+        self.assertEqual(self.jumps, [])
+
+    def test_open_details_follow_the_newest_reading(self):
+        self.open(1)
+        self.assertIn("1,234 tokens", self.draw(b" "))
+        self.assertEqual((self.draw(b"\r"), self.jumps), (self.draw(), []))
+        self.data["remote"][self.names[1]].update(presence="offline")
+        view = self.draw()
+        self.assertIn("State   unreadable", view)
+        self.assertNotIn("1,234 tokens", view)
+
+    def test_the_pane_is_the_one_of_the_team_view(self):
+        """Same cells for the same reading, apart from the task text that an adapter can't know. Borders need the same room."""
+        local = self.names[0]
+        for width, height, framed in ((120, 30, False), (150, 40, True), (150, 30, False), (70, 20, False)):
+            self.nav = dash.Navigation()
+            team = self.draw(b"a\x1b[H", width, height)
+            view = self.open(0) and self.draw(width=width, height=height)
+            self.assertEqual("╭" in view, framed)
+            row = next(text for text in view.splitlines() if local in text)
+            self.assertIn("idle", row)
+            self.assertIn("🧠", row)
+            self.assertIn("👥 Members", view)
+            self.assertIn("👥 Members", team)
+            self.assertNotRegex(view, r"\[[bd-z]\]|Tasks|Timers|Machines|layout|chat")
+
+    def watch(self, *owners):
+        """A wait for a log line for each of these members."""
+        self.data["untils"] = {str(n): dict(id=n, task=70 + n, member=who, at=self.now, by=self.now + 600 + n, file="/private-log", matches=["private-match"], pos=0)
+                               for n, who in enumerate(owners)}
+
+    def test_timers_of_this_adapter_have_their_own_pane(self):
+        local, first, second = self.names
+        self.watch(first, second, first)
+        view = self.open(1)
+        nav = self.nav.view.nav
+        for shown in ("[a] 👥 Members", "[c] ⏰ Timers", "Task #70", "Task #72", "Tab pane"):
+            self.assertIn(shown, view)
+        self.assertNotIn("Task #71", view)
+        for key, pane in ((b"\t", "Timers"), (b"\t", "Members"), (b"c", "Timers"), (b"A", "Members"), (b"\x1b[Z", "Timers")):
+            self.draw(key)
+            self.assertEqual(nav.pane, pane)
+        self.assertNotIn("Enter/w", self.draw(b"\r"))       # a timer has no window
+        self.assertEqual((self.jumps, nav.hint), ([], ""))
+        self.assertIn("2/2", self.draw(b"\x1b[B"))
+        details = self.draw(b" ")
+        self.assertIn("Deadline", details)
+        self.assertNotIn("private-", details)
+        self.watch(first)
+        self.assertNotIn("Deadline", self.draw())           # the marked timer ended, and its details with it
+        self.assertEqual((nav.popup, nav.pane, nav.selected["Timers"]), (None, "Timers", ("until", 0, 70)))
+        for width, height in ((120, 6), (60, 5), (24, 4), (24, 3), (24, 2), (1, 1)):
+            view = self.draw(width=width, height=height)
+            if height > 1:
+                self.assertIn("Monitor" if width > 24 else "Timers", view)
+
+    def test_an_enter_for_a_timer_that_ended_goes_to_no_member(self):
+        local = self.names[0]
+        self.watch(local)
+        self.open(0)
+        nav = self.nav.view.nav
+        self.draw(b"c")
+        self.watch()
+        for height in (30, 5, 4, 3, 2):
+            view = self.draw(b"\r", height=height)
+            self.assertNotIn("Timers", view)
+            self.assertIn(local, view)
+            self.assertNotIn("Enter/w", view)
+        foot = self.draw(b" \x1b[B\r")
+        self.assertIn("Tab pane  Timer gone · a Members", foot)
+        self.assertNotIn("No rows", foot)
+        self.assertEqual((self.jumps, nav.popup), ([], None))
+        for key in (b"\t", b"a"):
+            self.watch(local)
+            self.draw(b"c")
+            self.watch()
+            self.draw()
+            view = self.draw(key)
+            self.assertIn("Enter/w", view)
+            self.assertNotIn("Timer gone", view)
+        self.draw(b"\r")
+        self.assertEqual(self.jumps, [local])
 
     def test_a_repeated_enter_opens_but_does_not_jump(self):
         self.draw(b"p")
@@ -119,7 +240,7 @@ class AdapterView(Case):
         offline = self.draw()
         for view in (stale, offline):
             self.assertIn("disconnected", view)
-            self.assertIn("unreadable", view)
+            self.assertIn("unknown", view)
             self.assertIn("permitted: none", view)
             self.assertNotIn("idle", view)
             self.assertNotIn("sample-model", view)
@@ -171,7 +292,7 @@ class AdapterView(Case):
             self.data["loop"] = {**dict(mode="live", beat=self.now), **change}
             view = self.draw(now=now)
             self.assertIn(state, view)
-            self.assertIn("unreadable", view)
+            self.assertIn("unknown", view)
             self.assertNotIn("idle", view)
             self.assertIn("permitted: window", view)
             self.assertNotIn("inbox", view)
@@ -210,12 +331,13 @@ class AdapterView(Case):
         self.data = dash.snapshot()
         self.data["loop"]["process"] = dict(state="running")
         view = self.open(0)
-        self.assertIn("uncertain", view)
+        self.assertIn("delivery uncertain", view)
         self.assertNotIn("private-", view)
         self.assertIn("disconnected", self.draw(now=self.now + 31))
         self.data["loop"]["process"]["state"] = "stopped"
         self.assertIn("stopped", self.draw())
-        self.assertNotIn("120 tokens", self.draw())
+        self.assertNotIn("120 tokens", self.draw(b" "))
+        self.draw(b"\x1b")
         self.data["loop"]["process"]["state"] = "running"
         self.draw(b"\x1b")
         self.assertNotIn("model-one", self.open(1))
@@ -233,6 +355,10 @@ class AdapterView(Case):
             view = self.draw(width=width, height=height)
             self.assertEqual(self.nav.view.key, ONE)
         self.assertIn(self.names[1], view)
+        for height in range(1, 7):          # the connection and the selected member stay as long as there is room
+            view = self.draw(width=60, height=height)
+            self.assertEqual(self.names[1] in view, height > 1, height)
+            self.assertEqual("connected" in view, height > 3, height)
         self.draw(b"\x1b")
         for width, height in ((30, 3), (20, 1), (1, 1)):
             self.draw(b"p", width, height)

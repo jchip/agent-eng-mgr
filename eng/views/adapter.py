@@ -1,56 +1,135 @@
 """One view model and screen for adapters, shared by the team dashboard and remote-dash."""
+import time
+
 from domain import remote
 from domain.assistants import member as assistant
-from .cells import ago, line
-from .navigation import Row
+from .cells import ago, cells, clean, cut, line
+from .dashboard_layout import TALL, WIDE, column
+from .dashboard_parts import adapter_members_part
+from .navigation import _SHORTCUTS, ENTER, KEYS, Navigation, Row, _motion_delta
+from .timers import adapter_timers_part
 
 PANE = "Adapters"
 FRESH = 15          # seconds without a status until a connector's members are no longer current
 STALE = 180         # seconds without a round until the loop's readings are old, as long as the loop itself allows
 
 
-def move(names, selected, delta):
-    if not names:
-        return None
-    current = names.index(selected) if selected in names else 0
-    return names[min(len(names) - 1, max(0, current + delta))]
+class PaneNavigation(Navigation):
+    """The same navigation for a screen with only its own panes: no team panes, layouts or chat."""
+    labels = {title: Navigation.labels[title] for title in ("Members", "Timers")}
+
+    def __init__(self, back=False):
+        super().__init__()
+        self.back, self.left = back, False      # whether Esc leads to another screen, and whether it was pressed
+
+    def includes(self, title):
+        return True
+
+    def _focus_layout(self):
+        """Timers that ended keep the focus until a key moves it. Else an Enter meant for one would go to a member."""
+        ended = self.pane == "Timers"
+        super()._focus_layout()
+        if ended:
+            self.pane = "Timers"
+
+    def bind(self, parts):
+        super().bind(parts)
+        if self.popup:          # open details follow the newest reading, and end with their row
+            self.popup = next((row for row in self.panes.get(self.pane, ()) if row.key == self.popup.key), None)
+
+    def keys(self, data, jump=None):
+        """True only for an explicit quit. jump(key) goes to a member's window, or returns why not."""
+        for key in KEYS.findall(data):
+            self.hint = ""
+            if key.lower() == b"q":
+                return True
+            if key in ENTER:
+                if not self.popup and self.pane != "Timers":
+                    self.hint = jump(self.selected.get(self.pane) if self.pane in self.panes else None) or ""
+                return False    # drop the rest, so that a repeated key can't jump again
+            if (title := _SHORTCUTS.get(key.lower())) in self.labels:
+                if title in self.panes and not self.popup:
+                    self.pane = title
+                continue
+            if key == b"\x1b" and not self.popup:
+                self.left = self.back
+                if self.left:
+                    return False
+            elif key in (b"\x1b", b" ", b"\t", b"\x1b[Z") or _motion_delta(key, 1):
+                super().keys(key)
+            else:
+                self.hint = "Unsupported here" + (". Esc goes back" if self.back else "")
+        return False
 
 
-def label(row):
-    detail = " ".join(filter(None, (row["assistant"], row["model"], row["effort"])))
-    context = f"{row['used']:,} tokens" if row["used"] is not None else ""
-    if row["percent"] is not None:
-        context = " ".join(filter(None, (context, f"{row['percent']}% left")))
-    delivery = " · ".join(filter(None, (row["delivery"], "request pending" if row["pending"] else "")))
-    return " · ".join(filter(None, (detail, row["state"], context, delivery)))
+class Board:
+    """The dashboard's own Members pane and navigation for one adapter. nav=None gives a picture without a selection."""
+    def __init__(self, nav=None):
+        self.nav = nav
 
+    @property
+    def selected(self):
+        return self.nav.selected.get("Members") if "Members" in self.nav.panes else None
 
-def _members(rows, selected, detail, draw, room):
-    if not rows or room <= 0:
-        return []
-    names = sorted(rows)
-    size = room - int(bool(detail) and room > 1)
-    start = max(0, names.index(selected) - size + 1)
-    shown = lambda name: rows[name].get("name", name)
-    lines = [draw(f"{shown(name):<10}  {label(rows[name])}", "focus" if name == selected else "")
-             for name in names[start:start + size]]
-    if detail and room > 1:
-        lines.append(draw(f"{shown(selected)} · {detail}", "dim"))
-    return lines
+    def lines(self, title, status, colour, note, members, timers, width, height, now, *, permitted=None, window=lambda who: False):
+        """Exactly height lines, or fewer without navigation. permitted: {member: its allowed actions}, if they are known.
+        timers is the standard pane. It is shown only while it has rows."""
+        if width < 1 or height < 1:
+            return []
+        nav, frame = self.nav, width >= WIDE and height >= TALL and self.nav is not None
+        part = adapter_members_part(dict(sorted(members.items())), width, frame=frame)
+        for row in part[4]:
+            terminal = members[row.key].get("terminal")
+            row.details += [f"Terminal   {terminal}"] if terminal else []
+            row.details += [f"Permitted   {', '.join(permitted[row.key]) or 'none'}"] if permitted is not None else []
+        parts = [part, timers] if timers[4] else [part]
+        if not nav:
+            top = self._top(title, status, colour, note, width, height - 1, now)
+            return top + self._plain(parts, members, width, height - len(top))
+        nav.bind([part, timers])
+        who = part[4][self._index(part[4])].key if part[4] else None
+        nav.selected["Members"] = who
+        allowed = f"permitted: {', '.join(permitted[who]) or 'none'}" if who is not None and permitted is not None else ""
+        parts[0] = (*part[:3], allowed if part[4] else "none", part[4])
+        bottom = [line([(" " + self._foot(nav.pane == "Members" and window(who)), "dim")], width)] if height > 2 else []
+        top = self._top(title, status, colour, note, width, height - len(bottom) - 2, now)
+        room = height - len(top) - len(bottom)
+        if room < len(parts) * (3 if frame else 2):     # a title and a row for each, or only the chosen one
+            parts = [shown for shown in parts if shown[1] == (nav.pane if nav.pane in nav.panes else "Members")]
+        return nav.overlay(top + column(parts, width, room, frame, nav=nav) + bottom, width)
 
+    def _index(self, rows):
+        return next((i for i, row in enumerate(rows) if row.key == self.nav.selected.get("Members")), 0)
 
-def screen(title, status, colour, note, rows, selected, detail, footer, width, height):
-    """At most height lines. The footer, if any, is the last one."""
-    if width < 1 or height < 1:
-        return []
-    draw = lambda text, colour="": line([(text, colour)], width)
-    out = [draw(" · ".join(filter(None, title)), "head"), draw(status, colour)]
-    if note:
-        out.append(draw(note, "dim"))
-    out.extend(_members(rows, selected, detail, draw, height - len(out) - int(footer is not None)))
-    if footer is not None:
-        out = out[:height - 1] + [draw(footer, "dim")]
-    return out[:height]
+    def _top(self, title, status, colour, note, width, room, now):
+        """As many lines as there is room for. A single one still tells the connection."""
+        name, clock = " · ".join(filter(None, title)), time.strftime(" %H:%M:%S ", time.localtime(now))
+        if room < 2:
+            return [line([(f" {status} · {name}", colour)], width)][:max(0, room)]
+        left = max(0, width - len(clock))
+        rows = [line([(cut(f" 🔌 {name}", left) + clock, "head")], width), line([(" " + status, colour)], width)]
+        return (rows + ([line([(" " + note, "dim")], width)] if note else []))[:room]
+
+    def _plain(self, parts, members, width, room):
+        """Nobody can open the details here, so what is safe of them stands in the row. Only whole pieces: a cut number is wrong."""
+        for row in parts[0][4]:
+            seen, sign = members[row.key], " "
+            for piece in (f"{seen['used']:,} tokens" if seen.get("used") else None, seen.get("terminal"), seen.get("pane"),
+                          f"PID {seen['pid']}" if seen.get("pid") else None):
+                if piece and sum(cells(clean(text)) for text, _ in row) + cells(sign + piece) <= width:
+                    row.append((sign + piece, "dim"))
+                    sign = " · "
+        wanted = sum(len(part[4]) + 1 for part in parts)
+        return column(parts if room >= 2 * len(parts) else parts[:1], width, min(room, wanted), False)
+
+    def _foot(self, window):
+        nav = self.nav
+        if nav.hint or nav.popup:
+            return nav.hint or nav.popup.help
+        keys = ("Esc back" if nav.back else "", "q close", "Enter/w window" if window else "", "Tab pane" if set(nav.panes) - {nav.pane} else "",
+                "Arrows move  Space details  PgUp/Dn  Home/End" if nav.pane in nav.panes else
+                "Timer gone · a Members" if nav.pane == "Timers" and "Members" in nav.panes else "No rows")
+        return "  ".join(filter(None, keys))
 
 
 def facts(cfg, saved=None):
@@ -168,43 +247,33 @@ class AdapterRow(Row):
         return View(self.key, self.model)
 
 
-class View:
+class View(Board):
     """One adapter on the whole screen. The team view keeps its own selection and layout meanwhile."""
     def __init__(self, key, model):
+        super().__init__(PaneNavigation(back=True))
         self.key, self.model = key, model
-        self.selected = min(model["rows"], default=None)
-        self.hint = ""
+        self.nav.bind([adapter_members_part(model["rows"], WIDE)])      # a key can come before the first picture
+        self.nav.selected["Members"] = min(model["rows"], default=None)
 
-    def press(self, key, delta, jump):
-        """Return True to go back to the team view."""
-        self.hint = ""
-        if key == b"\x1b":
-            return True
-        if delta:
-            self.selected = move(sorted(self.model["rows"]), self.selected, delta)
-        elif key in (b"\r", b"\n", b"w"):
-            if self.selected not in self.model["rows"]:
-                self.hint = "No member to jump to"
-            elif not self.model["local"]:
-                self.hint = "Jump unsupported for a remote member"
-            elif "window" not in self.model["permitted"][self.selected] or not jump or not jump(self.selected):
-                self.hint = "No window in this session"
-        else:
-            self.hint = "Unsupported here. Esc goes back"
-        return False
+    def keys(self, data, jump):
+        return self.nav.keys(data, lambda who: self._jump(who, jump))
+
+    def _jump(self, who, jump):
+        """Returns why not."""
+        if who not in self.model["rows"]:
+            return "No member to jump to"
+        if not self.model["local"]:
+            return "Jump unsupported for a remote member"
+        if "window" not in self.model["permitted"][who] or not jump or not jump(who):
+            return "No window in this session"
 
     def lines(self, s, width, height, now):
         model = self.model = models(s, now).get(self.key) or dict(
             self.model, state="removed", contact=None, rows={}, permitted={})
-        if self.selected not in model["rows"]:
-            self.selected = min(model["rows"], default=None)
-        permitted = model["permitted"].get(self.selected)
-        detail = f"permitted: {', '.join(permitted) or 'none'}" if self.selected else None
-        window = " · Enter window" if model["local"] and "window" in (permitted or []) else ""
-        out = screen(("Adapter", model["name"], model["host"]), f"{model['state']} · {_age(model, now)}",
-                     "green" if model["state"] == "connected" else "yellow", None, model["rows"], self.selected,
-                     detail, self.hint or f"Esc back{window} · ↑↓ select · q close", width, height)
-        return out + [line([], width)] * (height - len(out))
+        return super().lines(("Adapter", model["name"], model["host"]), f"{model['state']} · {_age(model, now)}",
+                             "green" if model["state"] == "connected" else "yellow", None, model["rows"],
+                             adapter_timers_part(s, model["rows"], now, embedded=model["local"], current=model["state"] == "connected"), width, height, now,
+                             permitted=model["permitted"], window=lambda who: model["local"] and "window" in model["permitted"][who])
 
 
 def add(parts, s, now, nav):
