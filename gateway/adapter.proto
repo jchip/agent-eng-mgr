@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package aem.v1;
+
+import "google/protobuf/wrappers.proto";
+
+// Each value is one JSON object of the remote member protocol, in UTF-8, without CR or LF, at most 262143 bytes.
+service Adapter {
+  rpc Connect(stream google.protobuf.BytesValue) returns (stream google.protobuf.BytesValue);
+}
