@@ -5,7 +5,10 @@ Central AEM and the standalone remote adapter are independently runnable Python 
 
 | Command | Who | What it does |
 |---|---|---|
-| `aem run` | once, own tmux window | The loop. One round every 60 seconds. In a terminal it shows the dashboard, in a pipe nothing |
+| `aem run` | once per team | Runs the scheduler and embedded local adapter. The default interval is 15 seconds. A terminal also shows the dashboard |
+| `aem remote-gateway CONFIG` | central machine | Offers [HTTPS discovery and administration](remote-gateway.md) and an optional gRPC listener for the team |
+| `aem remote-connect HOME` | once per remote adapter | Runs the [standalone adapter](remote-members.md) and connects to AEM over gRPC or SSH |
+| `aem remote-dash HOME` | remote machine | Shows the adapter's local dashboard |
 | `aem dash` | everybody | The dashboard alone. A program of its own that copies the data into memory and only reads, so it can't slow or stop a loop. Its faults go to `loop.log` when it runs beside a loop |
 | `aem notices` | the lead | Prints what waits for the lead, marks it as read and ends at once. The loop types this command into the lead's pane |
 | `aem wait` | the lead, in the background | Ends when the lead is needed and prints why, in a few lines |
@@ -27,8 +30,9 @@ Central AEM and the standalone remote adapter are independently runnable Python 
 
 **Data:** SQLite, one file, in the team's folder. It is the truth. The program can write a page for reading.
 
-## One program, many teams
-- One folder per team, inside the team's own repo: `team.json`, the database, the log, the status page, the lock of the loop. Nothing lies anywhere else.
+## Team and adapter state
+- Each team's folder holds `team.json`, the database, the log, the status page and the loop lock.
+- Each standalone adapter keeps its settings and journal in its own directory on the remote machine. It needs no copy of the team database. The gateway stores its credentials separately.
 - `--dir`, then `$ENG_DIR`, then `.temp/eng-mgr` in the main checkout of the current git repo. A worktree finds the main checkout's folder. No team: AEM says so and does nothing.
 - `aem config` checks everything first and names each fault with its place. A bad file changes nothing. The loop takes new settings at its next round.
 - Two teams never see or touch each other: own loop, own lock, own tasks. A second loop for one team refuses to start, and a loop ends when its lock was replaced. The loop types only into the windows in its own `team.json`.
