@@ -158,7 +158,7 @@ def _member_specs(s, width, now, quota):
         if failed := s.get("refresh_failed", {}).get(who):
             details.append(failed)
         if link := s.get("remote", {}).get(who):
-            text = f"{link['host']} {link['presence']} · {text}"
+            text = f"{link['host']} {link['presence']} via {link['connector']} · {text}"
             details.append(text)
         if role := s.get("model_roles", {}).get(who):
             if not seen.get("model"):

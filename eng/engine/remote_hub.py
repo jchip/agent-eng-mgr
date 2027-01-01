@@ -18,20 +18,76 @@ GRACE = 120         # then its offline time becomes the lead's business. Its tas
 WAIT = 25           # an action that was not sent by then is refused. Below the loop's limit for a send command
 KEEP = 20           # finished actions and replies per member. The numbers seq and asked stay, so older ones never run again
 QUEUED, SENT = "queued", "sent"
+BINDING_CHANGED = "remote binding changed"
 
 
 def load(db):
-    return {"links": {}, "retired": {}, "members": {}, "actions": {}, "seq": {}, "replies": {}, "asked": {}, **(read(db, KEY) or {})}
+    return {"links": {}, "epochs": {}, "retired": {}, "members": {}, "actions": {}, "seq": {},
+            "replies": {}, "asked": {}, **(read(db, KEY) or {})}
 
 
 def owner(bindings, who):
     return next((name for name, b in bindings.items() if who in b["members"]), None)
 
 
-def presence(saved, who, now):
-    """online, offline or lost. A member that never connected is lost."""
-    heard = saved["members"].get(who, {}).get("at", 0)
-    return "online" if now - heard <= FRESH and saved["members"][who]["conn"] else "offline" if now - heard <= GRACE else "lost"
+def binding(bindings, who):
+    name = owner(bindings, who)
+    return (name, bindings[name]) if name else None
+
+
+def scope(cfg, name):
+    """The team, configured action rights and expected assistants on a connector."""
+    bound = cfg.get("remotes", {}).get(name)
+    if not bound:
+        return None
+    agents = {who: cfg["members"][who].get("agent", "claude") for who in bound["members"]}
+    return cfg["meta"]["project"], bound, agents
+
+
+def rebind(db, before, after):
+    """Retire changed connectors in the same writer transaction as the lead's config change."""
+    old, new = before.get("remotes", {}), after.get("remotes", {})
+    changed = {name for name in old.keys() | new.keys() if scope(before, name) != scope(after, name)}
+    if not changed:
+        return
+    saved = load(db)
+    members = {who for name in changed for bindings in (old, new) for who in bindings.get(name, {}).get("members", {})}
+    for name in changed:
+        saved["epochs"][name] = saved["epochs"].get(name, 0) + 1
+        if name in saved["links"]:
+            saved["links"][name]["conn"] = None
+    for who in members:
+        saved["members"].pop(who, None)
+        for item in saved["actions"].get(who, []):
+            if item["state"] in (QUEUED, SENT):
+                result = remote.REFUSED if item["state"] == QUEUED else remote.UNCERTAIN
+                item.update(state=result, reason=BINDING_CHANGED)
+    value(db, KEY, saved)
+    replaced = value(db, "replaced") or {}
+    value(db, "replaced", {**replaced, **{who: replaced.get(who, 0) + 1 for who in members}})
+    states = value(db, "states") or {}
+    if members.intersection(states):
+        value(db, "states", {who: state for who, state in states.items() if who not in members})
+
+
+def reading(saved, bindings, who):
+    """A reading belongs to the current binding, including during a connection's shutdown."""
+    name = owner(bindings, who)
+    seen = saved["members"].get(who, {})
+    if not name or seen.get("connector", name) != name:
+        return {}
+    link = saved["links"].get(name, {})
+    if link.get("binding", bindings[name]) != bindings[name]:
+        return {}
+    return seen
+
+
+def presence(seen, now):
+    """Online, offline or lost. A member that never connected is lost."""
+    heard = seen.get("at")
+    if heard is None:
+        return "lost"
+    return "online" if now - heard <= FRESH and seen.get("conn") else "offline" if now - heard <= GRACE else "lost"
 
 
 def status(db, bindings, now):
@@ -39,17 +95,18 @@ def status(db, bindings, now):
     saved, out = load(db), {}
     for name, bound in bindings.items():
         for who in bound["members"]:
-            seen = saved["members"].get(who, {})
-            out[who] = dict(host=bound["host"], connector=name, presence=presence(saved, who, now), heard=seen.get("at"),
+            seen = reading(saved, bindings, who)
+            out[who] = dict(host=bound["host"], connector=name, presence=presence(seen, now), heard=seen.get("at"),
                             session=seen.get("session"), state=seen.get("state"),
-                            open=[a for a in saved["actions"].get(who, []) if a["state"] in (QUEUED, SENT)])
+                            open=[a for a in saved["actions"].get(who, []) if seen and a["state"] in (QUEUED, SENT)])
     return out
 
 
 def state_line(db, who, now):
     """STATE TOKENS QUOTA MODEL, as a member's `state` command prints it. An absent member is never idle."""
     saved = load(db)
-    there, seen = presence(saved, who, now), saved["members"].get(who, {})
+    seen = saved["members"].get(who, {})
+    there = presence(seen, now)
     if there != "online":
         return f"{'unreadable' if there == 'offline' else 'gone'} ? ?"
     return " ".join(str(v) for v in (seen["state"], seen.get("used", "?"), seen.get("quota", "?"), seen.get("model", "?")))
@@ -58,11 +115,11 @@ def state_line(db, who, now):
 def submit(db, bindings, who, name, args, now):
     """Queue one action for the session that is there now. Returns its ID, or raises why it can't be sent."""
     remote.action(name, args)
-    saved, connector = load(db), owner(bindings, who)
-    seen = saved["members"].get(who, {})
-    if not connector or presence(saved, who, now) != "online":
+    saved = load(db)
+    seen = reading(saved, bindings, who)
+    if presence(seen, now) != "online":
         raise No(f"{who} is not connected")
-    if name not in seen["actions"]:
+    if name not in seen["actions"] or name not in bindings[owner(bindings, who)]["members"][who]:
         raise No(f"{who} can't take {name}")
     if any(a["state"] in (QUEUED, SENT) for a in saved["actions"].get(who, [])):
         raise No(f"an earlier action for {who} has no result yet")
@@ -97,6 +154,7 @@ class Link:
     now: Callable = time.time
     conn: str = field(default_factory=lambda: uuid.uuid4().hex)
     ready: bool = False
+    send_action: Callable = None    # Transport write that cannot block while the binding is locked
 
     def __post_init__(self):
         if self.connector not in self.bindings:
@@ -109,8 +167,8 @@ class Link:
         return saved
 
     def _mine(self, saved, who):
-        seen = saved["members"][who]
-        if seen["conn"] != self.conn:
+        seen = saved["members"].get(who, {})
+        if seen.get("conn") != self.conn:
             raise No(f"{who} is not on this connection")
         return seen
 
@@ -123,7 +181,8 @@ class Link:
             retired.append(old["journal"])
         elif old and ((boot, dial) <= (old["boot"], old["dial"]) or (boot == old["boot"]) != (run == old["run"])):
             raise No("a newer connector used this journal. Restart this one if no other runs")
-        saved["links"][self.connector] = dict(conn=self.conn, journal=journal, run=run, boot=boot, dial=dial, at=self.now())
+        saved["links"][self.connector] = dict(conn=self.conn, journal=journal, run=run, boot=boot, dial=dial, at=self.now(),
+                                               binding=self.bindings[self.connector])
 
     def receive(self, raw):
         kind, body = remote.message(raw, remote.TO_CENTRAL)
@@ -155,7 +214,8 @@ class Link:
                         ask.append(dict(type="query", id=item["id"], who=who, seq=item["seq"]))
             for who, m in checked.items():
                 saved["seq"][who] = max(saved["seq"].get(who, 0), m["last"])     # central may come from an older copy
-                saved["members"][who] = dict(conn=self.conn, session=m["session"], state="unreadable", at=self.now(),
+                saved["members"][who] = dict(conn=self.conn, connector=self.connector, session=m["session"],
+                                             state="unreadable", at=self.now(),
                                              actions=[a for a in allowed[who] if a in m["actions"]])
             value(db, KEY, saved)
         self.ready = True
@@ -230,14 +290,19 @@ class Link:
                     if now - item["at"] > WAIT:
                         item.update(state=remote.REFUSED, reason="not sent in time")
                         late = True
-                    elif seen["state"] == "idle" and presence(saved, who, now) == "online":
+                    elif seen["state"] == "idle" and presence(seen, now) == "online":
                         saved["seq"][who] = saved["seq"].get(who, 0) + 1
                         item.update(state=SENT, seq=saved["seq"][who], journal=link["journal"], run=link["run"])
                         out.append(dict(type="action", who=who, **{k: item[k] for k in ("id", "seq", "session", "action", "args")}))
             if out or late:
                 value(db, KEY, saved)
         for action in out:
-            self.send(action)
+            if self.send_action is None:
+                self.send(action)
+            else:
+                with self.data() as db:
+                    self._load(db)
+                    self.send_action(action)
 
     def close(self):
         """The connection ended. Its members are offline at once, and what was sent keeps waiting for a result."""

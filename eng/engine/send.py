@@ -7,7 +7,6 @@ from domain.notice import notice
 from domain.terminal import endpoint
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
-from store.notices import retire_key
 from store.queue import running, side_running
 from store.state import SERVER_PIN, value
 from . import remote_members, idle_rotation, ready_assignment, side_wait, undelivered
@@ -74,9 +73,7 @@ def _job(db, cfg, s, n, flow, now, stop_key, allow_shell):
     who, what, key = n["member"], n["types"], n["key"]
     m = cfg["members"][who]
     if "remote" in m:
-        if s["state"] != "idle" or s.get("session") != m["remote"].get("session"):
-            return None, []
-        return dict(remote=cfg["remotes"], session=s.get("session"), text=what, notice=n, who=who, key=key), []
+        return remote_members.prepare_job(cfg, s, n), []
     defer_timer = flow.clear.timer(s, now)
     if what == Action.RESTART:
         if s["state"] not in ("idle", "shell"):
@@ -295,9 +292,11 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
     retried = undelivered.retried(n, flow.timed_wake)
     if retried and not undelivered.claim(data, n):
         return
-    ok, detail = (remote_members.deliver(data, flow.team, job["remote"], who, n["types"], job["session"]) if "remote" in job
+    ok, detail = (remote_members.deliver_job(data, flow.team, job) if "remote" in job
                   else invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side or n["types"] == Action.COMPACT))
     with data() as db:
+        if remote_members.release_withdrawn(db, n, detail, retried):
+            return
         if retried and not ok and "remote" not in job:
             loop_notices.mark_typed(db, n["id"], None)
         if retried and isinstance(detail, undelivered.Refusal):
@@ -322,12 +321,8 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
             except OSError:
                 pass
         else:
-            cmd_desc = " ".join(job["cmd"]) if n["types"] == Action.RESTART else job["text"]
-            text = f"{detail}. It should get \"{cmd_desc}\": {n['text']}"
-            if key.startswith(idle_rotation.SAVE):
-                text += ". Not sent again. Check the member's session and resend manually only if the command never arrived."
-            retire_key(db, undelivered.REFUSED + key, time.time())      # it says that AEM tries again
-            keep(db, [notice("NOW", f"not typed {job['key']}", job["who"], n["task"], text, "lead")], now)
+            command = " ".join(job["cmd"]) if n["types"] == Action.RESTART else job["text"]
+            undelivered.fail(db, n, command, detail, keep, now)
 
 
 def _finish_rotation(db, job, n, flow, ok, typed_acts):

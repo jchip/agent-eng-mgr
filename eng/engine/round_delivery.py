@@ -12,6 +12,7 @@ from store import loop_notices
 from store.state import value
 from . import idle_rotation
 from .progress import completed, worker_pulse
+from .remote_hub import binding
 
 
 @dataclass(frozen=True)
@@ -27,10 +28,12 @@ class Gate:
         """Yields the database and the team as it is now, or None for the team if this member gets nothing more."""
         with self.data() as db:
             now = self.placed(self.team(), db, signs) if value(db, "mode") == "live" else None
-            if now and now.get("remotes") != cfg.get("remotes"):
-                now = None
-            if now and now["members"].get(who, {}).get("pane") != cfg["members"].get(who, {}).get("pane"):
-                now = None                              # it moved since the round began
+            if now:
+                old, current = (team["members"].get(who, {}) for team in (cfg, now))
+                if (old.get("pane") != current.get("pane")
+                        or binding(now.get("remotes", {}), who) != binding(cfg.get("remotes", {}), who)
+                        or old.get("remote", {}).get("epoch") != current.get("remote", {}).get("epoch")):
+                    now = None
             yield db, now
 
 

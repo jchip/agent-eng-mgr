@@ -4,7 +4,7 @@ import json, os, time
 from dataclasses import dataclass
 from typing import Callable
 
-from engine import chat, lead_cache
+from engine import chat, lead_cache, remote_hub
 from agents.terminal_observe import name as terminal_name
 from domain.errors import No
 from domain.model_roles import assign_roles
@@ -190,6 +190,7 @@ def _save(source, db, old, cfg, who, out):
     note(db, who, None, "new team: " + "; ".join(out))
     source.remember_server(db, cfg)
     source.write(old, BEFORE)
+    remote_hub.rebind(db, old, cfg)
     source.write(cfg)
 
 

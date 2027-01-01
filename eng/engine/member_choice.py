@@ -135,8 +135,11 @@ def member_free(rest_until, running, side_running, external, /, db, cfg, who, t,
     m = cfg["members"].get(who)
     if not m or m.get("out") or assistant_refresh.blocks_assignment(db, who):
         return False
-    if remote_members.owner(cfg.get("remotes", {}), who) and remote_members.presence(remote_members.load(db), who, time.time()) != "online":
-        return False
+    bindings = cfg.get("remotes", {})
+    if remote_members.owner(bindings, who):
+        seen = remote_members.reading(remote_members.load(db), bindings, who)
+        if remote_members.presence(seen, time.time()) != "online":
+            return False
     if rest_until(db, cfg, who):
         return False
     if running(db, who) is not None:

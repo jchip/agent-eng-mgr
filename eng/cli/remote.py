@@ -23,29 +23,45 @@ class Changed(No):
     """The owner changed the settings. A new connection starts with the new ones."""
 
 
-def _link(handoff, reports, name, send, label=None):
-    """The central end for one configured connector. Each of its transactions checks that the settings still hold."""
-    bindings = handoff.team().get("remotes", {})
-    if name not in bindings:
-        raise No("unknown connector")
+def _link(handoff, reports, name, send, *, labelled=False):
+    """Check just this connector's binding and generation in each transaction."""
+    with handoff.data() as db:
+        cfg = handoff.team()
+        bindings = cfg.get("remotes", {})
+        if name not in bindings:
+            raise No("unknown connector")
+        scope = remote_hub.scope(cfg, name)
+        epoch = remote_hub.load(db)["epochs"].get(name, 0)
 
     @contextmanager
     def checked():
         with handoff.data() as db:
             current = handoff.team()
-            if current.get("remotes") != bindings:
-                raise Changed("remote binding changed")
-            remote_members.cancel_withdrawn(db, current)
+            if remote_hub.scope(current, name) != scope or remote_hub.load(db)["epochs"].get(name, 0) != epoch:
+                raise Changed(remote_hub.BINDING_CHANGED)
+            remote_members.cancel_withdrawn(db, current, name)
             yield db
 
+    label = f"{scope[0]}/{name}" if labelled else None
     link = remote_hub.Link(name, bindings, checked, remote_members.operations(bindings, handoff, reports), send, label=label)
     link.unchecked = handoff.data       # the end of a connection counts also after a change
     return link
 
 
+def _send_action(stream, message):
+    """Fail a stalled transport without holding the shared team lock while it drains."""
+    blocking = os.get_blocking(stream.sink)
+    try:
+        os.set_blocking(stream.sink, False)
+        stream.send(message)
+    finally:
+        os.set_blocking(stream.sink, blocking)
+
+
 def _run(link, stream, quiet=None):
     """Until the connection ends, or no message came for so many seconds."""
     heard = time.monotonic()
+    link.send_action = lambda message: _send_action(stream, message)
     try:
         while (messages := stream.read(.1)) is not None:
             for message in messages:
@@ -99,7 +115,7 @@ def answer(handoff, reports, log, name):
     try:
         if os.environ.get("SSH_ORIGINAL_COMMAND"):
             raise No("this key takes no command")
-        link = _link(handoff, reports, name, stream.send, f"{handoff.team()['meta']['project']}/{name}")
+        link = _link(handoff, reports, name, stream.send, labelled=True)
         _run(link, stream, QUIET)
     except Changed:
         pass

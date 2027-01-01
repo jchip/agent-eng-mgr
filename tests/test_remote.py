@@ -311,7 +311,7 @@ class Processes(Case):
 
     def presence(self, who="ada"):
         with eng.data() as db:
-            return remote_hub.status(db, BOUND, time.time())[who]["presence"]
+            return remote_hub.status(db, eng.team()["remotes"], time.time())[who]["presence"]
 
     def got(self, who="ada"): return fixture.StandIn(self.far, who).text("got").split()
 

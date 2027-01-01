@@ -176,7 +176,7 @@ def step(io, cfg, seat, now, *, busy_members=()):
 def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now):
     member = None if is_lead else cfg["members"][who]
     if not pane and member:
-        ok, detail = remote_members.deliver(io.data, io.remote_team or io.team, cfg["remotes"], who, "inbox", seen.get("session"), token)
+        ok, detail = remote_members.deliver(io.data, io.remote_team or io.team, cfg["remotes"], who, "inbox", seen.get("session"), token, epoch=seen.get("epoch"))
         return "sent" if ok else "uncertain" if detail.startswith("uncertain") else "blocked"
 
     def still_ready():

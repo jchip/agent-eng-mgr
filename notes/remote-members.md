@@ -1,8 +1,8 @@
 # Opt-in remote members in a private test team
 
-A lead can attach one connector to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The connector uses the shipped Claude Code adapter for prestarted sessions. It can connect locally over pipes or from another machine over SSH.
+A lead can attach multiple standalone connectors to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The connector uses the shipped Claude Code adapter for prestarted sessions. It can connect locally over pipes or from another machine over SSH.
 
-Use this integration in a private test team. To use two machines, see [Connect another machine over ssh](#connect-another-machine-over-ssh).
+Use this integration in a private test team. For connectors on other machines, see [Connect another machine over ssh](#connect-another-machine-over-ssh).
 
 ## Set up a private test
 
@@ -14,18 +14,31 @@ Use this integration in a private test team. To use two machines, see [Connect a
   "box": {
     "host": "second",
     "members": {"m2": ["next", "inbox"]}
+  },
+  "spare": {
+    "host": "third",
+    "members": {"m3": ["next"]}
   }
 }
 ```
 
-3. Use a prestarted stand-in with its own private Claude messaging socket, session registration and transcript under the connector home. In `members.json` there, bind exactly the configured member IDs to their actual process IDs and session IDs. Each process may appear once. The example values are illustrative.
+3. Give each connector a separate home. Use a prestarted stand-in with its own private Claude messaging socket, session registration and transcript under that connector's home. In `members.json` there, bind exactly the configured member IDs to their actual process IDs and session IDs. Each process may appear once. The example values are illustrative.
 
 ```json
 {"m2": {"pid": 1234, "session": "sample"}}
 ```
 
-4. Run `aem remote box HOME_FOLDER --from LEAD --dir TEAM` in the foreground. It starts just the connector. Use `aem status --json --dir TEAM` to check the member's host, presence, session mark, state and pending actions under `remote`. Start the loop with `aem run --dir TEAM` and choose live mode only for the disposable test team when ready to exercise delivery. Use Ctrl-C to stop the connector. Restart with the same directory after a disconnect.
-5. For a self-contained exercise with a simulated session, run `cd tests` and `python3 -m unittest test_remote_members test_remote test_remote_fencing`. The tests create the private team, registration, socket and transcript. They require no assistant account.
+4. Run `aem remote box HOME_FOLDER --from LEAD --dir TEAM` in one foreground terminal and repeat for each connector with its own name and home. Check the common dashboard for host, connector and presence. Use `aem status --json --dir TEAM` for session marks, states and pending actions under `remote`. Start the loop with `aem run --dir TEAM` and choose live mode only for the disposable test team when ready to exercise delivery. Use Ctrl-C to stop the connector. Restart with the same directory after a disconnect.
+5. For a self-contained exercise with a simulated session, run `cd tests` and `python3 -m unittest test_multiple_remote_adapters test_remote_members test_remote test_remote_fencing`. The tests create the private team, registration, socket and transcript. They require no assistant account.
+
+## Add, remove or move a binding
+
+- To add, start from the current complete team settings. Add the member if needed, prepare a separate connector home, and add one name under `remotes`. A member ID may belong to only one connector or the local adapters. Apply the file with `aem config FILE --from LEAD --dir TEAM`, then start the new connector. An overlapping configuration is rejected before the roster changes.
+- To remove, take the connector's entry out of `remotes` and apply the complete settings with the same command. Keep any member with assigned work in the roster, or use the normal lead-driven task reassignment workflow. The removed connection ends automatically. Stop its foreground connector and revoke its dedicated SSH key if it used one.
+- To move a member, remove it from the old connector and add it to the new one in the same settings file. Remove any empty connector entry, or restore local pane settings if the member is going local. After applying the file, update the affected connector homes' registrations and restart those connectors. Each connection must advertise exactly its configured members. Unchanged connectors and local adapters continue working.
+- To rotate a connector's credentials, revoke its old restricted key and install a separate key bound to its intended connector name. Remove the binding to close the old live connection before restoring it. The `host` field is the host label shown in AEM. SSH authenticates the connection through the server's pinned host key and the connector's restricted client key.
+
+A changed binding discards its earlier observation. A queued action is refused and an already claimed action is uncertain. AEM does not resend an uncertain action. Inspect the member session before acting manually.
 
 ## Connect another machine over ssh
 
@@ -51,7 +64,7 @@ aem remote-connect HOME_FOLDER  -- ssh, outbound ->  sshd -> aem remote-serve bo
 **On the central machine**
 
 5. Bind the members under `remotes`, as above.
-6. Add a restricted key with the fixed command below to `authorized_keys` for the account that owns the team folder. Removing the key blocks future logins. Remove the connector binding to end access through an active connection as well.
+6. Give each connector its own restricted key with a fixed command naming exactly that connector in `authorized_keys` for the account that owns the team folder. Give the corresponding connector the matching key and connector name. Removing a key blocks future logins for that key. Remove the binding to end access through an active connection as well.
 
 ```
 restrict,command="python3 /path/to/eng/eng.py remote-serve box --dir /path/to/team" ssh-ed25519 AAAA... box
@@ -67,7 +80,7 @@ Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. Th
 | No welcome within 30 seconds | counts as lost |
 | Unknown or changed host key, or a refused key | stops, because a person must look |
 | Another team or connector, a newer connector, other output than messages | stops and says why |
-| The owner changes `remotes` | connects again with the new settings. It stops if the member list no longer fits |
+| The lead changes this connector’s binding | only this connection ends. It reconnects with the new binding or stops if its registration no longer matches |
 
 - **Host checks can't be turned off.** AEM ignores the user's ssh settings and agent, and gives each option itself. A jump host or proxy is therefore not possible yet.
 - The central end returns protocol refusals and records transport failures in the team's `loop.log`. It closes the connection after 60 seconds without a message.

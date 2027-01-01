@@ -348,6 +348,14 @@ class Statement(test_send.SendLoop):
                 send.assert_called_once()
         row, = eng.status()["undelivered"]
         self.assertIn("another reason", row["why"])
+        with patch("loop.invoke_send", return_value=(False, "delivery unconfirmed")) as send:
+            self.round(60)
+            send.assert_called_once()
+        row, = eng.status()["undelivered"]
+        self.assertIn("delivery unconfirmed", row["why"])
+        with eng.data() as db:
+            key, = (k for k in loop_notices.keys(db) if k.startswith(undelivered.REFUSED))
+            self.assertIsNotNone(loop_notices.by_key(db, key)["told"])
         eng.change("lead", row["task"], {"state": "DROPPED"})
         self.assertNotIn("undelivered", eng.status())
 

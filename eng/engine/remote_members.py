@@ -9,11 +9,11 @@ import time
 
 from domain import remote
 from domain.errors import No
-from store import chat_eligible, reports, tasks
+from store import chat_eligible, loop_notices, reports, tasks
 from store.db import get
 from store.state import value
 from . import chat, session_activity
-from .remote_hub import KEY, QUEUED, WAIT, load, outcome, owner, presence, submit
+from .remote_hub import BINDING_CHANGED, KEY, QUEUED, WAIT, binding, load, outcome, owner, presence, reading, submit
 from .work_handoff import is_look
 
 
@@ -24,10 +24,11 @@ def readings(db, cfg):
     saved, now, result = load(db), time.time(), {}
     for name, bound in cfg["remotes"].items():
         for who in bound["members"]:
-            seen = saved["members"].get(who, {})
-            there = presence(saved, who, now)
+            seen = reading(saved, cfg["remotes"], who)
+            there = presence(seen, now)
             state = seen.get("state") if there == "online" else "unreadable" if there == "offline" else "gone"
-            row = dict(state=state, since=None, used=0, presence=there, host=bound["host"], connector=name)
+            row = dict(state=state, since=None, used=0, presence=there, host=bound["host"], connector=name,
+                       epoch=saved["epochs"].get(name, 0))
             if there == "online":
                 row.update({k: seen[k] for k in ("session", "used", "model", "quota") if k in seen})
                 if "model" in row:
@@ -43,13 +44,15 @@ def needs_files(db, task):
             or any(r["file"] for r in reports.questions_and_answers(db, task["id"])))
 
 
-def cancel_withdrawn(db, cfg):
+def cancel_withdrawn(db, cfg, connector=None):
     """Before polling, retire unsent actions whose permission was withdrawn during the wait."""
     saved, changed = load(db), False
     live = value(db, "mode") == "live"
     bindings = cfg.get("remotes", {})
     for who, actions in saved["actions"].items():
         name = owner(bindings, who)
+        if connector is not None and name != connector:
+            continue
         allowed = bindings[name]["members"][who] if name and live and not cfg["members"][who].get("out") else ()
         for item in actions:
             if item["state"] == QUEUED and item["action"] not in allowed:
@@ -59,16 +62,46 @@ def cancel_withdrawn(db, cfg):
         value(db, KEY, saved)
 
 
-def deliver(data, team, bindings, who, action, session, token=None):
+class Withdrawn(str):
+    """The binding changed before the action went to its connector."""
+
+
+def prepare_job(cfg, seen, notice):
+    """Capture the observed session and binding generation for a remote handout."""
+    who = notice["member"]
+    current = cfg["members"][who]["remote"]
+    if seen["state"] != "idle" or seen.get("session") != current.get("session"):
+        return None
+    return dict(remote=cfg["remotes"], session=seen.get("session"), epoch=seen.get("epoch"),
+                text=notice["types"], notice=notice, who=who, key=notice["key"])
+
+
+def deliver_job(data, team, job):
+    return deliver(data, team, job["remote"], job["who"], job["notice"]["types"], job["session"],
+                   epoch=job.get("epoch"))
+
+
+def release_withdrawn(db, notice, detail, claimed):
+    """Allow a fresh handout when the old binding definitely received nothing."""
+    if not isinstance(detail, Withdrawn):
+        return False
+    if claimed:
+        loop_notices.mark_typed(db, notice["id"], None)
+    return True
+
+
+def deliver(data, team, bindings, who, action, session, token=None, *, epoch=None):
     """Queue a typed action, without constructing a central command or holding a lock while waiting."""
     try:
         with data() as db:
             cfg = team()
             seen = readings(db, cfg).get(who, {})
-            if (value(db, "mode") != "live" or cfg.get("remotes") != bindings or cfg["members"][who].get("out")
-                    or seen.get("state") != "idle" or not session or seen.get("session") != session
-                    or action not in bindings[owner(bindings, who)]["members"][who]):
-                raise No("remote target changed or unavailable")
+            target = binding(bindings, who)
+            if (value(db, "mode") != "live" or not target or binding(cfg.get("remotes", {}), who) != target
+                    or cfg["members"].get(who, {}).get("out") or seen.get("state") != "idle"
+                    or not session or seen.get("session") != session or (epoch is not None and epoch != seen.get("epoch"))
+                    or action not in target[1]["members"][who]):
+                return False, Withdrawn("remote target changed or unavailable")
             if token and chat_eligible.token(db, who) != token:
                 raise No("inbox changed")
             no = submit(db, bindings, who, action, {}, time.time())
@@ -80,7 +113,10 @@ def deliver(data, team, bindings, who, action, session, token=None):
         with data() as db:
             result = outcome(db, who, no, time.time(), give_up=time.monotonic() >= end)
         if result:
-            return result[0] == remote.DELIVERED, " ".join(result)
+            detail = " ".join(result)
+            if result == (remote.REFUSED, BINDING_CHANGED):
+                detail = Withdrawn(detail)
+            return result[0] == remote.DELIVERED, detail
 
 
 def _work(db, handoff, work_reports, who, op, args, request_id):
@@ -134,7 +170,8 @@ def _report(submit, folder, who, request_id, task, state, line, text="", **flags
 def operations(bindings, handoff, work_reports):
     def run(op, db, who, args, request_id):
         cfg = handoff.team()
-        if cfg.get("remotes") != bindings or not owner(bindings, who) or who in cfg["meta"]["lead"]:
+        target = binding(bindings, who)
+        if not target or binding(cfg.get("remotes", {}), who) != target or who in cfg["meta"]["lead"]:
             raise No("remote binding changed")
         if any(type(v) is int and not 0 <= v < 10**7 for v in args.values()):
             raise No("invalid number")

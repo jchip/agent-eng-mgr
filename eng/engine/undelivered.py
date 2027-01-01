@@ -8,6 +8,7 @@ from domain.notice import notice
 from domain.team import called
 from domain.values import ActionKind as Action, NO_ENTER
 from store import loop_activity, loop_notices, loop_tasks
+from store.notices import retire_key
 from store.state import read
 from views.status import undelivered_line
 from . import idle_rotation, side_wait
@@ -86,6 +87,16 @@ def refuse(db, n, line, why, keep, now):
     text = f"{why}. Not sent, AEM tries again each round. It should get \"{line}\": {n['text']}"
     keep(db, [notice("NOW", key, n["member"], n["task"], text, "lead")], now)
     loop_notices.reword(db, key, text)
+
+
+def fail(db, n, line, why, keep, now):
+    """Replace an earlier retry notice with the final delivery failure."""
+    key = n["key"]
+    text = f"{why}. It should get \"{line}\": {n['text']}"
+    if key.startswith(idle_rotation.SAVE):
+        text += ". Not sent again. Check the member's session and resend manually only if the command never arrived."
+    retire_key(db, REFUSED + key, time.time())
+    keep(db, [notice("NOW", f"not typed {key}", n["member"], n["task"], text, "lead")], now)
 
 
 def nothing_new(data, team, hm):

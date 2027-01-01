@@ -78,7 +78,7 @@ def members(s, title, hm):
         work = "; ".join(title[n] for n in has) or "-"
         tags = []
         if link := s.get("remote", {}).get(who):
-            tags.append(f"{link['host']} {link['presence']}")
+            tags.append(f"{link['host']} {link['presence']} via {link['connector']}")
         if role and not seen:
             tags.append(terminal_text(role["model"]))
         if role and role["family_rank"] == UNKNOWN and role["seniority"] != UNKNOWN:

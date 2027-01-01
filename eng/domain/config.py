@@ -67,8 +67,7 @@ class ConfigValidator:
 
     def _remotes(self, c, meta):
         bindings = c.get("remotes", {})
-        if len(bindings) > 1:
-            self.errors.append("remotes: only one connector is supported")
+        owners = {}
         for name, b in self.each("remotes", bindings, {"host": str, "members": dict}, {}).items():
             if not PLAIN.fullmatch(name) or not PLAIN.fullmatch(b.get("host", "")):
                 self.errors.append("remotes: expected a plain connector name and host label")
@@ -76,6 +75,8 @@ class ConfigValidator:
                 self.errors.append(f"remotes.{name}: bind at least one member")
             for who, actions in b.get("members", {}).items():
                 place = f"remotes.{name}.members.{who}"
+                if owners.setdefault(who, name) != name:
+                    self.errors.append(f"{place}: already bound to {owners[who]}")
                 m = c.get("members", {}).get(who)
                 if not isinstance(m, dict) or who in meta.get("lead", ()) or who in (".", ".."):
                     self.errors.append(f"{place}: expected a member, never a lead")
