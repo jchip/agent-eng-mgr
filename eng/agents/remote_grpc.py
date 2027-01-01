@@ -288,12 +288,11 @@ def _once(grpc, rpc, bad_frame, origin, ca, token, talk):
 
 def dialer(root, cfg):
     try:
-        import grpc
-        from google.protobuf.message import DecodeError
-    except ImportError:
+        grpc, message, _ = gateway_rpc._load()      # with its defaults for a process whose children only exec
+    except No:
         raise No("gRPC needs grpcio and protobuf from requirements-grpc.txt in this Python environment") from None
     origin, ca, token = urlsplit(cfg["url"]), _ca(cfg), _bearer(root / TOKEN)
-    attempt = partial(_once, grpc, gateway_rpc, DecodeError, origin, ca, token)
+    attempt = partial(_once, grpc, gateway_rpc, message.DecodeError, origin, ca, token)
 
     def dial(talk, wait):
         remote_transport.retry(cfg["connector"], partial(attempt, talk), wait)

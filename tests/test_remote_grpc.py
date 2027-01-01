@@ -26,6 +26,7 @@ except ImportError:
     grpc = None
 
 OPENSSL = shutil.which("openssl")
+ENG = str(Path(eng.__file__).resolve().parent)
 INVITE, TOKEN = "example-invitation-for-the-connector", "example-credential-for-the-connector"
 
 
@@ -94,6 +95,26 @@ class Transport(ConnectorHome):
             with self.assertRaisesRegex(eng.No, "grpcio and protobuf"):
                 remote_session.dial(self.root, None)
         bound.assert_not_called()
+
+    def test_grpc_gets_its_defaults_before_its_import_and_keeps_explicit_ones(self):
+        """In a cold process. This stand-in for grpc tells what is set when it is imported."""
+        for name, text in (("grpc/__init__.py", "import os\nprint([os.environ.get('GRPC_' + k) for k in ('ENABLE_FORK_SUPPORT', 'VERBOSITY')])"),
+                           ("google/__init__.py", ""), ("google/protobuf/__init__.py", ""), ("google/protobuf/wrappers_pb2.py", ""),
+                           ("google/protobuf/message.py", "DecodeError = ValueError")):
+            file = self.root / "packages" / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text + "\n")
+        self.token.write_text(TOKEN)
+        self.token.chmod(0o600)
+        code = ("import sys; sys.path[:0] = sys.argv[1:3]\nfrom pathlib import Path\nfrom agents import remote_grpc\n"
+                "root = Path(sys.argv[3])\nremote_grpc.dialer(root, remote_grpc.settings(root))")
+        plain = {name: value for name, value in os.environ.items() if not name.startswith("GRPC_")}
+        for more, seen in (({}, ["0", "ERROR"]), (dict(GRPC_ENABLE_FORK_SUPPORT="1", GRPC_VERBOSITY="INFO"), ["1", "INFO"])):
+            ran = subprocess.run([sys.executable, "-c", code, str(self.root / "packages"), ENG, str(self.root)],
+                                 env={**plain, **more}, close_fds=False,    # spawned without a fork: other tests here use grpc
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual((ran.stdout, ran.stderr), (f"{seen}\n", ""))
+
 
 @unittest.skipUnless(OPENSSL, "needs openssl for a temporary TLS certificate")
 class TLSHome(ConnectorHome):
