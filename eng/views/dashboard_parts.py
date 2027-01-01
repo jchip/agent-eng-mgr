@@ -6,6 +6,7 @@ from domain import assistants
 from domain.machine import holder_label
 from domain.pane_wait import unsent
 from domain.task import is_dependency_reason, review_status
+from domain.values import PANE
 from .agy_quota import quota_rows
 from .cells import ago, cells, clean
 from .context import model_parts
@@ -18,6 +19,8 @@ from .timers import stamp
 # Only signs with a consistent two-cell terminal width.
 STATES = {"works": ("🟢", "working", "green"), "waits": ("⏳", "waiting", "yellow"),
           "free": ("💤", "idle", "cyan"), "out": ("🌙", "out", "dim")}
+# An adapter knows no tasks, so its states map to the words of a member or lead without one.
+ADAPTER_STATES = {"busy": "works", "idle": "free", "shell": "free", "waiting": "waits", "gone": "gone"}
 GROUPS = {"running": ("🏃", "running", "green"), "ready": ("📥", "ready", "cyan"), "after": ("🔗", "waiting", "yellow"),
           "red": ("🚨", "red", "red"), "held": ("🧊", "on hold", "dim"), "done": ("✅", "done today", "dim")}
 TYPED = {"next": "👉", "clear": "🧹", "compact": "📦", "save": "💾", "rename": "🔖", "restart": "🔄", "stop": "🛑",
@@ -140,9 +143,12 @@ def _lead_specs(s, width, now, quota):
     return specs
 
 
+def _member_spec(who, name, seen, status, tail, details, width, **more):
+    return _row_spec(who, f"Member · {name}", cap_label(name, "", 22 if width >= 100 else 12), seen, status, tail, details, **more)
+
+
 def _member_specs(s, width, now, quota):
     title = {t["id"]: t["title"] for t in s["tasks"]}
-    base_cap = 22 if width >= 100 else 12
     specs = []
     for who, has in s["members"].items():
         seen, plain = s["states"].get(who) or {}, s["plain"][who]
@@ -166,11 +172,28 @@ def _member_specs(s, width, now, quota):
             details.append(f"Seniority   {role['seniority']}")
             if role["family_rank"] == "unknown" and role["seniority"] != "unknown":
                 details.append("Unknown model family")
-        label = cap_label(s["names"][who], "", base_cap)
-        specs.append(_row_spec(who, f"Member · {s['names'][who]}", label, seen, status,
-                               [(text, "" if has else "dim")], details, at=at, now=now, quota=quota,
-                               limit=s["context"].get(who), risk=risk))
+        specs.append(_member_spec(who, s["names"][who], seen, status, [(text, "" if has else "dim")], details, width,
+                                  at=at, now=now, quota=quota, limit=s["context"].get(who), risk=risk))
     return specs
+
+
+def _adapter_spec(who, row, width):
+    """Only known fields of the right type reach the row. What an adapter did not report stays empty."""
+    text = lambda key: clean(row[key]) if isinstance(row.get(key), str) else ""
+    number = lambda key: row[key] if type(row.get(key)) is int and row[key] > 0 else None
+    agent = text("assistant") if text("assistant") in assistants.PROFILES else None
+    state = text("state")
+    seen = {key: value for key, value in dict(agent=agent, model=text("model"), effort=text("effort"), used=number("used"),
+                                              context_left=row.get("percent")).items() if value not in (None, "")}
+    delivery = f"delivery {row['delivery']}" if row.get("delivery") in ("pending", "uncertain") else ""
+    waiting = " · ".join(filter(None, (delivery, "request pending" if row.get("pending") is True else "")))
+    background = "background command running" if state == "shell" else ""
+    pane = text("pane") if PANE.fullmatch(text("pane")) else ""
+    details = [f"State   {state or 'unreadable'}", waiting, "" if agent else "Agent   unknown",
+               f"PID   {number('pid')}" if number("pid") else "", f"Pane   {pane}" if pane else ""]
+    return _member_spec(who, text("name") or who, seen, ADAPTER_STATES.get(state),
+                        [(waiting + (" " if waiting and background else ""), "yellow"), (background, "dim")], details, width,
+                        at=None, now=None, quota=None)
 
 
 def lead_rows(s, names, *, now=None, width=80, quota=None, wide=0, layout=None):
@@ -189,7 +212,18 @@ def members_part(s, now, width, *, quota, lead_rows=lead_rows, frame=False):
             *((who, s["names"][who], s["states"].get(who) or {}) for who in s["members"])]
     limits, warns = quota_rows(seen, now, width)
     rows = [shown for row in rows for shown in (row, limits.get(row.key)) if shown is not None]
-    return "👥", "Members", "blue", "🚨 weekly limit" if warns else "", rows
+    return _members_pane(rows, "🚨 weekly limit" if warns else "")
+
+
+def _members_pane(rows, more=""):
+    return "👥", "Members", "blue", more, rows
+
+
+def adapter_members_part(rows, width, *, frame=False):
+    """The same pane for the members of one adapter: {member: a row of adapter.models() or remote_display.member()}."""
+    specs = [_adapter_spec(who, row, width) for who, row in rows.items()]
+    cols = columns(specs, width, frame=frame)
+    return _members_pane([render_row(spec, cols) for spec in specs])
 
 
 def tasks_part(s, now, width, *, group=group, share=share):
