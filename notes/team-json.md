@@ -82,6 +82,8 @@ Native Claude Code members qualify automatically, unless they have their own `st
 | Codex | 30 min | 22 min 30 s |
 | agy | 5 min | 3 min |
 
+An agy member in a declared wait can also get a late `/compact`, after the estimated cache lifetime. Its next turn reads the whole context again anyway, and a smaller one is cheaper from then on. A declared wait is a `QUESTION`, a `RED`, a task set to `WAITS`, a timed wait or `until`. The late one is still sent once per wait, and only while the wait goes on and the member is safely idle. Other assistants get none after their cache lifetime.
+
 These defaults estimate how long the cache stays warm. Providers may expire it earlier. Set `limits.cache_minutes.<group>` to override the estimate. AEM caps agy at 5 minutes even in a shared group. An earlier observed cache deadline takes precedence. AEM uses 75% of the resulting interval except for the 5-minute agy interval shown above.
 
 Time in the `waiting` state counts toward the threshold. Before the cache deadline, AEM checks that the same wait is active and the session is idle with prior work and an empty input line. Busy panes, drafts, copy mode and approval dialogs block input. Answers, wake-ups and assignments take priority.
@@ -199,6 +201,22 @@ AEM reads the model and, when available, reasoning effort from agy's default foo
 An optional external `state` command uses the same format as other external members. Its model takes precedence over the footer. If the command omits the model or reports `?`, AEM uses the footer model. AEM shows the footer's effort only for a matching model. Both the command and the pane must report idle before delivery.
 
 For guarded delivery, `send` and `answer_send` can both use `python3 eng/type_line.py --dir TEAM_DIR --from m1 --prompt '>'` as an argument list. Use the actual team directory and member ID. The commands accept fixed lines and check the pinned pane identity and empty prompt. Use `send` for new work and `answer_send` for follow-ups. Without the matching sender, delivery stays manual. The member manages its own context unless `manage_context` is enabled.
+
+This agy member keeps its own `state` command and gets `/compact` in its waits. All five settings are needed:
+
+```json
+"m1": {
+  "agent": "agy",
+  "manage_context": true,
+  "state": ["python3", "/path/to/state.py", "m1"],
+  "send": ["python3", "eng/type_line.py", "--dir", "TEAM_DIR", "--from", "m1", "--prompt", ">"],
+  "answer_send": ["python3", "eng/type_line.py", "--dir", "TEAM_DIR", "--from", "m1", "--prompt", ">"]
+}
+```
+
+The `state` command must report the context tokens. With `?` or `0` AEM cannot tell that there is something to compact, unless the pane shows it. `manage_context` also turns on [idle context rotation](idle-rotation.md).
+
+You can add the settings during a declared wait. The wait stays protected, and its end still wakes the member. Without `agent`, AEM does not know that the member is agy and sends no `/compact`. `aem config`, `aem team plan` and `aem team apply` print a note when `manage_context` is set without it. During a wait with a large context, `aem status` names the missing settings.
 
 ## Refused lines
 

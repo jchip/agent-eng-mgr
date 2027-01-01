@@ -10,7 +10,7 @@ from domain.values import ActionKind as Action
 from store import loop_notices
 from store.db import note
 from store.state import value
-from . import idle_rotation
+from . import idle_rotation, wait_compact
 from .eligibility import external_send_allowed
 from .member_context import CHECKPOINTS, checkpoint_wanted
 from .session_activity import fresh
@@ -70,7 +70,11 @@ class Checkpoint:
         return self.never_type(db, who, s["state"], what=Action.SAVE)
 
     def advice(self, db, cfg, who, s, now, risk):
-        """What the lead can do about a large idle context whose cache is still warm."""
+        """What the lead can do about a large idle context, and why its wait gets no /compact."""
+        return self._save_advice(db, cfg, who, s, now, risk) + wait_compact.explain(db, cfg, who, s, now)
+
+    def _save_advice(self, db, cfg, who, s, now, risk):
+        """Only while the cache is still warm."""
         if risk not in ("warm", "expiring"):
             return ""
         why = self.refusal(db, cfg, who, s, now)

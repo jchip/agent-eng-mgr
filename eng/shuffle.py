@@ -7,6 +7,7 @@ from typing import Callable
 from engine import chat, lead_cache, remote_hub
 from agents.terminal_observe import name as terminal_name
 from domain.errors import No
+from domain.idle_cache import compact_notes
 from domain.model_roles import assign_roles
 from domain.shuffle_plan import member, heard_of
 from domain.team import called, lead_only
@@ -91,13 +92,13 @@ def shuffle(who, text, do):
                 raise Planned
             _save(source, db, old, cfg, who, out)
     except Planned:
-        return "\n".join(["PLAN, nothing was changed"] + (out or ["the team is the same"]))
+        return "\n".join(["PLAN, nothing was changed"] + (out or ["the team is the same"]) + compact_notes(cfg))
     window.move(cfg, moves)
     now = source.placed(cfg)
     window.title(now)
     left = [f"NOT MOVED: window of {called(cfg, i)}" for i in window.wanted(now)[0]]
     left += [f"NOT FOUND: {called(cfg, i)}: {why}" for i, why in now["lost"].items() if not cfg["members"][i].get("out")]
-    return "\n".join(["DONE. The way back: aem team back"] + (out or ["the team is the same"]) + left)
+    return "\n".join(["DONE. The way back: aem team back"] + (out or ["the team is the same"]) + left + compact_notes(cfg))
 
 
 def reshuffle(who, do=False, loop_pane=None):

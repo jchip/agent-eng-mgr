@@ -55,8 +55,25 @@ def large_context(cfg, who, state, limit=group_idle_limit):
         return tokens, percent
 
 
+def compact_gap(m):
+    """The settings that a member with its own commands lacks for /compact in a wait, or None. Without agent AEM can't tell what it is."""
+    unnamed = "agent" not in m and bool(m.get("state") or m.get("send"))
+    if "remote" in m or not (unnamed or profile(m.get("agent")).external):
+        return None
+    missing = ['agent (such as "agy")'] * unnamed + [k for k in ("manage_context", "send", "answer_send") if not m.get(k)]
+    return "it needs " + ", ".join(missing) if missing else None
+
+
+def compact_notes(cfg):
+    """Managed members whose settings still keep /compact from their waits. For whoever changes the settings."""
+    return [f"NOTE: AEM can't compact {who} during its waits: {gap}" for who, m in cfg["members"].items()
+            if m.get("manage_context") and (gap := compact_gap(m))]
+
+
 def request_deadline(cfg, who, state, what, key):
     """Limit automatic maintenance and idle reminders. Real assignments and results keep their own guards."""
+    if what == Action.COMPACT and key.startswith(WAIT_COMPACT) and cfg["members"][who].get("agent") == "agy":
+        return None         # the wait policy decides. In a declared wait a late compact still makes the next turns cheaper
     if what == Action.COMPACT and key.startswith(WAIT_COMPACT) and state.get("idle_since_estimated"):
         # The wait policy checks its own start time. The idle estimate may predate the wait.
         return state.get("cache_ends")

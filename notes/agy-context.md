@@ -10,7 +10,7 @@ python3 eng/type_line.py --dir TEAM --from LEAD --prompt '>' --lead
 | Target | Accepted input |
 |---|---|
 | A member with `agent` set to `agy` and a configured `send` | Its exact `next` or `stop` line |
-| The same member with `manage_context` set to JSON `true` | Also its exact `save` line and `/clear` |
+| The same member with `manage_context` set to JSON `true` | Also its exact `save` line, `/clear` and `/compact` |
 | A lead listed in `meta.lead` with its own `meta.lead_panes` entry | Its exact `notices` line and `/compact` only |
 
 For an AEM command, the caller supplies the complete `FixedLine` for that action, program path, team folder and ID. The adapter regenerates the allowed lines and sends only an exact match. The member opt-in depends on team configuration support. The lead switch does not enable member operations.

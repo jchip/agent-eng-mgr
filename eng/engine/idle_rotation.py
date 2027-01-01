@@ -88,7 +88,8 @@ def window(db, cfg, who, s, item, now=None):
     if end is not None and not running(db, who) and not side_running(db, who):
         begin = max(begin, end - WARNING_SECONDS)
     # After a wait, a reset would delay the work that ended it, or come after the cache.
-    if (now is not None and item.get("waited", -1) >= s["since"] and not checkpoint_wanted(db, who, s)
+    waited = item.get("waited", -1) >= s["since"] or wait_compact.ended(db, cfg, who)
+    if (now is not None and waited and not checkpoint_wanted(db, who, s)
             and (end is not None and now >= end or running(db, who) or side_running(db, who))):
         return None, pending_end
     return since if checkpoint_wanted(db, who, s) else begin, end
@@ -155,8 +156,7 @@ def permits(db, cfg, who, s, now, what, key):
     if away or not screen_idle(s):
         return False
     item = entry(db, who)
-    phase, wait = item.get("phase"), loop_tasks.waiting_for_member(db, who)
-    held = wait and wait["hold"]
+    phase, held = item.get("phase"), (loop_tasks.waiting_for_member(db, who) or {"hold": ""})["hold"]
     if what == Action.STOP:
         return phase != "clearing" and urgent_stop(db, who, key)
     if phase in ("saving", "blocked") and item.get("session") and item["session"] != s.get("session"):
@@ -285,8 +285,8 @@ def review(member, flow):
     phase = item.get("phase")
     if phase == "clearing":
         return True
-    if phase != "blocked" and wait_holds(db, cfg, who, s, now):   # permits refuses a blocked member's clear
-        kept = {k: v for k, v in item.items() if phase != "saving" or k in ("session", "epoch")}
+    if (phase != "blocked" or wait_compact.releases(db, cfg, who, s, now, item)) and wait_holds(db, cfg, who, s, now):
+        kept = {k: v for k, v in item.items() if phase not in ("saving", "blocked") or k in ("session", "epoch")}
         return resume(member, remember(db, who, {"session": s.get("session"), **kept, "waited": s["since"]}))
     if phase == "blocked":
         return recover(member, flow, item)
@@ -306,7 +306,7 @@ def review(member, flow):
         return not member.pending_stop(db, who)[0]
     info = flow.rotation_source(db, who, s, now)
     if not info and ((end is not None and now >= end) or (end is None and phase == "saving" and now >= item["at"] + IDLE)):
-        item = blocked(db, who, {**item, "session": s.get("session")}, "no fresh handoff before the idle context deadline", now)
+        item = blocked(db, who, {**item, "session": s.get("session")}, wait_compact.DEADLINE, now)
         alert(member, item)
         return not member.pending_stop(db, who)[0]
     if member.pending_stop(db, who)[0]:

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import nextafter
 
 from domain.assistants import member as assistant
-from domain.idle_cache import WAIT_COMPACT as PREFIX, group_cache_ttl
+from domain.idle_cache import WAIT_COMPACT as PREFIX, compact_gap, group_cache_ttl
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks, wait_compact as waits
 from store.queue import running, side_running
@@ -13,6 +13,7 @@ from .session_activity import fresh
 
 STATE = "wait_compact"
 QUIET = ("idle", "waiting")
+DEADLINE = "no fresh handoff before the idle context deadline"
 COUNTS = ("context_used_tokens", "context_input_tokens", "context_output_tokens")
 CONTEXT = ("session", "session_started_at", "asked", "wrote", "used", "context_left", "context_unknown", *COUNTS)
 
@@ -188,8 +189,11 @@ def _eligible(db, cfg, who, s, now, wait, item):
             or not (s.get("session") or assistant(cfg["members"][who]).external)):
         return False
     due, end = timing(cfg, who, s, item["since"])
-    return (due <= now < end and (wait.end is None or now < wait.end)
-            and not _skip(db, who, wait.task) and fresh(db, who, s) is False and not _priority(db, who, s)
+    late = wait.declared and _agy(cfg, who)
+    # New settings can forget that this session worked. The wait and a measured context still show it.
+    used = fresh(db, who, s) in ((False, None) if late else (False,))
+    return (due <= now and (now < end or late) and (wait.end is None or now < wait.end)
+            and not _skip(db, who, wait.task) and used and not _priority(db, who, s)
             and not loop_notices.was_typed(db, _key(who, wait, item["since"])) and not _shell_compacted(db, who, wait))
 
 
@@ -204,11 +208,47 @@ def _shell_compacted(db, who, wait):
         db, who, Action.COMPACT, wait.task, nextafter(wait.at, -float("inf")), skip_next=False))
 
 
+def _agy(cfg, who):
+    return cfg["members"][who].get("agent") == "agy"
+
+
+def _unnamed(cfg, who):
+    """Managed through its own commands, but its settings don't say which assistant it is."""
+    m = cfg["members"].get(who, {})
+    return bool("agent" not in m and m.get("manage_context") and m.get("send") and m.get("answer_send") and not m.get("out"))
+
+
+def _declared(db, who, s, now):
+    wait = _wait(db, who, s, now)
+    return bool(wait and wait.declared)
+
+
+def releases(db, cfg, who, s, now, item):
+    """A missed handoff deadline must not hold back the end of a declared wait. No reset was sent, so nothing is unverified."""
+    return item.get("why") == DEADLINE and (_agy(cfg, who) or _unnamed(cfg, who)) and _declared(db, who, s, now)
+
+
+def ended(db, cfg, who):
+    """The result of a log wait goes to this member before any reset."""
+    return ((_agy(cfg, who) or _unnamed(cfg, who))
+            and any(u["member"] == who and u.get("ended") for u in (value(db, "untils") or {}).values()))
+
+
+def explain(db, cfg, who, s, now):
+    """Why this declared wait gets no /compact, for status. Empty when nothing keeps it back."""
+    wait = _wait(db, who, s, now)
+    if not wait or not wait.declared:
+        return ""
+    if gap := compact_gap(cfg["members"][who]):
+        return f" AEM can't compact it during this wait: {gap}."
+    return " It asked for no compact during this wait." if _skip(db, who, wait.task) else ""
+
+
 def protected(db, cfg, who, s, now):
     """Keep automatic context resets away from a live wait, even when opted out."""
     m = _member(cfg, who)
     if not m:
-        return False
+        return _unnamed(cfg, who) and _declared(db, who, s, now)
     wait = _wait(db, who, s, now)
     if s.get("state") == "shell" and not m.get("manage_context"):
         if running(db, who) and side_running(db, who) and any(

@@ -6,6 +6,7 @@ import sys
 from engine import chat, lead_cache, remote_hub
 from domain.clock import ClockTime
 from domain.errors import No
+from domain.idle_cache import compact_notes
 from domain.machine import holder_label
 from domain.model_roles import assign_roles
 from domain.team import called, lead_only, names_in
@@ -138,7 +139,7 @@ def config(b, who, text):
         b.note(db, who or "lead", None, "new settings")
     summary = f"{cfg['meta']['project']}: {len(cfg['members'])} members, {len(cfg.get('machines', {}))} machines"
     warn = b.warn_free_ok(cfg, (file, os.path.getmtime(file)))
-    return f"{warn}\n{summary}" if warn else summary
+    return "\n".join([*([warn] if warn else []), summary, *compact_notes(cfg)])
 
 
 def write(b, cfg, file="team.json"):
