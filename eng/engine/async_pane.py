@@ -15,7 +15,7 @@ class PaneDelivery:
     common: object
     driver: pane.Pane
 
-    def run(self, owner, seen, notice):
+    def run(self, owner, seen, notice, *, on_attempt=None):
         who = notice["member"]
         cfg, pin, replaced = owner(partial(self.common.snapshot, who))
         if replaced != seen.baseline.replaced.get(who):
@@ -46,6 +46,8 @@ class PaneDelivery:
 
         n = job.notice
         line = self.common.flow.line(n["types"], who)
+        if on_attempt:
+            on_attempt()
         try:
             why = pane.deliver_checked(placed, self.driver, n, line, fresh, commit, lambda: pin, toggle,
                                        lifecycle=self.common.channel.lifecycle)

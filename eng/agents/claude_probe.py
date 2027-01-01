@@ -202,6 +202,22 @@ def _hook_state(s, folder, pane, identity, now=None):
     return None
 
 
+def _shell_process(s, state, identity, locate):
+    """Optional fields of a `shell` reading. A failed check leaves the reading as it was."""
+    if state != "shell" or not identity:
+        return {}
+    try:
+        pid, birth = identity[0], identity[1]
+        # A process born after the session file was written has only reused its PID.
+        if not process_started_at(birth) <= s.get("_registered_at", 0):
+            return {}
+        from agents import claude_shell
+        found = claude_shell.background(pid, birth)
+    except (OSError, TypeError, ValueError, IndexError, KeyError, OverflowError, StopIteration):
+        return {}
+    return found if found and locate() == s else {}
+
+
 def claude(sessions, model_process, last_step, /, pane, seat, *, started=None, folder=None):
     """The state of the Claude Code session whose program runs in this pane."""
     def locate():
@@ -232,6 +248,7 @@ def claude(sessions, model_process, last_step, /, pane, seat, *, started=None, f
                 and locate() == s and model_process(pane, s) == identity):
             # Hooks report activity without changing native delivery or session evidence.
             out["hook_state"], out["hook_since"] = fallback
+    out.update(_shell_process(s, state, identity, locate))
     steps, transcripts = [], []
     for file in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{s['sessionId']}.jsonl")):
         try:

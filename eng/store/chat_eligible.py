@@ -53,12 +53,17 @@ def _mention_items(db, who):
     return items
 
 
+def items(db, who):
+    """Sorted, JSON-compatible identities for eligible unread chat."""
+    if not has_tables(db):
+        return []
+    return [list(item) for item in sorted(_dm_and_invite_items(db, who) + _mention_items(db, who))]
+
+
+def digest(items):
+    return hashlib.sha256(json.dumps(items).encode("utf-8")).hexdigest()[:16] if items else None
+
+
 def token(db, who):
     """Return a coalesced digest of eligible unread DMs, invites, and @mentions, or None."""
-    if not has_tables(db):
-        return None
-    items = _dm_and_invite_items(db, who) + _mention_items(db, who)
-    if not items:
-        return None
-    items.sort()
-    return hashlib.sha256(json.dumps(items).encode("utf-8")).hexdigest()[:16]
+    return digest(items(db, who))

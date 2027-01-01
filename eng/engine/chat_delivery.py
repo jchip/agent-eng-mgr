@@ -7,7 +7,8 @@ from typing import Callable
 
 from agents import lead_input, session_delivery
 from domain.assistants import profile
-from . import async_dispatch, chat, chat_wake, embedded_runtime, remote_members
+from store import loop_notices
+from . import async_dispatch, chat, chat_wake, embedded_runtime, remote_members, send_claims
 from .delivery_workers import transaction
 
 
@@ -27,10 +28,35 @@ class InboxRound:
     worker: object = None
 
     def dispatch(self, seen, plan):
-        # Include attempted actions even when their input could not be confirmed.
+        actions = [n for n in plan.actions if n["types"]]
         self.busy.update(plan.restarted)
-        self.busy.update(n["member"] for n in plan.actions if n["types"])
+        members = {n["member"] for n in actions}
+        pending = self.pending_members(actions)
+        if self.worker:
+            self.busy.update(members)
+            # Hold the inbox until the ordinary worker has released its member and pane targets.
+            followups = {who: partial(self.after_side_offer, seen, who) for who in members - pending - plan.restarted}
+            return self.dispatcher.dispatch(seen, plan, followups=followups)
+        self.busy.update(pending)
         return self.dispatcher.dispatch(seen, plan)
+
+    def pending_members(self, actions):
+        if not actions:
+            return set()
+        with self.source.data() as db:
+            return {n["member"] for n in actions if not self.delivered_side_offer(db, n)}
+
+    @staticmethod
+    def delivered_side_offer(db, notice):
+        """A stored side offer can still need a lead notice without needing member input."""
+        if notice["types"] != "next" or not notice["key"].startswith("side "):
+            return False
+        saved = loop_notices.by_key(db, notice["key"])
+        return bool(saved and saved["typed"] and not send_claims.claimed(db, saved))
+
+    def after_side_offer(self, seen, who):
+        self.busy.discard(who)
+        self.schedule_chat(seen.cfg, seen.seat, seen.now, members=True, only=who)
 
     def wake(self, cfg, seat, now):
         if self.worker:
@@ -87,8 +113,10 @@ class InboxRound:
             self.worker.submit(keys, deliver_lead, leads_finished)
         self.schedule_chat(cfg, seat, now, members=True)
 
-    def schedule_chat(self, cfg, seat, now, *, members):
+    def schedule_chat(self, cfg, seat, now, *, members, only=None):
         blocked = self.busy if members else self.busy | set(cfg["members"])
+        if only is not None:
+            blocked = blocked | (cfg["members"].keys() - {only})
         pin, due = chat_wake.recipients(self.io(cfg), cfg, now, blocked, leads=not members)
         for who, is_lead in due:
             self.submit_chat(cfg, seat, now, pin, who, is_lead)

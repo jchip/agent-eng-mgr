@@ -9,13 +9,14 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_eng import Case, eng
 import loop
 from agents import claude_socket, remote_session, shell
 from domain.values import FixedLine
-from engine import chat, remote_hub, remote_members
+from engine import chat, member_inbox, remote_hub, remote_members, task_activity
 from store.state import value
 
 
@@ -192,6 +193,30 @@ class Members(Case):
         with eng.data() as db:
             last = chat.run(db, self.cfg, "lead", "read", ref=dm["id"])["messages"][-1]
         self.assertEqual((last["sender"], last["body"]), ("ada", "received"))
+
+    def test_command_warning_is_scoped_and_rechecked_before_remote_queueing(self):
+        bindings = self.cfg["remotes"]
+        handoff = SimpleNamespace(team=eng.team)
+        inbox = remote_members.operations(bindings, handoff, None)["inbox"]
+        alert = {"key": "private session details", "text": "Still waiting", "task": 5}
+        with patch.object(task_activity, "shell_alert", return_value=alert, create=True), \
+                patch.object(remote_members, "readings", return_value={"ada": {"state": "idle", "session": "first", "epoch": 1}}), \
+                patch.object(remote_members, "submit", return_value=14) as submit, \
+                patch.object(remote_members, "outcome", return_value=("delivered", "confirmed")):
+            with eng.data() as db:
+                result = json.loads(inbox(db, "ada", {}, "request"))
+                self.assertEqual(result, {"conversations": [], "invites": [],
+                                          "command_warning": {"task": 5, "text": "Still waiting"}})
+                self.no("remote binding changed", inbox, db, "ben", {}, "request")
+                stale = member_inbox.token(db, "ada", time.time())
+            alert["key"] = "other command"
+            self.assertEqual(remote_members.deliver(eng.data, eng.team, bindings, "ada", "inbox", "first", stale, epoch=1),
+                             (False, "inbox changed"))
+            submit.assert_not_called()
+            with eng.data() as db:
+                token = member_inbox.token(db, "ada", time.time())
+            self.assertTrue(remote_members.deliver(eng.data, eng.team, bindings, "ada", "inbox", "first", token, epoch=1)[0])
+            self.assertEqual(submit.call_args.args[2:5], ("ada", "inbox", {}))
 
     def test_stale_binding_claim_and_permissions_cannot_queue_a_wake(self):
         self.start()

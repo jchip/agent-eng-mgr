@@ -298,7 +298,7 @@ class ConfigValidator:
         limits = self.fields("limits", c.get("limits", {}), {},
                         {"running_at_most": dict, "machine_groups": dict,
                          "free_wait_minutes": int, "free_again_minutes": int, "open_again_minutes": int,
-                         "lead_summary_minutes": int,
+                         "lead_summary_minutes": int, "shell_wait_minutes": int,
                          "prepare_minutes": int, "quiet": str, "nogo_now": list,
                          "cache_minutes": dict, "idle_context": dict, "idle_warning": dict,
                          "idle_context_percent": dict, "lead_compact_percent": dict, "lead_clear_tokens": dict})
@@ -323,7 +323,7 @@ class ConfigValidator:
                         self.errors.append(f"limits.{part}.{k}: must be 1 or more")
                     if part == "idle_context_percent" and not 1 <= v <= 100:
                         self.errors.append(f"limits.{part}.{k}: must be 1 to 100")
-        for part in ("free_wait_minutes", "free_again_minutes", "open_again_minutes", "lead_summary_minutes"):
+        for part in ("free_wait_minutes", "free_again_minutes", "open_again_minutes", "lead_summary_minutes", "shell_wait_minutes"):
             if part in limits and limits[part] < 1:
                 self.errors.append(f"limits.{part}: must be 1 or more")
         if "prepare_minutes" in limits and not 2 <= limits["prepare_minutes"] <= 5:

@@ -4,8 +4,9 @@ from unittest.mock import patch
 from test_eng import Case, eng
 from agents import session_delivery
 from domain.values import ActionKind, FixedLine
-from engine import chat, chat_wake
+from engine import chat, chat_wake, task_activity
 from store import chat as chat_store
+from store import chat_eligible
 from store.db import transaction
 from store.state import value
 
@@ -61,6 +62,68 @@ class ChatWakeRealServiceTests(Case):
             self.assertIsNone(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_member'"
             ).fetchone())
+
+    def test_warning_wakes_once_and_dms_keep_their_own_eligibility(self):
+        cfg = eng.team()
+        alert = {"key": "command-1", "text": "Still waiting", "task": 5}
+        with patch.object(task_activity, "shell_alert", side_effect=lambda db, who, now: alert if who == "ada" else None,
+                          create=True):
+            self.assertEqual(self._step(), ["ada"])
+            self.assertIs(type(self.delivered[0][2]), FixedLine)
+            self.assertNotIn(alert["text"], self.delivered[0][2])
+            with eng.data() as db:
+                self.assertFalse(chat_eligible.has_tables(db))
+            alert["text"] = "Wait is longer"
+            self.assertEqual(self._step(60), [])
+
+            with eng.data() as db:
+                one = chat.run(db, cfg, "ben", "dm", target="ada", body="first")
+                two = chat.run(db, cfg, "lead", "dm", target="ada", body="second")
+            self.assertEqual(self._step(), ["ada"])
+            with eng.data() as db:
+                chat.run(db, cfg, "ada", "ack", ref=one["id"], through=one["message_id"])
+            self.assertEqual(self._step(), [])
+            alert["key"] = "command-2"
+            self.assertEqual(self._step(), ["ada"])
+            alert = None
+            self.assertEqual(self._step(), [])
+            with eng.data() as db:
+                unread, = [row for row in chat.run(db, cfg, "ada", "inbox")["conversations"] if row["unread"]]
+                self.assertEqual(unread["id"], two["id"])
+
+    def test_warning_changed_during_last_delivery_check_is_not_sent(self):
+        alert = {"key": "command-1", "text": "Still waiting", "task": None}
+
+        def clear(_db):
+            alert.clear()
+
+        look = self.writing(self.member_states, "ada", clear, at=2)
+        with patch.object(task_activity, "shell_alert", side_effect=lambda db, who, now: alert if who == "ada" else None,
+                          create=True):
+            self.assertEqual(self._step(observe_member=look), [])
+            self.assertEqual(len(look.calls), 2)
+            self.assertEqual(self.delivered, [])
+            self.assertEqual(self._step(60), [])
+
+    def test_ack_during_chat_backoff_does_not_repeat_an_existing_warning(self):
+        cfg = eng.team()
+        alert = {"key": "command", "text": "Still waiting", "task": None}
+        with patch.object(task_activity, "shell_alert", side_effect=lambda db, who, now: alert if who == "ada" else None,
+                          create=True):
+            self.assertEqual(self._step(), ["ada"])
+            with eng.data() as db:
+                dm = chat.run(db, cfg, "ben", "dm", target="ada", body="check")
+            self.assertEqual(self._step(deliver_member=lambda *args: "blocked"), [])
+            self.assertEqual(self.wake("ada"), "backoff")
+            with eng.data() as db:
+                chat.run(db, cfg, "ada", "ack", ref=dm["id"], through=dm["message_id"])
+            self.assertEqual(self._step(60), [])
+
+    def test_existing_chat_token_remains_covered(self):
+        with eng.data() as db:
+            chat.run(db, eng.team(), "ben", "dm", target="ada", body="check")
+            value(db, chat_wake.STATE, {"ada": {"token": chat_eligible.token(db, "ada"), "status": "sent"}})
+        self.assertEqual(self._step(), [])
 
     def test_dm_invite_mention_over_100_messages_own_reply_and_partial_ack(self):
         cfg = eng.team()

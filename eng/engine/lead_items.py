@@ -19,8 +19,15 @@ def pending_red_keep(db, t, latest=None):
     return reports.since_start(db, t["id"], f"{RED_KEEP_LABEL}: {latest['line']}")
 
 
+def _shell_item(t, shell, receipts):
+    receipt = receipts.get(shell["key"], {})
+    return dict(t, shell=True, report_key=shell["key"], changed=shell["since"],
+                note=task_activity.shell_text(shell, time.time(), t["id"] is not None),
+                read_at=receipt.get("at"), read_count=receipt.get("count", 0))
+
+
 def open_items(db, rows=None):
-    """Shared by the dashboard and lead inbox. Reading a report leaves it open."""
+    """Shared by the dashboard and lead inbox. Reading a report leaves it open. Given rows leave out members without a task."""
     looks = dashboard.look_tasks(db)
     receipts = read(db, "lead_reads") or {}
     activity = read(db, task_activity.KEY) or {}
@@ -32,14 +39,8 @@ def open_items(db, rows=None):
             continue
         if t["state"] == "RED" and t["id"] in looks:
             continue
-        no = str(t["id"])
-        item = activity.get(no, {})
-        if (t["state"] == "RUNNING" and (shell := item.get("shell")) and no not in waits
-                and item["member"] == t["member"] and item["start"] == task_activity.start_id(db, t["id"])):
-            receipt = receipts.get(shell["key"], {})
-            items.append(dict(t, shell=True, report_key=shell["key"], changed=shell["since"],
-                              note=task_activity.shell_text(shell["since"], time.time()),
-                              read_at=receipt.get("at"), read_count=receipt.get("count", 0)))
+        if shell := task_activity.task_shell(db, t, activity, waits):
+            items.append(_shell_item(t, shell, receipts))
         chain = chains.source(db, t["id"]) if t["state"] == "WAITS" else None
         verdict = t["verdict_report"] if nogo else chain and chain["stopped"]
         latest = reports.by_id(db, verdict) if verdict else reports.latest(db, t["id"])
@@ -57,7 +58,10 @@ def open_items(db, rows=None):
             at = direct["told"] if direct else None
         items.append(dict(t, report_key=key, read_at=at, read_count=receipt.get("count", int(at is not None)),
                           changed=latest["at"] if latest else t["changed"]))
-    return sorted(items, key=lambda t: (t["priority"], t["changed"], t["id"]))
+    if rows is None:
+        items += [_shell_item(dict(id=None, member=who, priority=2, state="RUNNING"), shell, receipts)
+                  for who, shell in task_activity.free_shells(db).items()]
+    return sorted(items, key=lambda t: (t["priority"], t["changed"], t["id"] or 0))
 
 
 def inbox(db, unread, now, command, who):

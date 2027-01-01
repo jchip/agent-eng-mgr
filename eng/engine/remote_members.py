@@ -9,10 +9,10 @@ import time
 
 from domain import remote
 from domain.errors import No
-from store import chat_eligible, loop_notices, reports, tasks
+from store import loop_notices, reports, tasks
 from store.db import get
 from store.state import value
-from . import chat, session_activity, task_activity
+from . import chat, member_inbox, session_activity, task_activity
 from .remote_hub import BINDING_CHANGED, KEY, QUEUED, WAIT, binding, load, outcome, owner, presence, reading, submit
 from .work_handoff import is_look
 
@@ -102,7 +102,7 @@ def deliver(data, team, bindings, who, action, session, token=None, *, epoch=Non
                     or not session or seen.get("session") != session or (epoch is not None and epoch != seen.get("epoch"))
                     or action not in target[1]["members"][who]):
                 return False, Withdrawn("remote target changed or unavailable")
-            if token and chat_eligible.token(db, who) != token:
+            if token and member_inbox.token(db, who, time.time()) != token:
                 raise No("inbox changed")
             return submit(db, bindings, who, action, {}, time.time())
 
@@ -190,6 +190,8 @@ def operations(bindings, handoff, work_reports):
             else:
                 params = {"ref" if k == "chat" else k: v for k, v in args.items()}
                 data = chat.run(db, cfg, who, op.removeprefix("chat-"), **params)
+                if op == "inbox":
+                    data.update(member_inbox.fields(db, who, time.time()))
         except No:
             raise No(f"{op} refused. Check assignment, report requirements or chat membership") from None
         encoded = json.dumps(data)

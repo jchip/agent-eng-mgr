@@ -2,10 +2,12 @@
 import json
 import re
 import sys
+import time
 from unicodedata import category
 
 from domain import chat as rules
 from domain.errors import No
+from engine import member_inbox
 from store import chat_unread
 
 
@@ -143,7 +145,13 @@ def _format_inbox_wake(inbox_data, threads, people, who):
         name = clean_text(inv.get("name", ""))
         inviter = _who_label(people, inv.get("inviter", ""))
         lines.append(f"invite [{gid}] {name} from {inviter} -> aem chat accept {gid} --from {who} | decline: aem chat decline {gid} --from {who}")
-    return _inbox_text([*_INBOX_GUIDE, *lines] if lines else [])
+    chat = _inbox_text([*_INBOX_GUIDE, *lines] if lines else [])
+    warning = inbox_data.get("command_warning")
+    if not warning:
+        return chat
+    task = f" (task {warning['task']})" if warning["task"] is not None else ""
+    system = f"System | Command warning{task} — {clean_text(warning['text'])}"
+    return f"{system}\n\n{chat}" if lines else system
 
 
 def _format_read(data, people):
@@ -187,6 +195,7 @@ def _inbox(b, db, cfg, who, preview, as_json):
     people = _people_map(cfg)
     if not preview:
         return _json(inbox) if as_json else _format_inbox_summary(inbox, people, who)
+    system = member_inbox.fields(db, who, time.time()) if who not in cfg["meta"].get("lead", ()) else {}
     threads = []
     conversations = [c for c in inbox.get("conversations", []) if c.get("unread", 0) > 0][:_INBOX_CONVS]
     for conv in conversations:
@@ -197,8 +206,8 @@ def _inbox(b, db, cfg, who, preview, as_json):
     if as_json:
         summary = {"conversations": [{k: v for k, v in conv.items() if k != "last"} for conv, _ in threads],
                    "invites": inbox.get("invites", [])}
-        return _json({"inbox": summary, "threads": [thread for _, thread in threads]})
-    return _format_inbox_wake(inbox, threads, people, who)
+        return _json({"inbox": summary, "threads": [thread for _, thread in threads], **system})
+    return _format_inbox_wake({**inbox, **system}, threads, people, who)
 
 
 def run(b, cmd, who, a):

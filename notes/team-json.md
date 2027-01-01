@@ -48,6 +48,7 @@ Start from `team.example.json`. `aem init` makes the folder, with a `.gitignore`
 | `limits.lead_summary_minutes` | no | Minutes that routine notices are collected before one summary goes to the lead (default 30, minimum 1). See [What wakes the lead](reference.md#what-wakes-the-lead) |
 | `limits.free_wait_minutes` | no | Minutes a free member without fitting work waits before the lead is told (default 5) |
 | `limits.open_again_minutes` | no | Minutes between reminders to the lead about open decisions when otherwise quiet (default 30, minimum 1) |
+| `limits.shell_wait_minutes` | no | Minutes a member may wait for its own background command, without `aem until`, an approved wait or a timer, before the lead is told (default 25, minimum 1, for example 10). A shorter task duration or an earlier due time still counts first |
 | `limits.free_again_minutes` | no | Least minutes until a member that stays free is told again (default 20). It is told again only when the lead got a new option for it |
 | `limits.prepare_minutes` | no | Minutes before a timed task (`--not-before`) to reserve a fitting member (2 to 5, default 5) |
 | `limits.quiet` | no | Planned quiet time as `HH:MM-HH:MM` (may cross midnight). A free member without fitting work then waits for the summary |

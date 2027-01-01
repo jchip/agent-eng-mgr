@@ -34,13 +34,13 @@ def _is_compact_user(r, content):
 
 
 def _remember_prompt(out, at, content, *, queued=False):
-    """Scan backwards past consecutive offers to the same member, keeping asked at the newest prompt."""
+    """Scan backwards past AEM's own inbox lines and queued offers to the same member, keeping asked at the newest prompt."""
     if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
         content = content[0].get("text")
     target = None
-    if queued and isinstance(content, str):
-        line = FixedLine.unlabelled(unnamed(content))
-        if " next --dir " in line and FixedLine.is_fixed(line):
+    if isinstance(content, str):
+        line = FixedLine.unlabelled(_peer_line(content) or unnamed(content))
+        if (" inbox --dir " in line or queued and " next --dir " in line) and FixedLine.is_fixed(line):
             _, folder, _, who = line.rsplit(" ", 3)
             target = [folder, who]
     if offer := out.get("queued_next"):
@@ -177,13 +177,14 @@ _scans = {}
 _PEER_WRAPPER = "9dba49287ae581971bda1bda13448b59074ac199ece8d5ce6fa17d70c5541458"
 
 
-def _peer_fixed(text):
+def _peer_line(text):
+    """AEM's line out of a delivered peer message, or None."""
     head, _, rest = text.partition("\n")
     body, _, foot = rest.rpartition("\n\n")
     line = unnamed(body)
     if not line.startswith("Run: ") or not FixedLine.is_fixed(line):
-        return False
-    return sha256((head + "\n\n" + foot).encode("utf-8", "surrogatepass")).hexdigest() == _PEER_WRAPPER
+        return None
+    return line if sha256((head + "\n\n" + foot).encode("utf-8", "surrogatepass")).hexdigest() == _PEER_WRAPPER else None
 
 
 def _text_prompt(text, human):
@@ -203,7 +204,7 @@ def _content_prompt(content, origin):
         if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and content[0].get("type") == "text":
             content = content[0].get("text")
         if isinstance(content, str):
-            return not (_peer_fixed(content) or FixedLine.is_fixed(unnamed(content)))
+            return not (_peer_line(content) or FixedLine.is_fixed(unnamed(content)))
     if isinstance(content, str):
         return _text_prompt(content, kind == "human")
     if not isinstance(content, list):

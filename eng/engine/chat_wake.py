@@ -9,8 +9,8 @@ from domain.assistants import member as assistant
 from domain.usage import counted
 from domain.values import ActionKind, FixedLine
 from store import chat_eligible
-from store.state import SERVER_PIN, value
-from . import embedded_runtime, idle_rotation, lead_reset_state, remote_members
+from store.state import REFRESH_CLAIM, SERVER_PIN, value
+from . import embedded_runtime, idle_rotation, lead_reset_state, member_inbox, remote_members
 
 
 STATE = "chat_wakes"
@@ -52,6 +52,17 @@ def _idle_ok_to_wake(s):
             and (s.get("quota") is None or s["quota"] >= 1))
 
 
+def _runs_in_background(m, s):
+    """An empty prompt of Claude Code above its own background command. Other senders know no such state."""
+    return (s or {}).get("state") == "shell" and not (assistant(m).external or m.get("state") or m.get("send"))
+
+
+def _permitted_in_background(db, m, who, s):
+    """A due rotation can't start beside a background command, so only one that has begun holds the wake."""
+    return not ((value(db, REFRESH_CLAIM) or {}).get("who") == who or m.get("manage_context") and s.get("timer_end")
+                or idle_rotation.entry(db, who).get("phase") in ("saving", "clearing", "blocked"))
+
+
 def _session_key(s):
     return (s.get("session"), tuple(s["pin"]) if isinstance(s.get("pin"), list) else s.get("pin"))
 
@@ -61,7 +72,11 @@ def _member_ready(db, cfg, who, s, now):
     remote = remote_members.owner(cfg.get("remotes", {}), who)
     if remote and "inbox" not in cfg["remotes"][remote]["members"][who]:
         return False
-    if m.get("out") or not (remote or m.get("pane")) or not _idle_ok_to_wake(s):
+    if m.get("out") or not (remote or m.get("pane")):
+        return False
+    if not remote and _runs_in_background(m, s):
+        return _idle_ok_to_wake(dict(s, state="idle")) and _permitted_in_background(db, m, who, s)
+    if not _idle_ok_to_wake(s):
         return False
     return idle_rotation.permits(db, cfg, who, s, now, ActionKind.INBOX, "inbox ")
 
@@ -87,7 +102,7 @@ class ChatWakeIO:
 
 def _due(db, now, wakes, who, is_lead):
     """The recipient's token when it may be claimed now, or None."""
-    token = chat_eligible.token(db, who)
+    token = chat_eligible.token(db, who) if is_lead else member_inbox.token(db, who, now)
     entry = wakes.get(who, {})
     if not token:
         if entry.get("status") in ("sent", "backoff"):
@@ -96,6 +111,10 @@ def _due(db, now, wakes, who, is_lead):
     if entry.get("token") == token:
         status = entry.get("status")
         if status in ("sent", "uncertain", "sending") or (status == "backoff" and now < entry.get("until", 0)):
+            return None
+    if not is_lead:
+        covered = {tuple(item) for item in member_inbox.covered(entry, token)}
+        if all(tuple(item) in covered for item in token):
             return None
     if is_lead and (value(db, "lead_send_active") or value(db, "lead_notice_uncertain")
                     or lead_reset_state.blocks_wakes(db, who, now)):
@@ -117,6 +136,8 @@ def _claim_recipient(io, db, cfg, now, wakes, who, is_lead, seen):
     tries = entry.get("tries", 0) if entry.get("token") == token else 0
     wakes[who] = {"token": token, "status": "sending", "at": now, "tries": tries,
                   "pid": os.getpid(), "session": _session_key(seen), "pane": pane}
+    if not is_lead and (covered := member_inbox.covered(entry, token)):
+        wakes[who]["covered"] = covered
     action_id = None
     if io.generation and pane and not is_lead:
         action_id = entry["id"] if retry else uuid.uuid4().hex
@@ -138,6 +159,8 @@ def _record_outcome(io, who, token, outcome, now, action_id):
             tries = entry.get("tries", 0) + 1
             delay = min(_BACKOFF_MAX, _BACKOFF_BASE * (2 ** (tries - 1)))
             wakes[who] = {"token": token, "status": "backoff", "at": now, "tries": tries, "until": now + delay}
+            if entry.get("covered"):
+                wakes[who]["covered"] = entry["covered"]
         else:
             wakes[who] = {"token": token, "status": "uncertain", "at": now, "tries": entry.get("tries", 0)}
         if action_id:
@@ -148,7 +171,7 @@ def _record_outcome(io, who, token, outcome, now, action_id):
 
 def recipients(io, cfg, now, busy_members, *, leads=True):
     with io.data() as db:
-        if value(db, "mode") != "live" or not chat_eligible.has_tables(db):
+        if value(db, "mode") != "live":
             return None, []
         pin = value(db, SERVER_PIN)
         if not pin and not cfg.get("remotes"):
@@ -220,7 +243,7 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
             fresh = io.observe_lead(cfg, who, pane, seat, pin)
         else:
             fresh = io.observe_member(member, seat if assistant(member).external else io.seats(cfg))
-        if not _idle_ok_to_wake(fresh) or _session_key(fresh) != _session_key(seen):
+        if is_lead and not _idle_ok_to_wake(fresh) or not fresh or _session_key(fresh) != _session_key(seen):
             return False
         current = io.team()
         if current["meta"] != cfg["meta"] or current["members"].get(who) != cfg["members"].get(who) or io.server(current) != pin:
@@ -231,7 +254,8 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
         with io.data() as db:
             wakes = value(db, STATE) or {}
             entry = wakes.get(who, {})
-            if (value(db, "mode") != "live" or value(db, SERVER_PIN) != pin or chat_eligible.token(db, who) != token
+            latest = chat_eligible.token(db, who) if is_lead else member_inbox.token(db, who, now)
+            if (value(db, "mode") != "live" or value(db, SERVER_PIN) != pin or latest != token
                     or entry.get("token") != token or entry.get("status") != "sending"
                     or io.generation and not embedded_runtime.owns(db, io.generation)):
                 return False

@@ -1,13 +1,17 @@
 """Round integration with the real inbox and simulated terminal and command senders."""
+from contextlib import closing
 from pathlib import Path
 import subprocess
+import time
 from unittest.mock import patch
 
 from test_eng import Case, eng
 from agents import session_delivery
 from domain.notice import notice
 from domain.values import ActionKind, FixedLine
-from engine import chat, chat_wake
+from engine import chat, chat_delivery, chat_wake, send_claims
+from engine.delivery_workers import DeliveryWorkers
+from store import loop_notices
 from store.state import value
 import loop
 
@@ -133,6 +137,69 @@ class Inbox(Case):
         self.judge.return_value = []
         loop.one_round()
         self.assertEqual(self.outcomes(), {"worker1": "sent", "worker2": "sent", "lead": "sent"})
+
+    def side_offer_and_dm(self, run):
+        who = "worker1"
+        side = self.add(only=[who], side=True)
+        key = f"side {who} {side}"
+        self.judge.return_value = [notice("ACT", key, who, side, "side task fits", "", "next")]
+        next_line = loop.line(loop.NEXT, who)
+        since = time.time() - 60
+
+        def lines():
+            return [call.args[2] for call in self.typed.call_args_list]
+
+        with patch.object(loop.claude, "side_effect", lambda pane, seat: dict(self.idle(pane), since=since)):
+            self.post(who)
+            run()
+            self.assertEqual(lines(), [next_line])
+            self.assertEqual(self.outcomes(), {})
+            with eng.data() as db:
+                saved = loop_notices.by_key(db, key)
+                self.assertIsNotNone(saved["typed"])
+                send_claims.arm(db, saved, "example")
+            run()
+            self.assertEqual(lines(), [next_line])
+            with eng.data() as db:
+                send_claims.release(db, saved, "example")
+                loop_notices.mark_typed(db, saved["id"], time.time() - loop.TELL - 1)
+            run()
+            self.assertEqual(lines(), [next_line, self.fixed(who)])
+            self.assertEqual(self.outcomes(), {who: "sent"})
+            with eng.data() as db:
+                self.assertTrue(loop_notices.exists(db, f"not typed {key}"))
+            run()
+            self.assertEqual(lines(), [next_line, self.fixed(who)])
+            self.assertEqual(self.task(side)["state"], "READY")
+
+    def test_a_sent_side_offer_does_not_block_a_lead_dm(self):
+        self.side_offer_and_dm(loop.one_round)
+
+    def test_worker_releases_a_sent_side_offer_before_waking_for_a_lead_dm(self):
+        with loop._service() as channel, closing(DeliveryWorkers()) as workers:
+            self.side_offer_and_dm(lambda: self.worker_round(channel, workers))
+
+    def worker_round(self, channel, workers):
+        observation, apply = loop._start_observation(channel, None, workers)
+        apply(observation.result(timeout=5))
+        while workers.active():
+            workers.ready.result(timeout=5)
+            workers.step()
+
+    def test_worker_does_not_follow_an_uncertain_attempt_with_an_inbox_wake(self):
+        who = "worker1"
+        side = self.add(only=[who], side=True)
+        self.judge.return_value = [notice("ACT", f"side {who} {side}", who, side, "side task fits", "", "next")]
+        self.post(who)
+        since = time.time() - 60
+        self.typed.side_effect = None
+        self.typed.return_value = session_delivery.UNCERTAIN
+        with patch.object(loop.claude, "side_effect", lambda pane, seat: dict(self.idle(pane), since=since)), \
+                patch.object(chat_delivery.InboxRound, "delivered_side_offer", return_value=True), \
+                loop._service() as channel, closing(DeliveryWorkers()) as workers:
+            self.worker_round(channel, workers)
+        self.assertEqual([call.args[2] for call in self.typed.call_args_list], [loop.line(loop.NEXT, who)])
+        self.assertEqual(self.outcomes(), {})
 
     def test_busy_member_keeps_unread_dm_until_its_inbox_wake_can_arrive(self):
         who = "worker2"

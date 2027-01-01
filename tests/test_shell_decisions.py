@@ -13,6 +13,7 @@ from test_session_prompts import answer, queued, user
 from test_wait_compact_flow import RESTARTED
 import dash
 import loop
+from domain.values import ActionKind, FixedLine
 from engine import remote_hub
 from lead_wake import LeadWake
 
@@ -31,6 +32,9 @@ class ShellDecisions(FakeLive):
         rows = self.opened()
         self.assertEqual(len(rows), 1, rows)
         return rows[0]
+
+    def inbox_wake(self):
+        return FixedLine(ActionKind.INBOX, "ada", program=eng.__file__, folder=eng.folder())
 
     def queued(self, prompt, *before):
         path = os.path.join(self.dir, "events.jsonl")
@@ -405,14 +409,17 @@ class ShellDecisions(FakeLive):
             self.round(60)
         decision = self.decision()
         self.assertEqual(decision["task"], main)
+        inbox = self.inbox_wake()
+        self.assertEqual(self.typed_to(), [inbox])
         LeadWake.mark_read(LeadWake.read_notices("lead"))
         side = self.add(only=["ada"], side=True)
         self.round(60)
-        self.assertEqual(self.typed_to(), [loop.line(loop.NEXT, "ada")])
+        commands = self.typed_to()
+        self.assertEqual(commands, [inbox, loop.line(loop.NEXT, "ada")])
         self.now += 2
-        self.queued(self.typed_to()[0])
+        self.queued(commands[1])
         self.round(15)
-        self.assertEqual(self.typed_to(), [loop.line(loop.NEXT, "ada")])
+        self.assertEqual(self.typed_to(), commands)
         self.assertEqual(self.decision()["key"], decision["key"])
         self.assertEqual(len(self.lead_notices()), 1)
         self.now += loop.STUCK
@@ -479,21 +486,27 @@ class ShellDecisions(FakeLive):
         self.start()
         self.round(loop.STUCK)
         old = self.decision()
+        inbox = self.inbox_wake()
+        self.assertEqual(self.typed_to(), [inbox])
         LeadWake.mark_read(LeadWake.read_notices("lead"))
         side = self.add(only=["ada"], side=True)
         with eng.data() as db:
             loop.value(db, "wait_hist", {"ada": [1] * loop.WAIT_ROUNDS})
         self.round(60)
+        commands = self.typed_to()
+        self.assertEqual(commands, [inbox, loop.line(loop.NEXT, "ada")])
         self.now += 3
-        self.queued(self.typed_to()[0], (self.now - 1, user("check the log")))
+        self.queued(commands[1], (self.now - 1, user("check the log")))
         self.round(1)
         self.assertFalse(self.opened())
         self.assertFalse(dash.snapshot()["lead"])
+        self.assertEqual(self.typed_to(), commands)
         self.round(loop.STUCK - 2)
         new = self.decision()
         self.assertNotEqual(new["key"], old["key"])
         self.assertEqual(new["at"], self.now - loop.STUCK)
         self.assertEqual(self.task(side)["state"], "READY")
+        self.assertEqual(self.typed_to(), [*commands, inbox])
 
     def test_repeated_offers_keep_latest_prompt_past_the_spin_window(self):
         self.now = int(self.now)

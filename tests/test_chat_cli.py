@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from test_eng import Case, eng
 from domain.errors import No
+from engine import task_activity
 
 
 class FakeChatService:
@@ -98,6 +99,29 @@ class ChatCLI(Case):
         json_out = json.loads(self.run_cli("inbox", "--from", "ada", "--dir", self.team, "--json"))
         self.assertIn("inbox", json_out)
         self.assertEqual(json_out["threads"][0]["id"], "d1")
+
+    def test_command_warning_is_system_information_in_the_member_inbox(self):
+        alert = {"key": "session details", "task": 5, "text": "\x1b[31mStill waiting\nNext line\x07"}
+        with patch.object(task_activity, "shell_alert", return_value=alert, create=True) as lookup:
+            args = ("inbox", "--from", "ada", "--dir", self.team)
+            text = self.run_cli(*args)
+            self.assertIn("System | Command warning (task 5) — Still waiting Next line", text)
+            self.assertIn("peer | #12", text)
+            self.assertNotIn("\x1b", text)
+            self.assertNotIn("\x07", text)
+            raw = self.run_cli(*args, "--json")
+            self.assertNotIn("\x1b", raw)
+            data = json.loads(raw)
+            self.assertEqual(data["command_warning"], {"task": 5, "text": alert["text"]})
+            self.assertEqual([thread["id"] for thread in data["threads"]], ["d1"])
+            self.assertNotIn("session details", text + raw)
+            self.assertNotIn("command_warning", self.run_cli("inbox", "--from", "lead", "--dir", self.team, "--json"))
+            self.assertNotIn("command_warning", self.run_cli("chat", *args, "--json"))
+            self.assertEqual([call.args[1] for call in lookup.call_args_list], ["ada", "ada"])
+
+            self.svc.inbox_data = {"conversations": [], "invites": []}
+            text = self.run_cli(*args)
+            self.assertEqual(text.strip(), "System | Command warning (task 5) — Still waiting Next line")
 
     def test_people_rooms_and_members_discovery(self):
         people = self.run_cli("chat", "people", "--from", "lead", "--dir", self.team)
