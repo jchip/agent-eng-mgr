@@ -140,6 +140,28 @@ class QueueDelivery(unittest.TestCase):
         self._invocation.assert_not_called()
         self.delivery.run.assert_not_called()
 
+    def test_bound_member_requires_the_same_process_and_verified_thread_before_queueing(self):
+        line = FixedLine(ActionKind.NEXT, "member", program=cli._PROGRAM, folder=self.folder)
+        bound = [31, "born", THREAD]
+        for expected, shown in (([31, "replaced", THREAD], frame()), ([31, "born", OTHER], frame()),
+                                (bound, frame(FOOTER + " · Ready"))):
+            with self.subTest(expected=expected, shown=shown), self.assertRaisesRegex(cli.Refused, "bound Codex"):
+                self.delivery.capture.return_value = shown
+                self.delivery.deliver(line, self.target, bound=expected)
+        self.delivery.run.assert_not_called()
+        self.delivery.send.assert_not_called()
+        self.delivery.capture.return_value = frame()
+        self.assertTrue(self.delivery.deliver(line, self.target, bound=bound))
+
+    def test_bound_thread_changes_after_paste_so_enter_is_withheld(self):
+        line = FixedLine(ActionKind.INBOX, "member", program=cli._PROGRAM, folder=self.folder)
+        self.delivery.send = Mock()
+        self.delivery.capture.side_effect = [frame(), frame(), frame(f"{FOOTER} · {OTHER} · Ready", draft=line), frame()]
+        with patch.object(codex_queue, "deliver", return_value=False), patch.object(time, "sleep"), \
+                self.assertRaisesRegex(cli.Refused, "bound Codex"):
+            self.delivery.deliver(line, self.target, bound=[31, "born", THREAD])
+        self.delivery.send.assert_called_once_with(self.target, frame(), line)
+
     def test_welcome_needs_verified_placeholder_and_an_unchanged_frame(self):
         idle = frame(history=WELCOME, draft="Ask Codex to do anything")
         self.delivery.capture.return_value = idle

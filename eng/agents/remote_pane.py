@@ -93,6 +93,7 @@ class PaneSession(Session):
         except No:
             return "session changed before delivery"
         script, *options = self.adapter.member_sender
+        options.extend(["--bound", json.dumps([self.pid, self.birth, self.session])])
         pinned = [self.adapter.sender_pid, str(self.pid)] if self.adapter.sender_pid else []
         command = [sys.executable, str(Path(__file__).resolve().parents[1] / script), "--dir", str(self.folder), "--from", self.who, *options, *pinned]
         since, end = time.time(), time.monotonic() + LIMIT

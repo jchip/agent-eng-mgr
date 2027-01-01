@@ -4,6 +4,7 @@ no Enter was sent, so AEM may repeat the line. A block after typing leaves a dra
 """
 import argparse
 from functools import partial
+import json
 import os
 import subprocess
 import sys
@@ -93,7 +94,19 @@ def press_enter(term, pane, original):
         stop(5, ENTER)
 
 
-def deliver_agy(args, cfg, member, pane, text):
+def check_bound(cfg, pane, bound):
+    if bound is None:
+        return
+    from agents import agy_snapshot
+    try:
+        if list(agy_snapshot.identity(window.run, cfg, pane, eng.folder())) == bound:
+            return
+    except agy_snapshot._BAD:
+        pass
+    raise ValueError("bound agy process or conversation changed")
+
+
+def deliver_agy(args, cfg, member, pane, text, *, bound=None):
     if args.prompt != ">" or not (args.lead or member.get("send")):
         stop(6, "agy requires its configured send and prompt")
     pin, term = server_pin(), driver(cfg, window.run)
@@ -108,6 +121,7 @@ def deliver_agy(args, cfg, member, pane, text):
             raise ValueError("agy member changed")
         if server_pin() != pin:
             raise ValueError("agy pin changed")
+        check_bound(cfg, pane, bound)
 
     def read():
         return Capture.read(window.run, cfg, pane, pin)
@@ -162,6 +176,7 @@ def main():
     parser.add_argument("--from", dest="who", required=True)
     parser.add_argument("--prompt", help="input prompt (default: Claude Code's)")
     parser.add_argument("--lead", action="store_true", help="deliver notices or /compact to a pinned agy lead")
+    parser.add_argument("--bound", type=json.loads, help="require the connector's process, birth token and conversation")
     args = parser.parse_args()
     os.environ["ENG_DIR"] = args.dir
     if args.lead:
@@ -176,9 +191,11 @@ def main():
     text = fixed_line(args, member)
     if text is None:
         stop(6, "not the fixed next line")
+    if args.bound is not None and (args.lead or not loop.is_agy(member)):
+        stop(4, "expected a bound agy member")
     check_state(cfg, member, pane, text, args.who)
     if args.lead or loop.is_agy(member):
-        deliver_agy(args, cfg, member, pane, text)
+        deliver_agy(args, cfg, member, pane, text, bound=args.bound)
     else:
         type_plain(cfg, pane, text, args.prompt or window.PROMPT)
     print("typed")

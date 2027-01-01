@@ -339,10 +339,20 @@ case "$*" in *Enter*) exit 1;; esac
                     self.no("bound session changed", self.bind, who)
             self.assertEqual(self.sent(who), [])
 
+    def sender_refuses(self, driver, before):
+        """The change happened after the connector's last good look, before its child saw the pane."""
+        sent, screen = self.sent(driver.who), self.screen(driver.pane)
+        with patch.object(driver, "look", return_value=before):
+            result, _ = self.act(driver)
+        self.assertEqual(self.sent(driver.who), sent)
+        self.assertEqual(self.screen(driver.pane), screen)
+        self.assertIn(result, remote_pane.REFUSED.values())
+
     def test_a_session_that_changes_after_the_binding_is_refused(self):
         for who in self.sessions:
             with self.subTest(who=who):
                 driver = self.bind(who)
+                seen = driver.look()
                 if who == "cora":
                     for name, text in frames("codex", OTHER).items():
                         (self.shown[who] / name).write_text(text)
@@ -354,6 +364,7 @@ case "$*" in *Enter*) exit 1;; esac
                 self.no("bound session changed", driver.look)
                 self.assertEqual(self.act(driver)[0], "session changed before delivery")
                 self.assertEqual(self.sent(who), before)
+                self.sender_refuses(driver, seen)
 
     def test_a_session_that_changes_during_the_reading_is_refused(self):
         driver = self.bind("gil")
@@ -370,6 +381,7 @@ case "$*" in *Enter*) exit 1;; esac
         for who in self.sessions:
             with self.subTest(who=who):
                 driver = self.bind(who)
+                seen = driver.look()
                 pane = self.items[who]["pane"]
                 # The same marks, session and pane. Only the process is another one.
                 marks = [f"ENG_MEMBER={who}", f"ENG_DIR={self.items[who]['folder']}", f"FRAMES={self.shown[who]}"]
@@ -386,6 +398,7 @@ case "$*" in *Enter*) exit 1;; esac
                 self.assertEqual(self.sent(who), [])
                 self.items[who]["pid"] = pid
                 self.assertEqual(self.bind(who).look()["state"], "idle")        # nothing else was wrong
+                self.sender_refuses(driver, seen)
 
     def test_a_restarted_terminal_server_is_refused(self):
         driver = self.bind("cora")

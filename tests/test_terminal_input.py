@@ -108,6 +108,20 @@ class Fake(unittest.TestCase):
         self.assertEqual(self.deliver()[0], 2)
         self.assertEqual(self.keys(), [COMPACT])
 
+    def test_bound_agy_identity_is_rechecked_before_typing_and_enter(self):
+        args = SimpleNamespace(lead=False, who="member", prompt=">")
+        bound = [56, [1, 2], "first"]
+        with tempfile.TemporaryDirectory() as folder, patch("type_line.eng.folder", return_value=folder), \
+                patch("type_line.loop.agy_ready", return_value=True), patch("type_line.settle"), \
+                patch("agents.agy_snapshot.identity") as identity:
+            line = FixedLine(ActionKind.NEXT, args.who, program=str(Path(folder, "eng.py")), folder=folder)
+            for readings, keys in (([KeyError("conversation_id")], []), ([bound, [56, [3, 4], "first"]], []),
+                                   ([bound, bound, [56, [1, 2], "second"]], [line])):
+                identity.side_effect = readings
+                with self.assertRaisesRegex(ValueError, "bound agy"):
+                    type_line.deliver_agy(args, self.cfg, dict(send=["guarded"]), "%7", line, bound=bound)
+                self.assertEqual(self.keys(), keys)
+
     def test_a_running_timer_is_read_from_the_same_terminal(self):
         self.backend.screen = frame() + "\n  30m timer running"
         with patch("loop.asked", return_value={"state": "idle"}), \

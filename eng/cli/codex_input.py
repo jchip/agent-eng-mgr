@@ -204,8 +204,22 @@ class Delivery:
         self.attempted = True
         target.terminal.send(target.pane, geometry, line)
 
-    def deliver(self, line, target, *, reset=None):
-        idle = self.capture(target)
+    def bound_frame(self, target, bound):
+        frame = self.capture(target)
+        if bound is not None:
+            footer = frame.footer()
+            if not footer or not footer.thread_id or [*target.processes[-1], footer.thread_id] != bound:
+                raise Refused("bound Codex process or thread changed", 2)
+        return frame
+
+    def check_enter(self, target, bound):
+        self.recheck(target, "before Enter")
+        rows = self.screen(target)[1].splitlines() if bound is None else self.bound_frame(target, bound).rows
+        if codex.approval(rows):
+            raise Refused("an approval dialog is open before Enter")
+
+    def deliver(self, line, target, *, reset=None, bound=None):
+        idle = self.bound_frame(target, bound)
         footer = idle.idle()
         if not footer:
             raise Refused("Codex composer is not recognizably idle and empty", 2)
@@ -234,9 +248,7 @@ class Delivery:
         if self.remaining() <= _PASTE_SETTLE:
             raise Refused("not enough time to settle Codex paste input before Enter")
         time.sleep(_PASTE_SETTLE)
-        self.recheck(target, "before Enter")            # not what the composer shows: only a dialog holds Enter back
-        if codex.approval(self.screen(target)[1].splitlines()):
-            raise Refused("an approval dialog is open before Enter")
+        self.check_enter(target, bound)
         draft = None
         if reset is not None:
             thread, _, authorized = reset
@@ -304,6 +316,7 @@ def main():
     p.add_argument("--from", dest="who", required=True)
     p.add_argument("--lead", action="store_true", help="allow /compact and the fixed notices line on the configured lead pane")
     p.add_argument("--pid", type=int, help="require this foreground Codex PID")
+    p.add_argument("--bound", type=json.loads, help="require the connector's process, birth token and thread")
     args = p.parse_args()
     delivery = Delivery(os.path.realpath(args.dir), args.who, args.lead,
                         args.pid, time.monotonic() + _LIMIT)
@@ -313,7 +326,7 @@ def main():
         line = fixed_line(_stdin(delivery.deadline), delivery.folder, args.who, args.lead)
         target = delivery.resolve(require_managed=True) if line == "/compact" and not args.lead else delivery.resolve()
         with _pane_lock(*target.pane[:3]):
-            queued = delivery.deliver(line, target)
+            queued = delivery.deliver(line, target, bound=args.bound)
     except (Refused, No, OSError, ValueError, TypeError, DatabaseError, subprocess.SubprocessError) as error:
         if args.lead:
             timed_out = isinstance(error, subprocess.TimeoutExpired) or time.monotonic() >= delivery.deadline
