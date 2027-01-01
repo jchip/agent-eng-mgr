@@ -24,12 +24,14 @@ def signs(seats, tops, carriers, /, cfg):
     return tops(seat), carriers(seat) if outside else {}
 
 
-def placed(data, signs, pin, needs_pane, commands, /, cfg, db=None, seen=None):
+def placed(data, signs, pin, needs_pane, commands, /, cfg, db=None, seen=None, *, placement=None):
     """The settings with each member's pane as it is now, and {pane} in its commands filled in. Never written to a file.
     A Claude Code member is found by its session's name, any other by ENG_MEMBER=<id>. The number in team.json counts
     only when nobody carries the name, and for ENG_MEMBER only until the member had it once.
     cfg["lost"]: {member: why AEM doesn't know its pane}. cfg["numbered"]: who was found only by the number."""
     seen = seen or signs(cfg)
+    if placement is not None:
+        return resolve(cfg, placement, seen, pin, (needs_pane, commands))
     if db is None:
         with data() as db:
             return place_members(cfg, db, seen, pin, needs_pane, commands)
@@ -54,13 +56,29 @@ def pane_claims(members, here, carried, others, pins, pin):
 
 
 def place_members(cfg, db, seen, pin, needs_pane, commands):
+    return resolve(cfg, snapshot(db, cfg), seen, pin, (needs_pane, commands))
+
+
+def snapshot(db, cfg):
+    return value(db, "had_env") or [], value(db, "pins") or {}, remote_members.readings(db, cfg)
+
+
+def same_placement(before, current):
+    def sessions(readings):
+        return {who: tuple(row.get(k) for k in ("epoch", "session", "state", "presence"))
+                for who, row in readings.items()}
+
+    return before[:2] == current[:2] and sessions(before[2]) == sessions(current[2])
+
+
+def resolve(cfg, placement, seen, pin, rules):
+    had, pins, remote = placement
+    needs_pane, commands = rules
     cfg = json.loads(json.dumps(cfg))
     members, (here, carried) = cfg["members"], seen
     others = {i for i, m in members.items() if external(m) or m.get("send")}
-    had = value(db, "had_env") or []
-    remote = remote_members.readings(db, cfg)
     local = {w: m for w, m in members.items() if w not in remote}
-    claims = pane_claims(local, here, carried, others, value(db, "pins") or {}, pin)
+    claims = pane_claims(local, here, carried, others, pins, pin)
     cfg["lost"], cfg["numbered"], cfg["env"] = {}, [], sorted(i for i in others if i in claims)
     for who, m in members.items():
         if who in remote:

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from test_eng import Case, eng
-from engine import round_delivery, team_round
+from engine import round_delivery, round_observation, team_round
 from engine.supervisor import team_lock
 import loop
 
@@ -36,6 +36,20 @@ class RoundBoundary(Case):
             self.assertEqual(loop.one_round(), "done")
         self.assertEqual(events, ["run", ("usage", 123)])
 
+    def test_a_scheduled_round_samples_usage_after_it_is_applied(self):
+        events = []
+        start = round_observation.RoundStart({}, "live", None, (), {}, ())
+        fake = SimpleNamespace(start=lambda: start, observe=lambda given: (given, "seen"), apply=lambda *args: events.append(args))
+        channel = SimpleNamespace(submit_observation=lambda observe, pulse: (observe(), pulse))
+        with patch("loop._build_round", return_value=fake), patch("loop.sample_usage", side_effect=lambda now: events.append("usage")):
+            (result, pulse), apply = loop._start_observation(channel, "pulse")
+            self.assertEqual((result, pulse, events), ((start, "seen"), "pulse", []))
+            apply(result)
+            self.assertEqual(events, [(start, result), "usage"])
+            fake.start = lambda: None       # the loop is off
+            self.assertEqual(loop._start_observation(channel, None), (None, None))
+            self.assertEqual(events[2:], ["usage"])
+
     def test_finite_run_reports_progress_after_a_failed_round(self):
         trace = []
         with patch("loop.one_round", side_effect=[RuntimeError("sample"), None]), \
@@ -48,7 +62,7 @@ class RoundBoundary(Case):
         trace = []
         with patch("engine.loop_runtime.EventQueue") as queue, \
              patch("engine.loop_runtime.TimedEvents") as events, \
-             patch("loop.one_round", side_effect=lambda: trace.append("round")), \
+             patch("loop._start_observation", side_effect=lambda *args: trace.append("round") or (None, None)), \
              patch("loop.run_timed", side_effect=lambda now, runner: trace.append("timed")), \
              patch("loop.check_loop_lock", side_effect=lambda lock: trace.append("lock")), \
              patch("loop.time.time", return_value=100):
@@ -71,7 +85,7 @@ class RoundBoundary(Case):
                 loop.check_loop_lock(held)
 
     def test_the_round_is_made_of_small_roles(self):
-        for module in (team_round, round_delivery):
+        for module in (team_round, round_observation, round_delivery):
             tree = ast.parse(Path(module.__file__).read_text())
             for node in ast.walk(tree):
                 if isinstance(node, ast.FunctionDef):
@@ -88,7 +102,7 @@ class RoundBoundary(Case):
         for every, stored in ((6, {}), (5, {"sample": ["bench"]})):
             team = {"machine_plugins": [dict(name="sample", enabled=True, every=every)]}
             with self.subTest(every=every), eng.data() as db:
-                team_round.MachinePlugins(None, lambda: team, None).apply(db, seen, ({}, [("sample", result)]))
+                team_round.MachinePlugins(lambda: team, None).apply(db, seen, ({}, [("sample", result)]))
                 self.assertEqual({k: v["machines"] for k, v in (loop.value(db, "machine_plugins") or {}).items()}, stored)
 
 

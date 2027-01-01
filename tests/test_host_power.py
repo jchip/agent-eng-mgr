@@ -195,7 +195,7 @@ class HostPower(Case):
                 raise KeyboardInterrupt
 
         start = self.clock.wall
-        with self.clock.fake(), patch("loop.one_round", side_effect=round_step), \
+        with self.clock.fake(), patch("loop._start_observation", side_effect=lambda *args: round_step() or (None, None)), \
                 patch.object(host_power, "inhibitor_command", return_value=(["fake-inhibitor"], subprocess.PIPE)), \
                 patch.object(host_power.subprocess, "Popen", side_effect=spawn):
             with self.assertRaises(KeyboardInterrupt):
@@ -218,7 +218,7 @@ class HostPower(Case):
             if len(entered) == 3:
                 raise KeyboardInterrupt
 
-        with self.clock.fake(), patch("loop.one_round", side_effect=round_step):
+        with self.clock.fake(), patch("loop._start_observation", side_effect=lambda *args: round_step() or (None, None)):
             with self.assertRaises(KeyboardInterrupt):
                 loop.run()
             gaps = self.gaps()
@@ -271,7 +271,7 @@ class HostPower(Case):
             else:
                 raise KeyboardInterrupt
 
-        with self.clock.fake(), patch("loop.one_round", side_effect=round_step), \
+        with self.clock.fake(), patch("loop._start_observation", side_effect=lambda *args: round_step() or (None, None)), \
                 patch.object(host_power, "inhibitor_command", return_value=(["fake-inhibitor"], subprocess.PIPE)), \
                 patch.object(host_power.subprocess, "Popen", side_effect=spawn):
             with self.assertRaises(KeyboardInterrupt):

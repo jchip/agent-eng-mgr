@@ -146,7 +146,9 @@ class LogOutcomes(Case):
         with self.path.open("a") as out:
             out.write("AEM END sample exit=7\n")
         seen = log_wait.observe({str(self.no_): work}, work["at"] + 1)
-        self.start("success", fail_marker="sample")
+        replacement = self.start("success", fail_marker="sample")
         with eng.data() as db:
-            log_wait.apply(db, seen, work["at"] + 1)
+            log_wait.apply(db, seen, replacement["by"])
         self.assertIsNone(self.wait()["ended"])
+        self.round(replacement["by"])
+        self.assertEqual(self.wait()["ended"], "timeout")

@@ -78,6 +78,13 @@ def sample(data, team, now):
             value(db, "token_seen", seen)
 
 
+def sample_or_log(data, team, log, /, now):
+    try:
+        sample(data, team, now)
+    except Exception as error:      # a counter must never stop a round
+        log(now, f"USAGE {type(error).__name__}")
+
+
 def _totals(members, sources, missing):
     """Per member: the counts, or why there are none. A member without a counter never reads as zero."""
     found = {}

@@ -7,7 +7,7 @@ from functools import partial
 from agents import embedded, adapters, agy_model, claude_probe, claude_transcript, member_probe
 from agents.claude_probe import ProcessInfo, pin, process_started, sessions
 from agents.claude_transcript import _is_compact_user
-from agents.member_probe import asked, external, is_agy
+from agents.member_probe import external, is_agy
 from domain.clock import ClockTime, QuietWindow, mins, wait_time
 from domain.idle_cache import DEFAULT_TOKENS
 from domain.member import rank_order
@@ -17,7 +17,7 @@ from engine.model_cache import model_config
 from engine import checks as project_checks, pane, send
 from engine.checks import parse_check_output
 from engine.checkpoint import Checkpoint
-from engine.commands import _run_cmd
+from engine.commands import _run_cmd, asked
 from engine.delivery import Clear, Delivery
 from engine import embedded_runtime, host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
 from engine import chat_delivery, job_process, usage
@@ -38,6 +38,7 @@ from engine.idle_status import IdleStatus, deferred_tasks_summary, unblock_hint
 from engine.jam_detection import JamDetection, find_queues as scan_queues, ps_secs
 from engine.job_runner import JobRunner
 from engine.logs import log_anchor, scan_log, scan_tracked
+from engine.progress import reporting
 from engine.round_support import shown
 from store import loop_activity, loop_notices, loop_tasks
 from store.machines import MachineRepo
@@ -250,10 +251,10 @@ def _dispatcher():
 
 
 def _adapter(identity, generation):
-    probes = dict(server=window.server, seats=window.seats, placed=placed, context=read_lead_context,
-                  timer=read_timer, model=partial(agy_model.reading, _terminal), processes=job_process.observe)
+    probes = dict(server=window.server, seats=window.seats, context=read_lead_context,
+                  timer=read_timer, model=partial(agy_model.reading, _terminal), processes=job_process.observe, queues=find_queues)
     return embedded.service(look, lead_wake.deliver_line, invoke_send, lambda: os.path.abspath(_source.program()),
-                            _folder, identity=identity, generation=generation, probes=probes)
+                            _folder, identity=identity, generation=generation, probes=probes, reporting=reporting)
 
 
 _service = partial(embedded_runtime.active, _data, _folder, _adapter)
@@ -266,11 +267,11 @@ def _build_round(channel):
                                      lead_wake.deliver_line, channel)
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
-        observer=team_round.Observer(read("server"), read("seats"), numbered, read("placed"), look,
+        observer=team_round.Observer(read("server"), read("seats"), numbered, lambda cfg, old: placed(cfg, placement=old), look,
                                      read("context"), read("timer"), read("model"),
-                                     read("processes"), channel.observe),
-        plugins=team_round.MachinePlugins(_data, _team, _folder),
-        checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
+                                     read("processes"), channel.observe, read("queues")),
+        plugins=team_round.MachinePlugins(_team, _folder),
+        checks=team_round.ProjectChecks(due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,
         wake_lead=lambda *seen: (inbox.wake(*seen), _source.refresh_member()), log=log_round)
 
@@ -282,11 +283,10 @@ def one_round():
     return done
 
 
-def sample_usage(now):
-    try:
-        usage.sample(_data, _team, now)
-    except Exception as error:      # a counter must never stop a round
-        log(now, f"USAGE {type(error).__name__}")
+_start_observation = partial(embedded_runtime.start_observation, lambda channel: _build_round(channel), lambda now: sample_usage(now))
+
+
+sample_usage = partial(usage.sample_or_log, _data, _team, lambda *args: log(*args))
 
 
 def _delivery():
@@ -328,7 +328,7 @@ save = partial(loop_session.save, _data, _team, _folder, lambda name, who: _sour
 check_loop_lock = partial(loop_runtime.check_loop_lock, _folder)
 round_failed = partial(loop_runtime.round_failed, lambda at, text: log(at, text))
 _round, _timed = lambda: one_round(), lambda now, runner: run_timed(now, runner)
-run_events = partial(loop_runtime.run_events, _team, CHECK_TTL, lambda lock: check_loop_lock(lock), _round,
+run_events = partial(loop_runtime.run_events, _team, CHECK_TTL, lambda lock: check_loop_lock(lock), lambda *args: _start_observation(*args),
                      _timed, lambda error: round_failed(error), lambda: host_power.Inhibitor(lambda msg: log(time.time(), msg)),
                      partial(host_power.record_gap, _data, lambda db, ns, now: keep(db, ns, now)))
 

@@ -118,14 +118,16 @@ class Steps(unittest.TestCase):
 
         seen = SimpleNamespace(cfg={}, seat=None, now=5, states={})
         part = lambda **steps: SimpleNamespace(**steps)
-        with patch.object(team_round, "value", return_value="live"), patch.object(team_round.Baseline, "read"), \
+        with patch.object(team_round, "value", return_value="live"), patch.object(team_round.Round, "current", return_value=True), \
              reporting(self.progress):
-            team_round.Round(
+            round_ = team_round.Round(
                 data=self.data, team=dict, write=None, observer=part(observe=step("observe", seen)),
                 plugins=part(collect=step("plugins"), apply=step("store")), checks=part(collect=step("checks"), apply=step("store")),
                 recorder=part(record=lambda db, seen: (seen, None)),
                 planner=part(plan=step("plan", part(decision=None, checkin=None))),
-                dispatcher=part(dispatch=step("dispatch", [])), wake_lead=step("wake"), log=step("log")).run()
+                dispatcher=part(dispatch=step("dispatch", [])), wake_lead=step("wake"), log=step("log"))
+            start = team_round.RoundStart({}, "live", None, (), {}, ([], {}, None))
+            round_.apply(start, round_.observe(start))
         self.assertEqual(self.trace, ["observe", "progress", "plugins", "progress", "checks", "progress", "store", "store",
                                       "plan", "dispatch", "progress", "wake", "log"])
 

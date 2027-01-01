@@ -1,6 +1,7 @@
 """One local adapter per engine, inside the existing team lock."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 import time
 import uuid
 
@@ -9,6 +10,7 @@ from domain.assistants import member as assistant
 from domain.errors import No
 from store.state import read, value
 from . import supervisor
+from .round_observation import RoundStart
 
 _current = ContextVar("embedded", default=None)
 KEY = "embedded"
@@ -58,6 +60,21 @@ def active(data, folder, factory, lock=None):
         with data() as db:
             if owns(db, state["generation"]):
                 value(db, KEY, dict(read(db, KEY), state="stopped"))
+
+
+def start_observation(build_round, sample, /, channel, pulse):
+    """Start a round on this thread and observe on the adapter's. Returns the future and how to apply it, or two Nones."""
+    round_ = build_round(channel)
+    start = round_.start()
+    if not isinstance(start, RoundStart):
+        sample(time.time())
+        return None, None
+
+    def apply(result):
+        round_.apply(start, result)
+        sample(time.time())
+
+    return channel.submit_observation(partial(round_.observe, start), pulse), apply
 
 
 def observed(db, now):

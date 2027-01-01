@@ -1,7 +1,7 @@
 """Engine-scoped adapter service. Only this process holds its work queue and reply futures."""
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from queue import SimpleQueue
-from threading import Thread
+from threading import Event, Thread, current_thread
 from contextlib import contextmanager
 import json
 import uuid
@@ -33,53 +33,80 @@ def _observe(look, who, member, seat):
 
 
 @contextmanager
-def service(look, deliver_line, invoke_send, program, folder, *, identity=None, generation=None, probes=None):
-    channel = Channel(look, deliver_line, invoke_send, program, folder, identity, generation, probes)
-    worker = Thread(target=channel.run, name="embedded-adapter")
+def service(look, deliver_line, invoke_send, program, folder, *, identity=None, generation=None, probes=None, reporting=None):
+    channel = Channel(look, deliver_line, invoke_send, program, folder, identity, generation, probes, reporting)
+    worker = channel.worker = Thread(target=channel.run, name="embedded-adapter", daemon=True)
     worker.start()
     try:
         yield channel
     finally:
         channel.close()
-        worker.join()
+        worker.join(1 if channel.observation and not channel.observation.done() else None)
 
 
 class Channel:
-    def __init__(self, look, deliver_line, invoke_send, program, folder, identity, generation, probes):
-        self.identity, self.generation = identity, generation
+    def __init__(self, look, deliver_line, invoke_send, program, folder, identity, generation, probes, reporting):
+        self.identity, self.generation, self._reporting = identity, generation, reporting
         self._look, self._probes = look, probes or {}
         self._deliver, self._send = deliver_line, invoke_send
         self._program, self._folder = program, folder
         self._seq = self._last = 0
         self._queue = SimpleQueue()
-        self._closed = False
+        self.closed = Event()
+        self.observation = None
 
     def run(self):
         queue = self._queue
         while (item := queue.get()) is not None:
             name, args, reply = item
             try:
-                if name == "observe":
-                    result = _observe(self._look, *args)
-                elif name == "action":
-                    result = self._receive(*args)
-                else:
-                    result = self._probes[name](*args)
+                result = self._perform(name, args)
             except BaseException as error:
                 reply.set_exception(error)
             else:
                 reply.set_result(result)
 
+    def _perform(self, name, args):
+        if name == "round":
+            observe, pulse = args
+
+            def completed():
+                if self.closed.is_set():
+                    raise CancelledError
+                if pulse:
+                    pulse()
+
+            with self._reporting(completed, cancel=self.closed):
+                completed()
+                return observe()
+        if name == "observe":
+            return _observe(self._look, *args)
+        if name == "action":
+            return self._receive(*args)
+        return self._probes[name](*args)
+
     def close(self):
-        self._closed = True
+        self.closed.set()
         self._queue.put(None)
 
-    def _call(self, name, *args):
-        if self._closed:
-            raise BrokenPipeError
+    def submit_observation(self, observe, pulse):
+        if self.observation and not self.observation.done():
+            raise RuntimeError("round observation already in flight")
+        self.observation = Future()
+        self._queue.put(("round", (observe, pulse), self.observation))
+        return self.observation
+
+    def _submit(self, name, args):
         reply = Future()
         self._queue.put((name, args, reply))
-        return reply.result()
+        return reply
+
+    def _call(self, name, *args):
+        if self.closed.is_set():
+            raise BrokenPipeError
+        if current_thread() is self.worker:
+            return self._perform(name, args)
+        return self._submit(name, args).result()
 
     def probe(self, name):
         if name not in self._probes:

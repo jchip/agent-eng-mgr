@@ -47,8 +47,8 @@ def apply(db, scanned, now):
                 wait.update(ended="failed", ended_at=now, exit_code=hit.code, line=line)
             elif hit is not None:
                 wait.update(ended="matched", ended_at=now, matched=hit, line=line)
-        if not wait.get("ended") and now >= wait["by"]:
-            wait.update(ended="timeout", ended_at=now)
+            if not wait.get("ended") and now >= wait["by"]:
+                wait.update(ended="timeout", ended_at=now)
         changed |= before != wait
     if changed:
         value(db, "untils", untils)

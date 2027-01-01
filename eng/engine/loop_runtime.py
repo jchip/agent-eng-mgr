@@ -9,7 +9,7 @@ from contextlib import closing, nullcontext
 from domain.errors import No
 from domain.notice import notice
 from engine import supervisor
-from engine.progress import reporting
+from engine.progress import reporting, worker_pulse
 from engine.event_queue import EventQueue, PROBE_EVERY, TimedEvents
 from engine.host_power import RoundClock
 from store.db import DatabaseError
@@ -29,10 +29,10 @@ def run(team, folder, runner_factory, run_events, check_loop_lock, one_round, ru
         rounds, every, *, lock=None, progress=None, service=nullcontext):
     """Until it is stopped, or for so many rounds. A round that fails is written down, and the next one comes."""
     team()
-    with (lock if lock is not None else supervisor.team_lock(folder())) as active, service(active):
+    with (lock if lock is not None else supervisor.team_lock(folder())) as active, service(active) as channel:
         runner = runner_factory()
         if rounds is None:
-            return run_events(active, runner, every, progress)
+            return run_events(active, runner, every, progress, channel)
         next_round = 0
         for _ in range(rounds):
             time.sleep(max(0, next_round - time.monotonic()))
@@ -63,28 +63,41 @@ def round_failed(log, /, error):
             pass
 
 
-def run_events(team, check_ttl, check_loop_lock, one_round, run_timed, round_failed, inhibitor, report_gap, /,
-               lock, runner, every, progress):
+def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_failed, inhibitor, report_gap, /,
+               lock, runner, every, progress, channel):
     queue = EventQueue()
     start = time.monotonic()
     queue.set("probe", start)
     queue.set("round", start)
     clock = RoundClock(every)
+    observation = apply = None
+    pending = False
     with closing(inhibitor()) as awake, closing(TimedEvents(runner.folder, team, check_ttl)) as timed:
         while True:
-            event = queue.wait()
+            event = queue.wait(observation) if observation is not None else queue.wait()
             check_loop_lock(lock)
             mono = time.monotonic()
             try:
                 if event == "round":
+                    if observation is not None:
+                        pending = True
+                        continue
                     queue.set("round", mono + every)
                     clock.observe(time.time(), mono)
                     try:
                         clock.report(report_gap)
                     except (OSError, No, DatabaseError) as e:
                         round_failed(e)
-                    one_round()
-                    queue.sooner("probe", time.monotonic())
+                    observation, apply = start_round(channel, worker_pulse())
+                    if observation is None:
+                        queue.sooner("probe", time.monotonic())
+                elif event == "observed":
+                    done, observation = observation, None
+                    if pending:
+                        pending = False
+                        queue.set("round", mono)
+                    queue.sooner("probe", mono)
+                    apply(done.result())
                 elif event == "probe":
                     queue.set("probe", mono + PROBE_EVERY)
                     awake.sync(timed.probe(queue, runner, mono, time.time()), mono)
@@ -97,7 +110,8 @@ def run_events(team, check_ttl, check_loop_lock, one_round, run_timed, round_fai
                 if event == "timed":
                     timed.retry_after = time.monotonic() + PROBE_EVERY
                 round_failed(e)
-            if progress:
+            # A stuck observation still belongs to the existing supervisor watchdog.
+            if progress and observation is None:
                 progress()
 
 

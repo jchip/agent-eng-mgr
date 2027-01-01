@@ -1,6 +1,7 @@
 """Refresh managed roles from a current observation without reassigning work."""
 from copy import deepcopy
 from dataclasses import replace
+import time
 
 from agents.codex_snapshot import SOURCE as SNAPSHOT
 from agents.member_probe import external
@@ -107,9 +108,30 @@ def agy_notices(db, seen, current):
             label = f"{model} · {effort}" if effort else model
             text = f"AEM observed {label} for {called(current, who)}. Check the agy model picker for the configured {target}."
             found.append(notice("NOW", key, who, None, text, "lead"))
+    _save_agy_warnings(db, previous, active, seen.now)
+    return found
+
+
+def retire_stale_agy_warnings(db, start, current):
+    """The owner can retire invalid warnings even when it discards a round."""
+    previous = value(db, "agy_model_warnings") or {}
+    if not previous:
+        return
+    server, replaced = value(db, SERVER_PIN), value(db, "replaced") or {}
+    active = {}
+    for who, warning in previous.items():
+        old = start.configured["members"].get(who, {})
+        member = current["members"].get(who, {})
+        if (member.get("agent") == "agy" and member.get("pane") == old.get("pane")
+                and warning["scope"][0] == server and warning["scope"][2] == configured_model(current, who)
+                and replaced.get(who) == start.baseline.replaced.get(who)):
+            active[who] = warning
+    _save_agy_warnings(db, previous, active, time.time())
+
+
+def _save_agy_warnings(db, previous, active, now):
     if active != previous:
         for who, item in previous.items():
             if active.get(who) != item:
-                notices.retire_key(db, item["key"], seen.now)
+                notices.retire_key(db, item["key"], now)
         value(db, "agy_model_warnings", active)
-    return found

@@ -1,4 +1,5 @@
 """Deadline queue and change detection on a temporary team."""
+from concurrent.futures import Future
 import fcntl
 import json
 from dataclasses import asdict
@@ -29,6 +30,18 @@ class Queue(unittest.TestCase):
             self.assertEqual(queue.wait(), "round")
             self.assertEqual(clock[0], 16)
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 12])
+
+    def test_ready_result_wakes_early_but_due_work_goes_first(self):
+        queue = EventQueue()
+        queue.set("round", 20)
+        queue.set("timed", 10)
+        finished = Future()
+        finished.set_result("sample")
+        with patch("time.monotonic", return_value=10), patch("time.sleep") as sleep:
+            self.assertEqual(queue.wait(finished), "timed")
+            self.assertEqual(queue.wait(finished), "observed")
+        sleep.assert_not_called()
+        self.assertEqual(queue.deadlines, {"round": 20})
 
 
 class TimedPlanning(Case):

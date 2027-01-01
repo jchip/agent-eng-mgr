@@ -1,4 +1,5 @@
 """A small queue of replaceable monotonic deadlines and timed-work probes."""
+from concurrent.futures import wait
 import os
 import time
 from pathlib import Path
@@ -22,11 +23,13 @@ class EventQueue:
     def sooner(self, event, at):
         self.set(event, min(at, self.deadlines.get(event, at)))
 
-    def wait(self):
-        # Only a round, a change probe and a timed-work event can be queued.
+    def wait(self, observation=None):
         event = min(self.deadlines, key=self.deadlines.get)
         while (delay := self.deadlines[event] - time.monotonic()) > 0:
-            time.sleep(delay)
+            if observation is None:
+                time.sleep(delay)
+            elif wait((observation,), timeout=delay).done and time.monotonic() < self.deadlines[event]:
+                return "observed"
         del self.deadlines[event]
         return event
 

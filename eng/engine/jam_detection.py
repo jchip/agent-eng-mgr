@@ -72,9 +72,9 @@ class JamDetection:
     spin_turn: int
     spin_window: int
 
-    def of_jams(self, db, cfg, states, seat, now):
+    def of_jams(self, db, cfg, states, seat, now, *, queues=None):
         """Detects lockf queues, mostly-waiting members, and short-turn spinning. Returns LATER notices for the batch."""
-        queues = self.find_queues(cfg)
+        queues = self.find_queues(cfg) if queues is None else queues
         pane_lock = self._queue_panes(db, queues, seat)
         out, combined_locks = self._member_notices(db, cfg, states, now, pane_lock)
         if combined_locks:

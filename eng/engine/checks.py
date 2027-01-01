@@ -1,5 +1,7 @@
 """Run project checks outside the writer lock and apply their results under it."""
-import json, threading, time
+import json, time
+
+from engine.progress import completed
 
 from domain.notice import notice
 from domain.team import called
@@ -63,18 +65,10 @@ def run_one_check(check, stdin_text, run_cmd, default_timeout):
 def run_checks(due, payload, run_one_check):
     """Runs all due checks outside the DB lock, preserving config order."""
     stdin_text = json.dumps(payload, ensure_ascii=False)
-    if len(due) == 1:
-        return [run_one_check(due[0], stdin_text)]
-    results = [None] * len(due)
-
-    def worker(i, check):
-        results[i] = run_one_check(check, stdin_text)
-
-    threads = [threading.Thread(target=worker, args=(i, c)) for i, c in enumerate(due)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    results = []
+    for check in due:
+        completed()
+        results.append(run_one_check(check, stdin_text))
     return results
 
 

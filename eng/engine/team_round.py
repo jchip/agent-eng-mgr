@@ -5,50 +5,18 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from agents.terminal_observe import name as terminal_name
-from domain.assistants import member as assistant
 from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import SERVER_PIN, value
-from . import embedded_runtime, log_wait, model_roles, session_activity
-from .team_observation import display_reading
+from . import embedded_runtime, log_wait, member_placement, model_roles, session_activity
 from .delivery import update_handout_key
 from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
 from .progress import completed
 from .round_delivery import Dispatcher
+from .round_observation import Baseline, Observer as Observer, RoundStart
 from .round_support import record_quota, record_timers
-
-@dataclass(frozen=True)
-class Baseline:
-    """What the database said before the slow reads. A change since then makes a reading stale."""
-    untils: dict
-    server: object
-    model_epochs: dict
-    replaced: dict
-
-    @classmethod
-    def read(cls, db):
-        return cls({k: dict(u) for k, u in (value(db, "untils") or {}).items() if not u.get("ended")},
-                   value(db, SERVER_PIN), value(db, "claude_model_epochs") or {}, value(db, "replaced") or {})
-
-
-@dataclass(frozen=True)
-class Observation:
-    """Everything one round saw outside the lock. cfg is configured with the panes found now."""
-    configured: dict
-    baseline: Baseline
-    cfg: dict
-    seat: object
-    states: dict
-    server: object
-    lead_context: dict
-    now: float
-    timers: dict
-    waits: dict
-    agy_models: Optional[dict] = None
-    processes: Optional[dict] = None
-
 
 @dataclass(frozen=True)
 class Plan:
@@ -57,55 +25,6 @@ class Plan:
     actions: list
     decision: object
     checkin: Optional[dict]
-
-
-@dataclass(frozen=True)
-class Observer:
-    """Reads panes, sessions, timers and logs. It is slow, so it never holds the lock."""
-    server: Callable
-    seats: Callable
-    numbered: Callable
-    placed: Callable
-    look: Callable
-    lead_context: Callable
-    timer: Callable
-    agy_model: Optional[Callable] = None
-    processes: Optional[Callable] = None
-    observe_member: Optional[Callable] = None
-
-    def observe(self, configured, baseline):
-        pinned = any(self.numbered(m) or _needs_pin(m) for m in configured["members"].values())
-        server = self.server(configured) if pinned else None
-        cfg = self.placed(configured)
-        seat = self.seats(cfg)
-        states = self._states(cfg, seat, not baseline.server or server != baseline.server)
-        read_models = self.agy_model and server and server == baseline.server
-        agy_models = model_roles.read_agy(self.agy_model, cfg, server) if read_models else {}
-        lead_context = self.lead_context(configured, baseline.server, seat)
-        now = time.time()
-        processes = self.processes(cfg, seat, states, now) if self.processes else None
-        timers = {who: self.timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
-        waits = log_wait.observe(baseline.untils, now)
-        return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits, agy_models, processes)
-
-    def _states(self, cfg, seat, unpinned):
-        lost = {who: dict(state="gone", since=None, used=0, why=why) for who, why in cfg["lost"].items()}
-        for who, member in cfg["members"].items():
-            if unpinned and _needs_pin(member):
-                lost[who] = dict(state="gone", since=None, used=0, why=f"{terminal_name(cfg)} server is not pinned")
-        states = {}
-        for who, m in cfg["members"].items():
-            if s := lost.get(who) or (self.observe_member(who, m, seat) if self.observe_member else self.look(m, seat)):
-                states[who] = display_reading(dict(s))
-            completed()
-        for who, s in states.items():
-            if assistant(cfg["members"][who]).external:
-                s["agent"] = cfg["members"][who]["agent"]
-        return states
-
-
-def _needs_pin(member):
-    return assistant(member).external and assistant(member).numbered
 
 
 @dataclass(frozen=True)
@@ -183,20 +102,27 @@ class Recorder:
 @dataclass(frozen=True)
 class ProjectChecks:
     """The project's own checks: due ones run outside the lock."""
-    data: Callable
     due: Callable
     payload: Callable
     run: Callable
     notices: Callable
 
-    def collect(self, seen):
-        checks = seen.cfg.get("checks", [])
-        if not checks:
+    def start(self, db, cfg):
+        now = time.time()
+        saved = value(db, "checks") or {}
+        due = self.due(cfg.get("checks", []), saved, now)
+        return due, saved, self.payload(db, cfg, {}, now) if due else None
+
+    def collect(self, seen, prepared):
+        due, _, payload = prepared
+        if not due:
             return []
-        with self.data() as db:
-            due = self.due(checks, value(db, "checks") or {}, seen.now)
-            payload = self.payload(db, seen.cfg, seen.states, seen.now) if due else None
-        return self.run(due, payload) if due else []
+        members = [dict(m, state=seen.states.get(m["id"], {}).get("state")) for m in payload["members"]]
+        return self.run(due, dict(payload, now=seen.now, members=members))
+
+    def current(self, db, cfg, prepared):
+        _, saved, payload = prepared
+        return (value(db, "checks") or {}) == saved and self.payload(db, cfg, {}, payload["now"]) == payload
 
     def apply(self, db, seen, results):
         return self.notices(db, seen.cfg, results, seen.now)
@@ -205,15 +131,10 @@ class ProjectChecks:
 @dataclass(frozen=True)
 class MachinePlugins:
     """Machine inventories: read outside the lock, kept only for plugins that are still configured the same."""
-    data: Callable
     team: Callable
     folder: Callable
 
-    def collect(self, seen):
-        if not seen.cfg.get("machine_plugins"):
-            return {}, []
-        with self.data() as db:
-            saved = value(db, "machine_plugins") or {}
+    def collect(self, seen, saved):
         return saved, machine_plugins.collect(self.folder(), seen.cfg, saved, seen.now)
 
     def apply(self, db, seen, collected):
@@ -288,7 +209,7 @@ class Planner:
         self._warn_free_ok(db, cfg, now)
         restarted = self.panes.restarted(db, seen)
         value(db, "beat", now)  # Eligibility uses the observations recorded in this transaction.
-        found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now) + check_notices
+        found = rules.judge(db, cfg, states, now) + rules.jams(db, cfg, states, seen.seat, now, queues=seen.queues) + check_notices
         if self.processes:
             found += self.processes(db, cfg, seen.processes, now)
         model_warnings = model_roles.agy_notices(db, seen, self.panes.team())
@@ -322,19 +243,33 @@ class Round:
     wake_lead: Callable
     log: Callable
 
-    def run(self):
-        configured = self.team()
+    def start(self):
         with self.data() as db:
-            if value(db, "mode") == "off":
+            mode = value(db, "mode")
+            if mode == "off":
                 return value(db, "beat", time.time())
-            baseline = Baseline.read(db)
-        seen = self.observer.observe(configured, baseline)
+            cfg = self.team()
+            return RoundStart(cfg, mode, Baseline.read(db), member_placement.snapshot(db, cfg),
+                              value(db, "machine_plugins") or {}, self.checks.start(db, cfg))
+
+    def observe(self, start):
+        seen = self.observer.observe(start.configured, start.baseline, start.placement)
         completed()
-        machines = self.plugins.collect(seen)
+        machines = self.plugins.collect(seen, start.machines)
         completed()
-        results = self.checks.collect(seen)
+        results = self.checks.collect(seen, start.checks)
         completed()
+        return seen, machines, results
+
+    def apply(self, start, result):
+        seen, machines, results = result
         with self.data() as db:
+            current = self.team()
+            if not self.current(db, start, current):
+                model_roles.retire_stale_agy_warnings(db, start, current)
+                return
+            if results and not self.checks.current(db, start.configured, start.checks):
+                results = []
             seen, updated = self.recorder.record(db, seen)
             check_notices = self.checks.apply(db, seen, results)
             self.plugins.apply(db, seen, machines)
@@ -346,3 +281,16 @@ class Round:
         self.wake_lead(seen.cfg, seen.seat, seen.now)
         with self.data() as db:
             self.log(db, seen.cfg, seen.states, typed, plan.decision, plan.checkin, seen.now)
+
+    def current(self, db, start, current):
+        return (value(db, "mode") == start.mode and current == start.configured
+                and value(db, SERVER_PIN) == start.baseline.server
+                and (value(db, "replaced") or {}) == start.baseline.replaced
+                and Baseline.identities(db) == start.baseline.sessions
+                and member_placement.same_placement(start.placement, member_placement.snapshot(db, start.configured)))
+
+    def run(self):
+        start = self.start()
+        if not isinstance(start, RoundStart):
+            return start
+        return self.apply(start, self.observe(start))

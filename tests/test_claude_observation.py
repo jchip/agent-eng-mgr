@@ -228,7 +228,7 @@ class ClaudeHookFallback(unittest.TestCase):
                     server=lambda *_: None,
                     seats=lambda *_: lambda *_: ("%1", 0),
                     numbered=lambda *_: False,
-                    placed=lambda c: {**c, "lost": {}},
+                    placed=lambda c, _: {**c, "lost": {}},
                     look=lambda m, seat: dict(reading),
                     lead_context=lambda *_: {},
                     timer=lambda *_: None,
