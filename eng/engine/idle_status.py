@@ -12,7 +12,7 @@ from store import loop_activity, loop_tasks
 from store.db import get
 from store.queue import running, side_running
 from store.state import value
-from . import side_wait
+from . import log_wait, side_wait
 
 
 def deferred_tasks_summary(db, now):
@@ -111,7 +111,7 @@ class IdleStatus:
             text = f"waits, could take side task {task['id']} while task {mine['id']} waits for {log}"
         else:
             text = f"waits for {log}, task {mine['id']}"
-        return text, max(at, wait["at"]) if at is not None else wait["at"]
+        return f"{text}. {log_wait.diagnostics(wait)}", max(at, wait["at"]) if at is not None else wait["at"]
 
     def _free_status(self, db, cfg, who, now_ts, at, since):
         t, why = self.pick(db, cfg, who)

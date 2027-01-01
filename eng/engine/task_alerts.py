@@ -12,7 +12,7 @@ from store.db import get
 from store.machines import MachineRepo
 from store.queue import running, side_running
 from store.state import value
-from . import idle_rotation, wait_compact
+from . import idle_rotation, log_wait, wait_compact
 from .eligibility import can_wake
 
 
@@ -178,6 +178,7 @@ def of_timed_machine(db, cfg, now, tell, busy_resources, machine_holds_state, wa
 
 
 def of_time(db, now, tell, hm):
+    log_wait.notices(db, now, tell, hm)
     for t in loop_tasks.overdue_tasks(db, now):
         tell("LATER", f"over {t['id']} {t['due']}", t["member"], t["id"], f"its time ended at {hm(t['due'])}")
     for lease in MachineRepo(db).mine():

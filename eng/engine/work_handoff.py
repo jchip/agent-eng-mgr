@@ -13,7 +13,7 @@ from store.db import get, note, put
 from store.queue import running, side_running
 from store.state import value
 from store.tasks import LINKS, names
-from . import ready_assignment, session_activity, undelivered
+from . import log_wait, ready_assignment, session_activity, undelivered
 
 NAMES = ("only", "never", "look_by")
 
@@ -151,11 +151,7 @@ class WorkHandoff:
             no = u["task"]
             if shown_ids is not None and no not in shown_ids:
                 continue
-            if u["ended"] == "matched":
-                lines.append(f"WAIT ENDED: task {no} matched {u['matched']!r} in {u['file']}")
-                lines.append(f"Line: {u['line']}")
-            else:
-                lines.append(f"WAIT ENDED: task {no} timed out at {self.hm(u['by'])} ({u['file']})")
+            lines.extend(log_wait.handoff(u, self.hm))
             untils.pop(key)
             changed = True
         if changed:

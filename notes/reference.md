@@ -269,6 +269,19 @@ Continuous `aem run` sleeps until the next [queued deadline](event-queue.md). A 
 
 Keep secrets out of requests and logs. Other team members can inspect request details.
 
+### Task log waits
+
+For a task log wait, repeat `--match TEXT` to wake on any of the case-sensitive literal substrings. The wait starts at the end of the existing file. A missing file can appear later, and a replaced or truncated file is read from the start.
+
+For a log producer you control, give each run its own tag and opt in with `--fail-marker TAG`. A producer can append a complete line such as `AEM END sample-run exit=7` when that run exits. The tag must match exactly and the exit code must be a decimal integer from 1 to 255. Use a newline after the record. A successful exit still needs one of the configured literals. Other text, incomplete records, and records for different tags leave the wait active. A match or failure first observed in the deadline round ends the wait before timeout handling.
+
+```sh
+aem until 1 --file run.log --match 'all checks passed' --match 'run complete' \
+    --fail-marker sample-run --stall-after 10 --by 14:00 --from ada
+```
+
+Use `--stall-after MINUTES` (1 to 1439) for one lead notice per wait if the file has not changed for that long before the deadline. The wait still watches for completion, and observed progress restarts the quiet interval before a notice is due. Status shows the configured criteria and the last observed modification time or file availability. On timeout, the member and lead also see a bounded excerpt of the last line when readable. The optional `--no-compact` choice applies to this wait until it ends.
+
 ### Hosted jobs
 
 Use AEM for background commands, recurring work and timed waits. Use `aem job run` for commands, `aem schedule` for timed messages, `aem monitor` for repeated checks and `aem until` for a task's one-time log wait. With a wrapper and `meta.job_hosting` set to `true`, installed hooks in verified team sessions refuse native background tools and shell commands that visibly detach. Hooks can inspect the submitted command but cannot predict what an invoked script will do. AEM also looks for unmanaged commands that run for more than 10 minutes, including foreground commands that block a member. It alerts the member, then the lead if the command keeps running. If the wrapper refuses a needed job, raise it with the lead.

@@ -1,6 +1,5 @@
 """One member's decisions for a single observation, in delivery order."""
 from dataclasses import dataclass
-import os
 from typing import Callable
 
 from domain.clock import mins
@@ -10,7 +9,7 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import value
-from . import eligibility, idle_rotation, ready_assignment, side_wait, wait_compact
+from . import eligibility, idle_rotation, log_wait, ready_assignment, side_wait, wait_compact
 from .member_context import manage_context, wait_holds
 from .session_activity import fresh
 
@@ -233,17 +232,11 @@ class Member:
 
     def health(self):
         db, who, s, now, tell = self.db, self.who, self.s, self.now, self.tell
-        state = s["state"]
         quiet = now - max(s.get("wrote", now), value(db, "awake") or 0)
-        if state == "busy" and quiet >= self.timing.stuck:
+        if s["state"] == "busy" and quiet >= self.timing.stuck:
             tell("NOW", f"stuck {who} {int(s['wrote'])}", who, None, f"busy, but nothing written for {mins(quiet)}")
         if s.get("quota") is not None and s["quota"] < self.timing.quota:
             tell("LATER", f"quota {who} {int(now // 18000)}", who, None, f"{s['quota']:.0f} % of its quota is left")
-        if state == "busy":
-            for u in (value(db, "untils") or {}).values():
-                if u["member"] == who and u.get("ended") == "timeout":
-                    tell("NOW", f"until-timeout {who} {u['task']} {u['id']}", who, u["task"],
-                         f"wait on {os.path.basename(u['file'])} timed out at {self.hm(u['by'])}")
 
     def timer(self, mine):
         db, who, s, now = self.db, self.who, self.s, self.now
@@ -267,12 +260,7 @@ class Member:
         who, s, m, tell, types = self.who, self.s, self.cfg["members"][self.who], self.tell, self.types
         state = s["state"]
         ukey = f"{who} {u['task']} {u['id']}"
-        base = os.path.basename(u["file"])
-        if u["ended"] == "timeout":
-            why_ended = f"wait on {base} timed out at {self.hm(u['by'])}"
-            tell("NOW", f"until-timeout {ukey}", who, u["task"], why_ended)
-        else:
-            why_ended = f"wait on {base} matched {u['matched']!r}"
+        why_ended = log_wait.reason(u, self.hm)
         if m.get("send"):
             if state == "idle":
                 if m.get("answer_send"):

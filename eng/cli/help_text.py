@@ -16,8 +16,8 @@ Members:
   aem later [TASK HH:MM|now --file F]
                                   saves your state for later. On a lead's hold, now confirms the stop and leaves TASK held.
   aem take MACHINE TASK HH:MM     a machine for your task, HH:MM is the end time
-  aem until TASK --file LOG --match TEXT --by HH:MM [--no-compact]
-                                  wait for plain text in a local log (one or more --match), until HH:MM. --no-compact: as in report
+  aem until TASK --file LOG --match TEXT --by HH:MM [--fail-marker TAG] [--stall-after MINUTES] [--no-compact]
+                                  wait for any repeated --match literal. Use --fail-marker for tagged failures and --stall-after for a quiet-log notice
   aem schedule add --name NAME [--in 5m] [--message TEXT]
   aem monitor add --every 30s --log FILE --match TEXT
   aem monitor add --every 30s -- COMMAND [ARG ...]

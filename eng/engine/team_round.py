@@ -10,15 +10,14 @@ from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import SERVER_PIN, value
-from . import model_roles, session_activity
+from . import log_wait, model_roles, session_activity
 from .team_observation import display_reading
 from .delivery import update_handout_key
-from .logs import scan_tracked
 from .member_context import _end_wait_at, observe_clear_contexts
 from .model_cache import model_config, retain_models
 from .progress import completed
 from .round_delivery import Dispatcher
-from .round_support import apply_untils, record_quota, record_timers
+from .round_support import record_quota, record_timers
 
 
 @dataclass(frozen=True)
@@ -86,8 +85,7 @@ class Observer:
         now = time.time()
         processes = self.processes(cfg, seat, states, now) if self.processes else None
         timers = {who: self.timer(cfg, m, states.get(who, {}), now) for who, m in cfg["members"].items()}
-        waits = {key: (u["id"], u["pos"], u.get("anchor"), *scan_tracked(u["file"], u["pos"], u["matches"], u.get("anchor")))
-                 for key, u in baseline.untils.items()}
+        waits = log_wait.observe(baseline.untils, now)
         return Observation(configured, baseline, cfg, seat, states, server, lead_context, now, timers, waits, agy_models, processes)
 
     def _states(self, cfg, seat, unpinned):
@@ -134,7 +132,7 @@ class Recorder:
         record_quota(db, seen, current, states, before, replaced)
         value(db, "states", record_timers(states, before, seen.timers, now))
         value(db, "lead_context", seen.lead_context)
-        apply_untils(db, seen.waits, now)
+        log_wait.apply(db, seen.waits, now)
         return seen, updated
 
     def _models(self, db, seen, cfg):

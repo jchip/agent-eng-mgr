@@ -6,11 +6,13 @@ import time
 
 from domain.errors import No
 from domain.team import called
+from domain.values import PLAIN
 from store.db import get, note, put
 from store.machines import MachineRepo
 from store.queue import running, side_running
 from store.state import value
-from . import wait_preference
+from . import log_wait, wait_preference
+from .logs import log_info
 
 
 def drop_until(db, no):
@@ -129,7 +131,7 @@ class WorkDeferral:
             "Cancel any timer and wait for or stop your background command, then end your turn."
         )
 
-    def until(self, who, no, file, matches, by, no_compact=False):
+    def until(self, who, no, file, matches, by, no_compact=False, *, fail_marker=None, stall_after=None):
         """Records a local log wait for a running task. The loop watches only new bytes at the end."""
         cfg = self.team()
         if who not in cfg["members"]:
@@ -138,10 +140,15 @@ class WorkDeferral:
             raise No("--file must not be empty")
         if not matches or any(not m for m in matches):
             raise No("--match must not be empty")
+        if fail_marker is not None and not PLAIN.fullmatch(fail_marker):
+            raise No("--fail-marker expects a plain tag of at most 40 characters")
+        if stall_after is not None and not 1 <= stall_after < 1440:
+            raise No("--stall-after expects 1 to 1439 minutes")
         path = os.path.abspath(os.path.expanduser(file))
         end = self.clock(by)
         found = self.log_anchor(path)
         pos, anchor = found if found else (0, None)
+        info = log_info(path)
         with self.data() as db:
             t = get(db, no)
             if t["member"] != who or t["state"] != "RUNNING":
@@ -151,9 +158,11 @@ class WorkDeferral:
             old = untils.get(str(no), {}).get("id", 0)
             # Milliseconds, but never an ID again: what was kept for one wait must not reach the next.
             wait_id = value(db, "until_last_id", max(int(now * 1000), old + 1, (value(db, "until_last_id") or 0) + 1))
-            untils[str(no)] = dict(id=wait_id, task=no, member=who, file=path, matches=list(matches),
-                                   by=end, pos=pos, anchor=anchor, at=now, ended=None, ended_at=None, matched=None, line=None)
+            wait = dict(id=wait_id, task=no, member=who, file=path, matches=list(matches),
+                        by=end, pos=pos, anchor=anchor, at=now, ended=None, ended_at=None, matched=None, line=None,
+                        fail_marker=fail_marker, stall_after=stall_after, log_info=info)
+            untils[str(no)] = wait
             value(db, "untils", untils)
             note(db, who, no, f"waits for {path} until {self.hm(end)}")
             choice = "\n" + wait_preference.record(db, who, no, until=untils[str(no)]["id"]) if no_compact else ""
-        return f"watching {path} for {', '.join(matches)} until {self.hm(end)}{choice}"
+        return f"watching {path} until {self.hm(end)}. {log_wait.diagnostics(wait)}{choice}"

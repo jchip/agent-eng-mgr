@@ -41,6 +41,8 @@ def member_commands(add):
     c.add_argument("--file", required=True)
     c.add_argument("--match", action="append", required=True)
     c.add_argument("--by", required=True)
+    c.add_argument("--fail-marker", metavar="TAG")
+    c.add_argument("--stall-after", type=whole, metavar="MINUTES")
     c.add_argument("--no-compact", action="store_true")
     c = add("report", "task", "state", "line")
     c.add_argument("--file", default="")

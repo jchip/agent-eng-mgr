@@ -127,38 +127,6 @@ def remember_server(server, numbered, /, db, cfg):
         discard(db, SERVER_PIN)
 
 
-def apply_untils(db, scanned, now):
-    """Updates active waits from scanned log results, marks matches or timeouts, and drops waits of ended tasks."""
-    untils = dict(value(db, "untils") or {})
-    if not untils:
-        return
-    changed = False
-    for key in list(untils):
-        u = untils[key]
-        t = loop_tasks.dispatch_target(db, u["task"])
-        if not t or t["state"] != "RUNNING" or t["member"] != u["member"]:
-            untils.pop(key)
-            changed = True
-            continue
-        if u.get("ended"):
-            continue
-        hit = scanned.get(key)
-        if hit and hit[:3] == (u["id"], u["pos"], u.get("anchor")):
-            new_pos, matched_text, matched_line, anchor = hit[3:]
-            if new_pos != u["pos"]:
-                u["pos"], changed = new_pos, True
-            if anchor != u.get("anchor"):
-                u["anchor"], changed = anchor, True
-            if matched_text is not None:
-                u["ended"], u["ended_at"], u["matched"], u["line"] = "matched", now, matched_text, matched_line
-                changed = True
-        if not u.get("ended") and now >= u["by"]:
-            u["ended"], u["ended_at"] = "timeout", now
-            changed = True
-    if changed:
-        value(db, "untils", untils)
-
-
 def timed_notice(team, keep, wake_prefix, /, db, item, now, why, uncertain):
     who = item["owner"]
     text = terminal_text(f"{item['kind']} {item['id']} {item['name']}: {why}")

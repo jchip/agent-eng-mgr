@@ -136,7 +136,8 @@ def resource(b, cmd, who, a):
     if cmd == "take":
         return b.take(who, a["machine"], a["task"], a["until"])
     if cmd == "until":
-        return b.until(who, a["task"], a["file"], a["match"], a["by"], a["no_compact"])
+        return b.until(who, a["task"], a["file"], a["match"], a["by"], a["no_compact"],
+                       fail_marker=a.get("fail_marker"), stall_after=a.get("stall_after"))
     if cmd == "open":
         return b.open_task(who, a["task"])
     if cmd == "free":

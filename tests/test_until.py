@@ -6,6 +6,7 @@ from unittest import mock
 from test_eng import ROOT, eng
 import test_send
 import loop
+from engine import wait_preference
 
 TYPE = os.path.join(ROOT, "eng", "type_line.py")
 ENG = os.path.join(ROOT, "eng", "eng.py")
@@ -141,6 +142,48 @@ class UntilTest(test_send.SendStandIn):
         self.assertIn("WAIT ENDED:", out)
         self.assertIn("[FAIL]", out)
         self.assertIn("step 3: [FAIL] exit 1", out)
+
+    def test_tagged_failure_wakes_a_success_only_wait_once(self):
+        self.claude_ada()
+        log = os.path.join(self.dir, "run.log")
+        with open(log, "w", encoding="utf-8") as out:
+            out.write("AEM END sample exit=5\n")
+        task = self.add("watch", only=["ada"])
+        self.gets("ada", task)
+        command = [sys.executable, ENG, "until", str(task), "--file", log, "--match", "all checks passed",
+                   "--fail-marker", "sample", "--by", self.by_in(30), "--no-compact", "--dir", self.team, "--from", "ada"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("failure marker sample", result.stdout)
+        loop.mode("lead", "live")
+        self.round()
+        status = eng.screen(eng.status())
+        self.assertIn("matches 'all checks passed'", status)
+        self.assertIn("Last log change", status)
+
+        with open(log, "a", encoding="utf-8") as out:
+            out.write("work failed but continues\nAEM END other exit=7\nAEM END sample exit=0\n")
+            out.write("prefix AEM END sample exit=7\nAEM END sample exit=300\nAEM END sample exit=7")
+        self.round(60)
+        with eng.data() as db:
+            self.assertTrue(wait_preference.skip(db, "ada", task))
+        self.assertEqual(self.got(), [])
+        self.assertEqual(self.lead_notices(), [])
+
+        with open(log, "a", encoding="utf-8") as out:
+            out.write("\n")
+        self.round(60)
+        line = loop.line("next", "ada")
+        self.until(lambda: self.got() == [line], "failure did not wake the member")
+        self.wait_claude_idle()
+        self.round(60)
+        self.assertEqual(self.got(), [line])
+        self.assertEqual(sum("exit code 7" in n["text"] for n in self.lead_notices()), 1)
+        with eng.data() as db:
+            self.assertFalse(wait_preference.skip(db, "ada", task))
+        self.assertIn("log ended with exit code 7", eng.next_task("ada"))
+        self.assertEqual(self.task(task)["state"], "RUNNING")
+        self.assertNotIn("WAIT ENDED", eng.next_task("ada"))
 
     # --- Point 2 & 3 & 4 (match): Claude fake member, next output, no lead notice on match
     def test_claude_match_types_next_once_prints_details_and_stays_quiet_for_lead(self):
