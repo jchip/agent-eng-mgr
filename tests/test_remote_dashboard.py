@@ -173,6 +173,87 @@ class Display(unittest.TestCase):
                 self.assertTrue(0 < len(lines) <= height)
                 self.assertTrue(plain(lines).strip())
 
+    def put(self, **names):
+        """A current snapshot of these members. A name of None is that of an older connector."""
+        now = time.time()
+        rows = {who: dict(assistant="codex", state="idle", pid=10, timer_end=now + 900, **({} if name is None else dict(session_name=name)))
+                for who, name in names.items()}
+        write(self.path, dict(version=1, updated=now, contact=now, state="connected", members=rows))
+
+    def test_a_renamed_session_shows_at_once_and_keeps_its_member(self):
+        self.put(ada="first", ben=None)
+        screen = Screen(self.root, True)
+        text = plain(screen.lines(100, 20))
+        self.assertEqual((text.count("first"), " ada " in text, " ben " in text), (2, False, True))      # Members and Timers
+        screen.keys(b"a\x1b[H ")
+        details = plain(screen.lines(100, 20))
+        for shown in ("Member · first", "Member ID   ada"):
+            self.assertIn(shown, details)
+        self.put(ada="second", ben="first")     # the open details follow the member, not the name
+        details = plain(screen.lines(100, 20))
+        self.assertIn("Member · second", details)
+        self.assertIn("Member ID   ada", details)
+        screen.keys(b" ")
+        self.assertEqual(screen.board.selected, "ada")
+        with patch.object(remote_display, "target", return_value=(Mock(), "%1")) as target:
+            screen.keys(b"\r")
+            self.assertEqual(target.call_args.args[:2], (self.root, "ada"))
+        self.put(ada=None, ben="first")         # the name is gone
+        text = plain(screen.lines(100, 20))
+        self.assertNotIn("second", text)
+        self.assertIn(" ada ", text)
+        self.assertNotIn("Member ID", plain((screen.keys(b" "), screen.lines(100, 20))[1]))
+        self.assertEqual(screen.board.selected, "ada")
+
+    def test_a_plain_picture_tells_the_member_ids_of_other_names(self):
+        self.put(ada="first", ben=None)
+        text = plain(Screen(self.root, False).lines(100, 20))
+        self.assertIn("Member IDs: first is ada\n", text.replace(" \n", "\n"))
+        self.put(ada=None, ben="ben")
+        self.assertNotIn("Member IDs", plain(Screen(self.root, False).lines(100, 20)))
+
+    def test_names_that_do_not_stand_for_one_member_are_not_used(self):
+        for given, shown in ((dict(ada="same", ben="same", cy="own"), dict(cy="own")), (dict(ada="same", ben="SAME"), {}),
+                             (dict(ada="ben", ben="other"), dict(ben="other")), (dict(ada="ben", ben="ada"), {}), (dict(ada="Ben", ben=None), {}),
+                             (dict(ada="ada", ben="Ben"), dict(ben="Ben")), (dict(ada=None), {}),
+                             *((dict(ada=bad), {}) for bad in ("", "two words", "a\x1b[2J", "x" * 41, "-x", 7, ["x"], "🌐", "x\n"))):
+            with self.subTest(given=given):
+                self.put(**given)
+                members = {who: remote_display.member(row) for who, row in remote_display.read(self.root)["members"].items()}
+                self.assertEqual(remote_display.names(members), shown)
+                text = plain(Screen(self.root, True).lines(100, 20))
+                for who in given:
+                    self.assertIn(f" {shown.get(who, who)} ", text)
+                screen = Screen(self.root, True)
+                screen.lines(100, 20)
+                screen.keys(b" ")
+                self.assertEqual("Member ID" in plain(screen.lines(100, 20)), min(given) in shown)      # not for a name that fell back
+        for state in ("gone", "unreadable", "other"):
+            self.assertNotIn("session_name", remote_display.member(dict(state=state, session_name="first")))
+
+    def test_the_connector_writes_the_name_at_once_and_only_to_the_display(self):
+        seen = dict(state="idle", session="private-session", session_name="first")
+        driver = SimpleNamespace(actions=(), pid=10, agent="codex", look=lambda: dict(seen))
+        display = remote_display.Snapshot({"host": "sample.example", "team": "Sample"}, lambda data: write(self.path, data))
+        connector = Connector(self.root / "journal.json", dict(ada=driver), dashboard=display)
+        self.addCleanup(connector.close)
+        sent = []
+        connector.connect(sent.append)
+        name = lambda: remote_display.read(self.root)["members"]["ada"].get("session_name")
+        self.assertEqual(name(), "first")
+        for change, saved in ((dict(session_name="second"), "second"), (dict(session_name="not plain"), None), (dict(session_name="third"), "third"),
+                              (dict(state="gone"), None)):
+            seen.update(change)
+            connector.beat()
+            self.assertEqual(name(), saved)
+        seen.pop("session_name")
+        seen.update(state="idle")
+        connector.beat()
+        self.assertIsNone(name())
+        for hidden in ("first", "second", "third", "session_name"):
+            self.assertNotIn(hidden, str(sent))
+        self.assertEqual(set(connector.journal["members"]), {"ada"})
+
     def test_an_unknown_version_or_symlink_is_not_read(self):
         write(self.path, {"version": 999})
         self.assertEqual(remote_display.read(self.root), {})

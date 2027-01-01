@@ -55,7 +55,12 @@ class Screen:
         state = data.get("state") if data.get("state") in display.STATES else "unknown"
         status = state if fresh or state == "stopped" else "snapshot stale" if data else "waiting for snapshot"
         note = f"Local readings {_age(data.get('updated'), now)}" if data and not fresh else None
-        members = {name: display.member(row) for name, row in rows.items()}
+        members = {who: display.member(row) for who, row in rows.items()}
+        names = display.names(members)
+        for who, name in names.items():
+            members[who]["name"] = name
+        if names and not self.board.nav:       # a plain picture has no details that could tell the IDs
+            note = " · ".join(filter(None, (note, "Member IDs: " + ", ".join(f"{name} is {who}" for who, name in sorted(names.items())))))
         timers = adapter_timers_part(None, members, now, current=fresh and state == "connected")
         if self.control:
             note = self.control.note or note

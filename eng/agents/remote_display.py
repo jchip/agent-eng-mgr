@@ -1,4 +1,5 @@
 """The connector's bounded local display data and verified terminal targets."""
+from collections import Counter
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import time
 from domain import remote
 from domain.errors import No
 from domain.terminal import selection
-from domain.values import PANE
+from domain.values import PANE, PLAIN
 from . import claude_probe, terminal, terminal_windows
 
 FILE = "dashboard.json"
@@ -77,7 +78,18 @@ def member(seen):
         now = time.time()
         row.update((name, seen[name]) for name in DEADLINES
                    if type(seen.get(name)) in (int, float) and now < seen[name] <= LAST)
+        if name := label(seen.get("session_name"), PLAIN):
+            row["session_name"] = name
     return row
+
+
+def names(members):
+    """{member: the name of its session}. Only names that stand for one member: not two alike, and none that is another's ID.
+    The others keep their ID. It is for display: selection, jumps and commands always use the ID."""
+    found = {who: row["session_name"] for who, row in members.items() if row.get("session_name")}
+    taken = Counter(who.casefold() for who in members)
+    taken.update(name.casefold() for who, name in found.items() if name.casefold() != who.casefold())
+    return {who: name for who, name in found.items() if name != who and taken[name.casefold()] == 1}
 
 
 class Snapshot:

@@ -79,7 +79,8 @@ class Board:
         nav, frame = self.nav, width >= WIDE and height >= TALL and self.nav is not None
         part = adapter_members_part(dict(sorted(members.items())), width, frame=frame)
         for row in part[4]:
-            terminal = members[row.key].get("terminal")
+            terminal, name = members[row.key].get("terminal"), members[row.key].get("session_name")
+            row.details += [f"Member ID   {row.key}"] if name and name == members[row.key].get("name") != row.key else []
             row.details += [f"Terminal   {terminal}"] if terminal else []
             row.details += [f"Permitted   {', '.join(permitted[row.key]) or 'none'}"] if permitted is not None else []
         parts = [part, timers] if timers[4] else [part]

@@ -141,6 +141,10 @@ It writes `members.json` itself, so use a folder without a hand-written one. A l
 
 The dashboard shows local members, connection status, the age of central contact, and pending or uncertain delivery. It uses the Members and Timers panes and the keys of `aem dash`. Timers here are only the deadlines that the connector's own members report. They appear only while there are any. AEM's central schedules, monitors and timed tasks are not in this view. Look for them in `aem dash` on the central team. `a`, `c` and Tab change the pane, arrows, Page Up and Down, Home and End move, and Space opens the details. Enter or `w` goes to the window when the local adapter can verify the target. Press `q` to end the adapter.
 
+The dashboard follows session renames reported by Claude Code's session registration or a verified Codex status line snapshot. Press Space on a renamed member to see its permanent ID. Selection, window jumps, tasks and commands use that ID. Central AEM keeps its own roster names.
+
+Names can contain up to 40 ASCII letters, digits, dots, underscores or hyphens and must start with a letter or digit. The dashboard falls back to the ID if it cannot verify the name, if two names match, or if a name matches another member's ID. These comparisons ignore case.
+
 `aem remote-dash HOME_FOLDER` is an optional read-only viewer of the same adapter, for another terminal on that host. There `q` closes only the viewer. With redirected output, it prints one plain snapshot.
 
 | What happens | What the connector does |
