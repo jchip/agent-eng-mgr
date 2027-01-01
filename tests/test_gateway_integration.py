@@ -11,12 +11,14 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.request
 
 from gateway_fixture import OPENSSL, certificate
 from test_eng import Case, eng
+from engine import remote_hub
 import test_remote_members
 
 def installed(name):
@@ -194,6 +196,74 @@ class Gateway(Server, test_remote_members.Members):
         self.serve()
         self.until(lambda: self.status()["presence"] == "online", 30)
         self.assertEqual(self.token(), token)
+
+    def second_adapter(self):
+        """Another machine with ben, its own invitation and its own session."""
+        home = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(home.cleanup)
+        self.root, pid = Path(home.name).resolve(), os.getpid()
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.root / "member.sock"))
+        (self.root / "member.sock").chmod(0o600)
+        listener.listen()
+        session = self.root / f".claude/sessions/{pid}.json"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps(dict(json.loads(self.registration.read_text()), sessionId="second",
+                                           messagingSocketPath=str(self.root / "member.sock"))))
+        transcript = self.root / ".claude/projects/sample/second.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(self.transcript.read_text())
+        private(self.root / "members.json", json.dumps(dict(ben=dict(pid=pid, session="second"))))
+        private(self.root / "grpc.json", json.dumps(dict(url=self.origin, ca=str(self.cert), team=self.project, connector="other")))
+        self.invite = self.request("POST", "/v1/adapters/other/invite")["invite"]
+        private(self.root / "grpc.invite", self.invite)
+        self.register()
+        process = self.connect()
+        self.addCleanup(self.halt, process)
+        return process
+
+    def online(self):
+        with eng.data() as db:
+            seen = remote_hub.status(db, self.cfg["remotes"], time.time())
+        return {who for who in ("ada", "ben") if seen[who]["presence"] == "online"}
+
+    def restart(self, back):
+        self.halt(self.gateway)
+        self.until(lambda: not self.online())
+        self.serve()
+        self.until(lambda: self.online() == back, 30)
+
+    def works(self, root, who, other):
+        """The member completes a new task of its own, and can't take one of the other adapter."""
+        self.root, self.worker = root, root / who
+        theirs, task = self.add(only=[other]), self.add(only=[who])
+        self.cli("next", "--task", str(theirs), refused=True)
+        self.assertEqual([t["id"] for t in self.cli("next")["tasks"]], [task])
+        self.cli("report", str(task), "DONE", "done", "--file", self.file)
+        self.assertEqual((self.task(task)["state"], self.task(theirs)["state"]), ("DONE", "READY"))
+        self.edit(theirs, state="DROPPED")
+
+    def test_two_adapters_stay_independent_after_a_restart_and_a_revocation(self):
+        self.cfg["members"]["ben"].pop("pane")
+        self.cfg["remotes"]["other"] = dict(host="third", members=dict(ben=["next", "inbox"]))
+        eng.config("lead", json.dumps(self.cfg))
+        self.start(timeout=15)
+        one, token, invite = self.root, self.token(), self.invite
+        second = self.second_adapter()
+        two = self.root
+        self.assertNotEqual(self.token(), token)
+        self.until(lambda: self.online() == {"ada", "ben"})
+        self.works(one, "ada", "ben")
+        self.works(two, "ben", "ada")
+        self.restart({"ada", "ben"})
+        self.root, self.invite = one, invite
+        self.request("POST", "/v1/adapters/box/revoke")
+        self.refused()
+        self.until(lambda: self.online() == {"ben"})
+        self.works(two, "ben", "ada")
+        self.restart({"ben"})       # the open stream alone would hide a lost credential
+        self.assertIsNone(second.poll())
 
     def test_ssh_and_grpc_settings_together_are_refused(self):
         self.start(timeout=15)
