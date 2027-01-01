@@ -277,7 +277,7 @@ class Native(unittest.TestCase):
             self.assertLess(time.monotonic(), until, [r["pane_id"] for r in rows])
             time.sleep(0.05)
         cfg["members"]["member"]["pane"] = pane
-        window.title(cfg)
+        window.title(cfg, pin=[member["pid"], member["start_time"]])
         self.assertIn("worker", window.location(cfg, pane))
         self.assertFalse(window.select_window(cfg, pane))
         window.move(cfg, [(member["window_id"], member["session_id"], 1)])
