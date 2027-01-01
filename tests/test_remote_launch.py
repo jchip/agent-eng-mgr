@@ -235,6 +235,87 @@ class Launch(unittest.TestCase):
         with self.opens_nothing():
             self.no("cleo: its assistant runs, but not in its recorded window")
 
+    def call_from(self, server, session):
+        """As if the connector's own pane were in this other session."""
+        pane = server.run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"{session}:", "-n", "caller", "cat").strip()
+        pid, number = server.run("display-message", "-pt", pane, "#{pid} #{session_id}").split()
+        os.environ.update(TMUX_PANE=pane, TMUX=f"{server.socket},{pid},{number[1:]}")
+
+    def other_server(self):
+        server = PrivateTmux(env={**dict.fromkeys(("TMUX", "TMUX_PANE", "ENG_MEMBER", "ENG_DIR")), "HOME": str(self.home),
+                                  "FRAMES": str(self.home / "frames"), "SHELL": "/bin/zsh"})
+        self.addCleanup(server.close)
+        server.run("new-session", "-d", "-x", "240", "-y", "24", "-s", "elsewhere", "cat")
+        return server
+
+    def lost_after_enter(self):
+        """The start of cleo is lost before its process is recorded, with the assistant already running."""
+        real, calls = TmuxLaunch.submit, []
+        def submit(*args):
+            result = real(*args)
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return result
+        with patch.object(TmuxLaunch, "submit", submit), self.assertRaises(KeyboardInterrupt):
+            self.prepare()
+        self.until(lambda: self.calls())
+        self.assertIsNone(self.json("launched.json")["cleo"]["job"])
+
+    def test_another_session_of_the_server_only_takes_running_ones_back(self):
+        self.prepare()
+        self.call_from(self.tmux, "other")
+        windows, members = self.windows(), self.json("members.json")
+        with self.opens_nothing():
+            self.prepare()
+            self.assertEqual(self.json("members.json"), members)
+            self.end("cleo")
+            self.no("cleo: its window is in another tmux session")
+        self.assertEqual((self.windows(), len(self.calls())), (windows, 1))
+        os.environ.update(TMUX_PANE=self.pane, TMUX=os.environ["TMUX"].rsplit(",", 1)[0] + "," + self.tmux.run(
+            "display-message", "-pt", self.pane, "#{session_id}").strip()[1:])
+        self.prepare()                                      # from its own session it starts again
+        self.assertEqual((set(self.windows()), len(self.calls())), (set(windows), 2))
+
+    def test_a_lost_start_is_never_repeated_from_another_server(self):
+        self.lost_after_enter()
+        self.call_from(self.other_server(), "elsewhere")    # the old server and the assistant still live
+        with self.opens_nothing():
+            self.no("cleo: an earlier start was lost")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_lost_start_without_its_window_is_not_repeated(self):
+        self.lost_after_enter()
+        self.tmux.run("kill-window", "-t", "second:cleo")
+        with self.opens_nothing():
+            self.no("cleo: an earlier start was lost")
+        records = self.json("launched.json")
+        del records["cleo"]                                 # the owner looked, as the reason says
+        remote_session.write(self.root / "launched.json", records)
+        self.prepare()
+        self.assertEqual((len(self.calls()), set(self.json("members.json"))), (2, set(WANTED)))
+
+    def test_a_lost_start_is_taken_back_also_from_another_session(self):
+        self.lost_after_enter()
+        pid = self.until(lambda: list((self.home / ".claude/sessions").glob("*.json")))[0].stem
+        self.want({"cleo": WANTED["cleo"]})
+        self.call_from(self.tmux, "other")
+        with self.opens_nothing():
+            self.prepare()
+        self.assertEqual((self.json("members.json")["cleo"]["pid"], len(self.calls())), (int(pid), 1))
+
+    def test_ended_ones_start_anew_on_another_server(self):
+        self.prepare()
+        for who in WANTED:
+            self.end(who)
+        server = self.other_server()
+        self.call_from(server, "elsewhere")
+        before = self.windows()
+        self.prepare()
+        self.assertEqual(self.windows(), before)            # nothing was typed or opened on the old one
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual({item.get("terminal", {}).get("socket") for item in self.json("members.json").values()}, {None, server.socket})
+
     def test_a_moved_window_is_refused(self):
         self.prepare()
         self.tmux.run("move-window", "-d", "-s", "second:cleo", "-t", "other:")

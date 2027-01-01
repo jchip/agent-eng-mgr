@@ -41,14 +41,14 @@ def prepare(root):
             raise No("the terminal server is not available")
         for who in wanted:          # all commands are checked before the first window opens
             shell.command(cfg, who, str(root / who))
-        starts = {who: _Start(root, who, wanted[who], cfg, driver, server, records) for who in wanted}
+        starts = {who: _Start(root, who, wanted[who], cfg, driver, caller, server, records) for who in wanted}
         live = {who: start.attached() for who, start in starts.items()}
         titles = {title for _, title in driver.titles(caller[2])}
         if taken := [who for who in wanted if not live[who] and who in titles and not starts[who].row()]:
             raise No(f"this session already has a window named {taken[0]} that --launch did not open")
         for who, start in starts.items():
             if not live[who]:
-                start.run(caller)
+                start.run()
         remote_session.write(root / MEMBERS, {who: start.bind() for who, start in starts.items()})
 
 
@@ -115,9 +115,9 @@ def _identity(row, pid):
 
 
 class _Start:
-    def __init__(self, root, who, item, cfg, driver, server, records):
+    def __init__(self, root, who, item, cfg, driver, caller, server, records):
         self.root, self.who, self.item, self.cfg, self.driver = root, who, item, cfg, driver
-        self.server, self.records, self.folder = server, records, root / who
+        self.caller, self.server, self.records, self.folder = caller, server, records, root / who
 
     @property
     def record(self):
@@ -159,9 +159,14 @@ class _Start:
         if not row:
             if lives:
                 raise No(f"{self.who}: its assistant runs, but not in its recorded window")
+            if self.record.get("token") and not job:
+                raise No(f"{self.who}: an earlier start was lost, and its window is not here. It may still run. "
+                         f"If you are sure that it does not, remove {self.who} from {RECORDS}")
             return False
-        if not now and not lives:
-            return False            # it ended, or was never started. The line goes into the same shell
+        if not now and not lives:   # it ended, or was never started. The line goes into the same shell
+            if row[:3] != self.caller[:3]:
+                raise No(f"{self.who}: its window is in another tmux session. Start from there, or close that window")
+            return False
         if now and not job and self.record.get("token") and shell.launched(now["pid"], self.line()):
             self.save(job=now)      # an earlier start ended right after Enter
         elif not now or now != job:
@@ -170,14 +175,14 @@ class _Start:
             raise No(f"{self.who}: it runs with other settings than {WANTED} has now. End it yourself first")
         return True
 
-    def run(self, caller):
+    def run(self):
         self.folder.mkdir(mode=0o700, exist_ok=True)
         remote_session.private(self.folder)
         (self.folder / "status").mkdir(mode=0o700, exist_ok=True)
         row = self.row()
         if not row:
-            spec = caller[:3], caller[7], self.who, self.cfg["meta"]["repo"]
-            row = self.driver.open(caller, spec, {self.who})
+            spec = self.caller[:3], self.caller[7], self.who, self.cfg["meta"]["repo"]
+            row = self.driver.open(self.caller, spec, {self.who})
             self.records.pop(self.who, None)
             self.save(row=row, server=list(self.server), shell=None)
         self.save(item=self.item, token=uuid.uuid4().hex, job=None, shell=self.record["shell"] or self._shell(row))

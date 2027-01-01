@@ -127,7 +127,7 @@ Then run `aem remote-connect HOME_FOLDER --launch`:
 - Start it in the project folder. The assistants work there.
 - Keep your normal `HOME`. `HOME_FOLDER` is only the argument. The assistants use your own sign-in and settings.
 
-It writes `members.json` itself, so use a folder without a hand-written one. A later `--launch` takes back the assistants that still run. It stops none. Without `--launch` nothing is started.
+It writes `members.json` itself, so use a folder without a hand-written one. A later `--launch` takes back the assistants that still run. It stops none. It types only in the tmux session that you call it from. If an ended assistant's window is in another session of that server, start from there or close the window. If a start was lost before its process was recorded and the window can't be found, `--launch` refuses to start that assistant again. Make sure that it does not run, then remove its entry from `launched.json`. Without `--launch` nothing is started.
 
 Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. The dashboard shows local members, connection status, the age of central contact, and pending or uncertain delivery. Use the arrow keys to select a member and Enter to jump when the local adapter can verify the target. Press `q` to close the dashboard. With redirected output, the command prints one plain snapshot.
 
