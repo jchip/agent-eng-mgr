@@ -58,7 +58,7 @@ Then run `aem remote-register HOME_FOLDER` once. It reads the gRPC port from the
 
 ## Run
 
-`aem remote-connect HOME_FOLDER` stays in the foreground. Ctrl-C ends it. Check the team with `aem status` and the connector with `aem remote-dash HOME_FOLDER`.
+`aem remote-connect HOME_FOLDER` stays in the foreground. Ctrl-C ends it. With `--launch` it first [starts the assistants](remote-members.md#let-the-connector-start-the-assistants). Check the team with `aem status` and the connector with `aem remote-dash HOME_FOLDER`.
 
 | What happens | What the connector does |
 | --- | --- |

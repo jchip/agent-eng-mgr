@@ -76,6 +76,7 @@ The lead:
   aem remote-gateway CONFIG       optional HTTPS and gRPC server for connectors. See notes/remote-gateway.md
   aem remote-register SETTINGS    enroll once over HTTPS using grpc.json and a private grpc.invite in SETTINGS
   aem remote-connect SETTINGS     connect prestarted members using grpc.json or ssh.json in SETTINGS
+                                  --launch first starts the members of launch.json. See notes/remote-members.md
   aem remote-dash CONNECTOR_FOLDER  read the local connector dashboard. q closes it
   aem start                       start or restore this team in its terminal. Live if no mode was set. See notes/start-team.md
   aem run                         the supervised loop, once per team. One round every 15 seconds.

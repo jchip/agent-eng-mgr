@@ -236,13 +236,18 @@ def register(root):
     return remote_grpc.register(root)
 
 
-def dial(root, pane_session):
+def dial(root, pane_session, prepare=None):
     """Connect the sessions of this user to a central team on another machine. One process and one journal for all connections."""
     root = Path(root).resolve()
     private(root)
     transport = remote_grpc if _has_grpc(root) else remote_ssh
     cfg = transport.settings(root)
     start = remote_grpc.dialer(root, cfg) if transport is remote_grpc else partial(remote_ssh.dial, cfg)
+    if prepare:         # once, after the settings are good and before members.json is read. A reconnect stays in start()
+        try:
+            prepare(root)
+        except KeyboardInterrupt:
+            raise SystemExit(130)
     dashboard = remote_display.Snapshot(cfg, partial(write, root / remote_display.FILE), remote_display.read(root))
     connector = Connector(root / "journal.json", partial(bound, root, pane_session), f"{cfg['team']}/{cfg['connector']}", dashboard=dashboard)
     try:

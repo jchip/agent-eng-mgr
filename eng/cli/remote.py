@@ -184,8 +184,11 @@ def register(settings):
     return remote_session.register(settings)
 
 
-def dial(settings):
-    remote_session.dial(settings, _pane_session)
+def dial(settings, launch=False):
+    prepare = None
+    if launch:
+        from agents.remote_launch import prepare
+    remote_session.dial(settings, _pane_session, prepare)
 
 
 def _rpc(config, access):

@@ -113,6 +113,22 @@ restrict,command="python3 /path/to/eng/eng.py remote-serve box --dir /path/to/te
 
 **Start:** run `aem remote-connect HOME_FOLDER` on the second machine. It stays in the foreground. Ctrl-C ends it.
 
+### Let the connector start the assistants
+
+This is opt-in. Put `launch.json` in `HOME_FOLDER` instead of `members.json`. The names are the member names of the binding. `agent` is `claude` or `codex`, and `model` is optional.
+
+```json
+{"members": {"m1": {"agent": "claude", "model": "..."}, "m2": {"agent": "codex", "model": "..."}}}
+```
+
+Then run `aem remote-connect HOME_FOLDER --launch`:
+
+- Start it in an interactive tmux window. The assistants open as new windows of that tmux session.
+- Start it in the project folder. The assistants work there.
+- Keep your normal `HOME`. `HOME_FOLDER` is only the argument. The assistants use your own sign-in and settings.
+
+It writes `members.json` itself, so use a folder without a hand-written one. A later `--launch` takes back the assistants that still run. It stops none. Without `--launch` nothing is started.
+
 Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. The dashboard shows local members, connection status, the age of central contact, and pending or uncertain delivery. Use the arrow keys to select a member and Enter to jump when the local adapter can verify the target. Press `q` to close the dashboard. With redirected output, the command prints one plain snapshot.
 
 | What happens | What the connector does |
@@ -130,7 +146,7 @@ Open `aem remote-dash HOME_FOLDER` in another terminal on the connector host. Th
 
 ## Commands and access
 
-The connector accepts only structured actions. It constructs the fixed line locally, checks the bound process and session again, and uses the member's built-in adapter to deliver it. For Claude Code, that adapter verifies the socket peer and transcript receipt. Each member must allow `next`. Allowing `inbox` also enables automatic inbox wakes. The connector never launches, restarts, clears or stops assistants.
+The connector accepts only structured actions. It constructs the fixed line locally, checks the bound process and session again, and uses the member's built-in adapter to deliver it. For Claude Code, that adapter verifies the socket peer and transcript receipt. Each member must allow `next`. Allowing `inbox` also enables automatic inbox wakes. The connector never restarts, clears or stops assistants. It launches them only with `--launch`.
 
 The member's fixed line supplies its local directory, such as `HOME_FOLDER/m2`. Use that directory as `--dir` with each command below. A private claim selects the member. An explicit `--from` must agree. Each member has one outstanding command at a time.
 

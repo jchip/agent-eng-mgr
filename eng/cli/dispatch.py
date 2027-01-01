@@ -214,7 +214,7 @@ def do(b, cmd, who, a):
     if cmd == "remote-gateway":
         return remote.gateway(a["settings"])
     if cmd == "remote-connect":
-        return remote.dial(a["settings"])
+        return remote.dial(a["settings"], a["launch"])
     if cmd in ("init", "plugin", "show", "stats"):
         return basic(b, cmd, who, a)
     if cmd in ("start", "run", "dash", "status", "config"):
