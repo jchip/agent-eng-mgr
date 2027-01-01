@@ -1,8 +1,8 @@
 # Opt-in remote members in a private test team
 
-A lead can attach multiple standalone connectors to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The connector uses the same shipped adapters for prestarted sessions. It can connect locally over pipes or from another machine over SSH.
+A lead can attach multiple standalone remote adapters to a mixed team. AEM ships its Claude Code, Codex, and agy adapters and runs them in-process for local members. The standalone application uses those adapters for prestarted sessions. Each connection has a name, called a connector in the settings. It can use local pipes, SSH or gRPC over TLS.
 
-Use this integration in a private test team. For connectors on other machines, see [Connect another machine over ssh](#connect-another-machine-over-ssh).
+Use this integration in a private test team. For connectors on other machines, see [Connect another machine over ssh](#connect-another-machine-over-ssh) or the optional [HTTPS and gRPC gateway](remote-gateway.md).
 
 ## Set up a private test
 

@@ -73,6 +73,7 @@ The lead:
   aem config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
   aem remote NAME SETTINGS        connect prestarted members in a private child process. See notes/remote-members.md
   aem remote-serve NAME           the central end of one connector. Used by the gateway or a fixed ssh command
+  aem remote-gateway CONFIG       optional HTTPS and gRPC server for connectors. See notes/remote-gateway.md
   aem remote-register SETTINGS    enroll once over HTTPS using grpc.json and a private grpc.invite in SETTINGS
   aem remote-connect SETTINGS     connect prestarted members using grpc.json or ssh.json in SETTINGS
   aem remote-dash CONNECTOR_FOLDER  read the local connector dashboard. q closes it

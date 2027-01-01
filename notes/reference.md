@@ -2,7 +2,7 @@
 
 For an assistant-managed setup, use the [assistant setup guide](assistant-setup.md).
 
-- Python 3.9 or newer, standard library only. Apple's `/usr/bin/python3` is enough.
+- AEM runs on Python 3.9 or newer. The [gRPC transport](remote-gateway.md) uses the optional packages in `requirements-grpc.txt`.
 - Many teams: each has one folder in its own repo, with its `team.json` and its SQLite database. Teams never see each other, but they can share machines.
 - One supervised loop per team. It schedules team rounds every 15 seconds and timed requests at their own deadlines.
 

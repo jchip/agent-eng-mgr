@@ -8,6 +8,7 @@
 - `resize.md`: another size or model for a team that `aem start` made, and the way back.
 - [Local adapters and lifecycle migration](embedded-adapter.md)
 - [Remote members in a private test team](remote-members.md)
+- [Remote adapter discovery, registration and gRPC over TLS](remote-gateway.md)
 - `architecture.md`: the new structure in classes, the decisions behind it, and the steps to get there.
 
 The rewrite is in progress. See the [implementation review](rewrite-review.md) for working features, compatibility decisions and outstanding risks.

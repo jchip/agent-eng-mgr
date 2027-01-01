@@ -188,6 +188,19 @@ def dial(settings):
     remote_session.dial(settings, _pane_session)
 
 
+def _rpc(config, access):
+    from agents.gateway_rpc import serve        # itself says what to install when grpcio is missing
+    return serve(config, access)
+
+
+def gateway(settings):
+    from agents import gateway_admin
+    try:
+        gateway_admin.run(settings, rpc=_rpc)
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+
+
 def local(folder):
     """Whether commands in this folder go to a connector. A real team keeps its own commands, whatever lies in its folder."""
     there = lambda name: os.path.isfile(os.path.join(folder, name))

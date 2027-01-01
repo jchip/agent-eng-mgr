@@ -28,6 +28,7 @@ def member_commands(add):
     add("remote-serve", "name")
     add("remote-register", "settings")
     add("remote-connect", "settings")
+    add("remote-gateway", "settings")
     add("remote-dash", "connector_folder")
     c = add("plugin")
     c.add_argument("operation", choices=("try",))
