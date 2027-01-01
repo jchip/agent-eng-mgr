@@ -13,6 +13,7 @@ import time
 
 from agents import codex_layout, member_probe, terminal, terminal_windows
 from agents.adapters import adapter, ProbeIO
+from agents.pane_timer import Shown
 from agents.remote_session import Session, summary
 from domain.errors import No
 from domain.values import NO_ENTER
@@ -46,7 +47,8 @@ class PaneSession(Session):
         self.actions = Session.actions if self.adapter.member_sender and self.adapter.identity else ()
         probe = dict(codex=member_probe.codex_state, agy=member_probe.agy_state)[agent]
         self.tmux = terminal_windows.legacy_command
-        self.io = ProbeIO(self.tmux, None, {agent: partial(probe, self.tmux, folder=lambda: str(folder))})
+        self.timer = Shown(agent)
+        self.io = ProbeIO(self.tmux, None, {agent: partial(probe, self.tmux, on_screen=self.timer.screen, folder=lambda: str(folder))})
 
     def _registration(self):
         """The process and conversation that the owner named, in the same pane of the same terminal server."""
@@ -70,7 +72,7 @@ class PaneSession(Session):
             # Codex names its thread on the screen or in its own status. Without a name nobody knows which one it is.
             if (before[2] or seen.get("session")) != self.session or self._registration() != before:
                 raise No("bound session changed")
-        return summary(seen, [self.pid, self.birth, self.session, self.pane, *self.server])
+        return summary({**seen, **self.timer.fields()}, [self.pid, self.birth, self.session, self.pane, *self.server])
 
     def _submitted(self, since, end):
         """Look only, never type again. The proof must come from the session that was bound, also after it."""

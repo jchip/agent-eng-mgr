@@ -16,18 +16,18 @@ def external(m):
     return member(m).external or bool(m.get("state") or m.get("remote"))
 
 
-def _pane_state(name, tmux, /, cfg, pane):
-    return adapter(name).probe(tmux, cfg, pane)
+def _pane_state(name, tmux, /, cfg, pane, **more):
+    return adapter(name).probe(tmux, cfg, pane, **more)
 
 
-def agy_state(tmux, /, cfg, pane, *, folder=None):
+def agy_state(tmux, /, cfg, pane, *, folder=None, **more):
     """`folder` returns the team folder. Without one the reading has no context use."""
-    probe = partial(_pane_state, "agy")
+    probe = partial(_pane_state, "agy", **more)
     return with_context(probe, tmux, cfg, pane, folder) if folder else probe(tmux, cfg, pane)
 
 
-def codex_state(tmux, /, cfg, pane, *, folder=None):
-    probe = adapter("codex").probe
+def codex_state(tmux, /, cfg, pane, *, folder=None, **more):
+    probe = partial(adapter("codex").probe, **more)
     return probe(tmux, cfg, pane, folder=folder) if folder else probe(tmux, cfg, pane)
 
 

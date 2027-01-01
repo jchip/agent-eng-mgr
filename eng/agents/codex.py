@@ -262,8 +262,9 @@ def _hook_activity(observer, tmux, cfg, pane, folder, text, y, x, where, width):
 
 
 def codex_state(tmux, /, cfg, pane, *, observe_frame, native_prompt=None, activity=None, metrics=None,
-                hook_observer=None, folder=None):
-    """Read the marked pane on this team's server. Never infer tokens or quota from a percentage."""
+                hook_observer=None, folder=None, on_screen=None):
+    """Read the marked pane on this team's server. Never infer tokens or quota from a percentage.
+    on_screen(text, y, x, width) gets each readable screen."""
     if not pane:
         return dict(state="gone")
     try:
@@ -289,6 +290,8 @@ def codex_state(tmux, /, cfg, pane, *, observe_frame, native_prompt=None, activi
             seen.update(_identity(frame, seen["state"], history_size))
             if seen["state"] != "waiting":
                 seen.pop("draft", None)
+            if on_screen:
+                on_screen(text, y, x, width)
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = separated([row.rstrip(" \r") for row in text.rstrip(" \r\n").split("\n")], y, width)
             if not _CONFIRM.fullmatch(rows[-1].strip()) and (prompt := _prompt(rows, y)):

@@ -1,10 +1,9 @@
 """Window operations for the team's configured terminal."""
 import os
-import re
 import subprocess
-import time
 
 from agents import terminal_windows
+from agents.pane_timer import timer_reading
 from agents.terminal_windows import PROMPT, RULE, carriers, strip_dim
 from engine import embedded_runtime
 
@@ -98,43 +97,6 @@ def input_line(cfg, pane, prompt=PROMPT):
 
 def type_line(cfg, pane, text, before_enter=None, prompt=PROMPT):
     return operations(cfg).type_line(pane, text, before_enter, prompt, lambda: input_line(cfg, pane, prompt))
-
-
-_TIMER_RE = re.compile(
-    r"(?:\[(\d{2}):(\d{2}):(\d{2})\]\s+)?((?:\d+\s*h\s*)?(?:\d+\s*m\s*)?(?:\d+\s*s\s*)?)timer\s+running\b",
-    re.IGNORECASE,
-)
-
-
-def timer_reading(text, now):
-    """None for an unreadable footer, otherwise (deadline, duration if no start time was shown)."""
-    if not text:
-        return None
-    now = time.time() if now is None else now
-    rows = [r.strip() for r in text.splitlines() if r.strip()]
-    prompt_idx = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].startswith((">", PROMPT))), None)
-    if prompt_idx is None:
-        return None
-    for row in reversed(rows[prompt_idx + 1:]):
-        m = _TIMER_RE.search(row)
-        if not m:
-            continue
-        dur_text = m.group(4) or ""
-        h = int(x.group(1)) if (x := re.search(r"(\d+)\s*h", dur_text, re.I)) else 0
-        mn = int(x.group(1)) if (x := re.search(r"(\d+)\s*m", dur_text, re.I)) else 0
-        sec = int(x.group(1)) if (x := re.search(r"(\d+)\s*s", dur_text, re.I)) else 0
-        dur = h * 3600 + mn * 60 + sec
-        if dur <= 0:
-            continue
-        if m.group(1) is not None:
-            day = time.localtime(now)
-            start = time.mktime((*day[:3], int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, 0, -1))
-            if start > now + 60:
-                start -= 86400
-            end = start + dur
-            return (end if end > now else None), None
-        return now + dur, dur
-    return None, None
 
 
 def parse_timer_line(text, now=None):

@@ -217,8 +217,8 @@ def _unique_native_prompt(tmux, cfg, pane, text, where, *, painted=None):
     return y, 2, painted
 
 
-def agy_state(tmux, /, cfg, pane, *, activity=None):
-    """Observe only a live foreground agy in the selected pane."""
+def agy_state(tmux, /, cfg, pane, *, activity=None, on_screen=None):
+    """Observe only a live foreground agy in the selected pane. on_screen(text, y, x) gets each readable screen."""
     if not pane:
         return dict(state="gone")
     try:
@@ -253,6 +253,8 @@ def agy_state(tmux, /, cfg, pane, *, activity=None):
                     seen["_blocked"] = True
             elif frame and (x != 2 or frame[2] not in ([">"], ["> "])):
                 seen["_blocked"] = True
+        if on_screen and seen["state"] in ("idle", "busy", "waiting"):
+            on_screen(text, y, x)
         if activity and seen["state"] in ("idle", "busy", "waiting"):
             rows = [row.rstrip("\r") for row in text.rstrip().split("\n")]
             if (rows[-1].strip().casefold() != _CONFIRM and not _CANCEL_FOOTER.fullmatch(rows[-1])
