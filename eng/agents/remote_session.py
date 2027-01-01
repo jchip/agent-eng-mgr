@@ -206,7 +206,7 @@ def _talk(connector, stream, welcomed, deadline):
                 for token, who in connector.workers.items():
                     write(connector.drivers[who].folder / CLAIM, dict(who=who, token=token))
         deadline()
-        connector.beat()
+        connector.beat(background=True)
         for driver in connector.drivers.values():
             driver.poll(connector)
 

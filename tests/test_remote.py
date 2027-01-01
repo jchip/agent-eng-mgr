@@ -6,10 +6,12 @@ import signal
 import subprocess
 import sys
 import time
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import remote_fixture as fixture
 from test_eng import Case, eng
+from agents import remote_session
 from agents.claude_probe import process_started
 from agents.remote_connector import Connector
 from domain import remote
@@ -270,6 +272,77 @@ class Pair(Ends):
                 remote.action_of(text, "ada")
         with self.assertRaises(ValueError):
             remote.action_of(fixed(ActionKind.NEXT), "ben")
+
+
+class Observation(Case):
+    """The real talk loop on a clock advanced by stream reads."""
+
+    def setUp(self):
+        super().setUp()
+        self.now, self.sent, self.looks, self.state = 0, [], [], "idle"
+        self.driver = SimpleNamespace(folder=Path(self.dir), actions=["next"], look=self.look, poll=Mock(), reply=Mock())
+        self.welcome, self.deadline = Mock(), Mock()
+
+    def look(self):
+        self.looks.append(self.now)
+        return dict(state=self.state, session="first")
+
+    def talk(self, ticks, **others):
+        def read(wait):
+            self.assertEqual(wait, .1)
+            return next(ticks, None)
+
+        stream = SimpleNamespace(read=read, send=lambda message: self.sent.append((self.now, message)))
+        connector = Connector(Path(self.dir, "journal.json"), {"member": self.driver, **others})
+        self.addCleanup(connector.close)
+        with patch.object(time, "monotonic", lambda: self.now):
+            remote_session.talk(connector, stream, self.welcome, self.deadline)
+
+    def test_quiet_probes_are_bounded_but_worker_polls_and_heartbeats_stay_prompt(self):
+        def poll(connector):
+            if self.now == .1:
+                claim = json.loads((self.driver.folder / remote_session.CLAIM).read_text())
+                connector.ask(claim["token"], "inbox", {})
+
+        def ticks():
+            self.now = .1
+            yield [dict(type="welcome", members=["member"])]
+            self.welcome.assert_called_once()
+            self.assertEqual(self.sent[-1][1]["type"], "request")
+            self.now = .2
+            yield [dict(type="reply", id=self.sent[-1][1]["id"], ok=True, text="answer")]
+            self.driver.reply.assert_called_once_with(True, "answer")
+            for tick in range(3, 51):
+                self.now = 3.99 if tick == 40 else tick / 10   # the next probe slips to 4.1
+                yield []
+
+        self.driver.poll.side_effect = poll
+        self.talk(ticks())
+        self.assertEqual((self.driver.poll.call_count, self.deadline.call_count), (50, 50))
+        self.assertEqual([at for at, msg in self.sent if msg["type"] == "status"], [0, 5])
+        self.assertEqual([at for at in self.looks if at], [1, 2, 3, 4.1, 5])
+
+    def test_action_rechecks_then_refreshes_between_observations(self):
+        def act(action, args):
+            self.state = "waiting"
+            return True
+
+        def ticks():
+            other.look.reset_mock()
+            session = self.sent[0][1]["members"]["member"]["session"]
+            action = dict(type="action", who="member", action="next", args={}, session=session)
+            self.now, self.state = .1, "busy"
+            yield [dict(action, seq=1, id="1" * 32)]
+            self.now, self.state = .2, "idle"
+            yield [dict(action, seq=2, id="2" * 32)]
+
+        other = SimpleNamespace(actions=[], look=Mock(return_value=dict(state="idle", session="second")), poll=Mock())
+        self.driver.act = Mock(side_effect=act)
+        self.talk(ticks(), other=other)
+        other.look.assert_not_called()
+        self.assertEqual([(at, m["result"]) for at, m in self.sent if m["type"] == "outcome"], [(.1, "refused"), (.2, "delivered")])
+        self.assertEqual([(at, m["state"]) for at, m in self.sent if m["type"] == "status" and at], [(.1, "busy"), (.2, "waiting")])
+        self.driver.act.assert_called_once_with("next", {})
 
 
 class Processes(Case):

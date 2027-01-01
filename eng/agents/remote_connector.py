@@ -19,6 +19,7 @@ from agents import adapter_protocol
 from domain import remote
 from domain.errors import No, ValidationError
 
+OBSERVE = 1         # seconds between background session probes
 BEAT = 5            # seconds between two status messages without a change
 KEEP = 20           # remembered actions per member. Central has one open at a time
 
@@ -80,6 +81,7 @@ class Connector:
             raise
         self.workers = {secrets.token_hex(16): who for who in self.drivers}      # each assistant gets only its own
         self.shown, self.send = {}, None
+        self.observe_at = {}
         self.to = {"to": to} if to else {}        # the team that this journal is for. Another one refuses it
         self.dashboard = dashboard
 
@@ -152,12 +154,16 @@ class Connector:
         name = driver.adapter.profile.name if hasattr(driver, "adapter") else "claude"
         return {} if name == "claude" else {"agent": name}
 
-    def beat(self, now=None):
+    def beat(self, now=None, *, background=False):
         now = time.monotonic() if now is None else now
         for who in self.drivers:
-            seen = self._look(who)
             last, at = self.shown.get(who, (None, 0))
-            if self.send and (seen != last or now - at >= BEAT):
+            heartbeat = now - at >= BEAT
+            if background and not heartbeat and now < self.observe_at.get(who, 0):
+                continue
+            seen = self._look(who)
+            self.observe_at[who] = now + OBSERVE
+            if self.send and (seen != last or heartbeat):
                 self.send(seen)
                 self.shown[who] = seen, now
         self.publish()
@@ -201,6 +207,7 @@ class Connector:
         driver = self.drivers.get(who)
         if not driver:
             return self._note(who, id, seq, remote.REFUSED, "no such member here")
+        self.observe_at.pop(who, None)       # refresh this member again after the action
         seen = self._look(who)
         why = ("it can't take this action" if action not in driver.actions else "the session changed" if seen["session"] != session
                else f"it is {seen['state']}" if seen["state"] != "idle" else None)
