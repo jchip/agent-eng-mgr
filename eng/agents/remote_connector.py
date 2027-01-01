@@ -15,6 +15,7 @@ import select
 import time
 import uuid
 
+from agents import adapter_protocol
 from domain import remote
 from domain.errors import No, ValidationError
 
@@ -123,7 +124,7 @@ class Connector:
         if self.dashboard:
             self.dashboard.observe(who, self.drivers[who], seen)
         mark = sha256(f"{self.journal['id']} {who} {seen['session']}".encode()).hexdigest()[:32]
-        return {**{key: seen[key] for key in ("state", "used", "quota", "model") if key in seen}, "session": mark}
+        return adapter_protocol.status(who, seen, mark)
 
     def connect(self, send):
         """Say hello on a new connection and ask again for what got no answer."""
@@ -143,7 +144,7 @@ class Connector:
             seen = self._look(who)
             last, at = self.shown.get(who, (None, 0))
             if self.send and (seen != last or now - at >= BEAT):
-                self.send(dict(type="status", who=who, **seen))
+                self.send(seen)
                 self.shown[who] = seen, now
         self.publish()
 
@@ -167,7 +168,7 @@ class Connector:
                     self._save()
         if kind in ("query", "action"):
             result, reason = self._known(**body) if kind == "query" else self._act(**body)
-            self.send(dict(type="outcome", id=body["id"], who=body["who"], result=result, reason=reason))
+            self.send(adapter_protocol.outcome(body["id"], body["who"], result, reason))
 
     def _known(self, id, who, seq):
         """The saved result. A number that was never here is used up first, so the action can't be typed when it arrives later."""
@@ -192,13 +193,7 @@ class Connector:
         if why:
             return self._note(who, id, seq, remote.REFUSED, why)
         self._note(who, id, seq, remote.UNCERTAIN, "the connector stopped during the delivery", delivering=who)
-        try:
-            result = driver.act(action, args)
-        except Exception as error:      # of another program, in any shape. It may have typed
-            result, why = None, type(error).__name__
-        if result is True:
-            return self._note(who, id, seq, remote.DELIVERED, "")
-        return self._note(who, id, seq, *((remote.REFUSED, result) if isinstance(result, str) else (remote.UNCERTAIN, why or "not confirmed")))
+        return self._note(who, id, seq, *adapter_protocol.perform(driver.act, action, args))
 
     def _note(self, who, id, seq, result, reason, *, delivering=None):
         mine = self._of(who)

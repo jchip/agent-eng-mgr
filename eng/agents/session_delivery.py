@@ -113,3 +113,15 @@ def _send(io, cfg, pane, line, before_enter, send, found, target, typed):
     if before_enter:                # it claims success without a claim: keep one, so that nothing sends it again
         before_enter()
     return UNCERTAIN
+
+
+def inbox(deliver_line, cfg, pane, seen, line, ready, agent):
+    """Driver result for a fixed inbox wake. Recheck the claim just before input."""
+    def before_enter():
+        if not ready():
+            raise Changed
+
+    why = deliver_line(cfg, pane, line, before_enter=before_enter, seen=seen, agent=agent)
+    if why is None:
+        return True
+    return why if why in UNSENT else None

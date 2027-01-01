@@ -1,6 +1,8 @@
 """Coalesced inbox wake delivery for idle members and leads through existing adapter transports."""
 from dataclasses import dataclass
+import json
 import os
+import uuid
 from typing import Callable
 
 from domain.assistants import member as assistant
@@ -8,7 +10,7 @@ from domain.usage import counted
 from domain.values import ActionKind, FixedLine
 from store import chat_eligible
 from store.state import SERVER_PIN, value
-from . import idle_rotation, lead_reset_state, remote_members
+from . import embedded_runtime, idle_rotation, lead_reset_state, remote_members
 
 
 STATE = "chat_wakes"
@@ -78,6 +80,8 @@ class ChatWakeIO:
     deliver_member: Callable
     deliver_lead: Callable
     remote_team: Callable = None
+    probe_server: Callable = None
+    generation: str = None
 
 
 def _due(db, now, wakes, who, is_lead):
@@ -105,17 +109,27 @@ def _claim_recipient(io, db, cfg, now, wakes, who, is_lead, seen):
     pane = cfg["meta"]["lead_panes"][who] if is_lead else cfg["members"][who].get("pane")
     line = FixedLine(ActionKind.INBOX, who, program=io.program(), folder=io.folder()) if pane else None
     entry = wakes.get(who, {})
+    retry = entry.get("token") == token and entry.get("phase") == "queued"
+    if retry and (is_lead or not pane or entry.get("pane") != pane or entry.get("server") != value(db, SERVER_PIN)
+                  or entry["session"] != json.loads(json.dumps(_session_key(seen)))):
+        return None  # A recovered claim cannot follow a replacement session.
     tries = entry.get("tries", 0) if entry.get("token") == token else 0
     wakes[who] = {"token": token, "status": "sending", "at": now, "tries": tries,
                   "pid": os.getpid(), "session": _session_key(seen), "pane": pane}
-    return (who, is_lead, pane, seen, line, token)
+    action_id = None
+    if io.generation and pane and not is_lead:
+        action_id = entry["id"] if retry else uuid.uuid4().hex
+        wakes[who].update(id=action_id, generation=io.generation, phase="queued", server=value(db, SERVER_PIN))
+    return (who, is_lead, pane, seen, line, token, action_id)
 
 
-def _record_outcome(io, who, token, outcome, now):
+def _record_outcome(io, who, token, outcome, now, action_id):
     with io.data() as db:
         wakes = dict(value(db, STATE) or {})
         entry = wakes.get(who, {})
         if entry.get("token") != token or entry.get("status") != "sending":
+            return False
+        if action_id and (entry.get("id") != action_id or not embedded_runtime.owns(db, io.generation)):
             return False
         if outcome == "sent":
             wakes[who] = {"token": token, "status": "sent", "at": now, "tries": 0}
@@ -125,6 +139,8 @@ def _record_outcome(io, who, token, outcome, now):
             wakes[who] = {"token": token, "status": "backoff", "at": now, "tries": tries, "until": now + delay}
         else:
             wakes[who] = {"token": token, "status": "uncertain", "at": now, "tries": entry.get("tries", 0)}
+        if action_id:
+            wakes[who].update(id=action_id, generation=io.generation)
         value(db, STATE, wakes)
         return outcome == "sent"
 
@@ -146,7 +162,7 @@ def step(io, cfg, seat, now, *, busy_members=()):
         value(db, STATE, wakes)
 
     # Terminal reads are slow and must not hold the write lock. The claim checks everything again.
-    if due and (not pin or io.server(cfg) != pin):
+    if due and (not pin or (io.probe_server or io.server)(cfg) != pin):
         due = [(w, lead) for w, lead in due if not lead and remote_members.owner(cfg.get("remotes", {}), w)]
     if not due:
         return []
@@ -154,18 +170,20 @@ def step(io, cfg, seat, now, *, busy_members=()):
     with io.data() as db:
         if value(db, "mode") != "live" or value(db, SERVER_PIN) != pin:
             return []
+        if io.generation and not embedded_runtime.owns(db, io.generation):
+            return []
         wakes, states = dict(value(db, STATE) or {}), value(db, "states") or {}
         claims = [c for w, is_lead in due
                   if (c := _claim_recipient(io, db, cfg, now, wakes, w, is_lead, (looks if is_lead else states).get(w)))]
         value(db, STATE, wakes)
 
     delivered = []
-    for who, is_lead, pane, seen, line, token in claims:
+    for who, is_lead, pane, seen, line, token, action_id in claims:
         try:
-            outcome = _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now)
+            outcome = _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now, action_id)
         except Exception:
             outcome = "uncertain"
-        if _record_outcome(io, who, token, outcome, now):
+        if _record_outcome(io, who, token, outcome, now, action_id):
             delivered.append(who)
             if is_lead:
                 with io.data() as db:
@@ -173,13 +191,13 @@ def step(io, cfg, seat, now, *, busy_members=()):
     return delivered
 
 
-def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now):
+def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now, action_id):
     member = None if is_lead else cfg["members"][who]
     if not pane and member:
         ok, detail = remote_members.deliver(io.data, io.remote_team or io.team, cfg["remotes"], who, "inbox", seen.get("session"), token, epoch=seen.get("epoch"))
         return "sent" if ok else "uncertain" if detail.startswith("uncertain") else "blocked"
 
-    def still_ready():
+    def still_ready(arm=False):
         # Look first, without the write lock. What changed during the look shows in the reads after it.
         if is_lead:
             fresh = io.observe_lead(cfg, who, pane, seat, pin)
@@ -191,15 +209,27 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
         if current["meta"] != cfg["meta"] or current["members"].get(who) != cfg["members"].get(who) or io.server(current) != pin:
             return False
         with io.data() as db:
-            entry = (value(db, STATE) or {}).get(who, {})
+            wakes = value(db, STATE) or {}
+            entry = wakes.get(who, {})
             if (value(db, "mode") != "live" or value(db, SERVER_PIN) != pin or chat_eligible.token(db, who) != token
                     or entry.get("token") != token or entry.get("status") != "sending"):
                 return False
             if is_lead:
                 return not (value(db, "lead_send_active") or value(db, "lead_notice_uncertain")
                             or lead_reset_state.blocks_wakes(db, who, now))
-            return _member_ready(db, current, who, fresh, now)
+            if not _member_ready(db, current, who, fresh, now):
+                return False
+            if action_id:
+                if (entry.get("id") != action_id or entry.get("phase") != "queued"
+                        or not embedded_runtime.owns(db, io.generation)):
+                    return False
+                if arm:
+                    entry["phase"] = "armed"
+                    value(db, STATE, wakes)
+            return True
 
+    if action_id:
+        return io.deliver_member(cfg, who, seen, line, still_ready, action_id)
     try:
         if not still_ready():
             return "blocked"
@@ -207,4 +237,4 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
         return "blocked"        # no delivery has started, so a retry is safe
     if is_lead:
         return io.deliver_lead(cfg, who, seen, line, still_ready)
-    return io.deliver_member(cfg, member, pane, seen, line, still_ready)
+    return io.deliver_member(cfg, who, seen, line, still_ready)

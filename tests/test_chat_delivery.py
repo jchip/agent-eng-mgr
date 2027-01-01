@@ -37,6 +37,9 @@ class Inbox(Case):
         with eng.data() as db:
             value(db, "mode", "live")
             value(db, "tmux", PIN)
+        self.probes()
+
+    def probes(self):
         self.server = self.stub("window.server", return_value=PIN)
         self.stub("window.seats", return_value=lambda pid: (None, 0))
         self.stub("window.tmux", side_effect=self.tmux)
@@ -241,3 +244,132 @@ class Inbox(Case):
         loop.one_round()
         self.typed.assert_called_once()
         self.assertEqual(self.outcomes(), {"worker1": "uncertain"})
+
+    def test_private_round_worker_owns_probe_and_delivery_then_exits(self):
+        import threading
+        from agents import adapter_protocol
+
+        workers, messages = [], []
+
+        def probe(pane, seat):
+            workers.append(threading.current_thread())
+            return dict(self.idle(pane), pin=[pane, 1], model="sample", used=17)
+
+        def deliver(*args, **kwargs):
+            workers.append(threading.current_thread())
+            return self.type_line(*args, **kwargs)
+
+        def status(*args):
+            messages.append(original(*args))
+            return messages[-1]
+
+        original = adapter_protocol.status
+        loop.claude.side_effect = probe
+        self.typed.side_effect = deliver
+        self.post("worker1")
+        with patch.object(adapter_protocol, "status", side_effect=status), patch("socket.socket") as socket:
+            loop.one_round()
+            socket.assert_not_called()
+        self.assertEqual(self.outcomes(), {"worker1": "sent"})
+        self.typed.assert_called_once()
+        self.assertEqual(len(set(workers)), 1)
+        self.assertFalse(workers[0].is_alive())
+        self.assertEqual({m["who"] for m in messages}, set(self.cfg["members"]))
+        self.assertNotIn(BODY, str(messages))
+        saved = eng.status()["states"]["worker1"]
+        self.assertEqual((saved["session"], saved["pin"], saved["used"]), ("session1", ["%1", 1], 17))
+        loop.one_round()
+        self.assertIsNot(workers[-1], workers[0])
+        self.assertFalse(workers[-1].is_alive())
+        self.typed.assert_called_once()
+
+    def test_lost_or_mismatched_reply_after_enter_never_retries(self):
+        from agents import adapter_protocol
+
+        self.post("worker1", "worker2")
+        wrong = adapter_protocol.outcome("0" * 32, "worker2", "refused", "")
+        with patch.object(adapter_protocol, "outcome", side_effect=[BrokenPipeError(), wrong]):
+            loop.one_round()
+        loop.one_round()
+        self.assertEqual(self.outcomes(), {"worker1": "uncertain", "worker2": "uncertain"})
+        self.typed.assert_called_once()
+        self.send.assert_called_once()
+
+    def test_private_observation_failure_hides_only_one_member(self):
+        from agents import embedded
+
+        original = embedded._observe
+
+        def read(look, who, member, seat):
+            if who == "worker1":
+                raise BrokenPipeError
+            return original(look, who, member, seat)
+
+        self.post("worker1", "worker2")
+        with patch.object(embedded, "_observe", side_effect=read):
+            loop.one_round()
+        self.typed.assert_not_called()
+        self.assertEqual(self.outcomes(), {"worker2": "sent"})
+        self.assertEqual(eng.status()["states"]["worker1"]["state"], "unreadable")
+        loop.one_round()
+        self.typed.assert_called_once()
+
+    def test_private_action_is_bound_to_one_claim_and_fixed_inbox(self):
+        from agents import embedded
+        from domain import remote
+
+        who = "worker1"
+        seen = self.idle("%1")
+        with embedded.service(loop.look, self.typed, self.send, lambda: str(Path(eng.__file__).resolve()), eng.folder) as channel:
+            for line in (BODY, self.fixed("worker2"), str(self.fixed(who))):
+                self.assertEqual(channel.inbox(self.cfg, who, seen, line, lambda: True), "blocked")
+            with patch.object(channel, "_receive", wraps=channel._receive) as receive:
+                channel.inbox(self.cfg, who, seen, self.fixed(who), lambda: True)
+                msg, *binding = receive.call_args.args
+                self.assertEqual(remote.message(msg, remote.TO_CONNECTOR)[0], "action")
+                self.assertNotIn("Run:", str(msg))
+                self.assertEqual(receive(msg, *binding)["result"], remote.UNCERTAIN)
+                for seq, change in enumerate((dict(action="next"), dict(who="other"), dict(session="other")), 2):
+                    self.assertEqual(receive(dict(msg, seq=seq, **change), *binding)["result"], remote.REFUSED)
+            self.typed.assert_called_once()
+        self.assertEqual(channel.observe(who, {}, None)["state"], "unreadable")
+
+    def test_private_service_unwinds_without_a_listener_or_child(self):
+        import threading
+        from agents import embedded
+
+        workers = []
+
+        def look(*args):
+            workers.append(threading.current_thread())
+            return dict(self.idle("%1"), state="unknown", hook_state="busy", quota=45.0)
+
+        with patch("subprocess.Popen") as child, patch("socket.socket") as listener:
+            with self.assertRaisesRegex(RuntimeError, "round failed"):
+                with embedded.service(look, None, None, None, None) as channel:
+                    seen = channel.observe("worker1", {}, None)
+                    self.assertEqual((seen["state"], seen["hook_state"], seen["quota"]), ("unknown", "busy", 45.0))
+                    raise RuntimeError("round failed")
+            child.assert_not_called()
+            listener.assert_not_called()
+        self.assertFalse(workers[0].is_alive())
+
+    def test_replacement_between_preflight_and_enter_fences_the_old_worker(self):
+        self.post("worker1")
+        sent = []
+
+        def replace(cfg, pane, line, *, before_enter):
+            with eng.data() as db:
+                saved = value(db, "embedded")
+                value(db, "embedded", dict(saved, generation="replacement"))
+            before_enter()
+            sent.append(line)
+
+        self.typed.side_effect = replace
+        loop.one_round()
+        self.typed.assert_called_once()
+        self.assertEqual(sent, [])
+        self.assertEqual(self.outcomes(), {"worker1": "sending"})
+        self.typed.side_effect = self.type_line
+        loop.one_round()
+        self.assertEqual(self.outcomes(), {"worker1": "sent"})

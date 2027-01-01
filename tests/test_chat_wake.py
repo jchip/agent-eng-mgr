@@ -41,8 +41,8 @@ class ChatWakeRealServiceTests(Case):
             observe_member=lambda m, seat: self.member_states.get(next(
                 (k for k, v in eng.team()["members"].items() if v.get("pane") == m.get("pane")), "ada")),
             observe_lead=lambda cfg, who, pane, seat, pin: self.lead_states.get(who),
-            deliver_member=lambda cfg, m, pane, seen, line, ready: (
-                "blocked" if not ready() else (self.delivered.append(("member", pane, line)) or self.member_outcome)
+            deliver_member=lambda cfg, who, seen, line, ready: (
+                "blocked" if not ready() else (self.delivered.append(("member", cfg["members"][who]["pane"], line)) or self.member_outcome)
             ),
             deliver_lead=lambda cfg, who, seen, line, ready: (
                 "blocked" if not ready() else (self.delivered.append(("lead", who, line)) or self.lead_outcome)

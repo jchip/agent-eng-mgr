@@ -4,7 +4,7 @@ import ctypes, glob, json, os, re, signal, subprocess, sys, threading, time, uui
 from datetime import datetime
 from functools import partial
 
-from agents import adapters, agy_model, claude_probe, claude_transcript, member_probe
+from agents import embedded, adapters, agy_model, claude_probe, claude_transcript, member_probe
 from agents.claude_probe import ProcessInfo, pin, process_started, sessions
 from agents.claude_transcript import _is_compact_user
 from agents.member_probe import asked, external, is_agy
@@ -19,7 +19,7 @@ from engine.checks import parse_check_output
 from engine.checkpoint import Checkpoint
 from engine.commands import _run_cmd
 from engine.delivery import Clear, Delivery
-from engine import host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
+from engine import embedded_runtime, host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
 from engine import chat_delivery, job_process, usage
 from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
@@ -48,7 +48,6 @@ import lead_wake, window
 
 
 _source = None
-
 
 def bind(source):
     global _source
@@ -131,7 +130,6 @@ last_step = partial(claude_transcript.last_step, lambda r, content: _is_compact_
 def judge(db, cfg, states, now):
     return task_alerts.judge(db, cfg, states, now, of_reports, of_time, (of_machine_holds, of_p1_busy, of_timed_machine),
                              (of_bottleneck, prepare_timed), of_out_member, of_member, never_type, assign_ready, cache_advice)
-
 
 def assign_ready(db, cfg, states, now):
     candidates = {}
@@ -236,32 +234,41 @@ _runner = lambda: JobRunner(_folder(), timed_notice, machine_blocked)
 run_timed = partial(loop_runtime.run_timed, _runner, _data, _team, lambda *args: scan_log(*args))
 read_timer = partial(round_support.read_timer, lambda *args, **kw: window.screen_timer(*args, **kw))
 
-
 def log_round(db, cfg, states, acts_found, d, out, now):
     return round_support.log_round(_folder, _source.rest_until, _source.blocked, _source.misfit, ROUNDS_KEEP, db, cfg, states, acts_found, d, out, now)
 
 
 process_notice = partial(round_support.process_notice, TIMED_WAKE)
 
-
 def _planner():
     return team_round.Planner(team_round.PaneWatch(_team, numbered, needs_pane),
                               team_round.Rules(judge, of_jams, collect_batch, checkin), keep, log,
                               partial(job_process.apply, process_notice))
 
-
 def _dispatcher():
     return round_delivery.Dispatcher(round_delivery.Gate(_data, _team, signs, placed), uses_send, prepare_send, run_send, act, keep)
 
 
-def _build_round():
+def _adapter(identity, generation):
+    probes = dict(server=window.server, seats=window.seats, placed=placed, context=read_lead_context,
+                  timer=read_timer, model=partial(agy_model.reading, _terminal), processes=job_process.observe)
+    return embedded.service(look, lead_wake.deliver_line, invoke_send, lambda: os.path.abspath(_source.program()),
+                            _folder, identity=identity, generation=generation, probes=probes)
+
+
+_service = partial(embedded_runtime.active, _data, _folder, _adapter)
+
+
+def _build_round(channel):
+    read = channel.probe
     inbox = chat_delivery.InboxRound(_dispatcher(), lead_wake.LeadWake().step, _source, placed,
                                      window.server, window.seats, look, lead_wake._observe,
-                                     lead_wake.deliver_line, invoke_send)
+                                     lead_wake.deliver_line, channel)
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
-        observer=team_round.Observer(window.server, window.seats, numbered, placed, look, read_lead_context, read_timer,
-                                     partial(agy_model.reading, _terminal), job_process.observe),
+        observer=team_round.Observer(read("server"), read("seats"), numbered, read("placed"), look,
+                                     read("context"), read("timer"), read("model"),
+                                     read("processes"), channel.observe),
         plugins=team_round.MachinePlugins(_data, _team, _folder),
         checks=team_round.ProjectChecks(_data, due_checks, check_input, run_checks, apply_checks),
         recorder=team_round.Recorder(_team, DEAD, SETTLE), planner=_planner(), dispatcher=inbox,
@@ -269,7 +276,8 @@ def _build_round():
 
 
 def one_round():
-    done = _build_round().run()
+    with _service() as channel:
+        done = _build_round(channel).run()
     sample_usage(time.time())
     return done
 
@@ -327,7 +335,7 @@ run_events = partial(loop_runtime.run_events, _team, CHECK_TTL, lambda lock: che
 
 def run(rounds=None, every=EVERY, *, lock=None, progress=None):
     return loop_runtime.run(_team, _folder, _runner, run_events, check_loop_lock, _round, _timed, round_failed,
-                            rounds, every, lock=lock, progress=progress)
+                            rounds, every, lock=lock, progress=progress, service=_service)
 
 
 engine_child = partial(loop_runtime.engine_child, _data, lambda db, ns, now: keep(db, ns, now), lambda **kw: run(**kw),

@@ -4,7 +4,7 @@ import fcntl
 import os
 import signal
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 from domain.errors import No
 from domain.notice import notice
@@ -26,10 +26,10 @@ def run_timed(runner_factory, data, team, scan_log, /, now, runner=None):
 
 
 def run(team, folder, runner_factory, run_events, check_loop_lock, one_round, run_timed, round_failed, /,
-        rounds, every, *, lock=None, progress=None):
+        rounds, every, *, lock=None, progress=None, service=nullcontext):
     """Until it is stopped, or for so many rounds. A round that fails is written down, and the next one comes."""
     team()
-    with (lock if lock is not None else supervisor.team_lock(folder())) as active:
+    with (lock if lock is not None else supervisor.team_lock(folder())) as active, service(active):
         runner = runner_factory()
         if rounds is None:
             return run_events(active, runner, every, progress)

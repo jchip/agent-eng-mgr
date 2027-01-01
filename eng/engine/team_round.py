@@ -10,7 +10,7 @@ from domain.notice import notice
 from domain.team import called
 from plugins import machine as machine_plugins
 from store.state import SERVER_PIN, value
-from . import log_wait, model_roles, session_activity
+from . import embedded_runtime, log_wait, model_roles, session_activity
 from .team_observation import display_reading
 from .delivery import update_handout_key
 from .member_context import _end_wait_at, observe_clear_contexts
@@ -18,7 +18,6 @@ from .model_cache import model_config, retain_models
 from .progress import completed
 from .round_delivery import Dispatcher
 from .round_support import record_quota, record_timers
-
 
 @dataclass(frozen=True)
 class Baseline:
@@ -72,6 +71,7 @@ class Observer:
     timer: Callable
     agy_model: Optional[Callable] = None
     processes: Optional[Callable] = None
+    observe_member: Optional[Callable] = None
 
     def observe(self, configured, baseline):
         pinned = any(self.numbered(m) or _needs_pin(m) for m in configured["members"].values())
@@ -95,7 +95,7 @@ class Observer:
                 lost[who] = dict(state="gone", since=None, used=0, why=f"{terminal_name(cfg)} server is not pinned")
         states = {}
         for who, m in cfg["members"].items():
-            if s := lost.get(who) or self.look(m, seat):
+            if s := lost.get(who) or (self.observe_member(who, m, seat) if self.observe_member else self.look(m, seat)):
                 states[who] = display_reading(dict(s))
             completed()
         for who, s in states.items():
@@ -116,6 +116,7 @@ class Recorder:
     settle: int
 
     def record(self, db, seen):
+        embedded_runtime.observed(db, seen.now)
         states, now = seen.states, seen.now
         replaced = value(db, "replaced") or {}
         for who in [w for w in states if seen.baseline.replaced.get(w) != replaced.get(w)]:

@@ -42,11 +42,22 @@ class Restart(Supervised):
         self.until(lambda: "ready>" in tmux("capture-pane", "-pt", "sample"))
         return tmux
 
+    def check_adapter_rejoined(self, old):
+        def replacement():
+            current = eng.status()["embedded"]
+            if current["generation"] != old["generation"] and current["state"] == "connected":
+                return current
+
+        current = self.until(replacement)
+        self.assertEqual(old["id"], current["id"])
+        self.assertEqual(old["members"].keys(), current["members"].keys())
+
     def test_stop_then_start_in_an_interactive_shell(self):
         tmux = self.shell()
         run = shlex.join([sys.executable, self.program, "run", "--dir", self.team])
         first = self.start()
         old = self.process()
+        adapter = eng.status()["embedded"]
         self.assertEqual(old["state"], "running")
         os.kill(self.workers()[-1], signal.SIGSTOP)
         tmux("send-keys", "-t", "sample", f"{run} --stop && {run}", "Enter")
@@ -54,6 +65,7 @@ class Restart(Supervised):
         self.assertEqual(first.wait(timeout=8), 0)
         now = self.until(lambda: self.process()["state"] == "running" and self.process())
         self.assertNotEqual(now["pid"], old["pid"])
+        self.check_adapter_rejoined(adapter)
         self.assertNotIn("LOOP FAILED", self.log())
 
     def test_one_of_two_starts_wins(self):
@@ -171,6 +183,8 @@ class Restart(Supervised):
         front = self.start()
         with patch("time.time", return_value=0):
             supervisor.failed(self.team, "an old reason")
+        adapter = eng.status()["embedded"]
         os.kill(self.workers()[0], signal.SIGKILL)
+        self.check_adapter_rejoined(adapter)
         self.until(lambda: "LOOP FAILED engine was killed by signal 9" in self.log())
         self.assertIsNone(front.poll())

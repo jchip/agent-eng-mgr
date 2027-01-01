@@ -17,7 +17,7 @@ from remote_fixture import StandIn
 from agents.remote_connector import Connector, Stream
 from cli.remote import _link, _send_action
 from domain.values import FixedLine
-from engine import chat, remote_hub, remote_members
+from engine import chat, chat_wake, remote_hub, remote_members
 from store import loop_notices
 from store.state import value
 import dash
@@ -128,6 +128,32 @@ class BindingChanges(Case):
             self.assertIsNone(loop_notices.typed_at(db, key))
             self.assertIsNone(loop_notices.by_key(db, f"not typed {key}"))
             self.assertEqual(remote_hub.load(db)["actions"], {})
+
+    def test_inbox_claim_cannot_cross_a_rebind_to_the_same_session(self):
+        bound = dict(FIRST, members={"ben": ["next", "inbox"]})
+        self.configure(first=bound)
+        worker = self.hello("first", "ben", self.link("first", []))
+        cfg = eng.team()
+        with eng.data() as db:
+            value(db, "mode", "live")
+            old = remote_members.readings(db, cfg)["ben"]
+            chat.run(db, cfg, "lead", "dm", target="ben", body="sample")
+        self.configure()
+        self.configure(first=bound)
+        worker.connect(self.link("first", []).receive)
+        with eng.data() as db:
+            current = remote_members.readings(db, eng.team())["ben"]
+            self.assertEqual(current["session"], old["session"])
+            self.assertGreater(current["epoch"], old["epoch"])
+            value(db, "states", {"ben": old})
+        io = chat_wake.ChatWakeIO(
+            data=eng.data, team=eng.team, folder=eng.folder, program=None, server=None, seats=None, chat_run=chat.run,
+            observe_member=None, observe_lead=None, deliver_member=None, deliver_lead=None)
+        with patch.object(remote_members, "submit", side_effect=AssertionError) as submit:
+            self.assertEqual(chat_wake.step(io, cfg, None, time.time()), [])
+            submit.assert_not_called()
+        with eng.data() as db:
+            self.assertEqual(value(db, chat_wake.STATE)["ben"]["status"], "backoff")
 
     def test_change_after_claim_prevents_the_old_transport_write(self):
         self.configure(first=FIRST)

@@ -58,7 +58,9 @@ class PendingWake(Windows):
             self.skipTest("C compiler unavailable for the private agy fixture")
         Path(self.dir, "agy.c").write_text(AGY % json.dumps(FRAME, ensure_ascii=False))
         subprocess.run([compiler, str(self.home / "agy.c"), "-o", str(self.home / "agy")], check=True, timeout=20)
-        self.agy = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", str(self.home / "agy"), str(self.home / "received"))
+        # This numbered fixture must not inherit the test runner's member identity.
+        self.agy = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-e", "ENG_MEMBER=",
+                             str(self.home / "agy"), str(self.home / "received"))
         self.tmux("resize-window", "-t", self.agy, "-x", "300", "-y", "30")
         self.until(lambda: "shortcuts" in self.screen())
         shim = self.home / "shim" / "tmux"
