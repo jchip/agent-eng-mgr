@@ -1,5 +1,6 @@
 """Claim under the DB lock. Only the detached child runs the payload."""
 import fcntl
+from functools import partial
 import json
 from pathlib import Path
 import subprocess
@@ -36,17 +37,30 @@ class JobRunner:
     def __init__(self, folder, notify, blocked):
         self.folder, self.notify, self.blocked = folder, notify, blocked
         self.children = []
+        self.background = None      # set by the event loop. Without it a due log is read inline
+        self.scans = {}
 
     def pending(self, now, scan):
+        """Whether a tick has work. Reads due logs here, or hands them to the background scans."""
         self.reap_children()
         pending = TimedRepo.pending(self.folder, now)
-        self.scans = {}
+        self.scans, work = {}, False
         for key, due, raw in pending:
             spec = json.loads(raw)
-            if "log" in spec:
-                pos, anchor = spec["pos"], spec.get("anchor")
-                self.scans[key] = due, pos, anchor, scan_tracked(spec["log"], pos, spec["matches"], anchor, scan)
-        return bool(pending)
+            if "log" not in spec:
+                work = True
+                continue
+            read = partial(scan_tracked, spec["log"], spec["pos"], spec["matches"], spec.get("anchor"), scan)
+            found = self.background.poll(key, (due, spec), spec["log"], now, read) if self.background else (now, read())
+            if found:
+                self.scans[key] = due, spec, *found
+                work = True
+        if self.background:
+            self.background.keep({key for key, _, _ in pending})
+        return work
+
+    def scan_blocked(self, no, path):
+        return self.background is not None and self.background.blocked(no, path)
 
     def reap_children(self):
         self.children = [p for p in self.children if p.poll() is None]
@@ -165,7 +179,8 @@ class JobRunner:
     def fire(self, repo, cfg, item, now):
         token, spec = uuid.uuid4().hex, item["spec"]
         until = spec["trigger"]["until"]
-        if until and now > until:
+        scan = self.scans.get(item["id"])
+        if until and (scan[2] if scan else now) > until:     # a slow read counts from its start
             repo.change(item["id"], "done")
             return
         if "log" in spec:
@@ -195,10 +210,12 @@ class JobRunner:
 
     def monitor(self, repo, item, now, token):
         scan = self.scans.get(item["id"])
-        if scan is None or scan[:3] != (item["due"], item["spec"]["pos"], item["spec"].get("anchor")):
+        if scan is None or scan[:2] != (item["due"], item["spec"]):
             # A scan made before taking the write lock may have already been superseded.
             return
         spec = item["spec"]
+        if self.background:
+            self.background.drop(item["id"])
         spec["pos"], match, line, spec["anchor"] = scan[3]
         if match:
             repo.start(item, now, token, None)

@@ -11,6 +11,7 @@ from domain.notice import notice
 from engine import supervisor
 from engine.progress import reporting, worker_pulse
 from engine.event_queue import EventQueue, PROBE_EVERY, TimedEvents
+from engine.log_scans import LogScans
 from engine.host_power import RoundClock
 from store.db import DatabaseError
 from store.state import value
@@ -65,16 +66,14 @@ def round_failed(log, /, error):
 
 def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_failed, inhibitor, report_gap, /,
                lock, runner, every, progress, channel):
-    queue = EventQueue()
-    start = time.monotonic()
+    queue, start = EventQueue(), time.monotonic()
     queue.set("probe", start)
     queue.set("round", start)
     clock = RoundClock(every)
-    observation = apply = None
-    pending = False
+    observation, apply, pending, runner.background = None, None, False, LogScans()
     with closing(inhibitor()) as awake, closing(TimedEvents(runner.folder, team, check_ttl)) as timed:
         while True:
-            event = queue.wait(observation) if observation is not None else queue.wait()
+            event = queue.wait(observation, runner.background)
             check_loop_lock(lock)
             mono = time.monotonic()
             try:
@@ -98,6 +97,8 @@ def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_f
                         queue.set("round", mono)
                     queue.sooner("probe", mono)
                     apply(done.result())
+                elif event == "scanned":
+                    queue.sooner("timed", max(mono, timed.retry_after))
                 elif event == "probe":
                     queue.set("probe", mono + PROBE_EVERY)
                     awake.sync(timed.probe(queue, runner, mono, time.time()), mono)

@@ -4,6 +4,12 @@ The engine starts one private adapter thread under the existing team lock. Its r
 
 The supervisor still detects a stuck round from the absence of round progress. On stop, the adapter closes admission, cancels any running member state command or project check it started, and waits up to one second for the in-flight observation. Only the scheduler can apply a result, so an observation that outlives shutdown cannot store a decision or deliver an action.
 
+## Monitor log reads
+
+In the continuous engine, a due log monitor is read on its own daemon thread, not on the adapter thread. There is one read per monitor, at most 8 in all and 4 for one log folder. A finished read wakes the scheduler. The scheduler alone takes the write lock, claims the run and saves the cursor. It applies a read only if the monitor's due time and settings are still those that were read. A stop or restart drops unsaved reads, and they are read again. A finite `--rounds` run still reads inline.
+
+A read that never returns is not stopped and raises no notice. It holds one slot until the engine ends. Four such reads in one folder hold back the other monitors of that folder. Eight hold back all log monitors. Schedules, jobs and rounds go on.
+
 The team database holds the stable embedded adapter ID and a new generation for each engine. The dashboard reads the `embedded` status alongside the separate `remote` mapping. A remote connector named `embedded` cannot take the local entry. The public snapshot gives the ID, generation, start and last update times, connection state and member summaries. It excludes process IDs, terminal targets, pins, session identifiers and delivery tokens. A stopped or stale worker advertises no actions. Reading status never starts a worker or launches an assistant.
 
 The worker runs placement and observation probes through the existing assistant and terminal adapters. The version 2 status fields carry state, session identity and available metrics. The local result also preserves native pins, hook evidence, context and other fields needed by existing policy. Local identity stays local. The SSH connector exposes only its journal-scoped session mark. Remote readings still come from the central store. Both appear in the same team status and dashboard. The optional [remote dashboard](remote-members.md) shows only that connector's host.

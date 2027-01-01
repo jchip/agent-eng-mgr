@@ -15,6 +15,7 @@ class Plan:
     jobs: tuple = ()
     expiry: tuple = ()
     keep_awake: bool = False
+    monitors: tuple = ()                                   # active log monitors: (due, item, log)
     watched: tuple = field(default=(), compare=False)      # running jobs, with all that their check-ins depend on
 
 
@@ -30,9 +31,9 @@ def read_plan(db, check_ttl):
         if "timed" not in tables:
             return Plan(keep_awake=needed)
         due = {status: [] for status in ("active", "waiting")}
-        jobs, hosted = [], False
-        for kind, status, at, log in db.execute("""
-            SELECT kind, status, due, (SELECT log FROM job_run WHERE item = timed.id ORDER BY id DESC LIMIT 1)
+        jobs, monitors, hosted = [], [], False
+        for kind, status, at, no, watched_log, log in db.execute("""
+            SELECT kind, status, due, id, json_extract(spec, '$.log'), (SELECT log FROM job_run WHERE item = timed.id ORDER BY id DESC LIMIT 1)
             FROM timed WHERE status IN ('active','waiting','running','cancelling') ORDER BY due, id
         """):
             # A monitor recurs without end. It polls while the host is up, but never keeps it up.
@@ -40,6 +41,8 @@ def read_plan(db, check_ttl):
             if status in due:
                 if live and at is not None:
                     due[status].append(at)
+                    if status == "active" and watched_log is not None:
+                        monitors.append((at, no, watched_log))
             else:
                 jobs.append((status, log))
         expiry = []
@@ -53,7 +56,7 @@ def read_plan(db, check_ttl):
             expiry.extend(c["ok_at"] + check_ttl + .001 for c in (settings.get("checks") or {}).values()
                           if c.get("ok_at") is not None and c.get("busy"))
         return Plan(tuple(due["active"]), tuple(due["waiting"]), tuple(jobs), tuple(expiry), needed or (live and hosted),
-                    watched(db, legacy))
+                    monitors=tuple(monitors), watched=watched(db, legacy))
 
 
 def watched(db, legacy):

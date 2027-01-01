@@ -1,5 +1,5 @@
 """A small queue of replaceable monotonic deadlines and timed-work probes."""
-from concurrent.futures import wait
+from concurrent.futures import FIRST_COMPLETED, wait
 import os
 import time
 from pathlib import Path
@@ -23,13 +23,20 @@ class EventQueue:
     def sooner(self, event, at):
         self.set(event, min(at, self.deadlines.get(event, at)))
 
-    def wait(self, observation=None):
+    def wait(self, observation=None, scans=None):
         event = min(self.deadlines, key=self.deadlines.get)
+        unseen = scans.unseen if scans else set()
         while (delay := self.deadlines[event] - time.monotonic()) > 0:
-            if observation is None:
+            futures = unseen | ({observation} if observation is not None else set())
+            if not futures:
                 time.sleep(delay)
-            elif wait((observation,), timeout=delay).done and time.monotonic() < self.deadlines[event]:
-                return "observed"
+                continue
+            done = wait(futures, timeout=delay, return_when=FIRST_COMPLETED).done
+            if done and time.monotonic() < self.deadlines[event]:
+                if observation in done:
+                    return "observed"
+                unseen -= done
+                return "scanned"
         del self.deadlines[event]
         return event
 
@@ -72,7 +79,11 @@ class TimedEvents:
         last = self.last_attempt
         waiting = plan.waiting if changed or last is None or wall < last else tuple(t for t in plan.waiting if t > last)
         expiry = tuple(t for t in plan.expiry if (last is None or t > last)) if plan.waiting else ()
-        due = min((*plan.active, *waiting, *expiry), default=None)
+        active = list(plan.active)
+        for at, no, path in plan.monitors:
+            if at <= wall and runner.scan_blocked(no, path):
+                active.remove(at)       # its read wakes the scheduler
+        due = min((*active, *waiting, *expiry), default=None)
         if runner.jobs_ready(plan.jobs) or runner.watch_ready(plan.watched, self.cfg, wall):
             due = wall
         queue.set("timed", None if due is None else max(self.retry_after, mono + max(0, due - wall)))

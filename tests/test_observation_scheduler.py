@@ -49,6 +49,16 @@ def deliver(cfg, pane, line, before_enter=None, *, seen, agent=None):
     before_enter()
     note("sent", str(line))
 
+scan = loop.scan_log
+
+def stalled(path, *args):
+    if path.endswith("stalled.log"):
+        note("scan")
+        with (root / "scan").open("rb", buffering=0) as gate:
+            gate.read(1)
+    return scan(path, *args)
+
+loop.scan_log = stalled
 loop.run = partial(loop.run, every={every!r})
 loop.look = lambda m, seat: dict(state="idle", since=since, used=0, session="sample", name=m["name"])
 log_wait.observe = observe
@@ -75,6 +85,9 @@ class ObservationScheduler(Case):
         os.mkfifo(root / "observe")
         self.gate = os.open(root / "observe", os.O_RDWR | os.O_NONBLOCK)
         self.addCleanup(os.close, self.gate)
+        os.mkfifo(root / "scan")
+        self.scan_gate = os.open(root / "scan", os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.scan_gate)
         private = self.private = PrivateSupervisor(self.team)
         self.addCleanup(private.close)
         with (private.root / "sitecustomize.py").open("a") as out:
@@ -148,6 +161,41 @@ class ObservationScheduler(Case):
         self.assertEqual(len(self.rows("sent")), 1)
         self.assertEqual([item["count"] for item in self.items(ids)], [1, 1])
         self.assertEqual(self.private.running()["_engine"], engine)
+
+    def stalled_monitor(self):
+        path = Path(self.team, "stalled.log")
+        path.write_text("ready\n")
+        with eng.data() as db:
+            return TimedRepo(db).add("monitor", "stalled", "lead", time.time() + .3, dict(
+                trigger=asdict(Trigger("now", "")), wake="always", log=str(path), pos=0, matches=["ready"]))
+
+    def test_a_stalled_monitor_holds_back_nothing_else(self):
+        self.start()
+        no = self.stalled_monitor()
+        self.until(lambda: self.rows("scan"))
+        due, ids = self.timers()
+        self.until(lambda: all(item["count"] for item in self.items(ids)))
+        self.assertLess(max(item["last"]["started"] - due for item in self.items(ids)), 1)
+        time.sleep(1.2)     # more probes must not start a second read
+        self.assertEqual((len(self.rows("scan")), self.items([no])[0]["count"]), (1, 0))
+        os.write(self.scan_gate, b"x")
+        self.until(lambda: self.items([no])[0]["count"])
+        self.assertEqual((len(self.rows("scan")), self.items([no])[0]["count"]), (1, 1))
+        self.assertNotIn("FAILED", Path(self.team, "loop.log").read_text())
+
+    def test_a_monitor_changed_during_its_read_is_read_again(self):
+        self.start()
+        no = self.stalled_monitor()
+        self.until(lambda: self.rows("scan"))
+        with eng.data() as db:
+            item = TimedRepo(db).get(no)
+            db.execute("UPDATE timed SET spec=? WHERE id=?", (json.dumps(dict(item["spec"], matches=["other"])), no))
+        os.write(self.scan_gate, b"x")
+        self.until(lambda: len(self.rows("scan")) == 2)
+        self.assertEqual(self.items([no])[0]["count"], 0)
+        os.write(self.scan_gate, b"x")
+        self.until(lambda: self.items([no])[0]["spec"]["pos"])
+        self.assertEqual(self.items([no])[0]["count"], 0)
 
     def test_stop_is_bounded_while_round_log_read_is_blocked(self):
         self.start()
