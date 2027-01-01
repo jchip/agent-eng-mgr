@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -19,7 +20,7 @@ from domain.team import lead_only
 from engine import remote_hub, remote_members
 from store.db import DatabaseError, transaction
 from store.state import SERVER_PIN, value
-from .chat import read_body
+from .chat import _INBOX_GUIDE, _PEER_NOTICE, read_body
 
 LOCAL = "remote-local.json"         # marks the team folder of one session, made by its connector
 QUIET = 60          # a connector sends its status every 5 seconds. Without one the other end is gone
@@ -239,6 +240,19 @@ def _request(cmd, a):
     raise No("unsupported remote member operation")
 
 
+def _wake_guide(folder, who):
+    """The local wake's chat rules with this session's own commands. Nothing of a message goes into them."""
+    same = f"--dir {shlex.quote(folder)}" + (f" --from {shlex.quote(who)}" if who else "")
+    return [_PEER_NOTICE, "Handle the unread team chat now, in this turn. ID is a conversation's id below.",
+            f"Read: aem chat read ID {same}. If it shows fewer messages than unread, start with --after 0 and "
+            "continue with --after the last message ID shown, so that none is missed.",
+            f"Reply: aem chat send ID --stdin {same}", f"Ack after handling: aem chat ack ID --through MESSAGE_ID {same}",
+            *_INBOX_GUIDE[1:]]
+
+
 def worker(folder, who, cmd, a):
     op, args = _request(cmd, a)
-    return json.dumps(remote_session.ask(Path(folder), who, op, args), indent=2)
+    data = remote_session.ask(Path(folder), who, op, args)
+    if cmd == "inbox" and not a.get("json") and any(c.get("unread") for c in data.get("conversations", [])):
+        data = {**data, "instructions": _wake_guide(folder, who)}
+    return json.dumps(data, indent=2)
