@@ -258,7 +258,7 @@ def native_prompt(tmux, cfg, pane, text):
     y = candidates[0]
     prompt = codex._prompt(rows, y)
     styled = terminal_read.capture(tmux, cfg, pane, styled=True)
-    if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
+    if not styled or codex_input._SGR.sub("", terminal_read.without_links(styled)).rstrip() != text.rstrip():
         return None
     styled_rows = styled.split("\n")
     if y >= len(styled_rows) or not dim_placeholder(rows[y], styled_rows[y].rstrip(" \r")):
@@ -281,7 +281,7 @@ def observed_frame(tmux, cfg, pane, text, y, x, width):
         styled = frame and frame.layout and terminal_read.capture(tmux, cfg, pane, styled=True)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
         return None
-    if not styled or codex_input._SGR.sub("", styled).rstrip() != text.rstrip():
+    if not styled or codex_input._SGR.sub("", terminal_read.without_links(styled)).rstrip() != text.rstrip():
         return None
     if birth and process_started(found[0]) != birth:
         return None

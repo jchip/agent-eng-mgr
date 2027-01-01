@@ -9,6 +9,7 @@ from domain.values import PANE
 
 
 _DIGITS = re.compile(r"0|[1-9][0-9]*")
+_LINK = re.compile(r"\x1b\]8;[^;\x00-\x1f\x7f]*;([^\x00-\x1f\x7f]*)\x1b\\")       # an empty target closes the link
 
 
 def uses_tmux(tmux, cfg):
@@ -48,6 +49,17 @@ def capture(tmux, cfg, pane, *, styled=False):
     if uses_tmux(tmux, cfg):
         return tmux(cfg, "capture-pane", "-p", *(["-e"] if styled else []), "-t", pane)
     return driver(tmux, cfg).capture(pane, styled=styled)
+
+
+def without_links(styled):
+    """A styled capture without its hyperlinks, but with all their text. Terminals close each link in its own row.
+    A row with an incomplete link keeps every escape, so it never equals the plain text."""
+    rows = styled.split("\n")
+    for i, row in enumerate(rows):
+        targets = _LINK.findall(row)
+        if targets and targets[0] and not targets[-1] and all(targets[n] or targets[n + 1] for n in range(len(targets) - 1)):
+            rows[i] = _LINK.sub("", row)
+    return "\n".join(rows)
 
 
 def parse_int(value):

@@ -45,7 +45,7 @@ def _pane_activity(tmux, cfg, pane, text, history, start, message, attributes, h
             styled = terminal_read.capture(tmux, cfg, pane, styled=True)
         except (OSError, subprocess.TimeoutExpired):
             return {}
-        if styled is None or _SGR.sub("", styled).rstrip() != text.rstrip():
+        if styled is None or _SGR.sub("", terminal_read.without_links(styled)).rstrip() != text.rstrip():
             return {}  # The two captures must be the same frame.
         rows = styled.splitlines()
         i = max(prompts)
