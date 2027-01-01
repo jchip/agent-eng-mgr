@@ -4,6 +4,7 @@ import re
 from domain.errors import No
 from store import chains, reports, reviews, tasks
 from store.db import get, note, put
+from store.loop_activity import record_reopen
 from store.state import value
 from . import ready_assignment
 
@@ -54,6 +55,7 @@ def configure(db, no, edit):
             chains.resume(db, no)
         if c["stopped"]:
             put(db, no, note="Lead reopened work after the review limit. " + get(db, no)["note"])
+            record_reopen(db, "eng", no)        # a new attempt gets a new wake
     chains.check(db)
 
 

@@ -111,6 +111,28 @@ class Reopened(test_loop.Loop):
             self.round(600)
             invoke.assert_called_once_with(["send"], loop.line("next", "ada"), retry_busy=False)
 
+    def test_reopen_after_the_review_limit_wakes_once_more(self):
+        no = self.add(with_look="", look_rounds=1, only=["ada"], look_by=["ben"])
+        self.round()
+        self.gets("ada", no)
+        self.done("ada", no)
+        self.gets("ben", no + 1)
+        self.done("ben", no + 1, "NOGO", "fix")
+        self.round()
+        self.assertEqual((self.task(no)["state"], self.lines), ("WAITS", [loop.line("next", "ada")]))
+        self.edit(no, state="READY")
+        self.round()
+        self.edit(no, state="READY")
+        self.round(600)
+        self.assertEqual(self.lines, [loop.line("next", "ada")] * 2)
+
+    def test_a_ready_edit_inside_a_review_cycle_does_not_wake_again(self):
+        no = self.add(with_look="", only=["ada"], look_by=["ben"])
+        self.round()
+        self.edit(no, state="READY")
+        self.round(600)
+        self.assertEqual(self.lines, [loop.line("next", "ada")])
+
 
 class PrivateTmux(test_window.Windows):
     def test_reopened_task_gets_one_fresh_next_in_the_same_session(self):
