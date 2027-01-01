@@ -15,6 +15,8 @@ from . import claude_probe, terminal, terminal_windows
 FILE = "dashboard.json"
 VERSION = 1
 STALE = 30
+DEADLINES = ("timer_end", "last_timer_end")
+LAST = 253402214400    # the last day of year 9999 in every time zone
 STATES = ("connecting", "connected", "disconnected", "stopped")
 ASSISTANTS = ("claude", "codex", "agy")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+ -]{0,79}")
@@ -58,7 +60,7 @@ def read(root):
 
 def member(seen):
     """Only these fields are viewable. In particular, no session or protocol contents."""
-    return {
+    row = {
         "assistant": seen.get("assistant") if seen.get("assistant") in ASSISTANTS else None,
         "state": seen.get("state") if seen.get("state") in remote.STATES else "unreadable",
         "model": label(seen.get("model"), MODEL),
@@ -71,6 +73,11 @@ def member(seen):
         "terminal": seen.get("terminal") if seen.get("terminal") in ("tmux", "zellij") else None,
         "pane": label(seen.get("pane"), PANE),
     }
+    if row["state"] not in ("gone", "unreadable"):
+        now = time.time()
+        row.update((name, seen[name]) for name in DEADLINES
+                   if type(seen.get(name)) in (int, float) and now < seen[name] <= LAST)
+    return row
 
 
 class Snapshot:

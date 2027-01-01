@@ -67,7 +67,7 @@ def ask(folder, who, op, args):
 
 
 def summary(seen, identity):
-    """The normalized status. The connector sends the identity only as a mark, and keeps effort and percent for its own dashboard."""
+    """The normalized status. The connector sends the identity only as a mark, and keeps effort, percent and deadlines for its own dashboard."""
     result = dict(state=seen["state"] if seen["state"] in remote.STATES else "unreadable", session=json.dumps(identity))
     used = next((seen[key] for key in ("context_input_tokens", "context_used_tokens", "used") if key in seen), None)
     if type(used) is int and 0 < used < 2**63:
@@ -75,6 +75,7 @@ def summary(seen, identity):
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+ -]{0,255}", seen.get("model") or ""):
         result["model"] = seen["model"]
     result.update((name, seen[key]) for name, key in (("effort", "effort"), ("percent", "context_left")) if seen.get(key) is not None)
+    result.update((name, seen[name]) for name in remote_display.DEADLINES if seen.get(name) is not None)
     return result
 
 
