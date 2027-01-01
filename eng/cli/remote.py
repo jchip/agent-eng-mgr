@@ -180,6 +180,10 @@ def connect():
     remote_session.connect(_pane_session)
 
 
+def register(settings):
+    return remote_session.register(settings)
+
+
 def dial(settings):
     remote_session.dial(settings, _pane_session)
 

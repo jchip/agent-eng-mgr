@@ -9,7 +9,7 @@ import stat
 import time
 import uuid
 
-from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_ssh
+from agents import claude_probe as probe, claude_socket, claude_transcript, remote_display, remote_grpc, remote_ssh
 from agents.adapters import adapter, ProbeIO
 from agents.remote_connector import Connector, Stream
 from domain import remote
@@ -222,16 +222,32 @@ def connect(pane_session):
         connector.close()
 
 
+def _has_grpc(root):
+    grpc = os.path.lexists(root / remote_grpc.FILE)
+    if grpc and os.path.lexists(root / remote_ssh.FILE):
+        raise No("choose either grpc.json or ssh.json in the connector directory")
+    return grpc
+
+
+def register(root):
+    root = Path(root).resolve()
+    private(root)
+    _has_grpc(root)
+    return remote_grpc.register(root)
+
+
 def dial(root, pane_session):
     """Connect the sessions of this user to a central team on another machine. One process and one journal for all connections."""
     root = Path(root).resolve()
     private(root)
-    cfg = remote_ssh.settings(root)
+    transport = remote_grpc if _has_grpc(root) else remote_ssh
+    cfg = transport.settings(root)
+    start = remote_grpc.dialer(root, cfg) if transport is remote_grpc else partial(remote_ssh.dial, cfg)
     dashboard = remote_display.Snapshot(cfg, partial(write, root / remote_display.FILE), remote_display.read(root))
     connector = Connector(root / "journal.json", partial(bound, root, pane_session), f"{cfg['team']}/{cfg['connector']}", dashboard=dashboard)
     try:
         connector.beat()
-        remote_ssh.dial(cfg, partial(talk, connector), partial(_wait, connector))
+        start(partial(talk, connector), partial(_wait, connector))
     except KeyboardInterrupt:
         raise SystemExit(130)
     finally:

@@ -1,4 +1,5 @@
 """Dial in to the central team with the system's ssh. Every option is fixed here, so no user setting can weaken a check."""
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 
+from agents import remote_transport
 from agents.remote_connector import Stream
 from domain import remote
 from domain.errors import No
@@ -16,7 +18,6 @@ from domain.values import PLAIN
 
 FILE = "ssh.json"
 WELCOME = 30        # seconds from dialing to the welcome
-WAITS = (1, 2, 5, 10, 30, 60)       # seconds before the next try, longer after each failure
 FATAL = ("Host key verification failed", "Permission denied")       # a repeat can't help. A person must look
 SPEC = {"host": str, "user": str, "port?": int, "identity": str, "known_hosts": str, "team": str, "connector": str}
 OPTIONS = dict(
@@ -95,10 +96,4 @@ def _end(child):
 
 def dial(cfg, talk, wait=time.sleep):
     """Connect again after each loss, until central or this side says that it must stop."""
-    argv, failures = command(cfg), 0
-    while True:
-        welcomed, why = once(argv, talk)
-        failures = 0 if welcomed else failures + 1
-        pause = WAITS[min(failures, len(WAITS) - 1)]
-        print(f"{time.strftime('%H:%M:%S')} {cfg['connector']}: {why}. Next try in {pause} s", file=sys.stderr, flush=True)
-        wait(pause)
+    remote_transport.retry(cfg["connector"], partial(once, command(cfg), talk), wait)

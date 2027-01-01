@@ -72,8 +72,9 @@ The lead:
   aem init                        makes the team's folder
   aem config [FILE]               takes the settings as JSON (- is stdin). Without FILE: prints them
   aem remote NAME SETTINGS        connect prestarted members in a private child process. See notes/remote-members.md
-  aem remote-serve NAME           the central end of one ssh connection. Only for the fixed command of a connector's key
-  aem remote-connect SETTINGS     on another machine: connect its prestarted members to the central team over ssh
+  aem remote-serve NAME           the central end of one connector. Used by the gateway or a fixed ssh command
+  aem remote-register SETTINGS    enroll once over HTTPS using grpc.json and a private grpc.invite in SETTINGS
+  aem remote-connect SETTINGS     connect prestarted members using grpc.json or ssh.json in SETTINGS
   aem remote-dash CONNECTOR_FOLDER  read the local connector dashboard. q closes it
   aem start                       start or restore this team in its terminal. Live if no mode was set. See notes/start-team.md
   aem run                         the supervised loop, once per team. One round every 15 seconds.

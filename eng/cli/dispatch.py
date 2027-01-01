@@ -207,6 +207,8 @@ def do(b, cmd, who, a):
         return b.remote(who, a["name"], a["settings"])
     if cmd == "remote-serve":
         return b.remote_answer(a["name"])
+    if cmd == "remote-register":
+        return remote.register(a["settings"])
     if cmd == "remote-connect":
         return remote.dial(a["settings"])
     if cmd in ("init", "plugin", "show", "stats"):

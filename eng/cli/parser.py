@@ -26,6 +26,7 @@ def member_commands(add):
     timed.register(add)
     add("remote", "name", "settings")
     add("remote-serve", "name")
+    add("remote-register", "settings")
     add("remote-connect", "settings")
     add("remote-dash", "connector_folder")
     c = add("plugin")
