@@ -2,7 +2,6 @@
 
 import time
 
-from domain.idle_cache import assess
 from domain.model_roles import effective_model, model_rank
 from domain.task import review_status
 from domain.team import called
@@ -11,7 +10,7 @@ from store import assignment, loop_notices, tasks as task_store
 from store.machines import MachineRepo
 from store.queue import running
 from store.state import SERVER_PIN, read
-from . import embedded_runtime, remote_hub, task_activity, undelivered
+from . import embedded_runtime, remote_hub, task_activity, undelivered, wait_compact
 from .team_observation import display_reading
 
 
@@ -37,7 +36,7 @@ def status(team, data, task_rows, dead, member_rows, machine_details, lead_statu
         mode = of_loop.get("mode", "dry")
         waiting = undelivered.rows(db, cfg)
         risks = {w: {**risk, "message": risk["message"] + cache_advice(db, cfg, w, s, now, risk["risk"])} for w, s in seen.items()
-                 if mode != "off" and not warnings and (risk := assess(cfg, w, s, now))}
+                 if mode != "off" and not warnings and (risk := wait_compact.cache_risk(db, cfg, w, s, now)[0])}
     has = {w: [t["id"] for t in tasks if t["state"] == "RUNNING" and t["member"] == w] for w in cfg["members"]}
     lead_context = (visible_lead_context(cfg, of_loop.get(SERVER_PIN), of_loop.get("lead_context"), detailed=source is not None)
                     if mode != "off" and not warnings else {})

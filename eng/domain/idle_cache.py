@@ -81,22 +81,26 @@ def request_deadline(cfg, who, state, what, key):
         return deadline(cfg, who, state)[0]
 
 
-def assess(cfg, who, state, now):
-    """Return the large idle context and its warning state, or None without sufficient evidence."""
+def assess(cfg, who, state, now, *, command=None):
+    """Assess idle context or a verified command wait with its own start, threshold and deadline."""
     member = cfg["members"].get(who)
-    if not member or member.get("out") or not state or state.get("state") != "idle" or state.get("draft"):
+    if not member or member.get("out") or not state or (not command and (state.get("state") != "idle" or state.get("draft"))):
         return None
-    since = state.get("since")
+    since = command[0] if command else state.get("since")
     metrics = large_context(cfg, who, state, group_warning_limit)
     if since is None or since > now or not metrics:
         return None
     tokens, percent = metrics
     idle = int(now - since)
-    end, source = deadline(cfg, who, state)
+    if command:
+        _, due, end, observed_end = command
+        source = "observed" if end in (observed_end, state.get("cache_ends")) else "estimated"
+    else:
+        end, source = deadline(cfg, who, state)
     if end is None:
         risk, warn = "unknown", idle >= WARNING_SECONDS
     else:
-        warn = end - now <= min(WARNING_SECONDS, (end - since) / 2)
+        warn = now >= due if command else end - now <= min(WARNING_SECONDS, (end - since) / 2)
         risk = "expired" if end <= now else "expiring" if warn else "warm"
     size = []
     if tokens:
@@ -104,9 +108,12 @@ def assess(cfg, who, state, now):
     if percent is not None:
         size.append(f"{percent}% used")
     duration = f"{idle // 60} min" if idle >= 60 else f"{idle}s"
-    message = f"Large idle context ({', '.join(size)}), idle {duration}. " + advice(source, risk)
+    if command:
+        message = f"Large context ({', '.join(size)}) during command wait for {duration}. "
+    else:
+        message = f"Large idle context ({', '.join(size)}), idle {duration}. "
     return dict(tokens=tokens, percent_used=percent, idle_seconds=idle, source=source,
-                risk=risk, warn=warn, message=message)
+                risk=risk, warn=warn, message=message + advice(source, risk))
 
 
 def advice(source, risk):

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import nextafter
 
 from domain.assistants import member as assistant
-from domain.idle_cache import WAIT_COMPACT as PREFIX, compact_gap, group_cache_ttl
+from domain.idle_cache import WAIT_COMPACT as PREFIX, assess, compact_gap, group_cache_ttl
 from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks, wait_compact as waits
 from store.queue import running, side_running
@@ -36,7 +36,7 @@ def _member(cfg, who):
     return m if not (m.get("state") or m.get("send")) else None
 
 
-def _wait(db, who, s, now):
+def _wait(db, cfg, who, s, now):
     task = side_running(db, who) or running(db, who)
     if not task:
         row = waits.declared(db, who, now)
@@ -60,6 +60,18 @@ def _wait(db, who, s, now):
     run = f"{no} {start['id'] if start else at}"
     if allowed.get("until", 0) > now:       # an extension continues the same wait
         return Wait(no, f"idle-ok {run}", max(at, allowed["since"]), allowed["until"])
+    m = cfg["members"][who]
+    if m.get("manage_context") and not assistant(m).external and s.get("session"):
+        identity = f"command {run} {at} {s['session']}"
+        if s.get("state") == "shell" and s.get("since") is not None:
+            busy = (value(db, "busy_after_idle") or {}).get(who, 0)
+            if not max(at, busy) <= s["since"] <= now:
+                return None
+            return Wait(no, identity, s["since"])
+        item = (value(db, STATE) or {}).get(who, {})
+        if (s.get("state") == "idle" and item.get("identity") == identity and "command" in item
+                and _work(db, who, s) <= item["work"] and not _new_idle(s, item)):
+            return Wait(no, identity, item["command"])
     wait = Wait(no, f"observed {run}", at)
     return wait if _seen_waiting(db, who, s, wait) else None
 
@@ -84,7 +96,7 @@ def _seen_waiting(db, who, s, wait):
     return s.get("state") == "idle" and not _new_idle(s, item) and _work(db, who, s) <= item["work"]
 
 
-def timing(cfg, who, s, since):
+def timing(cfg, who, s, since, ceiling=None):
     """Return the compact threshold and cache deadline, in wall-clock seconds."""
     profile = assistant(cfg["members"][who])
     limit = group_cache_ttl(cfg, who)
@@ -92,9 +104,9 @@ def timing(cfg, who, s, since):
     if profile.name == "agy":
         ttl = min(ttl, 300)
     end = since + ttl
-    observed = s.get("cache_ends")
-    if type(observed) in (float, int) and -float("inf") < observed < float("inf"):
-        end = min(end, observed)
+    for bound in (s.get("cache_ends"), ceiling):
+        if type(bound) in (float, int) and -float("inf") < bound < float("inf"):
+            end = min(end, bound)
     span = end - since
     delay = 180 if profile.name == "agy" and span == 300 else span * .75
     return since + delay, end
@@ -128,6 +140,14 @@ def _observation(db, who, s, now, wait, previous):
         previous = {}
     work = _work(db, who, s)
     idle_at = _idle_at(s)
+    if wait.identity.startswith("command "):
+        # Native shell metadata proves neither an empty prompt nor that a reset leaves work running.
+        if state == "idle":
+            return previous if _stale_idle(s, previous, now) else {**previous, "idle_at": idle_at}
+        if previous.get("command") == wait.at and work <= previous["work"]:
+            return {**previous, "last_shell": now, "idle_at": None}
+        return dict(identity=wait.identity, session=session, work=work, command=wait.at,
+                    last_shell=now, since=max(wait.at, work))
     observing = state in QUIET or (state == "shell" and wait.identity.startswith("until "))
     if "since" in previous:
         if state in (*QUIET, "busy") and _compact_in_progress(db, who, wait, previous):
@@ -142,6 +162,12 @@ def _observation(db, who, s, now, wait, previous):
         return {**item, "since": _begin(db, who, s, now, wait, previous)}
     if state in ("busy", "shell"):
         return {**item, "busy": now}
+
+
+def _stale_idle(s, item, now):
+    since = s.get("since")
+    return ("command" in item and s.get("state") == "idle"
+            and (s.get("idle_since_estimated") or since is None or not item["last_shell"] <= since <= now))
 
 
 def _context(s):
@@ -188,13 +214,20 @@ def _eligible(db, cfg, who, s, now, wait, item):
             or item.get("session") != s.get("session") or _work(db, who, s) > item["work"]
             or not (s.get("session") or assistant(cfg["members"][who]).external)):
         return False
-    due, end = timing(cfg, who, s, item["since"])
-    late = wait.declared and _agy(cfg, who)
+    if _stale_idle(s, item, now):
+        return False
+    due, end = timing(cfg, who, s, item["since"], item.get("deadline"))
+    late = wait.declared and cfg["members"][who].get("agent") == "agy"
     # New settings can forget that this session worked. The wait and a measured context still show it.
     used = fresh(db, who, s) in ((False, None) if late else (False,))
     return (due <= now and (now < end or late) and (wait.end is None or now < wait.end)
             and not _skip(db, who, wait.task) and used and not _priority(db, who, s)
             and not loop_notices.was_typed(db, _key(who, wait, item["since"])) and not _shell_compacted(db, who, wait))
+
+
+def _shell_compacted(db, who, wait):
+    return wait.identity.startswith("until ") and bool(loop_notices.last_task_delivery(
+        db, who, Action.COMPACT, wait.task, nextafter(wait.at, -float("inf")), skip_next=False))
 
 
 def _skip(db, who, task):
@@ -203,40 +236,31 @@ def _skip(db, who, task):
     return skip(db, who, task)
 
 
-def _shell_compacted(db, who, wait):
-    return wait.identity.startswith("until ") and bool(loop_notices.last_task_delivery(
-        db, who, Action.COMPACT, wait.task, nextafter(wait.at, -float("inf")), skip_next=False))
-
-
-def _agy(cfg, who):
-    return cfg["members"][who].get("agent") == "agy"
-
-
 def _unnamed(cfg, who):
     """Managed through its own commands, but its settings don't say which assistant it is."""
     m = cfg["members"].get(who, {})
     return bool("agent" not in m and m.get("manage_context") and m.get("send") and m.get("answer_send") and not m.get("out"))
 
 
-def _declared(db, who, s, now):
-    wait = _wait(db, who, s, now)
+def _declared(db, cfg, who, s, now):
+    wait = _wait(db, cfg, who, s, now)
     return bool(wait and wait.declared)
 
 
 def releases(db, cfg, who, s, now, item):
     """A missed handoff deadline must not hold back the end of a declared wait. No reset was sent, so nothing is unverified."""
-    return item.get("why") == DEADLINE and (_agy(cfg, who) or _unnamed(cfg, who)) and _declared(db, who, s, now)
+    return item.get("why") == DEADLINE and (cfg["members"][who].get("agent") == "agy" or _unnamed(cfg, who)) and _declared(db, cfg, who, s, now)
 
 
 def ended(db, cfg, who):
     """The result of a log wait goes to this member before any reset."""
-    return ((_agy(cfg, who) or _unnamed(cfg, who))
+    return ((cfg["members"][who].get("agent") == "agy" or _unnamed(cfg, who))
             and any(u["member"] == who and u.get("ended") for u in (value(db, "untils") or {}).values()))
 
 
 def explain(db, cfg, who, s, now):
     """Why this declared wait gets no /compact, for status. Empty when nothing keeps it back."""
-    wait = _wait(db, who, s, now)
+    wait = _wait(db, cfg, who, s, now)
     if not wait or not wait.declared:
         return ""
     if gap := compact_gap(cfg["members"][who]):
@@ -248,8 +272,8 @@ def protected(db, cfg, who, s, now):
     """Keep automatic context resets away from a live wait, even when opted out."""
     m = _member(cfg, who)
     if not m:
-        return _unnamed(cfg, who) and _declared(db, who, s, now)
-    wait = _wait(db, who, s, now)
+        return _unnamed(cfg, who) and _declared(db, cfg, who, s, now)
+    wait = _wait(db, cfg, who, s, now)
     if s.get("state") == "shell" and not m.get("manage_context"):
         if running(db, who) and side_running(db, who) and any(
                 u["member"] == who and not u.get("ended") and now < u["by"] for u in (value(db, "untils") or {}).values()):
@@ -272,7 +296,7 @@ def permits(db, cfg, who, s, now, key):
             or (value(db, "busy_after_idle") or {}).get(who, 0) > item["planned"]
             or loop_activity.latest_member_work(db, who) > item["planned"]):
         return False
-    wait = _wait(db, who, s, now)
+    wait = _wait(db, cfg, who, s, now)
     return bool(wait and key == _key(who, wait, item["since"]) and _eligible(db, cfg, who, s, now, wait, item))
 
 
@@ -288,16 +312,36 @@ def _remember(db, who, item):
 
 def observe(db, cfg, who, s, now):
     """Record the wait seen this round, without offering anything. Returns the wait and its record."""
-    wait = _wait(db, who, s, now) if _member(cfg, who) else None
+    wait = _wait(db, cfg, who, s, now) if _member(cfg, who) else None
     item = _observation(db, who, s, now, wait, (value(db, STATE) or {}).get(who, {}))
+    if item and "command" in item:
+        _, end = timing(cfg, who, s, item["since"], item.get("deadline"))
+        observed = end in (s.get("cache_ends"), item.get("observed_end"))
+        item = {**item, "deadline": end, "observed_end": end if observed else None}
     _remember(db, who, item)
     return wait, item
+
+
+def cache_risk(db, cfg, who, s, now):
+    """Use the same command deadline for lead notices and status, including after shell exits."""
+    item = (value(db, STATE) or {}).get(who, {})
+    if "command" in item and _member(cfg, who):
+        wait = _wait(db, cfg, who, s, now)
+        if wait and wait.identity == item["identity"] and wait.at == item["command"]:
+            key = _key(who, wait, item["since"])
+            if loop_notices.was_typed(db, key):
+                return None, None
+            window = timing(cfg, who, s, item["since"], item["deadline"])
+            return assess(cfg, who, s, now, command=(item["since"], *window, item.get("observed_end"))), key
+    return assess(cfg, who, s, now), None
 
 
 def review(member):
     """Update timing and offer the fixed command without consuming the task."""
     db, cfg, who, s, now = member.db, member.cfg, member.who, member.s, member.now
     wait, item = observe(db, cfg, who, s, now)
+    if item and _stale_idle(s, item, now):
+        return True  # An idle snapshot older than the running command cannot justify a reminder either.
     plan = (item and "since" in item and _eligible(db, cfg, who, s, now, wait, item)
             and not member.pending_stop(db, who)[0] and not member.ready_task())
     if plan:
