@@ -143,7 +143,7 @@ The dashboard shows local members, connection status, the age of central contact
 
 The dashboard follows session renames reported by Claude Code's session registration or a verified Codex status line snapshot. Press Space on a renamed member to see its permanent ID. Selection, window jumps, tasks and commands use that ID. Central AEM keeps its own roster names.
 
-Names can contain up to 40 ASCII letters, digits, dots, underscores or hyphens and must start with a letter or digit. The dashboard falls back to the ID if it cannot verify the name, if two names match, or if a name matches another member's ID. These comparisons ignore case.
+Names can contain up to 40 ASCII letters, digits, dots, underscores or hyphens and must start with a letter or digit. The dashboard falls back to the ID if it cannot verify the name, if two names match, or if a name matches another member's ID. These comparisons ignore case. If a single reading fails, the last verified name stays for that reading only.
 
 `aem remote-dash HOME_FOLDER` is an optional read-only viewer of the same adapter, for another terminal on that host. There `q` closes only the viewer. With redirected output, it prints one plain snapshot.
 

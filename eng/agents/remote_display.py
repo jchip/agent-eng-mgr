@@ -80,21 +80,27 @@ def member(seen):
                    if type(seen.get(name)) in (int, float) and now < seen[name] <= LAST)
         if name := label(seen.get("session_name"), PLAIN):
             row["session_name"] = name
+    elif row["state"] == "unreadable" and (name := label(seen.get("last_session_name"), PLAIN)):
+        row["last_session_name"] = name
     return row
 
 
 def names(members):
     """{member: the name of its session}. Only names that stand for one member: not two alike, and none that is another's ID.
-    The others keep their ID. It is for display: selection, jumps and commands always use the ID."""
-    found = {who: row["session_name"] for who, row in members.items() if row.get("session_name")}
-    taken = Counter(who.casefold() for who in members)
-    taken.update(name.casefold() for who, name in found.items() if name.casefold() != who.casefold())
-    return {who: name for who, name in found.items() if name != who and taken[name.casefold()] == 1}
+    The others keep their ID. It is for display: selection, jumps and commands always use the ID.
+    Current names go first, so a name from the reading before never takes one away."""
+    taken, shown = Counter(who.casefold() for who in members), {}
+    for key in ("session_name", "last_session_name"):
+        found = {who: row[key] for who, row in members.items() if row.get(key)}
+        taken.update(name.casefold() for who, name in found.items() if name.casefold() != who.casefold())
+        shown.update((who, name) for who, name in found.items() if name != who and taken[name.casefold()] == 1)
+    return shown
 
 
 class Snapshot:
     def __init__(self, cfg, write, previous=None):
         self.write, self.rows, self.last = write, {}, None
+        self.named = {}         # {member: (driver, its process, name)} of the reading just before
         self.team, self.host = label(cfg["team"], TEAM), label(cfg["host"], HOST)
         self.connector = cfg.get("connector")
         self.state, self.contact = "disconnected", None
@@ -113,6 +119,11 @@ class Snapshot:
                 row.update(pane=pane, terminal=selection(cfg)[0], pin=list(pin), birth=list(birth))
             except (No, TypeError, ValueError):
                 pass
+        before = self.named.pop(who, None)
+        if name := row.get("session_name"):
+            self.named[who] = driver, (row["pid"], birth), name
+        elif row["state"] == "unreadable" and before and before[0] is driver and before[1] == (row["pid"], birth):
+            row["last_session_name"] = before[2]        # one missed reading keeps the label, and nothing else
         self.rows[who] = row
 
     def publish(self, members, delivering=None):

@@ -254,6 +254,83 @@ class Display(unittest.TestCase):
             self.assertNotIn(hidden, str(sent))
         self.assertEqual(set(connector.journal["members"]), {"ada"})
 
+    NAMED = dict(state="idle", session_name="first", model="sample-model", used=1234, percent=80)
+    MISSED = dict(state="unreadable")
+
+    def observed(self, *readings, other=None):
+        """[(saved row, screen text)] after each of these readings of ada by one connector. A callable changes something between two."""
+        new = lambda: remote_display.Snapshot({"host": "sample.example", "team": "Sample"}, lambda data: write(self.path, data))
+        driver, ben = (SimpleNamespace(agent="codex", pid=pid, pane=f"%{pid}", server=["1", "2"], birth=[1, 2],
+                                       cfg={"meta": {"terminal": {"adapter": "tmux"}}}) for pid in (10, 11))
+        display, seen = new(), []
+        for reading in readings:
+            if callable(reading):
+                driver, display = reading(driver), new() if reading is self.restarted else display
+                continue
+            display.observe("ada", driver, reading)
+            if other:
+                display.observe("ben", ben, other)
+            display.publish({})
+            seen.append((remote_display.read(self.root)["members"]["ada"], plain(Screen(self.root, True).lines(100, 20))))
+        return seen
+
+    @staticmethod
+    def restarted(driver): return driver
+
+    def test_one_missed_reading_keeps_only_the_name(self):
+        (_, good), (row, missed), (later, second), (_, back) = self.observed(self.NAMED, self.MISSED, self.MISSED, self.NAMED)
+        for text in (good, missed, back):
+            self.assertIn(" first ", text)
+        self.assertEqual({key for key, value in row.items() if value}, {"assistant", "state", "pid", "last_session_name"})
+        self.assertIn("unknown", missed)
+        for old in ("sample-model", "80%", "1,234"):
+            self.assertNotIn(old, missed)
+        self.assertNotIn("last_session_name", later)        # only one reading
+        self.assertNotIn("first", second)
+        self.assertIn(" ada ", second)
+
+    def test_a_kept_name_has_details_but_no_target(self):
+        self.observed(self.NAMED, self.MISSED)
+        screen = Screen(self.root, True)
+        self.assertNotIn("Enter/w", plain(screen.lines(100, 20)))
+        self.assertEqual(screen.board.selected, "ada")
+        with patch.object(remote_display.terminal, "backend", side_effect=AssertionError("looked for a target")):
+            self.assertFalse(screen.keys(b"\r"))
+        self.assertEqual(screen.board.nav.hint, "Jump unavailable")
+        screen.keys(b" ")
+        self.assertIn("Member ID   ada", plain(screen.lines(100, 20)))
+
+    def test_a_name_is_not_kept_over_a_change(self):
+        other = lambda **change: lambda driver: SimpleNamespace(**{**vars(driver), **change})
+        def same(**change):
+            def changed(driver):
+                vars(driver).update(change)
+                return driver
+            return changed
+        for name, between in dict(removed=dict(state="idle"), invalid=dict(state="idle", session_name="not plain"), gone=dict(state="gone"),
+                                  driver=other(), pid=same(pid=12), birth=same(birth=[3, 4]), restart=self.restarted).items():
+            with self.subTest(name=name):
+                row, text = self.observed(self.NAMED, between, self.MISSED)[-1]
+                self.assertNotIn("last_session_name", row)
+                self.assertNotIn("first", text)
+        row, text = self.observed(self.NAMED, dict(state="gone"))[-1]
+        self.assertNotIn("first", text + str(row))
+        self.assertIn(" second ", self.observed(self.NAMED, self.MISSED, dict(self.NAMED, session_name="second"))[-1][1])
+
+    def test_a_current_name_wins_over_a_kept_one(self):
+        for other, shown in (("first", dict(ben="first")), ("FIRST", dict(ben="FIRST")), ("else", dict(ada="first", ben="else"))):
+            with self.subTest(other=other):
+                text = self.observed(self.NAMED, self.MISSED, other=dict(state="idle", session_name=other))[-1][1]
+                members = {who: remote_display.member(row) for who, row in remote_display.read(self.root)["members"].items()}
+                self.assertEqual(remote_display.names(members), shown)
+                self.assertEqual(" ada " in text, "ada" not in shown)
+        kept = dict(last_session_name="first")
+        self.assertEqual(remote_display.names(dict(ada=kept, ben=kept)), {})
+        self.assertEqual(remote_display.names(dict(ada=dict(last_session_name="ben"), ben={})), {})
+        for state in ("idle", "busy", "gone"):      # a file can't bring it back for another state
+            self.assertNotIn("last_session_name", remote_display.member(dict(kept, state=state)))
+        self.assertNotIn("last_session_name", remote_display.member(dict(state="unreadable", last_session_name="not plain")))
+
     def test_an_unknown_version_or_symlink_is_not_read(self):
         write(self.path, {"version": 999})
         self.assertEqual(remote_display.read(self.root), {})
