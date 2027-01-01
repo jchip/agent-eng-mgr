@@ -6,11 +6,12 @@ from domain.values import ActionKind as Action
 from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import REFRESH_CLAIM, read, value
-from . import codex_reset, ready_assignment, wait_compact
+from . import codex_reset, idle_handoff, ready_assignment, wait_compact
 from .member_context import (checkpoint_wanted, direct_clear_report, file_fresh, file_identity, repeated_save,
                              retire_checkpoint, wait_holds)
 from .session_activity import fresh
 
+refresh_handoff = idle_handoff.refresh_handoff
 IDLE = 300
 VERIFY = 60
 SAVE = "idle-save "
@@ -223,10 +224,9 @@ def claim(db, cfg, who, s, now, key, info):
     item = entry(db, who)
     identity = s.get("_model_identity") or s.get("_rotation_process")
     _, end = window(db, cfg, who, s, item, now)
-    attempt = {**item, "phase": "clearing" if info else "saving", "at": now,
+    attempt = {**idle_handoff.unproven(item), "phase": "clearing" if info else "saving", "at": now,
                "session": s.get("session"), "pane": cfg["members"][who].get("pane"),
                "process": identity[:4] if identity else None, "deadline": end, "key": key}
-    attempt.pop("claimed", None)
     if info:
         stamp = file_identity(info[1])
         if not stamp:
@@ -252,7 +252,7 @@ def verified(db, who, item, s, now, n, clear, team):
     at = item.get("claimed", item["at"])
     clear.finish(db, n, team, (kind, path), None, rotation_at=at)
     retire_checkpoint(db, who, item["key"][len(CLEAR):], at)
-    return remember(db, who, {"phase": "cleared", "at": now, "epoch": now, "key": item["key"],
+    return remember(db, who, {"phase": "cleared", "at": now, "epoch": now, "key": item["key"], **idle_handoff.evidence(item),
                               "session": s.get("session"), "before": item.get("session"), "pane": item.get("pane")})
 
 
