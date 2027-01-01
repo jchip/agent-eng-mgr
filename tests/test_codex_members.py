@@ -70,6 +70,8 @@ class CodexMembers(Windows):
 
         with mock.patch("loop.read_timer", side_effect=change_agent):
             self.round()
+        self.assertNotIn("ben", eng.status()["states"])        # the whole round was discarded
+        self.round()
         self.assertNotIn("model", self.status())
         self.assertNotIn("effort", self.status())
 
