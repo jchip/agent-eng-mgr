@@ -10,6 +10,7 @@ from domain.assistants import PROFILES
 from domain.errors import No
 from domain.team import lead_only
 from engine import lead_items, lead_low_context, lead_policy, lead_cache, lead_refresh, lead_reset, team_observation
+from engine.delivery_workers import inline, transaction
 from engine.lead_delivery import DeliveryIO, LeadDelivery, WakeChecks
 from engine import lead_reset_state
 from store import notices as notice_store
@@ -188,15 +189,16 @@ class LeadWake:
         leads += [n for n in lead_panes if n not in leads]
         return leads
 
-    def step(self, cfg, seat, now):
+    def step(self, cfg, seat, now, *, owner=inline):
         """Track lead availability and send the fixed notices command when due."""
-        if who := _cache_step(cfg, now):
+        send = {} if owner is inline else {"owner": owner}
+        if who := _cache_step(cfg, now, **send):
             return who
         checks = WakeChecks(lead_order=self._lead_order, waiter_alive=self.waiter_alive,
                             waiting_notices=self.waiting_notices, due=self.due, record_blocked=self._record_blocked)
-        if who := _external_notice_step(cfg, checks, now):
+        if who := _external_notice_step(cfg, checks, now, **send):
             return who
-        return LeadDelivery(_delivery_io(), checks).step(cfg, seat, now)
+        return LeadDelivery(_delivery_io(), checks).step(cfg, seat, now, **send)
 
 
 @contextmanager
@@ -225,7 +227,7 @@ def notice_session(who):
                 value(db, "lead_send_active", {})
 
 
-def _send_cache_line(cfg, who, seen, kind, expiry):
+def _send_cache_line(cfg, who, seen, kind, expiry, *, owner=inline):
     import subprocess
     from domain.values import ActionKind, FixedLine
     source = _configured()
@@ -235,9 +237,10 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
     if chosen and not chosen.external:
         def recheck():
             current_cfg = source.team()
-            with source.data() as db:
-                pin = read(db, SERVER_PIN)
-                live = read(db, "mode") == "live" and not LeadWake.waiter_alive(db, time.time())
+            def read_state(db):
+                return read(db, SERVER_PIN), read(db, "mode") == "live" and not LeadWake.waiter_alive(db, time.time())
+
+            pin, live = transaction(source.data, owner, read_state)
             if current_cfg["meta"] != cfg["meta"] or not live or pin != seen["pin"][0] or window.server(current_cfg) != pin:
                 raise ValueError("lead settings changed before Enter")
             current = _observe(current_cfg, who, seen["pane"], window.seats(current_cfg), pin)
@@ -249,9 +252,8 @@ def _send_cache_line(cfg, who, seen, kind, expiry):
             if not why:
                 return "sent"
             if why == session_delivery.UNCERTAIN:       # the unread notice must not send the same line again
-                with source.data() as db:
-                    value(db, "lead_notice_uncertain", {"who": who})
-                LeadWake()._record_blocked(time.time(), why)
+                transaction(source.data, owner, lambda db: value(db, "lead_notice_uncertain", {"who": who}))
+                owner(lambda: LeadWake()._record_blocked(time.time(), why))
             return "blocked" if why in session_delivery.UNSENT else "uncertain"
         except (ValueError, OSError, subprocess.SubprocessError):
             return "uncertain"
@@ -295,28 +297,30 @@ def _send_reset(cfg, who, seen, line, ready, authorized):
     return "sent" if not why else "blocked" if why in session_delivery.UNSENT else "uncertain"
 
 
-def _cache_step(cfg, now):
+def _cache_step(cfg, now, *, owner=inline):
     source = _configured()
-    lead_cache.recover(source.data, LeadWake.pid_alive)
-    with source.data() as db:
+    owner(lambda: lead_cache.recover(source.data, LeadWake.pid_alive))
+
+    def expire(db):
         lead_cache.expire_notices(db, now)
-        stalled = lead_reset_state.log_stalled(db, now)
-    for who, reason in stalled:
+        return lead_reset_state.log_stalled(db, now)
+
+    for who, reason in transaction(source.data, owner, expire):
         source.log(now, f"LEAD-RESET {who} stalled: {reason}")
-    readings = lead_cache.observe_round(source.data, cfg, window.server, window.seats, _observe, now)
+    readings = lead_cache.observe_round(source.data, cfg, window.server, window.seats, _observe, now, owner=owner)
     if readings is not None:
-        with source.data() as db:
-            lead_low_context.track(db, source.team(), readings, now)
-        if who := lead_refresh.cycle(_reset(), source, cfg, readings, now, window):
-            _reset_delivered(source, who)
+        transaction(source.data, owner, lambda db: lead_low_context.track(db, source.team(), readings, now))
+        if who := lead_refresh.cycle(_reset(), source, cfg, readings, now, window, owner=owner):
+            owner(lambda: _reset_delivered(source, who))
             return who
     for who in cfg["meta"].get("lead_panes", {}):
         for kind in ("compact", "alert"):
             claim = lead_cache.claim(source.data, source.team, window.server, window.seats, _observe,
-                                     LeadWake.waiter_alive, now, who, kind)
+                                     LeadWake.waiter_alive, now, who, kind, owner=owner)
             if claim:
+                send = _send_cache_line if owner is inline else partial(_send_cache_line, owner=owner)
                 lead_cache.deliver_claim(source.data, source.team, window.server, window.seats, _observe,
-                                         _send_cache_line, LeadWake.waiter_alive, time.time, claim)
+                                         send, LeadWake.waiter_alive, time.time, claim, owner=owner)
                 return who
     return None
 
@@ -333,13 +337,14 @@ def _reset_delivered(source, who):
                         f"{stage} {lead_reset_state.format_metrics(record.get(stage, {}))}")
 
 
-def _external_notice_step(cfg, checks, now):
+def _external_notice_step(cfg, checks, now, *, owner=inline):
     source = _configured()
     for who in cfg["meta"].get("lead_panes", {}):
-        claim = lead_cache.claim_notice(source.data, source.team, window.server, window.seats, _observe, checks, now, who)
+        claim = lead_cache.claim_notice(source.data, source.team, window.server, window.seats, _observe, checks, now, who, owner=owner)
         if claim:
+            send = _send_cache_line if owner is inline else partial(_send_cache_line, owner=owner)
             result = lead_cache.deliver_notice(source.data, source.team, window.server, window.seats, _observe,
-                                               _send_cache_line, checks, time.time, claim)
+                                               send, checks, time.time, claim, owner=owner)
             if result != "unavailable":     # nothing was sent, so another lead may get it
                 return who
     return None

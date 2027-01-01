@@ -1,5 +1,5 @@
 """A small queue of replaceable monotonic deadlines and timed-work probes."""
-from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 import os
 import time
 from pathlib import Path
@@ -23,20 +23,18 @@ class EventQueue:
     def sooner(self, event, at):
         self.set(event, min(at, self.deadlines.get(event, at)))
 
-    def wait(self, observation=None, scans=None):
+    def wait(self, **completions):
+        sources = {name: {items} if isinstance(items, Future) else set(items)
+                   for name, items in completions.items() if items is not None}
+        futures = set().union(*sources.values())
         event = min(self.deadlines, key=self.deadlines.get)
-        unseen = scans.unseen if scans else set()
         while (delay := self.deadlines[event] - time.monotonic()) > 0:
-            futures = unseen | ({observation} if observation is not None else set())
             if not futures:
                 time.sleep(delay)
                 continue
             done = wait(futures, timeout=delay, return_when=FIRST_COMPLETED).done
             if done and time.monotonic() < self.deadlines[event]:
-                if observation in done:
-                    return "observed"
-                unseen -= done
-                return "scanned"
+                return next(name for name, items in sources.items() if items & done)
         del self.deadlines[event]
         return event
 

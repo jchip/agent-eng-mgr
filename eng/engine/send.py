@@ -10,6 +10,8 @@ from store import loop_activity, loop_notices, loop_tasks
 from store.queue import running, side_running
 from store.state import SERVER_PIN, value
 from . import remote_members, idle_rotation, ready_assignment, side_wait, undelivered
+from . import send_claims
+from .send_outcome import finish
 from .delivery import previous, reopen_boundary
 from .eligibility import external_send_allowed, target_paused, uses_send, wake_target
 from .member_context import external_clear_blocked
@@ -21,7 +23,7 @@ def prepare_send(db, cfg, s, key, flow):
     who, what, m = n["member"], n["types"], cfg["members"][n["member"]]
     timed = key.startswith(flow.timed_wake)
     waiting_side = key.startswith(side_wait.PREFIX)
-    if n["id"] <= reopen_boundary(db, n) or not idle_rotation.permits(db, cfg, who, s, now, what, key):
+    if send_claims.claimed(db, n) or n["id"] <= reopen_boundary(db, n) or not idle_rotation.permits(db, cfg, who, s, now, what, key):
         return None, []
     if not ready_assignment.matches(db, cfg, n, flow.pick):
         return None, []
@@ -273,7 +275,7 @@ def _claim_managed(job, flow, data, cfg, configured, look, timed):
     return True
 
 
-def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_look, invoke_send, keep):
+def authorize(job, flow, data, placed, pinned_ready, look, pane_look):
     """Claim wakes before sending. Only a guarded busy result releases a claim."""
     if not _ready(job, flow, data, placed, pinned_ready, look, pane_look):
         return
@@ -287,59 +289,20 @@ def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_
                 return
     if "cache_deadline" in job and time.time() >= job["cache_deadline"]:
         return
-    who, key = job["who"], job["key"]
-    timed, waiting_side = key.startswith(flow.timed_wake), key.startswith(side_wait.PREFIX)
-    retried = undelivered.retried(n, flow.timed_wake)
-    if retried and not undelivered.claim(data, n):
-        return
-    ok, detail = (remote_members.deliver_job(data, flow.team, job) if "remote" in job
-                  else invoke_send(job["cmd"], job["text"], retry_busy=timed or waiting_side or n["types"] == Action.COMPACT))
-    with data() as db:
-        if remote_members.release_withdrawn(db, n, detail, retried):
-            return
-        if retried and not ok and "remote" not in job:
-            loop_notices.mark_typed(db, n["id"], None)
-        if retried and isinstance(detail, undelivered.Refusal):
-            undelivered.refuse(db, n, job["text"], detail, keep, now)
-        elif ok is None and waiting_side:
-            side_wait.release(db, key)
-        elif ok is None and n["types"] == Action.COMPACT:
-            loop_notices.mark_typed(db, n["id"], None)
-        elif ok is None:
-            wakes = value(db, "timed_wakes") or {}
-            if who in wakes and wakes[who] is None:
-                value(db, "timed_wakes", {**wakes, who: key})
-        elif key.startswith(idle_rotation.CLEAR):
-            _finish_rotation(db, job, n, flow, ok, typed_acts)
-        elif ok:
-            loop_notices.settle(db, undelivered.REFUSED, time.time(), key=key)
-            flow.record(db, n, job.get("clear_info"), job.get("defer_timer"))
-            if typed_acts is not None:
-                typed_acts.append(n)
-            try:
-                flow.log_delivery(n)
-            except OSError:
-                pass
-        else:
-            command = " ".join(job["cmd"]) if n["types"] == Action.RESTART else job["text"]
-            undelivered.fail(db, n, command, detail, keep, now)
+    return not undelivered.retried(n, flow.timed_wake) or undelivered.claim(data, n)
 
 
-def _finish_rotation(db, job, n, flow, ok, typed_acts):
-    who, attempt = job["who"], job["rotation"]
-    if idle_rotation.entry(db, who) != attempt:
-        return
-    if not ok:
-        if job["managed"][1].get("agent") == "codex" and attempt["info"][0] == "report":
-            return  # Keep the claim fenced while the loop looks for a verified replacement.
-        idle_rotation.blocked(db, who, attempt, "the reset command did not verify a context reset", time.time())
-        return
-    state = {**job["managed"][2], "session": None}      # seen before the reset, so its session is over
-    result = idle_rotation.verified(db, who, attempt, state, time.time(), n, flow.clear, flow.team)
-    if result["phase"] == "cleared":
-        if typed_acts is not None:
-            typed_acts.append(n)
-        try:
-            flow.log_delivery(n)
-        except OSError:
-            pass
+def invoke(job, flow, data, invoke_send):
+    if "remote" in job:
+        return remote_members.deliver_job(data, flow.team, job)
+    key = job["key"]
+    retry_busy = key.startswith((flow.timed_wake, side_wait.PREFIX)) or job["notice"]["types"] == Action.COMPACT
+    return invoke_send(job["cmd"], job["text"], retry_busy=retry_busy)
+
+
+def run_send(job, now, typed_acts, flow, data, placed, pinned_ready, look, pane_look, invoke_send, keep):
+    """Claim wakes before sending. Only a guarded busy result releases a claim."""
+    if authorize(job, flow, data, placed, pinned_ready, look, pane_look):
+        result = invoke(job, flow, data, invoke_send)
+        with data() as db:
+            finish(db, job, result, now, typed_acts, flow, keep)

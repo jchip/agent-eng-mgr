@@ -14,6 +14,10 @@ from .lead_reset_state import (CLAIM_AGE, GUARDS, RECOVERY, RETRY_LIMIT, STATE, 
                                blank as _blank, last_clear as _last_clear, new_session as _new_session)
 
 
+from . import lead_reset_delivery
+from .delivery_workers import inline, transaction
+
+
 def _limit(cfg, who):
     return cfg.get("limits", {}).get("lead_clear_tokens", {}).get(who)
 
@@ -229,64 +233,41 @@ class LeadReset:
 
             assistant_refresh.release(db, who, process)
 
-    def step(self, who, seen, now):
-        """Reserve durably, reload under the write lock, and hold it through the guarded send."""
-        with self.data() as db:
+    def step(self, who, seen, now, *, owner=inline):
+        """Reserve durably, then recheck the live session before the guarded send."""
+        def prepare(db):
             cfg, at = self.team(), now()
             if read(db, "lead_send_active") or read(db, "mode") != "live":
-                return False
+                return None
             previous = _item(db, who)
             if self._expire_manual(db, who, previous, seen, at):
-                return False
+                return None
             action = self._action(db, cfg, who, seen, previous, at)
             if not action:
-                return False
-            line = self.line(action, who)
-            if action != Action.CLEAR:
-                item = self._reserve(db, who, previous, seen, action, at)
+                return None
+            item = None if action == Action.CLEAR else self._reserve(db, who, previous, seen, action, at)
             active = {"who": who, "kind": "reset", "pid": os.getpid(), "until": at + CLAIM_AGE}
             value(db, "lead_send_active", active)
+            return cfg, previous, action, item, active
+
+        take = transaction(self.data, owner, prepare)
+        if not take:
+            return False
+        cfg, previous, action, item, active = take
         if action == Action.CLEAR:
-            item = self._arm_clear(who, previous, seen, active, now())
+            item = transaction(self.data, owner, lambda db: self._arm_clear(db, who, previous, seen, active, now()))
             if not item:
                 return False
-        return self._deliver(cfg, who, seen, now, previous, action, line, item, active)
+        return lead_reset_delivery.deliver(self, who, seen, now, (cfg, previous, action, item, active), owner)
 
-    def _arm_clear(self, who, previous, seen, active, now):
+    def _arm_clear(self, db, who, previous, seen, active, now):
         """Leave a cancellable request until immediately before the durable submission record."""
-        with self.data() as db:
-            if read(db, "lead_send_active") != active:
-                return None
-            if _item(db, who) != previous or now >= active["until"]:
-                value(db, "lead_send_active", {})
-                return None
-            return self._reserve(db, who, previous, seen, Action.CLEAR, now)
-
-    def _deliver(self, cfg, who, seen, now, previous, action, line, item, active):
-        with self.data() as db:
-            if read(db, "lead_send_active") != active:
-                return False
-            if now() >= active["until"]:
-                value(db, "lead_send_active", {})
-                return False
-
-            def ready():
-                cfg_now = self.team()
-                current = self._seen(db, cfg_now, who)
-                return (cfg_now == cfg and authorized() and _identity(current) == _identity(seen)
-                        and self._action(db, cfg_now, who, current, previous, now()) == action)
-
-            def authorized():
-                guard = _guard(db, who)
-                permission = (not guard.get("active") if action == Action.LEAD_RESTORE
-                              else guard == item["guard"] and _recent(item, now()))
-                return (permission and self.team() == cfg and lead_pane(cfg, who) == seen["pane"]
-                        and (action == Action.LEAD_SAVE or _valid_file(item)))
-
-            result = self.send(cfg, who, seen, line, ready, authorized) if ready() else "blocked"
-            self._finish(db, who, previous, item, action, result, now())
+        if read(db, "lead_send_active") != active:
+            return None
+        if _item(db, who) != previous or now >= active["until"]:
             value(db, "lead_send_active", {})
-        return result != "blocked"
+            return None
+        return self._reserve(db, who, previous, seen, Action.CLEAR, now)
 
     def _reserve(self, db, who, previous, seen, action, at):
         if action == Action.LEAD_SAVE:

@@ -45,6 +45,10 @@ class LogScans:
     def drop(self, no):
         self.entries.pop(no, None)
 
+    def acknowledge(self):
+        """Consume wakeups for the reads that have completed."""
+        self.unseen = {reply for reply in self.unseen if not reply.done()}
+
     def keep(self, due):
         """Forget finished reads of monitors that are no longer due."""
         for no in [no for no, entry in self.entries.items() if no not in due and entry[3].done()]:

@@ -1,11 +1,14 @@
 """Run inbox wakes after the ordinary round's actions and lead wake."""
 from dataclasses import dataclass, field
+from functools import partial
 import os
+from time import time as time_now
 from typing import Callable
 
 from agents import lead_input, session_delivery
 from domain.assistants import profile
-from . import chat, chat_wake
+from . import async_dispatch, chat, chat_wake, embedded_runtime, remote_members
+from .delivery_workers import transaction
 
 
 @dataclass
@@ -21,6 +24,7 @@ class InboxRound:
     deliver_line: Callable
     channel: object
     busy: set = field(default_factory=set)
+    worker: object = None
 
     def dispatch(self, seen, plan):
         # Include attempted actions even when their input could not be confirmed.
@@ -29,30 +33,80 @@ class InboxRound:
         return self.dispatcher.dispatch(seen, plan)
 
     def wake(self, cfg, seat, now):
+        if self.worker:
+            return self.schedule(cfg, seat, now)
         if lead := self.lead_step(cfg, seat, now):
             self.busy.update((lead,) if isinstance(lead, str) else cfg["meta"]["lead"])
+        try:
+            return chat_wake.step(self.io(cfg), cfg, seat, now, busy_members=self.busy)
+        except Exception:
+            return []  # A failed inbox read must not expose chat or sender text.
 
+    def io(self, cfg, owner=None):
         def current():
-            fresh = self.placed(self.source.team())
-            if fresh["meta"] != cfg["meta"]:
+            if owner:
+                latest = owner(self.source.team)
+                common = self.dispatcher.command
+                signs = common.dispatcher.gate.signs(latest)
+                fresh = owner(lambda: common.place(latest, signs))
+            else:
+                fresh = self.placed(self.source.team())
+            if not fresh or fresh["meta"] != cfg["meta"]:
                 raise session_delivery.Changed
             return fresh
 
         def observe(member, seat):
-            if member not in cfg["members"].values():
-                return None  # A command or pane changed since dispatch.
-            return self.look(member, seat)
+            if member in cfg["members"].values():
+                return self.look(member, seat)
 
-        io = chat_wake.ChatWakeIO(
+        return chat_wake.ChatWakeIO(
             data=self.source.data, team=current, folder=self.source.folder, program=self.program,
             server=self.server, seats=self.seats, chat_run=chat.run, observe_member=observe,
-            observe_lead=self.observe_lead, deliver_member=self.channel.inbox, deliver_lead=self.lead, remote_team=self.source.team,
-            generation=self.channel.generation, probe_server=self.channel.probe("server"))
-        try:
-            return chat_wake.step(io, cfg, seat, now, busy_members=self.busy)
-        except Exception:
-            # A failed inbox read must not abort the round or expose chat or sender text.
-            return []
+            observe_lead=self.observe_lead, deliver_member=partial(self.channel.inbox, queued=owner is None),
+            deliver_lead=self.lead, remote_team=self.source.team, generation=self.channel.generation,
+            probe_server=self.server if owner else self.channel.probe("server"), owner=owner or (lambda decide: decide()))
+
+    def schedule(self, cfg, seat, now):
+        panes = cfg["meta"].get("lead_panes", {})
+        keys = set().union(*(async_dispatch.targets(cfg, who, pane) for who, pane in panes.items()))
+        if keys:
+            def leads_finished(result):
+                if lead := result.result():
+                    self.busy.update((lead,) if isinstance(lead, str) else panes)
+                self.schedule_chat(cfg, seat, now, members=False)
+
+            def deliver_lead(owner):
+                def fenced(decide):
+                    owns = transaction(self.source.data, owner, lambda db: embedded_runtime.owns(db, self.channel.generation))
+                    if not owns:
+                        raise session_delivery.Changed
+                    return owner(decide)
+
+                return self.lead_step(cfg, seat, now, owner=fenced)
+
+            self.worker.submit(keys, deliver_lead, leads_finished)
+        self.schedule_chat(cfg, seat, now, members=True)
+
+    def schedule_chat(self, cfg, seat, now, *, members):
+        blocked = self.busy if members else self.busy | set(cfg["members"])
+        pin, due = chat_wake.recipients(self.io(cfg), cfg, now, blocked, leads=not members)
+        for who, is_lead in due:
+            self.submit_chat(cfg, seat, now, pin, who, is_lead)
+
+    def submit_chat(self, cfg, seat, now, pin, who, is_lead):
+        pane = cfg["meta"]["lead_panes"].get(who) if is_lead else cfg["members"][who].get("pane")
+
+        def deliver(owner):
+            if not (not is_lead and remote_members.owner(cfg.get("remotes", {}), who)):
+                if not pin or self.server(cfg) != pin:
+                    return
+            io = self.io(cfg, owner)
+            looks = {who: self.observe_lead(cfg, who, pane, seat, pin)} if is_lead else {}
+            claimed = owner(lambda: chat_wake.claims(io, cfg, time_now(), pin, [(who, is_lead)], looks))
+            if claimed:
+                chat_wake.attempt(io, cfg, seat, pin, claimed[0], time_now())
+
+        self.worker.submit(async_dispatch.targets(cfg, who, pane), deliver, lambda result: result.result())
 
     def program(self):
         return os.path.abspath(self.source.program())

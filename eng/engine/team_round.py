@@ -277,7 +277,8 @@ class Round:
             if updated is not None:
                 self.write(updated)
         typed = self.dispatcher.dispatch(seen, plan)
-        completed()
+        if not getattr(self.dispatcher, "worker", None):
+            completed()
         self.wake_lead(seen.cfg, seen.seat, seen.now)
         with self.data() as db:
             self.log(db, seen.cfg, seen.states, typed, plan.decision, plan.checkin, seen.now)

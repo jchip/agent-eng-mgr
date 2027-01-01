@@ -58,6 +58,10 @@ def by_key(db, key):
     return db.execute("SELECT * FROM notice WHERE key = ?", (key,)).fetchone()
 
 
+def by_id(db, notice_id):
+    return db.execute("SELECT * FROM notice WHERE id = ?", (notice_id,)).fetchone()
+
+
 def latest_typed(db, who, *types):
     marks = ",".join("?" for _ in types)
     return db.execute(f"SELECT coalesce(max(typed), 0) FROM notice WHERE member = ? AND types IN ({marks})",

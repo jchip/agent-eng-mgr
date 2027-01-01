@@ -38,10 +38,21 @@ class Queue(unittest.TestCase):
         finished = Future()
         finished.set_result("sample")
         with patch("time.monotonic", return_value=10), patch("time.sleep") as sleep:
-            self.assertEqual(queue.wait(finished), "timed")
-            self.assertEqual(queue.wait(finished), "observed")
+            self.assertEqual(queue.wait(observed=finished), "timed")
+            self.assertEqual(queue.wait(observed=finished), "observed")
         sleep.assert_not_called()
         self.assertEqual(queue.deadlines, {"round": 20})
+
+
+    def test_one_ready_channel_wakes_while_another_worker_is_pending(self):
+        queue = EventQueue()
+        queue.set("round", 20)
+        observation, delivery = Future(), Future()
+        delivery.set_result(None)
+        with patch("time.monotonic", return_value=10), patch(
+                "engine.event_queue.wait", return_value=type("Done", (), {"done": {delivery}})()) as wait:
+            self.assertEqual(queue.wait(observed=observation, delivery={delivery}), "delivery")
+            self.assertEqual(wait.call_args.kwargs["return_when"], "FIRST_COMPLETED")
 
 
 class TimedPlanning(Case):

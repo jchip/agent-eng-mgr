@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eng"))
 from domain.errors import No
-from engine import lead_cache, lead_low_context, lead_reset_state
+from engine import lead_cache, lead_cache_observation, lead_low_context, lead_reset_state
 
 
 class LeadCacheDelivery(unittest.TestCase):
@@ -21,7 +21,7 @@ class LeadCacheDelivery(unittest.TestCase):
         self.t = 1000
         self.calls = []
         read = lambda db, name: copy.deepcopy(db.get(name))
-        self.patches = [patch.object(module, name, fake) for module in (lead_cache, lead_low_context, lead_reset_state)
+        self.patches = [patch.object(module, name, fake) for module in (lead_cache, lead_cache_observation, lead_low_context, lead_reset_state)
                         for name, fake in (("read", read), ("value", self.value))] + [patch("store.notices.retire_key")]
         for p in self.patches:
             p.start()

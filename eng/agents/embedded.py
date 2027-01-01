@@ -1,7 +1,7 @@
 """Engine-scoped adapter service. Only this process holds its work queue and reply futures."""
 from concurrent.futures import CancelledError, Future
 from queue import SimpleQueue
-from threading import Event, Thread, current_thread
+from threading import Event, Lock, Thread, current_thread
 from contextlib import contextmanager
 import json
 import uuid
@@ -50,7 +50,8 @@ class Channel:
         self._look, self._probes = look, probes or {}
         self._deliver, self._send = deliver_line, invoke_send
         self._program, self._folder = program, folder
-        self._seq = self._last = 0
+        self._seq, self._last = 0, {}
+        self._sequence = Lock()
         self._queue = SimpleQueue()
         self.closed = Event()
         self.observation = None
@@ -128,14 +129,19 @@ class Channel:
             pass
         return dict(state="unreadable", since=None, used=0)
 
-    def inbox(self, cfg, who, seen, line, ready, action_id=None):
+    def inbox(self, cfg, who, seen, line, ready, action_id=None, *, queued=True):
         if type(line) is not FixedLine or line != FixedLine("inbox", who, program=self._program(), folder=self._folder()):
             return "blocked"
         action, args = remote.action_of(line, who)
-        self._seq += 1
-        request = dict(type="action", id=action_id or uuid.uuid4().hex, who=who, seq=self._seq,
+        with self._sequence:
+            self._seq += 1
+            seq = self._seq
+        request = dict(type="action", id=action_id or uuid.uuid4().hex, who=who, seq=seq,
                        session=_identity(seen), action=action, args=args)
-        reply = self._call("action", request, cfg, who, seen, ready)
+        if self.closed.is_set():
+            return "blocked"
+        reply = (self._call("action", request, cfg, who, seen, ready) if queued
+                 else self._receive(request, cfg, who, seen, ready))
         kind, body = remote.message(reply, remote.TO_CENTRAL)
         if kind != "outcome" or body["who"] != who or body["id"] != request["id"]:
             return "uncertain"
@@ -175,7 +181,8 @@ class Channel:
 
         if kind != "action":
             raise ValueError("expected an action")
-        if body["seq"] <= self._last:
-            return adapter_protocol.outcome(body["id"], who, remote.UNCERTAIN, "duplicate")
-        self._last = body["seq"]
+        with self._sequence:
+            if body["seq"] <= self._last.get(who, 0):
+                return adapter_protocol.outcome(body["id"], who, remote.UNCERTAIN, "duplicate")
+            self._last[who] = body["seq"]
         return adapter_protocol.outcome(body["id"], who, *adapter_protocol.perform(act, body["action"], body["args"]))

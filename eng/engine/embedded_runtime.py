@@ -9,7 +9,7 @@ from agents import remote_display
 from domain.assistants import member as assistant
 from domain.errors import No
 from store.state import read, value
-from . import supervisor
+from . import send_claims, supervisor
 from .round_observation import RoundStart
 
 _current = ContextVar("embedded", default=None)
@@ -62,9 +62,20 @@ def active(data, folder, factory, lock=None):
                 value(db, KEY, dict(read(db, KEY), state="stopped"))
 
 
-def start_observation(build_round, sample, /, channel, pulse):
+def one_round(service, build_round, sample):
+    with service() as channel:
+        done = build_round(channel).run()
+    sample(time.time())
+    return done
+
+
+def start_observation(build_round, sample, data, keep, /, channel, pulse, workers=None):
     """Start a round on this thread and observe on the adapter's. Returns the future and how to apply it, or two Nones."""
-    round_ = build_round(channel)
+    if workers is not None and not workers.recovered:
+        with data() as db:
+            send_claims.recover(db, channel.generation, keep, time.time())
+        workers.recovered = True
+    round_ = build_round(channel) if workers is None else build_round(channel, workers)
     start = round_.start()
     if not isinstance(start, RoundStart):
         sample(time.time())

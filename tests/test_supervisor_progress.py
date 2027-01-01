@@ -30,7 +30,7 @@ def deliver(cfg, pane, line, before_enter=None, *, seen, agent=None):
     begun = time.monotonic()
     time.sleep({hang} if pane == {hangs!r} else {slow})
     before_enter()
-    note("sent", begun, time.monotonic())
+    note("sent", begun, time.monotonic(), pane[1:])
 
 _, what, where, lock, *rest = sys.argv
 if what == "_supervisor":
@@ -134,12 +134,12 @@ class SlowRound(Case):
         self.until(lambda: len(self.rows("sent")) == MEMBERS or len(self.rows("engine")) > 1, 20)
         self.assertEqual(len(self.rows("engine")), 1, f"restarted after {len(self.rows('sent'))} of {MEMBERS} deliveries")
         sent = self.rows("sent")
-        self.assertGreater(sent[-1][1] - sent[0][0], STALL)                     # else the test shows nothing
-        self.assertLess(max(end - begun for begun, end in sent), STALL / 2)
+        self.assertGreater(sum(end - begun for begun, end, _ in sent), STALL)  # the work spans the watchdog budget
+        self.assertLess(max(end - begun for begun, end, _ in sent), STALL / 2)
         time.sleep(0.5)                                                         # some polls of the supervisor later
         self.assertEqual((len(self.rows("engine")), self.notices()), (1, []))
 
     def test_a_delivery_that_hangs_is_still_a_stall(self):
         self.start(hangs="%2")
         self.until(lambda: len(self.rows("engine")) > 1, 15)
-        self.assertEqual(len(self.rows("sent")), 1)                             # there was progress before it
+        self.assertEqual({int(pane) for _, _, pane in self.rows("sent")}, {1, 3, 4, 5, 6})

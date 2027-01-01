@@ -71,9 +71,10 @@ class Bounds(Case):
         queue.set("later", time.monotonic() + .3)
         self.start(1, "/a/log")
         self.finish()
-        self.assertEqual(queue.wait(None, self.scans), "scanned")
+        self.assertEqual(queue.wait(scanned=self.scans.unseen), "scanned")
+        self.scans.acknowledge()
         queue.set("later", time.monotonic() + .05)
-        self.assertEqual(queue.wait(None, self.scans), "later")
+        self.assertEqual(queue.wait(scanned=self.scans.unseen), "later")
 
     def test_a_monitor_that_is_being_read_is_not_due_again(self):
         events = TimedEvents(self.team, eng.team, 30)

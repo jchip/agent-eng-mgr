@@ -20,7 +20,7 @@ from engine.checkpoint import Checkpoint
 from engine.commands import _run_cmd, asked
 from engine.delivery import Clear, Delivery
 from engine import embedded_runtime, host_power, integration, loop_runtime, loop_session, round_delivery, round_support, team_round
-from engine import chat_delivery, job_process, usage
+from engine import async_dispatch, chat_delivery, job_process, usage
 from engine import eligibility, member_context, ready_assignment, task_alerts
 from engine.member_context import (answer_started, group_cache_ttl, cache_left, external_clear_blocked,
                                    _emit_clear, record_clear_context, clear_progressed)
@@ -260,11 +260,12 @@ def _adapter(identity, generation):
 _service = partial(embedded_runtime.active, _data, _folder, _adapter)
 
 
-def _build_round(channel):
+def _build_round(channel, workers=None):
     read = channel.probe
-    inbox = chat_delivery.InboxRound(_dispatcher(), lead_wake.LeadWake().step, _source, placed,
+    dispatcher = async_dispatch.dispatcher(workers, _dispatcher(), channel, _delivery, _pane, _look_for_send, invoke_send)
+    inbox = chat_delivery.InboxRound(dispatcher, lead_wake.LeadWake().step, _source, placed,
                                      window.server, window.seats, look, lead_wake._observe,
-                                     lead_wake.deliver_line, channel)
+                                     lead_wake.deliver_line, channel, worker=workers)
     return team_round.Round(
         data=_data, team=_team, write=lambda cfg: _source.write(cfg),
         observer=team_round.Observer(read("server"), read("seats"), numbered, lambda cfg, old: placed(cfg, placement=old), look,
@@ -276,16 +277,11 @@ def _build_round(channel):
         wake_lead=lambda *seen: (inbox.wake(*seen), _source.refresh_member()), log=log_round)
 
 
-def one_round():
-    with _service() as channel:
-        done = _build_round(channel).run()
-    sample_usage(time.time())
-    return done
+def one_round(): return embedded_runtime.one_round(_service, _build_round, sample_usage)
 
 
-_start_observation = partial(embedded_runtime.start_observation, lambda channel: _build_round(channel), lambda now: sample_usage(now))
-
-
+_start_observation = partial(embedded_runtime.start_observation, lambda *args: _build_round(*args),
+                             lambda now: sample_usage(now), _data, lambda *args: keep(*args))
 sample_usage = partial(usage.sample_or_log, _data, _team, lambda *args: log(*args))
 
 
@@ -301,15 +297,20 @@ def prepare_send(db, cfg, s, key):
 def invoke_send(cmd, text, timeout=None, retry_busy=False):
     return send.invoke_send(cmd, text, SEND_TIMEOUT if timeout is None else timeout, retry_busy, _run_cmd)
 
-def run_send(job, now, typed_acts=None):
-    def recheck(m, seat):
-        return look(m, seat if external(m) else window.seats(_team()))
-    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, agy_ready, recheck, pane_look, invoke_send, keep)
+_look_for_send = lambda m, seat: look(m, seat if external(m) else window.seats(_team()))
 
-def act(db, cfg, seat, s, key):
-    guard = pane.Pane(window.server, window.seats, look, external, lead_wake.deliver_line, lead_wake.restore_member_input,
-                      WORTH, CACHE_ENDS, REMIND)
-    return pane.act(db, cfg, s, key, _delivery(), guard)
+
+def run_send(job, now, typed_acts=None):
+    return send.run_send(job, now, typed_acts, _delivery(), _source.data, placed, agy_ready, _look_for_send, pane_look,
+                         invoke_send, keep)
+
+
+def _pane():
+    return pane.Pane(window.server, window.seats, look, external, lead_wake.deliver_line, lead_wake.restore_member_input,
+                     WORTH, CACHE_ENDS, REMIND)
+
+
+def act(db, cfg, seat, s, key): return pane.act(db, cfg, s, key, _delivery(), _pane())
 
 
 def due_checks(checks, saved, now): return project_checks.due_checks(checks, saved, now, CHECK_EVERY)

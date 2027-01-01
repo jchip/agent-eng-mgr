@@ -9,7 +9,9 @@ from domain.errors import No
 from domain.team import lead_only
 from domain.usage import counted
 from store.state import REFRESH_CLAIM, SERVER_PIN, read, value
-from . import lead_low_context, lead_reset
+from . import lead_cache_observation, lead_low_context, lead_reset
+from .delivery_workers import inline, transaction
+from .lead_cache_observation import update_episode
 
 
 def request(data, team, observe, server, seats, now, who):
@@ -42,74 +44,32 @@ def request(data, team, observe, server, seats, now, who):
     return "compaction requested; it will be sent when the lead is idle"
 
 
-def update_episode(old, seen, now):
-    """Every finished turn restarts the age, but not a process restart of AEM. A turn that only answers a cache
-    alert or compacts (wake_until, wake_busy) does not allow another alert, or alerts would cause each other."""
-    if not seen or seen["state"] not in ("idle", "busy"):
-        return old
-    agent = seen.get("agent")
-    if not old or old.get("pin") != seen["pin"] or old.get("agent", agent) != agent:
-        return dict(pin=seen["pin"], agent=agent, at=now, state=seen["state"], alerted=False, asked=seen.get("asked"),
-                    used=seen.get("used"), context_left=seen.get("context_left"))
-    item = dict(old)
-    activity = (item.get("state") == "busy" and seen["state"] == "idle")
-    activity |= bool(seen.get("asked") and seen.get("asked") != item.get("asked"))
-    for field in ("used", "context_left"):
-        if seen.get(field) is not None and item.get(field) is not None and seen[field] != item[field]:
-            activity = True
-    if seen["state"] == "busy" and now <= item.get("wake_until", 0):
-        item["wake_busy"] = True
-    own_wake = now <= item.get("wake_until", 0) or (item.get("wake_busy") and item.get("state") == "busy")
-    if activity:
-        item.update(at=now, alerted=bool(own_wake and item.get("alerted")))
-    if item.get("wake_busy") and item.get("state") == "busy" and seen["state"] == "idle":
-        item.pop("wake_busy", None)
-        item.pop("wake_until", None)
-    item.update(agent=agent, state=seen["state"], asked=seen.get("asked"), used=seen.get("used"),
-                context_left=seen.get("context_left"))
-    return item
+def observe_round(data, cfg, server, seats, observe, now, *, owner=inline):
+    return lead_cache_observation.observe_round(data, cfg, server, seats, observe, now, retire_alerts, owner=owner)
 
 
-def observe_round(data, cfg, server, seats, observe, now):
-    """Update the cache episodes. Returns the verified readings of the leads, or None when nobody looked."""
-    with data() as db:
-        pin = read(db, SERVER_PIN)
-        if read(db, "mode") != "live" or not pin or server(cfg) != pin:
-            return None
-    readings = {name: observe(cfg, name, pane, seats(cfg), pin)
-                for name, pane in cfg["meta"].get("lead_panes", {}).items() if name in cfg["meta"]["lead"]}
-    with data() as db:
-        if read(db, "mode") != "live" or read(db, SERVER_PIN) != pin:
-            return None
-        episodes = dict(read(db, "lead_cache_episodes") or {})
-        unavailable = dict(read(db, "lead_cache_unavailable") or {})
-        for name, seen in readings.items():
-            if seen:
-                previous = episodes.get(name, {})
-                episodes[name] = update_episode(previous, seen, now)
-                if (episodes[name].get("pin") != previous.get("pin")
-                        or episodes[name].get("at") != previous.get("at")):
-                    unavailable.pop(name, None)
-                    if seen["state"] == "idle" or not episodes[name].get("wake_until"):     # its own turn may still read it
-                        retire_alerts(db, name, now)
-        value(db, "lead_cache_unavailable", unavailable)
-        value(db, "lead_cache_episodes", episodes)
-    return readings
-
-
-def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
+def claim(data, team, server, seats, observe, waiter_alive, now, who, kind, *, owner=inline):
     from engine.lead_cache_policy import alert_due
     cfg = team()
     pane = cfg["meta"].get("lead_panes", {}).get(who)
     if who not in cfg["meta"].get("lead", ()) or not pane:
         return None
-    with data() as db:
+
+    def eligible(db):
         pin = read(db, SERVER_PIN)
-        if (read(db, "mode") != "live" or not pin or server(cfg) != pin or waiter_alive(db, now)
-                or read(db, "lead_send_active") or lead_reset.blocks_upkeep(db, cfg, who, now)):
-            return None
-        seen = observe(cfg, who, pane, seats(cfg), pin)
-        if not seen or seen["state"] != "idle":
+        if (read(db, "mode") == "live" and pin and not waiter_alive(db, now)
+                and not read(db, "lead_send_active") and not lead_reset.blocks_upkeep(db, cfg, who, now)):
+            return pin
+
+    pin = transaction(data, owner, eligible)
+    if not pin or server(cfg) != pin:
+        return None
+    seen = observe(cfg, who, pane, seats(cfg), pin)
+    if not seen or seen["state"] != "idle":
+        return None
+
+    def reserve(db):
+        if team() != cfg or eligible(db) != pin:
             return None
         episodes = dict(read(db, "lead_cache_episodes") or {})
         episode = episodes.get(who, {})
@@ -130,27 +90,39 @@ def claim(data, team, server, seats, observe, waiter_alive, now, who, kind):
         value(db, "lead_send_active", {"who": who, "kind": kind, "pid": os.getpid()})
         return dict(pin=pin, seen=seen, expiry=expiry, kind=kind, who=who, cfg=cfg)
 
+    return transaction(data, owner, reserve)
 
-def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, claim):
+
+def same_context(current, observed):
+    return (all(current.get(k) == observed.get(k) for k in ("asked", "used", "context_left", "session"))
+            and type(current.get("context_left")) is type(observed.get("context_left")))
+
+
+def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, claim, *, owner=inline):
     who, kind = claim["who"], claim["kind"]
     key = f"lead cache {who} {uuid.uuid4().hex}"
-    with data() as db:
-        cfg = team()
-        pane = cfg["meta"].get("lead_panes", {}).get(who)
-        current = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
-        if current and current.get("cache_ends"): claim["expiry"] = min(claim["expiry"], current["cache_ends"])
-        unchanged = current and all(current.get(k) == claim["seen"].get(k) for k in ("asked", "used", "context_left", "session"))
-        unchanged = unchanged and type(current.get("context_left")) is type(claim["seen"].get("context_left"))
+    cfg = team()
+    pane = cfg["meta"].get("lead_panes", {}).get(who)
+    current = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
+    server_pin = server(cfg)
+    if current and current.get("cache_ends"):
+        claim["expiry"] = min(claim["expiry"], current["cache_ends"])
+
+    def authorize(db):
         ready = (cfg["meta"] == claim["cfg"]["meta"] and cfg.get("limits") == claim["cfg"].get("limits")
                  and read(db, "mode") == "live" and read(db, SERVER_PIN) == claim["pin"]
-                 and server(cfg) == claim["pin"] and current and current["pin"] == claim["seen"]["pin"]
-                 and current["state"] == "idle" and unchanged and not waiter_alive(db, now())
+                 and team() == cfg and server_pin == claim["pin"] and current and current["pin"] == claim["seen"]["pin"]
+                 and current["state"] == "idle" and same_context(current, claim["seen"]) and not waiter_alive(db, now())
                  and not lead_reset.blocks_upkeep(db, cfg, who, now())
                  and claim["expiry"] - now() > 10)
         if ready and kind == "alert":
             add_notice(db, who, key, now(), claim["expiry"])
+        return ready
+
+    ready = transaction(data, owner, authorize)
     result = send(cfg, who, current, kind, claim["expiry"]) if ready else "blocked"
-    with data() as db:
+
+    def finish(db):
         if kind == "alert":
             if result in ("blocked", "unavailable"):
                 retire_notice(db, key, now())
@@ -174,45 +146,61 @@ def deliver_claim(data, team, server, seats, observe, send, waiter_alive, now, c
             if result == "sent":
                 mark_turn(db, who, now(), upkeep=True)
         value(db, "lead_send_active", {})
+    transaction(data, owner, finish)
     return result
 
 
-def claim_notice(data, team, server, seats, observe, checks, now, who):
+def claim_notice(data, team, server, seats, observe, checks, now, who, *, owner=inline):
     cfg = team()
     pane = cfg["meta"].get("lead_panes", {}).get(who)
     chosen = PROFILES.get(cfg["meta"].get("lead_agents", {}).get(who))
     if not pane or who not in cfg["meta"].get("lead", ()) or not chosen or not chosen.external:
         return None
-    with data() as db:
+
+    def eligible(db):
         pin = read(db, SERVER_PIN)
         state = dict(read(db, "lead_wake") or {})
-        if (read(db, "mode") != "live" or not pin or server(cfg) != pin or read(db, "lead_send_active")
-                or read(db, "lead_notice_uncertain") or checks.waiter_alive(db, now)
-                or lead_reset.blocks_upkeep(db, cfg, who, now)
-                or not checks.waiting_notices(db, now)[0] or not checks.due(state, now)):
-            return None
-        seen = observe(cfg, who, pane, seats(cfg), pin)
-        if not seen or seen["state"] != "idle":
+        if (read(db, "mode") == "live" and pin and not read(db, "lead_send_active")
+                and not read(db, "lead_notice_uncertain") and not checks.waiter_alive(db, now)
+                and not lead_reset.blocks_upkeep(db, cfg, who, now)
+                and checks.waiting_notices(db, now)[0] and checks.due(state, now)):
+            return pin
+
+    pin = transaction(data, owner, eligible)
+    if not pin or server(cfg) != pin:
+        return None
+    seen = observe(cfg, who, pane, seats(cfg), pin)
+    if not seen or seen["state"] != "idle":
+        return None
+
+    def reserve(db):
+        if team() != cfg or eligible(db) != pin:
             return None
         value(db, "lead_send_active", {"who": who, "kind": "notice", "pid": os.getpid()})
         return dict(pin=pin, seen=seen, who=who, cfg=cfg)
 
+    return transaction(data, owner, reserve)
 
-def deliver_notice(data, team, server, seats, observe, send, checks, now, claim):
+
+def deliver_notice(data, team, server, seats, observe, send, checks, now, claim, *, owner=inline):
     who = claim["who"]
-    with data() as db:
-        cfg = team()
-        pane = cfg["meta"].get("lead_panes", {}).get(who)
-        seen = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
+    cfg = team()
+    pane = cfg["meta"].get("lead_panes", {}).get(who)
+    seen = observe(cfg, who, pane, seats(cfg), claim["pin"]) if pane else None
+    server_pin = server(cfg)
+
+    def authorize(db):
         state = dict(read(db, "lead_wake") or {})
-        ready = (cfg["meta"] == claim["cfg"]["meta"] and read(db, "mode") == "live"
-                 and read(db, SERVER_PIN) == claim["pin"] and server(cfg) == claim["pin"]
+        return (cfg["meta"] == claim["cfg"]["meta"] and read(db, "mode") == "live"
+                 and team() == cfg and read(db, SERVER_PIN) == claim["pin"] and server_pin == claim["pin"]
                  and seen and seen["pin"] == claim["seen"]["pin"] and seen["state"] == "idle"
                  and not checks.waiter_alive(db, now()) and checks.waiting_notices(db, now())[0]
                  and not lead_reset.blocks_upkeep(db, cfg, who, now())
                  and checks.due(state, now()))
+    ready = transaction(data, owner, authorize)
     result = send(cfg, who, seen, "notice", now() + 30) if ready else "blocked"
-    with data() as db:
+
+    def finish(db):
         if result == "sent":
             mark_wake(db, who, now())
             state = dict(read(db, "lead_wake") or {})
@@ -223,8 +211,9 @@ def deliver_notice(data, team, server, seats, observe, send, checks, now, claim)
         elif result == "uncertain":
             value(db, "lead_notice_uncertain", {"who": who})
         value(db, "lead_send_active", {})
+    transaction(data, owner, finish)
     if result == "unavailable":
-        checks.record_blocked(now(), f"no trusted lead sender for {seen['agent']}")
+        owner(lambda: checks.record_blocked(now(), f"no trusted lead sender for {seen['agent']}"))
     return result
 
 

@@ -76,9 +76,9 @@ def prepare_job(cfg, seen, notice):
                 text=notice["types"], notice=notice, who=who, key=notice["key"])
 
 
-def deliver_job(data, team, job):
+def deliver_job(data, team, job, owner=None):
     return deliver(data, team, job["remote"], job["who"], job["notice"]["types"], job["session"],
-                   epoch=job.get("epoch"))
+                   epoch=job.get("epoch"), owner=owner)
 
 
 def release_withdrawn(db, notice, detail, claimed):
@@ -90,9 +90,9 @@ def release_withdrawn(db, notice, detail, claimed):
     return True
 
 
-def deliver(data, team, bindings, who, action, session, token=None, *, epoch=None):
+def deliver(data, team, bindings, who, action, session, token=None, *, epoch=None, owner=None):
     """Queue a typed action, without constructing a central command or holding a lock while waiting."""
-    try:
+    def claim():
         with data() as db:
             cfg = team()
             seen = readings(db, cfg).get(who, {})
@@ -104,15 +104,23 @@ def deliver(data, team, bindings, who, action, session, token=None, *, epoch=Non
                 return False, Withdrawn("remote target changed or unavailable")
             if token and chat_eligible.token(db, who) != token:
                 raise No("inbox changed")
-            no = submit(db, bindings, who, action, {}, time.time())
+            return submit(db, bindings, who, action, {}, time.time())
+
+    decide = owner or (lambda fn: fn())
+    try:
+        no = decide(claim)
+        if isinstance(no, tuple):
+            return no
     except No as error:
         return False, str(error)
     end = time.monotonic() + WAIT
+    def check():
+        with data() as db:
+            return outcome(db, who, no, time.time(), give_up=time.monotonic() >= end)
+
     while True:
         time.sleep(.05)
-        with data() as db:
-            result = outcome(db, who, no, time.time(), give_up=time.monotonic() >= end)
-        if result:
+        if result := decide(check):
             detail = " ".join(result)
             if result == (remote.REFUSED, BINDING_CHANGED):
                 detail = Withdrawn(detail)

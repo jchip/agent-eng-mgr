@@ -82,6 +82,7 @@ class ChatWakeIO:
     remote_team: Callable = None
     probe_server: Callable = None
     generation: str = None
+    owner: Callable = lambda decide: decide()
 
 
 def _due(db, now, wakes, who, is_lead):
@@ -145,57 +146,73 @@ def _record_outcome(io, who, token, outcome, now, action_id):
         return outcome == "sent"
 
 
-def step(io, cfg, seat, now, *, busy_members=()):
-    """Deliver at most one coalesced FixedLine(ActionKind.INBOX) per eligible idle recipient."""
+def recipients(io, cfg, now, busy_members, *, leads=True):
     with io.data() as db:
         if value(db, "mode") != "live" or not chat_eligible.has_tables(db):
-            return []
+            return None, []
         pin = value(db, SERVER_PIN)
         if not pin and not cfg.get("remotes"):
-            return []
+            return None, []
         recover_in_db(db)
         wakes = dict(value(db, STATE) or {})
-        leads, panes = set(cfg["meta"].get("lead", ())), cfg["meta"].get("lead_panes", {})
-        recipients = [(w, False) for w in sorted(cfg["members"]) if w not in leads]
-        recipients.extend((w, True) for w in sorted(leads) if panes.get(w))
-        due = [(w, is_lead) for w, is_lead in recipients if w not in busy_members and _due(db, now, wakes, w, is_lead)]
+        lead_names, panes = set(cfg["meta"].get("lead", ())), cfg["meta"].get("lead_panes", {})
+        people = [(w, False) for w in sorted(cfg["members"]) if w not in lead_names]
+        if leads:
+            people.extend((w, True) for w in sorted(lead_names) if panes.get(w))
+        due = [(w, is_lead) for w, is_lead in people if w not in busy_members and _due(db, now, wakes, w, is_lead)]
         value(db, STATE, wakes)
+        return pin, due
 
-    # Terminal reads are slow and must not hold the write lock. The claim checks everything again.
-    if due and (not pin or (io.probe_server or io.server)(cfg) != pin):
-        due = [(w, lead) for w, lead in due if not lead and remote_members.owner(cfg.get("remotes", {}), w)]
-    if not due:
-        return []
-    looks = {w: io.observe_lead(cfg, w, panes[w], seat, pin) for w, is_lead in due if is_lead}
+
+def claims(io, cfg, now, pin, due, looks):
     with io.data() as db:
         if value(db, "mode") != "live" or value(db, SERVER_PIN) != pin:
             return []
         if io.generation and not embedded_runtime.owns(db, io.generation):
             return []
         wakes, states = dict(value(db, STATE) or {}), value(db, "states") or {}
-        claims = [c for w, is_lead in due
-                  if (c := _claim_recipient(io, db, cfg, now, wakes, w, is_lead, (looks if is_lead else states).get(w)))]
+        claimed = [c for w, is_lead in due
+                   if (c := _claim_recipient(io, db, cfg, now, wakes, w, is_lead, (looks if is_lead else states).get(w)))]
         value(db, STATE, wakes)
+        return claimed
 
-    delivered = []
-    for who, is_lead, pane, seen, line, token, action_id in claims:
-        try:
-            outcome = _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now, action_id)
-        except Exception:
-            outcome = "uncertain"
-        if _record_outcome(io, who, token, outcome, now, action_id):
-            delivered.append(who)
-            if is_lead:
-                with io.data() as db:
-                    value(db, "lead_wakes", counted(value(db, "lead_wakes"), now, who, "chat"))
-    return delivered
+
+def attempt(io, cfg, seat, pin, claim, now):
+    who, is_lead, pane, seen, line, token, action_id = claim
+    try:
+        outcome = _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now, action_id)
+    except Exception:
+        outcome = "uncertain"
+
+    def record():
+        if not _record_outcome(io, who, token, outcome, now, action_id):
+            return False
+        if is_lead:
+            with io.data() as db:
+                value(db, "lead_wakes", counted(value(db, "lead_wakes"), now, who, "chat"))
+        return True
+
+    return io.owner(record)
+
+
+def step(io, cfg, seat, now, *, busy_members=()):
+    """Deliver at most one coalesced FixedLine(ActionKind.INBOX) per eligible idle recipient."""
+    pin, due = recipients(io, cfg, now, busy_members)
+    if due and (not pin or (io.probe_server or io.server)(cfg) != pin):
+        due = [(w, lead) for w, lead in due if not lead and remote_members.owner(cfg.get("remotes", {}), w)]
+    if not due:
+        return []
+    panes = cfg["meta"].get("lead_panes", {})
+    looks = {w: io.observe_lead(cfg, w, panes[w], seat, pin) for w, is_lead in due if is_lead}
+    return [claim[0] for claim in claims(io, cfg, now, pin, due, looks) if attempt(io, cfg, seat, pin, claim, now)]
 
 
 def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, now, action_id):
-    member = None if is_lead else cfg["members"][who]
-    if not pane and member:
-        ok, detail = remote_members.deliver(io.data, io.remote_team or io.team, cfg["remotes"], who, "inbox", seen.get("session"), token, epoch=seen.get("epoch"))
+    if not pane and not is_lead:
+        ok, detail = remote_members.deliver(io.data, io.remote_team or io.team, cfg["remotes"], who, "inbox", seen.get("session"), token, epoch=seen.get("epoch"), owner=io.owner)
         return "sent" if ok else "uncertain" if detail.startswith("uncertain") else "blocked"
+
+    member = None if is_lead else cfg["members"][who]
 
     def still_ready(arm=False):
         # Look first, without the write lock. What changed during the look shows in the reads after it.
@@ -208,11 +225,15 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
         current = io.team()
         if current["meta"] != cfg["meta"] or current["members"].get(who) != cfg["members"].get(who) or io.server(current) != pin:
             return False
+        return io.owner(lambda: authorize(fresh, current, arm))
+
+    def authorize(fresh, current, arm):
         with io.data() as db:
             wakes = value(db, STATE) or {}
             entry = wakes.get(who, {})
             if (value(db, "mode") != "live" or value(db, SERVER_PIN) != pin or chat_eligible.token(db, who) != token
-                    or entry.get("token") != token or entry.get("status") != "sending"):
+                    or entry.get("token") != token or entry.get("status") != "sending"
+                    or io.generation and not embedded_runtime.owns(db, io.generation)):
                 return False
             if is_lead:
                 return not (value(db, "lead_send_active") or value(db, "lead_notice_uncertain")
@@ -228,6 +249,11 @@ def _deliver_claim(io, cfg, seat, pin, who, is_lead, pane, seen, line, token, no
                     value(db, STATE, wakes)
             return True
 
+    return _deliver_local(io, cfg, claim_target=(who, is_lead, seen, line, action_id), still_ready=still_ready)
+
+
+def _deliver_local(io, cfg, claim_target, still_ready):
+    who, is_lead, seen, line, action_id = claim_target
     if action_id:
         return io.deliver_member(cfg, who, seen, line, still_ready, action_id)
     try:

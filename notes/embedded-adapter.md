@@ -27,9 +27,11 @@ The next engine reconciles local inbox claims under the team lock before the fir
 | Sent or uncertain | Suppress repeat delivery for the same token. |
 | Proven refusal | Apply the normal inbox retry delay. |
 
-The authorization check runs in the adapter thread through a narrow central guard that opens its own transaction. Only the central engine decides eligibility. A crash between authorization and actual input can leave an unsent wake uncertain. That conservative outcome prevents a second Enter.
+The authorization check runs through a narrow central guard. In the continuous engine the scheduler commits the authorization and the delivery worker performs the input. A crash between authorization and actual input can leave an unsent wake uncertain. The durable claim prevents a second Enter.
 
-The worker is trusted code in the same process. Only built-in wiring supplies probes and guards. No incoming message selects a callable, executable, terminal address or command text. Existing lead wakes, ordinary task delivery and lifecycle commands still use their existing routes. Moving them requires preserving the writer-lock and before-Enter checks and keeping database connections on their creating thread.
+The continuous scheduler waits for deadlines and named completion sources. A bounded delivery pool handles independent members. Admission reserves the member, the terminal target and any task in the delivery plan. Workers request the scheduler's decision before the effect and return the result for settlement. Ordinary commands, guarded pane input, lead notices and inbox wakes retain their existing checks. Automatic process relaunch still uses its lifecycle claim.
+
+The worker is trusted code in the same process. Only built-in wiring supplies probes and guards. Incoming messages cannot select a callable, executable, terminal address or command text.
 
 ## Lifecycle migration
 

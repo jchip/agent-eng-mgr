@@ -27,6 +27,18 @@ class Pane:
     worth: int
     cache_ends: int
     remind: int
+    prepare: Callable = None
+
+
+@dataclass(frozen=True)
+class Typing:
+    cfg: dict
+    state: dict
+    fresh: dict
+    notice: dict
+    now: float
+    info: object
+    trouble: Callable
 
 
 def act(db, cfg, s, key, flow, pane):
@@ -130,16 +142,15 @@ def _type(db, cfg, s, again, n, now, flow, pane, trouble, info):
     end = request_deadline(cfg, who, again, what, n["key"])
     if end is not None and time.time() >= end:
         return []
+    if pane.prepare:
+        return pane.prepare(Typing(cfg, s, again, n, now, info, trouble))
     if n["key"].startswith((idle_rotation.SAVE, idle_rotation.CLEAR)):
         return _type_rotation(db, cfg, {**s, **again}, n, flow, pane, info, trouble)
     recorded = False
 
     def record():
         nonlocal recorded
-        if not idle_rotation.permits(db, cfg, who, {**s, **again}, time.time(), what, n["key"]):
-            raise RotationCancelled
-        timer = flow.clear.timer(s, now) if what == Action.CLEAR else None
-        flow.record(db, n, info, timer)
+        record_type(db, Typing(cfg, s, again, n, now, info, trouble), flow)
         recorded = True
 
     try:
@@ -160,12 +171,38 @@ class RotationCancelled(Exception):
     pass
 
 
+def record_type(db, job, flow):
+    n = job.notice
+    who, what = n["member"], n["types"]
+    state = {**job.state, **job.fresh}
+    if not idle_rotation.permits(db, job.cfg, who, state, time.time(), what, n["key"]):
+        raise RotationCancelled
+    timer = flow.clear.timer(job.state, job.now) if what == Action.CLEAR else None
+    flow.record(db, n, job.info, timer)
+
+
+def claim_rotation(db, cfg, state, notice, info, flow):
+    who, what, key = notice["member"], notice["types"], notice["key"]
+    now = time.time()
+    if not idle_rotation.permits(db, cfg, who, state, now, what, key):
+        raise RotationCancelled
+    if what == Action.CLEAR and info != flow.rotation_source(db, who, state, now):
+        raise RotationCancelled
+    attempt = idle_rotation.claim(db, cfg, who, state, now, key, info)
+    if not attempt:
+        raise RotationCancelled
+    loop_notices.commit_delivery(db)
+    return attempt
+
+
 def _deliver(db, cfg, pane, n, line, seen, record):
+    return deliver_checked(cfg, pane, n, line, seen, record, lambda: value(db, SERVER_PIN),
+                           lambda: loop_notices.claim_transcript_toggle(db, n["id"]))
+
+
+def deliver_checked(cfg, pane, n, line, seen, record, pin, toggle):
     target = cfg["members"][n["member"]]["pane"]
-    recheck = None
-    if isinstance(line, FixedLine):
-        recheck = pane.restore(cfg, target, seen, lambda: value(db, SERVER_PIN),
-                               lambda: loop_notices.claim_transcript_toggle(db, n["id"]))
+    recheck = pane.restore(cfg, target, seen, pin, toggle) if isinstance(line, FixedLine) else None
     if recheck is False:
         return "no input line is to be seen"
 
@@ -186,16 +223,7 @@ def _type_rotation(db, cfg, s, n, flow, pane, info, trouble):
 
     def claim():
         nonlocal attempt
-        now = time.time()
-        if not idle_rotation.permits(db, cfg, who, s, now, what, key):
-            raise RotationCancelled
-        if what == Action.CLEAR:
-            if info != flow.rotation_source(db, who, s, now):
-                raise RotationCancelled
-        attempt = idle_rotation.claim(db, cfg, who, s, now, key, info)
-        if not attempt:
-            raise RotationCancelled
-        loop_notices.commit_delivery(db)
+        attempt = claim_rotation(db, cfg, s, n, info, flow)
 
     try:
         why = _deliver(db, cfg, pane, n, flow.line(what, who), s, claim)

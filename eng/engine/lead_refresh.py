@@ -14,12 +14,13 @@ from domain.values import ActionKind as Action
 from store.state import read, value
 from . import assistant_refresh, lead_relaunch, lead_reset_state as state
 from .lead_reset import LeadReset
+from .delivery_workers import inline
 
 QUIET = 15 * 60
 ACTIVE = "lead_send_active"
 
 
-def cycle(reset, source, cfg, readings, now, window):
+def cycle(reset, source, cfg, readings, now, window, *, owner=inline):
     """Run one refresh or an ordinary reset. A refresh can reconcile even with no readable pane."""
     from agents import lead_input
 
@@ -43,7 +44,7 @@ def cycle(reset, source, cfg, readings, now, window):
     if driver and (who := driver.step(cfg, leads, now)):
         return who
     for who, seen in leads.items():
-        if who in active and reset.step(who, seen, time.time):
+        if who in active and reset.step(who, seen, time.time, owner=owner):
             return who
 
 

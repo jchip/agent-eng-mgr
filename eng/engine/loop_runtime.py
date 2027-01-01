@@ -4,11 +4,13 @@ import fcntl
 import os
 import signal
 import time
+from functools import partial
 from contextlib import closing, nullcontext
 
 from domain.errors import No
 from domain.notice import notice
 from engine import supervisor
+from engine.delivery_workers import DeliveryWorkers
 from engine.progress import reporting, worker_pulse
 from engine.event_queue import EventQueue, PROBE_EVERY, TimedEvents
 from engine.log_scans import LogScans
@@ -64,6 +66,14 @@ def round_failed(log, /, error):
             pass
 
 
+def report_round_gap(clock, mono, report_gap, failed):
+    clock.observe(time.time(), mono)
+    try:
+        clock.report(report_gap)
+    except (OSError, No, DatabaseError) as error:
+        failed(error)
+
+
 def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_failed, inhibitor, report_gap, /,
                lock, runner, every, progress, channel):
     queue, start = EventQueue(), time.monotonic()
@@ -71,23 +81,21 @@ def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_f
     queue.set("round", start)
     clock = RoundClock(every)
     observation, apply, pending, runner.background = None, None, False, LogScans()
-    with closing(inhibitor()) as awake, closing(TimedEvents(runner.folder, team, check_ttl)) as timed:
+    with closing(inhibitor()) as awake, closing(TimedEvents(runner.folder, team, check_ttl)) as timed, \
+            closing(DeliveryWorkers()) as delivery:
+        pulse = partial(delivery.observation_pulse, worker_pulse())
         while True:
-            event = queue.wait(observation, runner.background)
+            event = delivery.wait(queue, observation, runner.background.unseen)
             check_loop_lock(lock)
-            mono = time.monotonic()
+            mono, finished = time.monotonic(), False
             try:
                 if event == "round":
                     if observation is not None:
                         pending = True
                         continue
                     queue.set("round", mono + every)
-                    clock.observe(time.time(), mono)
-                    try:
-                        clock.report(report_gap)
-                    except (OSError, No, DatabaseError) as e:
-                        round_failed(e)
-                    observation, apply = start_round(channel, worker_pulse())
+                    report_round_gap(clock, mono, report_gap, round_failed)
+                    observation, apply = start_round(channel, pulse, delivery)
                     if observation is None:
                         queue.sooner("probe", time.monotonic())
                 elif event == "observed":
@@ -98,7 +106,10 @@ def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_f
                     queue.sooner("probe", mono)
                     apply(done.result())
                 elif event == "scanned":
+                    runner.background.acknowledge()
                     queue.sooner("timed", max(mono, timed.retry_after))
+                elif event == "delivery":
+                    finished = delivery.step()
                 elif event == "probe":
                     queue.set("probe", mono + PROBE_EVERY)
                     awake.sync(timed.probe(queue, runner, mono, time.time()), mono)
@@ -111,8 +122,7 @@ def run_events(team, check_ttl, check_loop_lock, start_round, run_timed, round_f
                 if event == "timed":
                     timed.retry_after = time.monotonic() + PROBE_EVERY
                 round_failed(e)
-            # A stuck observation still belongs to the existing supervisor watchdog.
-            if progress and observation is None:
+            if progress and (finished or (observation is None and not delivery.active())):
                 progress()
 
 
